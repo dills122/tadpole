@@ -28,6 +28,10 @@ public enum PopoverLayout {
     /// as two (or more) so the estimate never comes out short.
     public static let cardCharactersPerLine = 44
 
+    public static func heightBudget(usableScreenHeight: CGFloat) -> CGFloat {
+        max(0, min(maxHeight, usableScreenHeight - screenMargin))
+    }
+
     /// The card's height for these lines, with each long line counted as the lines it wraps to.
     public static func cardHeight(lines: [String]) -> CGFloat {
         guard !lines.isEmpty else { return 0 }
@@ -48,7 +52,7 @@ public enum PopoverLayout {
     /// room when some rows are left out.
     public static func rows(total: Int, cardHeight: CGFloat = 0, usableScreenHeight: CGFloat = .infinity) -> Rows {
         guard total > 0 else { return Rows(shown: 0, more: 0) }
-        let budget = min(maxHeight, usableScreenHeight - screenMargin)
+        let budget = heightBudget(usableScreenHeight: usableScreenHeight)
         let room = budget - chromeHeight - cardHeight
         let allowed = max(1, Int((room / rowHeight).rounded(.down)))
         if total <= allowed { return Rows(shown: total, more: 0) }

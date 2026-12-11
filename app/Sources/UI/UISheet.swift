@@ -89,6 +89,7 @@ public struct SheetSpec: Equatable, Sendable {
 /// A sheet: title, content in a scroll area that never makes the sheet taller than `maxHeight`, a
 /// divider and the button row that stays put however long the content is.
 public struct UISheet<Content: View>: View {
+    @Environment(\.sheetNotice) private var notice
     private let spec: SheetSpec
     private let width: CGFloat
     private let perform: (String) -> Void
@@ -98,7 +99,8 @@ public struct UISheet<Content: View>: View {
     /// main window's smallest height (540) less a 40 pt margin, so the buttons are never below the window's edge
     /// (issue #603); it was 600.
     public static var maxHeight: CGFloat { 500 }
-    /// Title row and footer row with their padding, measured by `UISheetLayoutTests`.
+    /// Historical short-title measurement, retained for callers comparing ordinary sheets.
+    /// Layout measures the actual chrome; this value is never subtracted from the budget.
     public static var chromeHeight: CGFloat { 117 }
 
     public init(
@@ -112,36 +114,56 @@ public struct UISheet<Content: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-                if spec.isWarning {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityHidden(true)
+        BoundedColumn(maxHeight: Self.maxHeight) {
+            VStack(alignment: .leading, spacing: 0) {
+                if let notice {
+                    InlineBanner(tone: .neutral, message: notice)
+                        .padding([.horizontal, .top], UISpacing.windowInset)
                 }
-                Text(spec.title)
-                    .font(UIType.font(.headline))
-                    // Primary even for a warning: red text measured 3.57:1 in light (UI pass 2); the red symbol beside it
-                    // carries the warning.
-                    .foregroundStyle(Color.primary)
-                    .uiWrapping()
-                    .accessibilityAddTraits(.isHeader)
+                HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                    if spec.isWarning {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityHidden(true)
+                    }
+                    Text(spec.title)
+                        .font(UIType.font(.headline))
+                        // Primary even for a warning: red text measured 3.57:1 in light (UI pass 2); the red symbol beside it
+                        // carries the warning.
+                        .foregroundStyle(Color.primary)
+                        .uiWrapping()
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding([.horizontal, .top], UISpacing.windowInset)
+                .padding(.bottom, UISpacing.scale[2])
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding([.horizontal, .top], UISpacing.windowInset)
-            .padding(.bottom, UISpacing.scale[2])
-            BoundedScroll(maxHeight: Self.maxHeight - Self.chromeHeight) {
-                content
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, UISpacing.windowInset)
-                    .padding(.vertical, UISpacing.scale[0])
-            }
-            Divider().padding(.top, UISpacing.scale[2])
-            SheetFooter(buttons: spec.buttons, perform: perform)
+        } content: {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, UISpacing.windowInset)
-                .padding(.vertical, UISpacing.scale[2])
+                .padding(.vertical, UISpacing.scale[0])
+        } footer: {
+            VStack(spacing: 0) {
+                Divider().padding(.top, UISpacing.scale[2])
+                SheetFooter(buttons: spec.buttons, perform: perform)
+                    .padding(.horizontal, UISpacing.windowInset)
+                    .padding(.vertical, UISpacing.scale[2])
+            }
         }
         .frame(width: width)
         // Only the sheet's own buttons close it; Escape reaches Cancel through its shortcut.
         .interactiveDismissDisabled()
+    }
+}
+
+private struct SheetNoticeKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+public extension EnvironmentValues {
+    /// A notice within the sheet's total height, above its title.
+    var sheetNotice: String? {
+        get { self[SheetNoticeKey.self] }
+        set { self[SheetNoticeKey.self] = newValue }
     }
 }
 

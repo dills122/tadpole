@@ -18,24 +18,27 @@ public struct BoundedScroll<Content: View>: View {
     }
 
     public var body: some View {
-        content()
-            .hidden()
-            .accessibilityHidden(true)
-            .allowsHitTesting(false)
-            // The invisible copy is not a place the keyboard can go, so it cannot take the focus
-            // that would scroll the real area to a text field when a screen opens.
-            .disabled(true)
-            .frame(maxWidth: .infinity, maxHeight: maxHeight, alignment: .topLeading)
-            .overlay(alignment: .top) {
-                // A screen always opens at its top, never part-way down.
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        content().id(Self.topID)
-                    }
-                    .onAppear { proxy.scrollTo(Self.topID, anchor: .top) }
+        HeightBudgetLayout(maxHeight: maxHeight) {
+            content()
+                .fixedSize(horizontal: false, vertical: true)
+                .hidden()
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+                // The invisible copy is not a place the keyboard can go, so it cannot take the focus
+                // that would scroll the real area to a text field when a screen opens.
+                .disabled(true)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .overlay(alignment: .top) {
+            // A screen always opens at its top, never part-way down.
+            ScrollViewReader { proxy in
+                ScrollView {
+                    content().id(Self.topID)
                 }
+                .onAppear { proxy.scrollTo(Self.topID, anchor: .top) }
             }
-            .clipped()
+        }
+        .clipped()
     }
 
     private static var topID: String { "bounded-scroll-top" }

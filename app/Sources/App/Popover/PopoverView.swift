@@ -7,13 +7,15 @@ import TadpoleUI
 /// The menu bar popover: a summary and four actions (item UI-2, docs/design/app-ui.md 4.6.1).
 /// It shows what the service says and sends the person to the window for everything else: a row
 /// opens that repository there, "Review" opens Attention, "Review cleanup" opens Cleanup. It has
-/// no screen, dialog or scroll area of its own, so its height is its content's and it is never
-/// cut at the foot.
+/// no screen or dialog of its own. It fits a repository prefix under measured chrome, with a
+/// bounded scrolling fallback when the notices cannot fit above its actions.
 public struct MenuBarContentView: View {
     let model: AppModel
-    /// The screen height the popover may use; nil reads the main screen's visible frame. Render
+    /// The screen height the popover may use; nil reads its hosting window's screen. Render
     /// tests pass a short screen to draw the row cap.
     let usableScreenHeight: CGFloat?
+    @State private var presentationScreenHeight: CGFloat?
+    @State private var showsActionErrorDetails = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.windowLifecycle) private var lifecycle
     @Environment(\.openWindow) private var openWindow
@@ -32,7 +34,11 @@ public struct MenuBarContentView: View {
         PopoverSummary.make(
             connected: model.connection.isConnected, status: model.status, repos: model.repos.presentation,
             hasLoaded: model.repos.hasLoaded, loadError: model.repos.loadError,
-            usableScreenHeight: usableScreenHeight ?? NSScreen.main?.visibleFrame.height ?? .infinity)
+            repositoryLimit: .max)
+    }
+
+    private var heightBudget: CGFloat {
+        PopoverLayout.heightBudget(usableScreenHeight: usableScreenHeight ?? presentationScreenHeight ?? .infinity)
     }
 
     // MARK: Opening the window
@@ -69,28 +75,67 @@ public struct MenuBarContentView: View {
 
     public var body: some View {
         let summary = self.summary
+        let counts = repositoryCounts(summary)
+        BoundedColumn(maxHeight: max(0, heightBudget - 2 * UISpacing.popoverInset), scrollsContent: false) {
+            chrome(summary).padding(.bottom, Self.groupGap).reportsFrame("popover-chrome")
+        } content: {
+            ViewThatFits(in: .vertical) {
+                ForEach(counts, id: \.self) { count in
+                    repositories(summary.repositoryPrefix(count))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                // Even one row and More may not fit with the refresh-failed notice.
+                BoundedScroll(maxHeight: heightBudget) {
+                    repositories(summary.repositoryPrefix(1))
+                }
+            }
+        } footer: {
+            footer(summary).reportsFrame("popover-footer")
+        }
+        .padding(UISpacing.popoverInset)
+        .frame(width: Self.width)
+        .background(PopoverScreenReader { presentationScreenHeight = $0 })
+        .onChange(of: model.actionError) { _, error in
+            if error == nil { showsActionErrorDetails = false }
+        }
+    }
+
+    /// The ordinary chrome and 48 pt row minimum bound the candidates we need to construct.
+    /// The final choice measures the actual banners, attention card, wrapped facts and More row.
+    private func repositoryCounts(_ summary: PopoverSummary) -> [Int] {
+        guard case .rows(let rows, _) = summary.body, !rows.isEmpty else { return [0] }
+        let upper = PopoverLayout.rows(total: rows.count,
+            usableScreenHeight: heightBudget + PopoverLayout.screenMargin).shown
+        return Array((1...upper).reversed())
+    }
+
+    private func chrome(_ summary: PopoverSummary) -> some View {
         VStack(alignment: .leading, spacing: Self.groupGap) {
             header(summary)
             if let banner = model.banner {
                 ConnectionBannerView(banner: banner) { model.perform($0) }
             }
             if let error = model.actionError {
-                InlineBanner(tone: .critical, message: error, details: model.actionErrorDetails)
+                InlineBanner(tone: .critical, message: error, details: model.actionErrorDetails,
+                             showsDetails: $showsActionErrorDetails)
+                    .reportsFrame("popover-banner-action-error")
             }
             if let held = model.updateHeldNotice {
                 InlineBanner(tone: .neutral, message: held)
+                    .reportsFrame("popover-banner-held-update")
             }
             if let card = summary.attention {
                 AttentionCardView(card: card) { openInWindow(.attention) }
             }
-            repositories(summary)
+        }
+    }
+
+    private func footer(_ summary: PopoverSummary) -> some View {
+        VStack(spacing: Self.groupGap) {
             Divider()
             actions(summary)
         }
-        .padding(UISpacing.popoverInset)
-        .frame(width: Self.width)
-        // The height is the content's own, however its sentences wrap: nothing is cut at the foot.
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, Self.groupGap)
     }
 
     private func header(_ summary: PopoverSummary) -> some View {
@@ -122,6 +167,7 @@ public struct MenuBarContentView: View {
                 .accessibilityAddTraits(.isHeader)
             if let refreshError = summary.refreshError {
                 RefreshFailedBanner(refreshError)
+                    .reportsFrame("popover-banner-refresh-failed")
             }
             switch summary.body {
             case .serviceDown:
@@ -173,6 +219,42 @@ public struct MenuBarContentView: View {
                 QuitRequest.shared.request()
             }
             .keyboardShortcut("q")
+        }
+    }
+}
+
+/// Reads only the screen containing this popover, including when macOS moves it to another display.
+private struct PopoverScreenReader: NSViewRepresentable {
+    let changed: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> Probe { Probe(changed: changed) }
+    func updateNSView(_ view: Probe, context: Context) { view.changed = changed }
+    static func dismantleNSView(_ view: Probe, coordinator: ()) {
+        NotificationCenter.default.removeObserver(view)
+    }
+
+    final class Probe: NSView {
+        var changed: (CGFloat) -> Void
+        init(changed: @escaping (CGFloat) -> Void) { self.changed = changed; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard let window else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(screenChanged(_:)),
+                name: NSWindow.didChangeScreenNotification, object: window)
+            NotificationCenter.default.addObserver(self, selector: #selector(screenChanged(_:)),
+                name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            screenChanged()
+        }
+
+        @objc private func screenChanged(_ notification: Notification? = nil) {
+            // Defer the state write until after the current SwiftUI layout/update has finished.
+            Task { @MainActor [weak self] in
+                guard let self, let height = window?.screen?.visibleFrame.height else { return }
+                changed(height)
+            }
         }
     }
 }

@@ -7,21 +7,27 @@ public struct InlineBanner: View {
     private let tone: StatusTone
     private let message: String
     private let details: String?
+    private let detailsDisclosure: Binding<Bool>?
     private let actionTitle: String?
     private let action: (() -> Void)?
     @State private var showsDetails = false
 
     /// `details` is technical text a person does not need to read: it stays behind a Details button
-    /// and is never part of `message`.
+    /// and is never part of `message`. A container that moves the banner between layouts can own
+    /// `showsDetails` so the disclosure survives that move; nil keeps the banner's local state.
     public init(
-        tone: StatusTone, message: String, details: String? = nil, actionTitle: String? = nil, action: (() -> Void)? = nil
+        tone: StatusTone, message: String, details: String? = nil, showsDetails: Binding<Bool>? = nil,
+        actionTitle: String? = nil, action: (() -> Void)? = nil
     ) {
         self.tone = tone
         self.message = message
         self.details = details
+        self.detailsDisclosure = showsDetails
         self.actionTitle = actionTitle
         self.action = action
     }
+
+    private var disclosure: Binding<Bool> { detailsDisclosure ?? $showsDetails }
 
     static func symbol(for tone: StatusTone) -> String {
         switch tone {
@@ -33,6 +39,7 @@ public struct InlineBanner: View {
     }
 
     public var body: some View {
+        let expanded = disclosure.wrappedValue
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             HStack(alignment: .firstTextBaseline, spacing: UISpacing.scale[1]) {
                 Image(systemName: Self.symbol(for: tone)).foregroundStyle(tone.color).accessibilityHidden(true)
@@ -42,15 +49,15 @@ public struct InlineBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: UISpacing.scale[1])
                 if details != nil {
-                    Button(showsDetails ? "Hide details" : "Details") { showsDetails.toggle() }
+                    Button(expanded ? "Hide details" : "Details") { disclosure.wrappedValue.toggle() }
                         .buttonStyle(.plain).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint).uiPointer()
-                        .accessibilityLabel(showsDetails ? "Hide technical details" : "Show technical details")
+                        .accessibilityLabel(expanded ? "Hide technical details" : "Show technical details")
                 }
                 if let actionTitle, let action {
                     Button(actionTitle, action: action)
                 }
             }
-            if showsDetails, let details {
+            if expanded, let details {
                 Text(details).font(UIType.font(.path)).foregroundStyle(UITextColor.content)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
