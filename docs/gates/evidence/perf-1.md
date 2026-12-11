@@ -2,6 +2,8 @@
 
 2026-12-08 · worker for item PERF-1 · code: `crates/core/src/git/launcher.rs` (new), `Git::spawn_path` in `crates/core/src/git/command.rs`, `crates/git-shim/src/entry.rs` · relates to Gate 1 line 2 (creation latency) · labels follow the [charter](../../swarm-charter.md) section 7
 
+> **Superseded in part (2026-12-10, [#630](https://github.com/dills122/tadpole/issues/630)).** The shim's pass-through no longer skips the launcher: it `exec`s the pin as configured, because the launcher adds `SDKROOT`, `CPATH`, `LIBRARY_PATH` and `MANPATH` to everything Git starts and skipping it changed what users' hooks and aliases saw [measured, #630]. The skip now applies only to the Git that Tadpole itself spawns (core, the clone backend, and the shim's handler for the forms it takes over). The test named below as `pass_through_with_the_resolved_pin_matches_the_launcher_over_a_command_set` is now `pass_through_with_the_pin_matches_the_launcher_over_a_command_set`. The rest of this file is kept as written.
+
 ## Result
 
 On macOS `/usr/bin/git` is the `xcode-select` launcher. Each call starts an `xcodebuild -license check` child before it runs the real Git. Tadpole's clone backend makes about 16 Git calls per created worktree (E1b), and the shim pins `/usr/bin/git`.
