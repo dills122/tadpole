@@ -27,6 +27,10 @@
 //!    registered but unfinished worktree is never chosen as a clone source.
 //!    Registration also leaves what plain Git's own `reset --hard` leaves
 //!    (`ORIG_HEAD`, the first `HEAD` reflog line), by a soft reset.
+//!    The new worktree keeps plain Git's guards of a half-made worktree until
+//!    `finish` (#629): Git's `locked` file (`--lock --reason initializing`) and
+//!    an `index.lock` the operation takes as soon as Git returns, so no
+//!    `git commit` there can record a tree with every file deleted.
 //!    The lock is dropped after registration; cloning runs in parallel.
 //! 3. **Stage.** Verified clones ([`clone_file`]) of the clone set from a
 //!    ranked source checkout (same volume, HEAD at the target commit first) go
@@ -37,9 +41,13 @@
 //!    that already exists. Nothing existing is overwritten.
 //! 5. **Fill and refresh.** Git reads the tree into the worktree's index,
 //!    writes every path we did not publish (`checkout-index -f`), and refreshes
-//!    the index (`update-index --refresh`). We never write the index ourselves.
-//! 6. **Finish.** A marker in the worktree's Git admin directory says the view
-//!    is managed. Then the journal says `finish` is `Done`, and only then is the
+//!    the index (`update-index --refresh`, on a private copy that then replaces
+//!    the index, since the operation holds `index.lock`). We never write the
+//!    index ourselves.
+//! 6. **Finish.** The operation's `index.lock` and Git's `locked` go (for a
+//!    hidden build `locked` goes just before `git worktree move`, which refuses
+//!    a locked worktree). A marker in the worktree's Git admin directory says
+//!    the view is managed. Then the journal says `finish` is `Done`, and only then is the
 //!    operation record removed (staging went after publishing). Success is
 //!    returned only now; once the marker is durable, a failure of the last two
 //!    acts no longer makes the creation fail, because the tree is complete and
@@ -57,8 +65,12 @@
 //! (`<common>/tadpole/journal.log`), written as it happens. A failure or a
 //! [`CancelToken`] after registration stops running Git children, keeps the
 //! worktree, staging and operation record, and returns `NeedsRecovery`
-//! (`NoSpace` when the disk is full). The view then reports
-//! `Coverage::Pending`. Nothing is deleted by the operation itself.
+//! (`NoSpace` when the disk is full). A cancel while the new directory still
+//! holds only Git's `.git` file (every file still in private staging) instead
+//! takes the worktree back as plain Git does on Ctrl-C: directory, registration,
+//! scaffolding and record go, a branch Git made stays, and the result is `Busy`
+//! (#629). A kept worktree stays locked `initializing` with its index locked.
+//! The view then reports `Coverage::Pending`. Nothing is deleted by the operation itself.
 //! [`CloneBackend::recover_repo`] settles what a dead process left (rules and
 //! limits in [`crate::clone::recovery`]); the journal format here is the seam it
 //! reads. The journal and
@@ -102,7 +114,7 @@ use crate::backend::{JournalReader, StorageBackend};
 use crate::clone::eligibility::{decide, gather_facts, AddFlags, CloneEntry, Decision, FileMode};
 use crate::clone::journal::{
     classify, ensure_state_dirs, new_op_id, read_failure_cause, remove_op_record, scan_op_records,
-    state_dir, write_durable, write_failure_cause, write_op_record, OpScan, RecordState,
+    state_dir, write_durable, write_failure_cause, write_op_record, Anchors, OpScan, RecordState,
     TMP_RECORD_PREFIX,
 };
 use crate::clone::post_checkout;
@@ -448,7 +460,10 @@ impl CloneBackend {
             &layout.op_dir,
             "create",
             &files,
-            volume,
+            Anchors {
+                volume,
+                commit: Some(commit),
+            },
         )?;
         let cx = Cx {
             backend: self,
@@ -492,6 +507,9 @@ impl CloneBackend {
                 repo: req.repo.clone(),
                 path: req.worktree_path.clone(),
             })),
+            // Stopped by a signal: taken back as plain Git does on Ctrl-C when
+            // nothing but Git's own file is in the new directory (#629).
+            Err(_) if cx.cancelled() && cx.take_back(&anchor) => Err(BackendError::Busy),
             Err(Fail::NoSpace) => Err(BackendError::NoSpace),
             Err(fail) => {
                 cx.record_cause(&fail);
@@ -838,6 +856,132 @@ pub fn remove_marker(admin: &Path) -> io::Result<()> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The guard of an unfinished worktree (#629)
+// ---------------------------------------------------------------------------
+//
+// `git worktree add --no-checkout` leaves a registered worktree with no index.
+// Plain Git, in that state, holds `locked` (`initializing`) in the admin
+// directory and its `reset --hard` holds `index.lock`; Git's own commands then
+// refuse to commit there. A creation keeps the same two files from registration
+// until `finish`: Git writes `locked` itself (`--lock --reason initializing`),
+// and the creation takes `index.lock` as soon as Git returns. Without them a
+// `git commit` in the half-made worktree records a tree with every file deleted.
+
+/// What Git writes into a worktree's `locked` file while `git worktree add`
+/// runs; a creation keeps it there until it is finished.
+pub(crate) const INITIALIZING: &str = "initializing";
+
+/// The content of the `index.lock` operation `op` holds.
+fn guard_text(op: &OpId) -> String {
+    format!("tadpole-op={op}\n")
+}
+
+/// The `index.lock` in `admin` is the one operation `op` took.
+pub(crate) fn holds_guard(admin: &Path, op: &OpId) -> bool {
+    fs::read(admin.join("index.lock")).is_ok_and(|b| b == guard_text(op).as_bytes())
+}
+
+/// Takes `index.lock` in `admin` for `op`. Exclusive: an existing lock is
+/// another Git's (`AlreadyExists`). Written aside and linked into place, so
+/// the lock is never seen without its owner's name.
+fn take_guard(admin: &Path, op: &OpId) -> io::Result<()> {
+    let aside = admin.join(format!("index.lock.tadpole-{op}"));
+    let _ = fs::remove_file(&aside);
+    fs::write(&aside, guard_text(op))?;
+    let linked = publish::link_exclusive(&aside, &admin.join("index.lock"));
+    let _ = fs::remove_file(&aside);
+    linked
+}
+
+/// Removes `index.lock` from `admin` only if `op` took it.
+pub(crate) fn release_guard(admin: &Path, op: &OpId) -> io::Result<()> {
+    if !holds_guard(admin, op) {
+        return Ok(());
+    }
+    match fs::remove_file(admin.join("index.lock")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Removes Git's `locked` file from `admin` only while it still says
+/// [`INITIALIZING`]: a lock someone set with their own reason stays.
+pub(crate) fn release_init_lock(admin: &Path) -> io::Result<()> {
+    let file = admin.join("locked");
+    match fs::read(&file) {
+        Ok(b) if b.strip_suffix(b"\n").unwrap_or(&b) == INITIALIZING.as_bytes() => {
+            match fs::remove_file(&file) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Why [`refresh_held`] did not run Git to the end.
+pub(crate) enum HeldRefresh {
+    Cancelled,
+    /// A file operation failed: what, and the error.
+    Io(&'static str, io::Error),
+    /// The index lock is no longer the operation's: another Git may be
+    /// writing the index, which is then left alone.
+    NotOurs,
+    Git(io::ErrorKind),
+}
+
+/// `git update-index -q --refresh` while operation `op` holds the index lock:
+/// Git refreshes a private copy of the index, which then replaces the index,
+/// as a lock holder does. Returns Git's own outcome; the index is replaced
+/// only when Git exited 0 or 1 ("some file differs", status, not failure).
+pub(crate) fn refresh_held(
+    git: &Git,
+    wt: &Path,
+    admin: &Path,
+    op: &OpId,
+    cancel: Option<&AtomicBool>,
+) -> Result<RunOut, HeldRefresh> {
+    let index = admin.join("index");
+    let private = admin.join(format!("index.tadpole-{op}"));
+    let _ = fs::remove_file(&private);
+    fs::hard_link(&index, &private).map_err(|e| HeldRefresh::Io("copy index", e))?;
+    let run = run_git(
+        &git.clone().env("GIT_INDEX_FILE", &private),
+        wt,
+        &[
+            OsStr::new("update-index"),
+            OsStr::new("-q"),
+            OsStr::new("--refresh"),
+        ],
+        None,
+        cancel,
+    );
+    let out = match run {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = fs::remove_file(&private);
+            return Err(match e {
+                RunError::Cancelled => HeldRefresh::Cancelled,
+                RunError::Io(k) => HeldRefresh::Git(k),
+            });
+        }
+    };
+    if matches!(out.code, Some(0 | 1)) {
+        if !holds_guard(admin, op) {
+            let _ = fs::remove_file(&private);
+            return Err(HeldRefresh::NotOurs);
+        }
+        // An index Git did not rewrite is still a link to the index itself:
+        // the rename then does nothing and the extra link goes below.
+        fs::rename(&private, &index).map_err(|e| HeldRefresh::Io("replace index", e))?;
+    }
+    let _ = fs::remove_file(&private);
+    Ok(out)
+}
+
 /// Why a step after registration stopped.
 #[derive(Debug)]
 enum Fail {
@@ -1047,10 +1191,16 @@ impl Cx<'_> {
                 .map_err(io)?;
             fs::create_dir(holder).map_err(io)?;
         }
+        // Git keeps its own `locked` (`initializing`) file, which it writes
+        // before anything else and removes at the end of a plain add, until
+        // `finish` removes it (#629).
         let mut args: Vec<&OsStr> = vec![
             OsStr::new("worktree"),
             OsStr::new("add"),
             OsStr::new("--no-checkout"),
+            OsStr::new("--lock"),
+            OsStr::new("--reason"),
+            OsStr::new(INITIALIZING),
         ];
         match branch {
             Some(name) => {
@@ -1073,6 +1223,9 @@ impl Cx<'_> {
             None => commit.as_str(),
         }));
         self.add_worktree(anchor, wt, branch, &args)?;
+        // The worktree has no index yet: lock it at once, so no commit there can
+        // record a tree with every file deleted (#629).
+        self.guard(wt)?;
         #[cfg(test)]
         if let Some(h) = self.backend.step_hook.lock().unwrap().as_ref() {
             h("registered");
@@ -1192,6 +1345,7 @@ impl Cx<'_> {
             return Err(held_more());
         }
         self.hook("undo-checked");
+        let admin = git_dir_of(wt);
         let dot_git = wt.join(".git");
         let link = fs::read(&dot_git)
             .map_err(|e| Fail::Other(format!("start point moved; worktree .git: {}", e.kind())))?;
@@ -1202,6 +1356,11 @@ impl Cx<'_> {
             // folder stays the worktree Git lists, and keep everything.
             let _ = fs::write(&dot_git, &link);
             return Err(held_more());
+        }
+        // Git refuses to remove a worktree that is still locked `initializing`.
+        if let Some(admin) = &admin {
+            release_init_lock(admin)
+                .map_err(|e| Fail::Other(format!("start point moved; unlock: {}", e.kind())))?;
         }
         self.git(
             anchor,
@@ -1235,6 +1394,103 @@ impl Cx<'_> {
         self.git.rev_parse(wt, "HEAD").ok().flatten()
     }
 
+    /// Takes this operation's index lock in `wt`'s admin directory (#629).
+    fn guard(&self, wt: &Path) -> Result<(), Fail> {
+        let admin = git_dir_of(wt).ok_or_else(|| Fail::Other("worktree .git unreadable".into()))?;
+        take_guard(&admin, &self.op).map_err(|e| {
+            if is_enospc(&e) {
+                Fail::NoSpace
+            } else {
+                Fail::Other(format!("index lock: {}", e.kind()))
+            }
+        })
+    }
+
+    /// Steps journaled for this operation that are not yet `Undone`, set
+    /// `Undone`: the operation built nothing that remains.
+    fn journal_undone(&self) {
+        let mut steps: Vec<String> = Vec::new();
+        for e in self.journal.entries().unwrap_or_default() {
+            if e.op_id != self.op {
+                continue;
+            }
+            steps.retain(|s| *s != e.step);
+            if e.state != JournalState::Undone {
+                steps.push(e.step);
+            }
+        }
+        if steps.is_empty() {
+            steps.push("register".to_owned());
+        }
+        for step in steps {
+            let _ = self.journal.append(&self.op, &step, JournalState::Undone);
+        }
+    }
+
+    /// A cancel (the shim's SIGINT or SIGTERM) arrived while the worktree was
+    /// half made. Plain Git, stopped this way, removes the new worktree and
+    /// keeps the branch it made; this does the same when it can prove the
+    /// directory holds nothing but Git's `.git` file (every file is still in
+    /// private staging): the directory, Git's registration, the operation's
+    /// scaffolding and its record go, the branch stays. Anything else, and
+    /// nothing is taken: the worktree stays guarded and recorded for recovery
+    /// (#629). True when it was taken back.
+    ///
+    /// The directory goes as in `undo_registration`: Git's file, then `rmdir`,
+    /// which refuses a directory that holds anything (#512 F9), then plain
+    /// `git worktree remove` of the missing directory. Never `--force`.
+    fn take_back(&self, anchor: &Path) -> bool {
+        let wt = self.layout.worktree.as_path();
+        let only_git_file = fs::read_dir(wt)
+            .map(|d| d.flatten().all(|e| e.file_name() == ".git"))
+            .unwrap_or(false);
+        let Some(admin) = git_dir_of(wt).filter(|_| only_git_file) else {
+            return false;
+        };
+        let dot_git = wt.join(".git");
+        let Ok(link) = fs::read(&dot_git) else {
+            return false;
+        };
+        if fs::remove_file(&dot_git).is_err() {
+            return false;
+        }
+        if fs::remove_dir(wt).is_err() {
+            // Something was written in since the check: put Git's file back and
+            // keep everything.
+            let _ = fs::write(&dot_git, &link);
+            return false;
+        }
+        // The directory is gone. Git refuses to remove a locked worktree; the
+        // lock is the operation's own. The cancel token is set, so this Git
+        // runs without it.
+        let removed = release_init_lock(&admin).is_ok()
+            && run_git(
+                &self.git.without_cancel(),
+                anchor,
+                &[OsStr::new("worktree"), OsStr::new("remove"), wt.as_os_str()],
+                None,
+                None,
+            )
+            .is_ok_and(|o| o.code == Some(0));
+        if !removed {
+            // A registration without its directory: the record stays, and
+            // recovery rolls it back as a worktree removed from outside.
+            return false;
+        }
+        // Staging is private and the operation's own; the scaffolding is empty.
+        match fs::remove_dir_all(&self.layout.stage) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return false,
+            _ => {}
+        }
+        if let Some(holder) = &self.layout.holder {
+            let _ = fs::remove_dir(holder);
+        }
+        let _ = fs::remove_dir(&self.layout.op_dir);
+        self.journal_undone();
+        let _ = remove_op_record(&self.common, &self.op);
+        true
+    }
+
     /// Cleans up after a failed `register`: if Git left nothing behind the
     /// attempt is undone and reported precisely; otherwise it stays visible.
     fn fail_registration(
@@ -1259,11 +1515,26 @@ impl Cx<'_> {
             return match fail {
                 Fail::NoSpace => BackendError::NoSpace,
                 Fail::Cancelled => BackendError::Busy,
+                // A Git the cancel stopped says so in its own words; nothing
+                // was left either way.
+                Fail::Other(_) if self.cancelled() => BackendError::Busy,
                 Fail::Other(m) => registration_error(m, branch),
                 Fail::Preserved(_) | Fail::StartMoved => BackendError::NeedsRecovery {
                     op_id: self.op.clone(),
                 },
             };
+        }
+        if registered && self.cancelled() && self.take_back(anchor) {
+            return BackendError::Busy;
+        }
+        // Kept: whatever stopped registration before the index lock was taken,
+        // a registered worktree with no index never stays unguarded (#629).
+        if registered && exists(&wt.join(".git")) {
+            if let Some(admin) = git_dir_of(wt) {
+                if !exists(&admin.join("index.lock")) && !exists(&admin.join("index")) {
+                    let _ = take_guard(&admin, &self.op);
+                }
+            }
         }
         self.record_cause(&fail);
         match fail {
@@ -1313,19 +1584,12 @@ impl Cx<'_> {
         self.step("fill", || self.fill(wt, staging, &published, &staged.sizes))?;
         self.step("refresh", || {
             self.check()?;
+            let admin =
+                git_dir_of(wt).ok_or_else(|| Fail::Other("worktree .git unreadable".into()))?;
             // Exit 1 means "some file differs from the index": plain Git reports
-            // that in status, so it is not a failure here.
-            match run_git(
-                self.git,
-                wt,
-                &[
-                    OsStr::new("update-index"),
-                    OsStr::new("-q"),
-                    OsStr::new("--refresh"),
-                ],
-                None,
-                self.cancel.as_deref(),
-            ) {
+            // that in status, so it is not a failure here. The index lock is still
+            // this operation's (#629): the refresh is made on a private copy.
+            match refresh_held(self.git, wt, &admin, &self.op, self.cancel.as_deref()) {
                 Ok(o) if matches!(o.code, Some(0 | 1)) => Ok(()),
                 Ok(o) if o.stderr.contains("No space left on device") => Err(Fail::NoSpace),
                 Ok(o) => Err(Fail::Other(format!(
@@ -1334,8 +1598,14 @@ impl Cx<'_> {
                         .map_or_else(|| "by a signal".to_owned(), |c| c.to_string()),
                     stderr_summary(&o.stderr)
                 ))),
-                Err(RunError::Cancelled) => Err(Fail::Cancelled),
-                Err(RunError::Io(k)) => Err(Fail::Other(format!("git io error: {k}"))),
+                Err(HeldRefresh::Cancelled) => Err(Fail::Cancelled),
+                Err(HeldRefresh::Git(k)) => Err(Fail::Other(format!("git io error: {k}"))),
+                Err(HeldRefresh::Io(_, e)) if is_enospc(&e) => Err(Fail::NoSpace),
+                Err(HeldRefresh::Io(what, e)) => Err(Fail::Other(format!("{what}: {}", e.kind()))),
+                Err(HeldRefresh::NotOurs) => Err(Fail::Other(
+                    "the index lock is no longer Tadpole's; another Git may be writing the index"
+                        .into(),
+                )),
             }
         })?;
         if self.layout.holder.is_some() {
@@ -1354,6 +1624,11 @@ impl Cx<'_> {
         if exists(final_path) {
             return Err(Fail::Preserved(vec![final_path.to_path_buf()]));
         }
+        // Git refuses to move a locked worktree. The tree is complete and the
+        // index stays locked until `finish`, so only Git's `locked` goes now.
+        let admin = git_dir_of(&self.layout.worktree)
+            .ok_or_else(|| Fail::Other("worktree .git unreadable".into()))?;
+        release_init_lock(&admin).map_err(|e| Fail::Other(format!("unlock: {}", e.kind())))?;
         self.git(
             anchor,
             &[
@@ -1726,6 +2001,11 @@ impl Cx<'_> {
         self.intent("finish")?;
         self.check()?;
         let admin = git_dir_of(wt).ok_or_else(|| Fail::Other("worktree .git unreadable".into()))?;
+        // The tree and its index are complete: the index lock goes, then Git's
+        // `locked`, in plain Git's order (#629). Only what this operation set.
+        release_guard(&admin, &self.op)
+            .and_then(|()| release_init_lock(&admin))
+            .map_err(|e| Fail::Other(format!("unlock: {}", e.kind())))?;
         write_durable(
             &admin.join(MARKER),
             format!("backend=clone\nop={}\n", self.op).as_bytes(),
@@ -2137,7 +2417,7 @@ pub(crate) fn git_dir_of(wt: &Path) -> Option<PathBuf> {
 
 /// Admin directory of a registered worktree: from its `.git` file when the
 /// directory is reachable, otherwise by matching `<common>/worktrees/*/gitdir`.
-fn admin_dir(wt: &Path, common: &Path) -> Option<PathBuf> {
+pub(crate) fn admin_dir(wt: &Path, common: &Path) -> Option<PathBuf> {
     if let Some(d) = git_dir_of(wt) {
         return Some(d);
     }

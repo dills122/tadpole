@@ -35,6 +35,7 @@
 //! | the same, but the parent is gone, is on another volume (a mount point left by an unmounted volume), or the record names no volume | **left pending**: an offline volume is never a deletion cue |
 //! | a directory at our name or hidden path that Git does not list | **reported** (`Unregistered`); nothing touched |
 //! | a hidden build moved but its links not yet repaired (`git worktree move` cut in half) | `git worktree repair`, then as below |
+//! | registered, tree present, `HEAD` not the commit it was registered at | **reported** (`HeadMoved`, #629): a commit made in the unfinished worktree is never finished over; nothing touched |
 //! | registered, tree present | **resume**, below |
 //!
 //! **Resume.** Staging is ours and is dropped. The index is built privately and
@@ -49,6 +50,16 @@
 //! build is then moved to its final name (an occupied name is **reported**), the
 //! managed marker is written and the record removed, in creation's own order.
 //! A stale `index.lock` is **reported**, never removed: another Git may hold it.
+//! The one exception is the dead operation's own guard (#629), an `index.lock`
+//! that names the operation: the resume works under it (the refresh on a
+//! private copy of the index) and releases it, with Git's `locked`
+//! (`initializing`), once the tree is complete. A rollback of a tree someone
+//! removed releases both too, so `git worktree prune` can take the
+//! registration as it would plain Git's.
+//!
+//! The commit the worktree was registered at comes from the record; a record
+//! an older build wrote names none, and then the worktree's `ORIG_HEAD`
+//! (registration's soft reset, which a commit does not move) is used.
 //!
 //! # A leftover re-share record
 //!
@@ -92,7 +103,8 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::backend::JournalReader;
 use crate::clone::backend::{
-    anchor_of, canon, existing_marker, exists, git_dir_of, is_enospc, run_git, RepoLock, RunError,
+    admin_dir, anchor_of, canon, existing_marker, exists, git_dir_of, holds_guard, is_enospc,
+    refresh_held, release_guard, release_init_lock, run_git, HeldRefresh, RepoLock, RunError,
     RunOut, MARKER,
 };
 use crate::clone::eligibility;
@@ -139,8 +151,12 @@ pub enum Reason {
     Preserved(Vec<PathBuf>),
     /// The index holds changes that are not `HEAD`.
     StagedChange,
-    /// `index.lock` exists: possibly a live Git.
+    /// `index.lock` exists and is not the dead operation's own: possibly a live Git.
     IndexLocked,
+    /// The worktree's `HEAD` is not the commit it was registered at: something
+    /// was committed (or reset) in the unfinished worktree (#629). Finishing
+    /// over it could hide a commit that deletes files.
+    HeadMoved,
     /// A directory is at our name but Git does not list it.
     Unregistered,
     /// Files a retired re-share left with both copies kept (or entries recovery
@@ -620,6 +636,18 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
         // alone proves nothing: a mount point stays behind when its volume is
         // unmounted (#510). A record that names no volume cannot tell.
         return if parent_on_recorded_volume(final_path, rec.volume) {
+            // Git's registration is left for Git, as plain Git leaves it: only
+            // the locks this operation set go, so `git worktree prune` can take it.
+            for p in [final_path, hidden_tree.as_path()] {
+                if !at(&listed, p) {
+                    continue;
+                }
+                if let Some(admin) = admin_dir(p, common) {
+                    release_guard(&admin, op)
+                        .and_then(|()| release_init_lock(&admin))
+                        .map_err(|e| io_fail("unlock", &e))?;
+                }
+            }
             roll_back(rx, op, rec, steps, &hidden_tree)
         } else {
             Err(Stop::Pending(Pending::VolumeOffline))
@@ -627,17 +655,54 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
     };
 
     let admin = git_dir_of(&tree).ok_or_else(|| fail("worktree .git unreadable"))?;
-    if exists(&admin.join("index.lock")) {
+    // The creation already finished on disk: `finish` writes this operation's
+    // marker only once the tree is complete and its locks are released. Only the
+    // bookkeeping is left (the process died before the record went, or could
+    // not remove it). The worktree is in use: a commit made in it since is the
+    // user's and is not looked at.
+    if marks(&admin, op) {
+        release_guard(&admin, op)
+            .and_then(|()| release_init_lock(&admin))
+            .map_err(|e| io_fail("unlock", &e))?;
+        rx.close_completed(op, steps, "finish")?;
+        remove_record(common, op)?;
+        drop_scaffolding(op_dir, &hidden_tree).map_err(|e| io_fail("scaffolding", &e))?;
+        return Ok(Action::Finished);
+    }
+    // The worktree must still be at the commit it was registered at (#629). A
+    // record an older build wrote names no commit; registration's soft reset
+    // left `ORIG_HEAD` there, which a commit does not move.
+    let registered_at = match &rec.commit {
+        Some(c) => Some(c.clone()),
+        None => rx.env.git.rev_parse(&tree, "ORIG_HEAD").ok().flatten(),
+    };
+    if let Some(want) = registered_at {
+        match rx.env.git.rev_parse(&tree, "HEAD") {
+            Ok(Some(head)) if head == want => {}
+            Ok(_) => return Err(Reason::HeadMoved.into()),
+            Err(e) => return Err(fail(format!("read HEAD: {e}"))),
+        }
+    }
+    // The dead operation's own index lock is its guard, not another Git: the
+    // resume works under it and releases it once the tree is complete.
+    let guarded = holds_guard(&admin, op);
+    if !guarded && exists(&admin.join("index.lock")) {
         return Err(Reason::IndexLocked.into());
     }
+    let guard = guarded.then_some((admin.as_path(), op));
     drop_scaffolding(op_dir, &hidden_tree).map_err(|e| io_fail("staging cleanup", &e))?;
     let fill_done = steps.done("fill");
     build_index(rx, op, &tree, &admin, fill_done)?;
     // Staging links are gone, so the refresh sees the final stat data.
-    refresh(rx, &tree)?;
+    refresh(rx, &tree, guard)?;
     if !fill_done {
-        complete_files(rx, &tree)?;
+        complete_files(rx, &tree, guard)?;
     }
+    // Complete: the index lock and Git's `locked` go, in plain Git's order
+    // (Git refuses to move a locked worktree).
+    release_guard(&admin, op)
+        .and_then(|()| release_init_lock(&admin))
+        .map_err(|e| io_fail("unlock", &e))?;
 
     // Publish.
     let tree = if hidden {
@@ -747,6 +812,9 @@ fn build_index(rx: &Rx<'_>, op: &OpId, tree: &Path, admin: &Path, fill_done: boo
     // Named for this operation, derived from `HEAD`, never read by anyone. One an old build
     // left (the old prefix) is ours too and goes the same way.
     let _ = fs::remove_file(&private);
+    // A Git killed while it held the private index's lock left it: named for
+    // this dead operation, so it is ours.
+    let _ = fs::remove_file(admin.join(format!("index.tadpole-{op}.lock")));
     let _ = fs::remove_file(admin.join(format!("index.treepool-{op}"))); // legacy-name: private index of an old operation
     if !exists(&index) {
         if fill_done {
@@ -791,9 +859,20 @@ fn build_index(rx: &Rx<'_>, op: &OpId, tree: &Path, admin: &Path, fill_done: boo
 }
 
 /// `update-index --refresh`. Exit 1 means "some file differs from the index",
-/// which is status, not failure.
-fn refresh(rx: &Rx<'_>, tree: &Path) -> Step<()> {
-    let out = rx.git_in(rx.env.git, tree, &["update-index", "-q", "--refresh"], None)?;
+/// which is status, not failure. `guard` is the admin directory and the dead
+/// operation whose index lock is still held: the refresh then works on a
+/// private copy, as creation's does (#629).
+fn refresh(rx: &Rx<'_>, tree: &Path, guard: Option<(&Path, &OpId)>) -> Step<()> {
+    let out = match guard {
+        None => rx.git_in(rx.env.git, tree, &["update-index", "-q", "--refresh"], None)?,
+        Some((admin, op)) => match refresh_held(rx.env.git, tree, admin, op, None) {
+            Ok(out) => out,
+            Err(HeldRefresh::Cancelled) => return Err(fail("git cancelled")),
+            Err(HeldRefresh::Git(k)) => return Err(fail(format!("git io error: {k}"))),
+            Err(HeldRefresh::Io(what, e)) => return Err(io_fail(what, &e)),
+            Err(HeldRefresh::NotOurs) => return Err(Reason::IndexLocked.into()),
+        },
+    };
     match out.code {
         Some(0 | 1) => Ok(()),
         other => Err(fail(format!(
@@ -820,7 +899,7 @@ fn differences(rx: &Rx<'_>, tree: &Path) -> Step<(Vec<PathBuf>, Vec<PathBuf>)> {
 }
 
 /// Before `fill` was `Done`: write what is missing, never what is there.
-fn complete_files(rx: &Rx<'_>, tree: &Path) -> Step<()> {
+fn complete_files(rx: &Rx<'_>, tree: &Path, guard: Option<(&Path, &OpId)>) -> Step<()> {
     let (missing, differing) = differences(rx, tree)?;
     if !differing.is_empty() {
         return Err(Reason::Preserved(differing).into());
@@ -850,7 +929,7 @@ fn complete_files(rx: &Rx<'_>, tree: &Path) -> Step<()> {
         }
         // No `-f`: Git creates each file exclusively and refuses an occupied name.
         rx.git_ok(tree, &["checkout-index", "-z", "--stdin"], Some(&list))?;
-        refresh(rx, tree)?;
+        refresh(rx, tree, guard)?;
     }
     let (missing, differing) = differences(rx, tree)?;
     if missing.is_empty() && differing.is_empty() {
@@ -1019,12 +1098,15 @@ fn marked_by(common: &Path, op: &OpId) -> bool {
     let Ok(rd) = fs::read_dir(common.join("worktrees")) else {
         return false;
     };
+    rd.flatten().any(|e| marks(&e.path(), op))
+}
+
+/// The admin directory `admin` holds the managed marker operation `op` wrote.
+fn marks(admin: &Path, op: &OpId) -> bool {
     let line = format!("op={op}");
-    rd.flatten().any(|e| {
-        existing_marker(&e.path())
-            .and_then(|m| fs::read_to_string(m).ok())
-            .is_some_and(|text| text.lines().any(|l| l == line))
-    })
+    existing_marker(admin)
+        .and_then(|m| fs::read_to_string(m).ok())
+        .is_some_and(|text| text.lines().any(|l| l == line))
 }
 
 /// A swap directory whose operation has no record: both copies are on disk and
@@ -1080,7 +1162,9 @@ mod tests {
     use crate::clone::backend::tests::{created, raw, snapshot, Fx};
     use crate::clone::backend::{CloneBackend, CreateOptions, PathRepoResolver, Publication};
     use crate::clone::journal::RecordState;
-    use crate::clone::journal::{read_op_record, scan_op_records, state_dir, write_op_record};
+    use crate::clone::journal::{
+        read_op_record, scan_op_records, state_dir, write_op_record, Anchors,
+    };
     use crate::types::{
         CommitId, Coverage, CreateRequest, JournalState, PendingReason, RepoId, Target, ViewHandle,
     };
@@ -1654,6 +1738,15 @@ mod tests {
         }
     }
 
+    /// What a person does when Git refuses with "Unable to create
+    /// '.../index.lock': File exists": removes the lock, as Git's message says.
+    /// The creation's guard (#629) is then gone and recovery treats the
+    /// worktree as one someone works in.
+    fn remove_index_lock_as_git_says(path: &Path) {
+        let admin = git_dir_of(path).unwrap();
+        fs::remove_file(admin.join("index.lock")).unwrap();
+    }
+
     #[test]
     fn an_edit_saved_before_recovery_is_kept_and_reported_until_the_owner_resolves_it() {
         let fx = Fx::new("s8-edit");
@@ -1684,8 +1777,20 @@ mod tests {
                 }
             );
         }
-        // The owner resolves it by restoring the file with plain Git.
-        ctx.g(&path, &["checkout", "--", B]);
+        // The owner resolves it by restoring the file with plain Git. The index
+        // is still locked by the unfinished creation (#629), so `git checkout`
+        // is refused; the committed bytes come from `git show`.
+        let committed = Command::new("/usr/bin/git")
+            .current_dir(&path)
+            .env_clear()
+            .env("HOME", &ctx.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(["show", &format!("HEAD:{B}")])
+            .output()
+            .unwrap();
+        assert!(committed.status.success());
+        save_atomically(&path.join(B), &committed.stdout);
         let r = b.recover_repo(&ctx.repo()).unwrap();
         assert_eq!(r.report.completed, vec![op.clone()], "{r:?}");
         assert_plain_git(&ctx, &path);
@@ -1701,6 +1806,7 @@ mod tests {
         let op = last_op(&ctx, &b);
         let path = ctx.wt("killed");
         fs::write(path.join("new.txt"), b"staged by a client\n").unwrap();
+        remove_index_lock_as_git_says(&path);
         ctx.g(&path, &["add", "new.txt"]);
         let admin = fs::read_to_string(path.join(".git")).unwrap();
         let admin = PathBuf::from(admin.trim().strip_prefix("gitdir: ").unwrap());
@@ -1729,6 +1835,7 @@ mod tests {
         let op = last_op(&ctx, &b);
         let path = ctx.wt("killed");
         fs::write(path.join(B), b"edited after fill\n").unwrap();
+        remove_index_lock_as_git_says(&path);
         ctx.g(&path, &["add", B]);
         let r = b.recover_repo(&ctx.repo()).unwrap();
         assert_eq!(r.report.completed, vec![op], "{r:?}");
@@ -1775,6 +1882,134 @@ mod tests {
             let r = b.recover_repo(&ctx.repo()).unwrap();
             assert_eq!(reported(&r, &op), Reason::IndexLocked);
             assert_eq!(fs::read(&lock).unwrap(), b"someone's lock");
+        }
+    }
+
+    /// The tree an unfinished creation is building: the hidden one, or the final name.
+    fn building(ctx: &Ctx, name: &str, mode: Publication) -> PathBuf {
+        match mode {
+            Publication::Hidden => ctx.hidden_tree(name).expect("hidden tree"),
+            Publication::InPlace => ctx.wt(name),
+        }
+    }
+
+    /// #629: a creation whose process was killed (SIGKILL: nothing of its own
+    /// runs) leaves a worktree guarded the way plain Git leaves its own: locked
+    /// `initializing`, index locked, so no commit can record a tree with every
+    /// file deleted. `doctor` lists it; the next settle finishes it and the
+    /// guard is gone.
+    #[test]
+    fn a_killed_creation_refuses_commits_until_recovery_finishes_it() {
+        for mode in [Publication::InPlace, Publication::Hidden] {
+            for step in ["register", "stage", "fill", "refresh"] {
+                let tag = format!("{} {step}", mode_word(mode));
+                let fx = Fx::new("s8-guard");
+                let ctx = Ctx::of(&fx);
+                killed(format!(
+                    "{};create;killed;{step};between;{};feat/guard",
+                    ctx.root.display(),
+                    mode_word(mode)
+                ));
+                let b = ctx.backend(mode);
+                let op = last_op(&ctx, &b);
+                let tree = building(&ctx, "killed", mode);
+                crate::clone::backend::tests::assert_guarded(&fx, &tree, &tag);
+                let seen = unfinished_creations(&ctx.common());
+                assert_eq!(seen.len(), 1, "{tag}: doctor lists it: {seen:?}");
+                assert_eq!(seen[0].op_id, op, "{tag}");
+
+                let r = b.settle_unfinished(&ctx.repo()).unwrap().unwrap();
+                assert_eq!(r.report.completed, vec![op.clone()], "{tag}: {r:?}");
+                let path = ctx.wt("killed");
+                let admin = git_dir_of(&path).unwrap();
+                assert!(!admin.join("locked").exists(), "{tag}: still locked");
+                assert!(!admin.join("index.lock").exists(), "{tag}: index locked");
+                let private: Vec<_> = fs::read_dir(&admin)
+                    .unwrap()
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.starts_with("index."))
+                    .collect();
+                assert!(private.is_empty(), "{tag}: {private:?}");
+                assert_plain_git(&ctx, &path);
+                assert!(unfinished_creations(&ctx.common()).is_empty(), "{tag}");
+                // The finished worktree takes commits like any other.
+                ctx.g(&path, &["commit", "-q", "--allow-empty", "-m", "works"]);
+            }
+        }
+    }
+
+    /// Takes the guard away as Git's own message suggests and commits: the
+    /// commit records a tree with every file deleted, as in issue #629.
+    fn commit_over_the_guard(ctx: &Ctx, tree: &Path) {
+        let admin = git_dir_of(tree).unwrap();
+        fs::remove_file(admin.join("index.lock")).unwrap();
+        ctx.g(tree, &["commit", "-q", "-m", "oops-all-deleted"]);
+    }
+
+    /// #629, part 3: a commit made in an unfinished worktree (its branch moved
+    /// since registration) is never finished over and never closed as done.
+    /// It is reported, stays listed for `doctor`, and nothing is changed.
+    #[test]
+    fn a_branch_that_moved_since_registration_is_reported_and_never_finished() {
+        for legacy_record in [false, true] {
+            let tag = format!("legacy record {legacy_record}");
+            let fx = Fx::new("s8-moved");
+            let ctx = Ctx::of(&fx);
+            killed(format!(
+                "{};create;killed;stage;between;in-place;feat/moved",
+                ctx.root.display()
+            ));
+            let b = ctx.backend(Publication::InPlace);
+            let op = last_op(&ctx, &b);
+            let path = ctx.wt("killed");
+            if legacy_record {
+                // A record an older build wrote names no commit: the worktree's
+                // own `ORIG_HEAD` (registration's soft reset) is the witness.
+                let file = ctx.common().join("tadpole/ops").join(op.as_str());
+                let bytes = fs::read(&file).unwrap();
+                let key = b"commit\0";
+                let at = bytes
+                    .windows(key.len())
+                    .position(|w| w == key)
+                    .expect("record names the commit");
+                let end = at + key.len() + ctx.commit.as_str().len() + 1;
+                let mut old = bytes[..at].to_vec();
+                old.extend_from_slice(&bytes[end..]);
+                fs::write(&file, old).unwrap();
+            }
+            commit_over_the_guard(&ctx, &path);
+            let moved = ctx.g(&ctx.main, &["rev-parse", "feat/moved"]);
+            assert_ne!(moved, ctx.commit.as_str(), "{tag}");
+            assert_eq!(ctx.g(&ctx.main, &["ls-tree", "-r", "feat/moved"]), "");
+            let admin = git_dir_of(&path).unwrap();
+            let index_before = fs::read(admin.join("index")).ok();
+            for _ in 0..2 {
+                let r = b.settle_unfinished(&ctx.repo()).unwrap().unwrap();
+                assert_eq!(reported(&r, &op), Reason::HeadMoved, "{tag}");
+                assert!(r.report.completed.is_empty(), "{tag}: {r:?}");
+                assert!(r.report.needs_attention.contains(&op), "{tag}");
+                let seen = unfinished_creations(&ctx.common());
+                assert_eq!(seen.len(), 1, "{tag}: doctor still lists it");
+                assert!(!marked_by(&ctx.common(), &op), "{tag}: never marked");
+                assert_eq!(
+                    ctx.g(&ctx.main, &["rev-parse", "feat/moved"]),
+                    moved,
+                    "{tag}: branch untouched"
+                );
+                assert_eq!(
+                    fs::read(admin.join("index")).ok(),
+                    index_before,
+                    "{tag}: index untouched"
+                );
+                assert!(
+                    fs::read_dir(&path)
+                        .unwrap()
+                        .flatten()
+                        .all(|e| e.file_name() == ".git"),
+                    "{tag}: nothing written over the user's commit"
+                );
+            }
         }
     }
 
@@ -1859,9 +2094,11 @@ mod tests {
                 Publication::InPlace => ctx.wt("killed"),
                 Publication::Hidden => ctx.hidden_tree("killed").unwrap(),
             };
+            // The unfinished worktree is locked `initializing` as plain Git's own
+            // half-made one is (#629): Git asks for `-f -f` to remove it.
             ctx.g(
                 &ctx.main,
-                &["worktree", "remove", "--force", tree.to_str().unwrap()],
+                &["worktree", "remove", "-f", "-f", tree.to_str().unwrap()],
             );
             for _ in 0..2 {
                 let r = b.recover_repo(&ctx.repo()).unwrap();
@@ -1928,7 +2165,10 @@ mod tests {
                 &rec.staging,
                 &rec.kind,
                 &files,
-                volume,
+                Anchors {
+                    volume,
+                    commit: rec.commit.as_ref(),
+                },
             )
             .unwrap();
         };
@@ -2155,9 +2395,17 @@ mod tests {
         // #511: kill after the marker is written (`marked`) and after the journal
         // says `finish Done` (`closed`), both before the record goes. The record
         // is still there, so recovery proves the tree from the disk.
+        // With `commit_first`, the finished worktree is used (a commit is made in
+        // it) before anything settles the record: that is the user's commit, not
+        // a moved start (#629), and the creation is still closed as finished.
         for mode in [Publication::InPlace, Publication::Hidden] {
-            for point in ["marked", "closed"] {
-                let tag = format!("{} {point}", mode_word(mode));
+            for (point, commit_first) in [
+                ("marked", false),
+                ("closed", false),
+                ("marked", true),
+                ("closed", true),
+            ] {
+                let tag = format!("{} {point} commit {commit_first}", mode_word(mode));
                 let fx = Fx::new("s8-finish-body");
                 let ctx = Ctx::of(&fx);
                 kill_create(&ctx, "killed", point, "point", mode);
@@ -2166,6 +2414,13 @@ mod tests {
                 assert_eq!(ctx.records(), vec![op.to_string()], "{tag}: record kept");
                 let admin = git_dir_of(&ctx.wt("killed")).unwrap();
                 assert!(existing_marker(&admin).is_some(), "{tag}: marker written");
+                let path = ctx.wt("killed");
+                let users = commit_first.then(|| {
+                    fs::write(path.join("work.txt"), b"the user's work\n").unwrap();
+                    ctx.g(&path, &["add", "work.txt"]);
+                    ctx.g(&path, &["commit", "-q", "-m", "work"]);
+                    ctx.g(&path, &["rev-parse", "HEAD"])
+                });
                 let want = if point == "marked" {
                     JournalState::Intent
                 } else {
@@ -2192,7 +2447,19 @@ mod tests {
                     Coverage::Managed,
                     "{tag}"
                 );
-                assert_plain_git(&ctx, &ctx.wt("killed"));
+                assert!(unfinished_creations(&ctx.common()).is_empty(), "{tag}");
+                match users {
+                    None => assert_plain_git(&ctx, &path),
+                    Some(head) => {
+                        assert_eq!(ctx.g(&path, &["rev-parse", "HEAD"]), head, "{tag}");
+                        assert_eq!(ctx.g(&path, &["status", "--porcelain"]), "", "{tag}");
+                        assert_eq!(
+                            fs::read(path.join("work.txt")).unwrap(),
+                            b"the user's work\n",
+                            "{tag}"
+                        );
+                    }
+                }
                 no_scaffolding(&ctx);
             }
         }
@@ -2222,7 +2489,7 @@ mod tests {
             &stage,
             "create",
             &[Path::new("README")],
-            None,
+            Anchors::default(),
         )
         .unwrap();
         FileJournal::at(state_dir(&common).join("journal.log"))
@@ -2691,7 +2958,16 @@ mod tests {
             let op = OpId::new(format!("{:x}-{serial}-1", std::process::id()));
             let wt = self.ctx.wt("v");
             let rels: Vec<&Path> = files.iter().map(Path::new).collect();
-            write_op_record(&self.ctx.common(), &op, &wt, &wt, "reshare", &rels, None).unwrap();
+            write_op_record(
+                &self.ctx.common(),
+                &op,
+                &wt,
+                &wt,
+                "reshare",
+                &rels,
+                Anchors::default(),
+            )
+            .unwrap();
             op
         }
     }
@@ -2751,7 +3027,7 @@ mod tests {
             &wt,
             "reshare",
             &[Path::new("../../victim.txt")],
-            None,
+            Anchors::default(),
         )
         .unwrap();
         let swap = s.swap_dir(&op);
@@ -2785,7 +3061,7 @@ mod tests {
             &stage,
             "create",
             &[Path::new("README")],
-            None,
+            Anchors::default(),
         )
         .unwrap();
         let r = ctx

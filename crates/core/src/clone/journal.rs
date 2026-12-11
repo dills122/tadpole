@@ -57,7 +57,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::backend::JournalReader;
 use crate::clone::backend::canon;
-use crate::types::{BackendError, JournalEntry, JournalState, OpId, RecoveryReport};
+use crate::types::{BackendError, CommitId, JournalEntry, JournalState, OpId, RecoveryReport};
 
 static OP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -267,6 +267,16 @@ pub(crate) fn op_record(common: &Path, op: &OpId) -> PathBuf {
     state_dir(common).join("ops").join(op.as_str())
 }
 
+/// Where and at what commit a creation builds, for its operation record.
+/// Both `None` in a record that does not need them.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Anchors<'a> {
+    /// Device number of the volume the worktree's parent is on.
+    pub volume: Option<u64>,
+    /// The commit the worktree is registered at.
+    pub commit: Option<&'a CommitId>,
+}
+
 /// `worktree NUL <path> NUL staging NUL <path> NUL kind NUL create|reshare NUL`,
 /// then `volume NUL <decimal device number> NUL` when the caller knows the volume
 /// of the worktree's parent (#510), then any `file NUL <relative path> NUL` pairs
@@ -280,8 +290,9 @@ pub(crate) fn write_op_record(
     staging: &Path,
     kind: &str,
     files: &[&Path],
-    volume: Option<u64>,
+    about: Anchors<'_>,
 ) -> Result<(), BackendError> {
+    let Anchors { volume, commit } = about;
     let mut bytes = Vec::new();
     let mut put = |k: &str, v: &[u8]| {
         bytes.extend_from_slice(k.as_bytes());
@@ -294,6 +305,9 @@ pub(crate) fn write_op_record(
     put("kind", kind.as_bytes());
     if let Some(dev) = volume {
         put("volume", dev.to_string().as_bytes());
+    }
+    if let Some(c) = commit {
+        put("commit", c.as_str().as_bytes());
     }
     for f in files {
         put("file", f.as_os_str().as_bytes());
@@ -410,6 +424,10 @@ pub(crate) struct OpRecord {
     /// operation started (its nearest existing ancestor's, when the parent did
     /// not exist yet). `None` in a record an older build wrote.
     pub volume: Option<u64>,
+    /// The commit a creation registers its worktree at, so recovery can tell
+    /// that the worktree's `HEAD` moved since (a commit made in it, #629).
+    /// `None` in a record an older build wrote.
+    pub commit: Option<CommitId>,
 }
 
 /// A record found on disk. `Unknown` is a record that is unreadable or does not
@@ -450,7 +468,7 @@ pub(crate) fn parse_op_record(bytes: &[u8]) -> Option<OpRecord> {
     // `key NUL value NUL` pairs, nothing after the last NUL.
     let body = bytes.strip_suffix(&[0])?;
     let mut fields = body.split(|b| *b == 0);
-    let (mut wt, mut staging, mut kind, mut volume) = (None, None, None, None);
+    let (mut wt, mut staging, mut kind, mut volume, mut commit) = (None, None, None, None, None);
     let mut files = Vec::new();
     while let Some(k) = fields.next() {
         let v = fields.next()?;
@@ -461,6 +479,13 @@ pub(crate) fn parse_op_record(bytes: &[u8]) -> Option<OpRecord> {
             b"kind" if kind.is_none() => kind = Some(String::from_utf8(v.to_vec()).ok()?),
             b"volume" if volume.is_none() => {
                 volume = Some(std::str::from_utf8(v).ok()?.parse::<u64>().ok()?);
+            }
+            b"commit" if commit.is_none() => {
+                let hex = std::str::from_utf8(v).ok()?;
+                if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                commit = Some(CommitId::new(hex));
             }
             b"file" if !v.is_empty() => files.push(p()),
             _ => return None,
@@ -476,6 +501,7 @@ pub(crate) fn parse_op_record(bytes: &[u8]) -> Option<OpRecord> {
         kind,
         files,
         volume,
+        commit,
     })
 }
 
