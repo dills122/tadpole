@@ -115,9 +115,15 @@ fn child_probe() {
         repo: RepoId::new(repo.to_string_lossy()),
         outcome: work.join("outcome"),
     };
-    let args: Vec<OsString> = ["worktree", "add", "--detach"]
+    // `-b <branch>` when the parent names one (#629), `--detach` otherwise.
+    let target: Vec<OsString> = match std::env::var_os("TREEPOOL_E22_BRANCH") {
+        Some(b) => vec![OsString::from("-b"), b],
+        None => vec![OsString::from("--detach")],
+    };
+    let args: Vec<OsString> = ["worktree", "add"]
         .into_iter()
         .map(OsString::from)
+        .chain(target)
         .chain([
             std::env::var_os("TREEPOOL_E22_PATH").unwrap(),
             std::env::var_os("TREEPOOL_E22_COMMIT").unwrap(),
@@ -193,6 +199,16 @@ impl Fx {
     /// `$d` the work directory): the state a Git that is still running has
     /// left so far.
     fn stalling(stall_at: Option<u32>, before: &str) -> Self {
+        Self::build(stall_at, before, 0)
+    }
+
+    /// As [`Fx::new`] with `extra` more small committed files, so a creation
+    /// takes long enough to be interrupted part way (#629).
+    fn sized(extra: usize) -> Self {
+        Self::build(None, "", extra)
+    }
+
+    fn build(stall_at: Option<u32>, before: &str, extra: usize) -> Self {
         let tmp = tempfile::Builder::new()
             .prefix("tadpole-e22-")
             .tempdir()
@@ -217,6 +233,11 @@ impl Fx {
         // A symlink is never cloned: Git writes it, so the fill step must run
         // `checkout-index`.
         std::os::unix::fs::symlink("README", main.join("link")).unwrap();
+        for i in 0..extra {
+            let p = main.join(format!("many/d{:02}/f{i}.txt", i % 64));
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, format!("file {i}\n")).unwrap();
+        }
         raw(&home, &main, &["add", "-A"]);
         raw(&home, &main, &["commit", "-q", "-m", "first"]);
         let commit = raw(&home, &main, &["rev-parse", "HEAD"]);
@@ -274,28 +295,38 @@ exec {REAL_GIT} "$@"
     }
 
     fn spawn_shim(&self) -> Probe {
-        Probe(
-            Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "child_probe", "--nocapture", "--test-threads=1"])
-                .current_dir(&self.main)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", &self.home)
-                .env(CHILD_ENV, "1")
-                .env("TREEPOOL_E22_WORK", &self.work)
-                .env("TREEPOOL_E22_REPO", &self.main)
-                .env("TREEPOOL_E22_PATH", &self.wt)
-                .env("TREEPOOL_E22_COMMIT", &self.commit)
-                .env(
-                    tadpole_git_shim::config::CONFIG_ENV,
-                    self.work.join("shim.conf"),
-                )
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        )
+        self.spawn_shim_at(&self.wt, None, false)
+    }
+
+    /// The shim creating `wt` (on a new `branch` when given). `own_group`
+    /// starts it as the leader of its own process group, as a shell starts a
+    /// foreground job, so a test can signal the group as a terminal's Ctrl-C does.
+    fn spawn_shim_at(&self, wt: &Path, branch: Option<&str>, own_group: bool) -> Probe {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "child_probe", "--nocapture", "--test-threads=1"])
+            .current_dir(&self.main)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &self.home)
+            .env(CHILD_ENV, "1")
+            .env("TREEPOOL_E22_WORK", &self.work)
+            .env("TREEPOOL_E22_REPO", &self.main)
+            .env("TREEPOOL_E22_PATH", wt)
+            .env("TREEPOOL_E22_COMMIT", &self.commit)
+            .env(
+                tadpole_git_shim::config::CONFIG_ENV,
+                self.work.join("shim.conf"),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(b) = branch {
+            cmd.env("TREEPOOL_E22_BRANCH", b);
+        }
+        if own_group {
+            std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        }
+        Probe(cmd.spawn().unwrap())
     }
 
     /// Every pid the wrapper recorded, in call order, with its arguments.
@@ -775,4 +806,274 @@ fn an_inherited_ignore_of_sigint_and_sigterm_survives_the_passthrough_exec() {
         survivors(&[libc::SIGINT]),
         (Some(libc::SIGTERM), String::new())
     );
+}
+
+// ---------------------------------------------------------------------------
+// #629: an interrupted add never leaves a worktree a commit can empty
+// ---------------------------------------------------------------------------
+
+/// How one stress run interrupts the shim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    /// Ctrl-C: SIGINT to the shim's process group.
+    Int,
+    /// A supervisor stopping the job: SIGTERM to the group.
+    Term,
+    /// SIGKILL of the shim: nothing of its own runs. A Git child it started is
+    /// in its own process group and runs on to its end.
+    Kill,
+}
+
+/// `git` in `cwd`: whether it exited 0, and its stdout. Never asserts.
+fn git_in(fx: &Fx, cwd: &Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new(REAL_GIT)
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &fx.home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Agent")
+        .env("GIT_AUTHOR_EMAIL", "agent@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Agent")
+        .env("GIT_COMMITTER_EMAIL", "agent@example.invalid")
+        .env("LC_ALL", "C")
+        .args(args)
+        .output()
+        .expect("spawn git");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+/// The admin directory a worktree's `.git` file points at.
+fn admin_of(wt: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(wt.join(".git")).ok()?;
+    Some(PathBuf::from(text.trim_end().strip_prefix("gitdir: ")?))
+}
+
+/// What one interrupted run left at `wt`, after the invariants of #629 held.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    Nothing,
+    /// A record, and nothing built: settle rolls it back.
+    RecordOnly,
+    Finished,
+    /// Registered and unfinished, its index locked by Tadpole.
+    Guarded,
+    /// Registered and unfinished with Git's `locked` but no index lock: a Git
+    /// child that outlived a SIGKILLed shim finished registering it.
+    LockedOnly,
+    /// Plain Git's own leftover, an empty directory it does not list.
+    EmptyUnregistered,
+}
+
+/// The invariants of #629 for the worktree at `wt`, right after the shim
+/// that made it was interrupted, before anything settled it.
+fn assert_no_commit_trap(fx: &Fx, wt: &Path, files: usize, label: &str) -> Found {
+    let common = fx.main.join(".git");
+    let open = unfinished_creations(&common);
+    let listed_by_doctor = open.iter().any(|u| u.worktree == wt);
+    let registered = Git::new()
+        .scrubbed(&fx.home)
+        .worktree_list(&fx.main)
+        .unwrap()
+        .iter()
+        .any(|w| w.path == wt);
+    if !registered {
+        if !wt.exists() {
+            if listed_by_doctor {
+                // Only a shim killed between writing its record and Git's
+                // registration leaves a record with nothing built.
+                assert!(label.contains("Kill"), "{label}: a record for nothing");
+                return Found::RecordOnly;
+            }
+            return Found::Nothing;
+        }
+        let inside: Vec<_> = fs::read_dir(wt).unwrap().flatten().collect();
+        assert!(inside.is_empty(), "{label}: unlisted directory holds files");
+        assert!(listed_by_doctor, "{label}: doctor must list the leftover");
+        return Found::EmptyUnregistered;
+    }
+    let admin = admin_of(wt).unwrap_or_else(|| panic!("{label}: no .git file"));
+    // Plain `git status` works in whatever was left.
+    let (ok, status) = git_in(fx, wt, &["status", "--porcelain"]);
+    assert!(ok, "{label}: git status failed in the leftover");
+    let finished = admin.join("tadpole-managed").is_file() && !listed_by_doctor;
+    if finished {
+        assert_eq!(status, "", "{label}: a finished worktree is complete");
+        assert!(
+            !admin.join("locked").exists(),
+            "{label}: finished but locked"
+        );
+        assert!(!admin.join("index.lock").exists(), "{label}");
+        return Found::Finished;
+    }
+    assert!(listed_by_doctor, "{label}: doctor must list it: {open:?}");
+    // Never an unlocked half-made worktree: Git's own guard is always there.
+    assert_eq!(
+        fs::read_to_string(admin.join("locked")).ok().as_deref(),
+        Some("initializing\n"),
+        "{label}: an unfinished worktree must be locked `initializing`"
+    );
+    if !admin.join("index.lock").exists() {
+        // Only a Git child that outlived a SIGKILLed shim can register a
+        // worktree after the shim is gone; its index is not written yet.
+        assert!(
+            label.contains("Kill"),
+            "{label}: a signal the shim saw must leave the index locked or nothing"
+        );
+        return Found::LockedOnly;
+    }
+    let staged_deletions = status.lines().filter(|l| l.starts_with("D ")).count();
+    assert!(
+        staged_deletions == 0 || staged_deletions == files,
+        "{label}: {staged_deletions} of {files} staged deletions"
+    );
+    let (committed, _) = git_in(fx, wt, &["commit", "-q", "--allow-empty", "-m", "agent"]);
+    assert!(
+        !committed,
+        "{label}: a commit in a half-made worktree succeeded"
+    );
+    let (added, _) = git_in(fx, wt, &["add", "-A"]);
+    assert!(
+        !added,
+        "{label}: `git add` in a half-made worktree succeeded"
+    );
+    Found::Guarded
+}
+
+/// After the leftover was checked: what an agent does next (`git add -A` and
+/// `git commit` in its worktree), then the next shim's settle. The branch never
+/// ends up at a commit that deletes files, unless the commit was made in a
+/// worktree recovery then refuses to finish and keeps listing.
+fn settle_after(fx: &Fx, wt: &Path, branch: &str, found: &Found, files: usize, label: &str) {
+    let common = fx.main.join(".git");
+    let mut agent_committed = false;
+    if *found == Found::LockedOnly {
+        let _ = git_in(fx, wt, &["add", "-A"]);
+        agent_committed = git_in(fx, wt, &["commit", "-q", "-m", "agent"]).0;
+    }
+    let r = fx.backend().settle_unfinished(&fx.repo_id()).unwrap();
+    let still_open = unfinished_creations(&common)
+        .iter()
+        .any(|u| u.worktree == wt);
+    let tracked = |rev: &str| {
+        git_in(fx, &fx.main, &["ls-tree", "-r", "--name-only", rev])
+            .1
+            .lines()
+            .count()
+    };
+    let (branch_exists, _) = git_in(fx, &fx.main, &["rev-parse", "--verify", "-q", branch]);
+    if agent_committed {
+        // Recovery saw the branch move since registration: reported, never
+        // finished over, still listed for `doctor`.
+        let r = r.expect("a leftover to settle");
+        assert!(
+            r.handled
+                .iter()
+                .any(|h| h.action == Action::Reported(Reason::HeadMoved)),
+            "{label}: {r:?}"
+        );
+        assert!(still_open, "{label}: doctor must keep listing it");
+        let admin = admin_of(wt).unwrap();
+        assert!(!admin.join("tadpole-managed").exists(), "{label}");
+        return;
+    }
+    if branch_exists {
+        assert_eq!(
+            tracked(branch),
+            files,
+            "{label}: the branch points at a commit missing files"
+        );
+    }
+    match found {
+        Found::Guarded | Found::LockedOnly => {
+            assert!(!still_open, "{label}: settle left it: {r:?}");
+            let admin = admin_of(wt).unwrap();
+            assert!(!admin.join("locked").exists(), "{label}");
+            assert!(!admin.join("index.lock").exists(), "{label}");
+            assert_eq!(git_in(fx, wt, &["status", "--porcelain"]).1, "", "{label}");
+        }
+        Found::EmptyUnregistered => {
+            assert!(still_open, "{label}: an unlisted leftover stays reported");
+            // A person removes it; the next settle rolls the creation back.
+            fs::remove_dir(wt).unwrap();
+            let _ = fx.backend().settle_unfinished(&fx.repo_id()).unwrap();
+            assert!(
+                !unfinished_creations(&common)
+                    .iter()
+                    .any(|u| u.worktree == wt),
+                "{label}"
+            );
+        }
+        Found::RecordOnly => assert!(!still_open, "{label}: settle left it: {r:?}"),
+        Found::Nothing | Found::Finished => {}
+    }
+}
+
+/// Interrupts a branch-creating clone-path add at `points` times spread over
+/// an uninterrupted run, once per [`Hit`], and checks each leftover.
+fn interrupt_stress(files: usize, points: u32) {
+    let fx = Fx::sized(files);
+    // Every tracked file: the fixture's own plus the extra ones.
+    let total = git_in(&fx, &fx.main, &["ls-files"]).1.lines().count();
+    let base = fx.work.join("wts").join("base");
+    let started = Instant::now();
+    let mut child = fx.spawn_shim_at(&base, Some("base"), true);
+    let st = wait_exit(&mut child, Duration::from_secs(120));
+    let span = started.elapsed();
+    assert_eq!(st.code(), Some(0), "uninterrupted create failed: {st:?}");
+    assert_eq!(fx.outcome().as_deref(), Some("created"));
+    let mut seen: Vec<(Hit, Found)> = Vec::new();
+    for hit in [Hit::Int, Hit::Term, Hit::Kill] {
+        for k in 0..points {
+            let name = format!("{hit:?}-{k}").to_lowercase();
+            let label = format!("{hit:?} at {k}/{points} of {span:?}");
+            let wt = fx.work.join("wts").join(&name);
+            let mut child = fx.spawn_shim_at(&wt, Some(&name), true);
+            std::thread::sleep(span * k / points);
+            let pid = i32::try_from(child.id()).unwrap();
+            unsafe {
+                match hit {
+                    Hit::Int => libc::kill(-pid, libc::SIGINT),
+                    Hit::Term => libc::kill(-pid, libc::SIGTERM),
+                    Hit::Kill => libc::kill(pid, libc::SIGKILL),
+                };
+            }
+            let _ = wait_exit(&mut child, Duration::from_secs(30));
+            // Whatever the shim started has run to its end.
+            for (pid, args) in fx.calls() {
+                wait_until(
+                    &format!("{label}: git child {pid} ({args})"),
+                    Duration::from_secs(30),
+                    || !alive(pid),
+                );
+            }
+            let found = assert_no_commit_trap(&fx, &wt, total, &label);
+            settle_after(&fx, &wt, &name, &found, total, &label);
+            seen.push((hit, found));
+        }
+    }
+    // The spread must have landed inside the creation, not only around it.
+    assert!(
+        seen.iter()
+            .any(|(_, f)| matches!(f, Found::Guarded | Found::Nothing)),
+        "no run was interrupted part way: {seen:?}"
+    );
+    eprintln!("#629 stress, {files} files, span {span:?}: {seen:?}");
+}
+
+#[test]
+fn an_interrupted_add_never_leaves_a_worktree_that_takes_a_commit() {
+    // Scaled down: enough files that the creation takes a few hundred
+    // milliseconds, so the spread lands in every step.
+    interrupt_stress(1_500, 6);
+}
+
+#[test]
+#[ignore = "slow (#629, the issue's 20,000-file repository); run by hand or nightly"]
+fn an_interrupted_add_of_a_large_repository_never_leaves_a_worktree_that_takes_a_commit() {
+    interrupt_stress(20_000, 16);
 }

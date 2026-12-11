@@ -130,10 +130,12 @@ target tadpole-conformance test:swarm extended
 # core unit tests. Fast by default; the slow image and kill-at-every-step tests of clone::{backend,recovery} are overrides into clone.
 target tadpole-core lib fast
 override clone clone::backend::tests::a_burst_of_distinct_requests_all_succeed_and_equal_plain_git
+override clone clone::backend::tests::a_cancel_before_any_file_was_published_takes_the_worktree_back_like_plain_git
 override clone clone::backend::tests::a_clean_aged_source_of_many_files_equals_plain_git
 override clone clone::backend::tests::a_clean_aged_source_with_a_normalized_file_still_gets_the_committed_bytes
 override clone clone::backend::tests::a_dirty_aged_source_never_leaks_its_bytes_into_the_new_worktree
 override clone clone::backend::tests::a_file_saved_where_a_directory_is_needed_is_preserved
+override clone clone::backend::tests::a_finished_worktree_is_unlocked_and_takes_commits
 override clone clone::backend::tests::a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state
 override clone clone::backend::tests::a_process_killed_between_or_inside_any_step_is_never_reported_complete
 override measure clone::backend::tests::a_really_full_volume_fails_the_append_cleanly
@@ -155,8 +157,10 @@ override clone clone::backend::tests::spaces_unicode_and_collisions_in_names_equ
 override clone clone::backend::tests::the_early_writer_trace_parses_and_both_modes_equal_plain_git_after_the_edits
 override clone clone::backend::tests::two_restarts_leave_every_unfinished_creation_visible_and_replayable
 override clone clone::recovery::tests::a_branch_creation_killed_midway_recovers_with_one_registration_and_one_branch
+override clone clone::recovery::tests::a_branch_that_moved_since_registration_is_reported_and_never_finished
 override clone clone::recovery::tests::a_creation_killed_at_every_step_recovers_hidden
 override clone clone::recovery::tests::a_creation_killed_at_every_step_recovers_in_place
+override clone clone::recovery::tests::a_killed_creation_refuses_commits_until_recovery_finishes_it
 override clone clone::recovery::tests::a_reshare_that_never_swapped_anything_recovers_to_a_closed_record
 override clone clone::recovery::tests::an_edit_saved_before_recovery_is_kept_and_reported_until_the_owner_resolves_it
 override clone clone::recovery::tests::git_worktree_remove_outside_the_service_leaves_nothing_to_recover

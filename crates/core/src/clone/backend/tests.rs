@@ -1027,7 +1027,12 @@ fn a_creation_that_stops_after_registration_records_why() {
     let admin = fx.common_dir().join("worktrees/cause");
     b.set_step_hook(Box::new(move |step| {
         if step == "refresh" {
-            fs::write(admin.join("index.lock"), b"").unwrap();
+            // `index.lock` is Tadpole's own guard until the worktree is finished
+            // (#629), and the refresh works on the operation's private index:
+            // another process holding that one's lock is what stops it here.
+            let guard = fs::read_to_string(admin.join("index.lock")).unwrap();
+            let op = guard.trim_end().strip_prefix("tadpole-op=").unwrap();
+            fs::create_dir(admin.join(format!("index.tadpole-{op}.lock"))).unwrap();
         }
     }));
     let req = fx.branch("cause", "cause-branch");
@@ -1382,59 +1387,232 @@ fn a_sibling_created_from_a_worktree_with_collisions_still_equals_plain_git_in(m
 // Interruption (review focus 2)
 // ---------------------------------------------------------------------------
 
+/// Runs `git` in `cwd` and returns whether it exited 0. For commands a test
+/// expects Git itself to refuse.
+fn git_ok(fx: &Fx, cwd: &Path, args: &[&str]) -> bool {
+    Command::new("/usr/bin/git")
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &fx.home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .args(args)
+        .output()
+        .expect("spawn git")
+        .status
+        .success()
+}
+
+/// What plain Git guarantees for a worktree whose creation stopped half way
+/// (#629): Git's `locked` file says `initializing`, the index is locked, so
+/// neither `git add` nor `git commit` can record anything, `git status` still
+/// works, and `git worktree prune` keeps the registration.
+pub(crate) fn assert_guarded(fx: &Fx, wt: &Path, label: &str) {
+    let admin = git_dir_of(wt).unwrap_or_else(|| panic!("{label}: no .git in {wt:?}"));
+    assert_eq!(
+        fs::read_to_string(admin.join("locked")).ok().as_deref(),
+        Some("initializing\n"),
+        "{label}: Git's own `initializing` lock"
+    );
+    assert!(
+        admin.join("index.lock").is_file(),
+        "{label}: the index stays locked"
+    );
+    assert!(
+        git_ok(fx, wt, &["status", "--porcelain"]),
+        "{label}: plain git status still works"
+    );
+    assert!(
+        !git_ok(fx, wt, &["commit", "-q", "--allow-empty", "-m", "oops"]),
+        "{label}: a commit in the half-made worktree must fail"
+    );
+    assert!(
+        !git_ok(fx, wt, &["add", "-A"]),
+        "{label}: staging in the half-made worktree must fail"
+    );
+    fx.g(&fx.main, &["worktree", "prune"]);
+    assert!(
+        fx.listed().iter().any(|p| canon(p) == canon(wt)),
+        "{label}: prune must keep a worktree that is being made"
+    );
+}
+
+/// #629: a cancel (the shim's SIGINT or SIGTERM) while the new directory still
+/// holds only Git's `.git` file takes the worktree back, as plain Git does on
+/// Ctrl-C: not registered, directory gone, no record, the branch kept.
+#[test]
+fn a_cancel_before_any_file_was_published_takes_the_worktree_back_like_plain_git() {
+    for mode in MODES {
+        for stop_before in ["stage", "publish"] {
+            let tag = format!("{mode:?} {stop_before}");
+            let fx = Fx::new("cancel-back");
+            let token: CancelToken = Arc::new(AtomicBool::new(false));
+            let t = Arc::clone(&token);
+            let b = backend_cancelled_by(&fx, &token).with_publication(mode);
+            b.set_step_hook(Box::new(move |step| {
+                if step == stop_before {
+                    t.store(true, Ordering::SeqCst);
+                }
+            }));
+            let req = fx.branch("back", "back-branch");
+            let opts = CreateOptions {
+                cancel: Some(token),
+                ..CreateOptions::default()
+            };
+            let err = b.create(&req, &opts).unwrap_err();
+            assert!(matches!(err, BackendError::Busy), "{tag}: {err:?}");
+            assert!(!fx.listed().contains(&req.worktree_path), "{tag}");
+            assert!(!req.worktree_path.exists(), "{tag}");
+            assert!(
+                !fx.common_dir().join("worktrees/back").exists(),
+                "{tag}: Git's admin directory is gone"
+            );
+            assert_eq!(
+                fs::read_dir(fx.ops_dir()).map_or(0, Iterator::count),
+                0,
+                "{tag}: no record"
+            );
+            let left: Vec<_> = fs::read_dir(fx.root.join("wts"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect();
+            assert!(left.is_empty(), "{tag}: scaffolding left: {left:?}");
+            // Plain Git keeps the branch it made on Ctrl-C.
+            assert_eq!(
+                fx.g(&fx.main, &["rev-parse", "back-branch"]),
+                fx.commit.as_str(),
+                "{tag}"
+            );
+            // The journal says it was taken back; recovery has nothing to do.
+            let entries = fx
+                .backend()
+                .journal(&fx.repo_id())
+                .unwrap()
+                .entries()
+                .unwrap();
+            let last = entries.last().unwrap();
+            assert_eq!(last.state, JournalState::Undone, "{tag}: {last:?}");
+            let settled = fx.backend().recover_repo(&fx.repo_id()).unwrap();
+            assert!(settled.handled.is_empty(), "{tag}: {settled:?}");
+            assert!(settled.report.needs_attention.is_empty(), "{tag}");
+            // The same name works again at once (the branch exists, as with Git).
+            let again = created(
+                fx.backend_with(mode)
+                    .create(&fx.detached("back"), &CreateOptions::default())
+                    .unwrap(),
+            );
+            assert_same_as_plain_git(&fx, &again.path);
+        }
+    }
+}
+
+/// #629: a cancel once files are in the new directory cannot prove the
+/// directory holds only what Tadpole made, so the worktree is kept, recorded
+/// and guarded like plain Git's own half-made worktree: no commit can record
+/// a tree with every file deleted.
 #[test]
 fn interruption_keeps_user_data_and_leaves_a_recoverable_visible_state() {
-    for stop_before in ["stage", "publish", "fill", "refresh"] {
-        let fx = Fx::new("cancel");
-        let token: CancelToken = Arc::new(AtomicBool::new(false));
-        let t = Arc::clone(&token);
-        let b = fx.backend();
-        b.set_step_hook(Box::new(move |step| {
-            if step == stop_before {
-                t.store(true, Ordering::SeqCst);
-            }
-        }));
-        let req = fx.branch("cancelled", "cancelled-branch");
-        let opts = CreateOptions {
-            cancel: Some(token),
-            ..CreateOptions::default()
-        };
-        let err = b.create(&req, &opts).unwrap_err();
-        let BackendError::NeedsRecovery { op_id } = err else {
-            panic!("{stop_before}: expected NeedsRecovery, got {err:?}");
-        };
-        // Visible to Git and to the journal; the step that was stopped has an
-        // Intent and no Done.
-        assert!(fx.listed().contains(&req.worktree_path), "{stop_before}");
-        let entries = b.journal(&fx.repo_id()).unwrap().entries().unwrap();
-        let last = entries.iter().rfind(|e| e.op_id == op_id).unwrap();
-        assert_eq!(last.state, JournalState::Intent, "{stop_before}: {last:?}");
-        assert_eq!(last.step, stop_before);
-        // The view is reported pending, never managed.
-        let view = ViewHandle {
-            backend: b.id(),
-            repo: fx.repo_id(),
-            path: req.worktree_path.clone(),
-        };
-        assert_eq!(
-            b.inspect(&view).unwrap().coverage,
-            Coverage::Pending {
-                reason: PendingReason::OperationInProgress
-            },
-            "{stop_before}"
-        );
-        // Source data is untouched, and the unfinished path is never rerun blindly.
-        assert_eq!(fx.g(&fx.main, &["status", "--porcelain=v1"]), "");
-        assert!(matches!(
-            b.create(&req, &CreateOptions::default()),
-            Err(BackendError::PathExists { .. })
-        ));
-        // The unfinished worktree is not offered as a source for the next one.
-        let next = created(
-            b.create(&fx.detached("after"), &CreateOptions::default())
+    for mode in MODES {
+        for stop_before in ["fill", "refresh"] {
+            let tag = format!("{mode:?} {stop_before}");
+            let fx = Fx::new("cancel");
+            let token: CancelToken = Arc::new(AtomicBool::new(false));
+            let t = Arc::clone(&token);
+            let b = fx.backend_with(mode);
+            b.set_step_hook(Box::new(move |step| {
+                if step == stop_before {
+                    t.store(true, Ordering::SeqCst);
+                }
+            }));
+            let req = fx.branch("cancelled", "cancelled-branch");
+            let opts = CreateOptions {
+                cancel: Some(token),
+                ..CreateOptions::default()
+            };
+            let err = b.create(&req, &opts).unwrap_err();
+            let BackendError::NeedsRecovery { op_id } = err else {
+                panic!("{tag}: expected NeedsRecovery, got {err:?}");
+            };
+            // Visible to Git and to the journal; the step that was stopped has an
+            // Intent and no Done.
+            let wt = fx.building();
+            let entries = b.journal(&fx.repo_id()).unwrap().entries().unwrap();
+            let last = entries.iter().rfind(|e| e.op_id == op_id).unwrap();
+            assert_eq!(last.state, JournalState::Intent, "{tag}: {last:?}");
+            assert_eq!(last.step, stop_before);
+            assert_guarded(&fx, &wt, &tag);
+            // The branch never moved.
+            assert_eq!(
+                fx.g(&fx.main, &["rev-parse", "cancelled-branch"]),
+                fx.commit.as_str(),
+                "{tag}"
+            );
+            // The view is reported pending, never managed.
+            assert_eq!(
+                b.inspect(&fx.view_at(&wt)).unwrap().coverage,
+                Coverage::Pending {
+                    reason: PendingReason::OperationInProgress
+                },
+                "{tag}"
+            );
+            // Source data is untouched, and the unfinished path is never rerun blindly.
+            assert_eq!(fx.g(&fx.main, &["status", "--porcelain=v1"]), "");
+            let retry = b.create(&req, &CreateOptions::default());
+            assert!(
+                match mode {
+                    Publication::InPlace => matches!(retry, Err(BackendError::PathExists { .. })),
+                    // The final name is still free; the branch is taken.
+                    Publication::Hidden => matches!(
+                        retry,
+                        Err(BackendError::PathExists { .. } | BackendError::BranchInUse { .. })
+                    ),
+                },
+                "{tag}: {retry:?}"
+            );
+            // The unfinished worktree is not offered as a source for the next one.
+            let next = created(
+                b.create(&fx.detached("after"), &CreateOptions::default())
+                    .unwrap(),
+            );
+            assert_eq!(fx.g(&next.path, &["status", "--porcelain=v1"]), "");
+        }
+    }
+}
+
+/// #629: a finished worktree carries no trace of the guard: no `locked`, no
+/// `index.lock`, and a commit works as in plain Git's.
+#[test]
+fn a_finished_worktree_is_unlocked_and_takes_commits() {
+    for mode in MODES {
+        let fx = Fx::new("unlocked");
+        let v = created(
+            fx.backend_with(mode)
+                .create(&fx.branch("done", "done-branch"), &CreateOptions::default())
                 .unwrap(),
         );
-        assert_eq!(fx.g(&next.path, &["status", "--porcelain=v1"]), "");
+        let admin = git_dir_of(&v.path).unwrap();
+        assert!(!admin.join("locked").exists(), "{mode:?}");
+        assert!(!admin.join("index.lock").exists(), "{mode:?}");
+        assert!(
+            fx.listed().contains(&v.path),
+            "{mode:?}: registered at the final name"
+        );
+        let out = fx.g(&fx.main, &["worktree", "list", "--porcelain"]);
+        assert!(
+            !out.lines().any(|l| l.starts_with("locked")),
+            "{mode:?}: {out}"
+        );
+        assert!(git_ok(
+            &fx,
+            &v.path,
+            &["commit", "-q", "--allow-empty", "-m", "works"]
+        ));
     }
 }
 
@@ -1497,10 +1675,10 @@ fn a_cancel_in_register_that_left_nothing_is_abandoned_at_once() {
 }
 
 #[test]
-fn a_cancel_after_git_registered_the_worktree_still_needs_recovery() {
-    // The other direction of #565: Git did register the worktree, so the
-    // attempt stays visible with its record. A fix that always abandoned would
-    // lose a registered worktree's record.
+fn a_cancel_after_git_registered_the_worktree_takes_it_back() {
+    // #565 and #629: Git did register the worktree, and its directory holds
+    // only Git's `.git` file, so the cancel takes the registration back as plain
+    // Git does on Ctrl-C (the branch stays).
     let fx = Fx::new("cancel-register-left");
     let token: CancelToken = Arc::new(AtomicBool::new(false));
     let b = backend_cancelled_by(&fx, &token);
@@ -1516,10 +1694,46 @@ fn a_cancel_after_git_registered_the_worktree_still_needs_recovery() {
         ..CreateOptions::default()
     };
     let err = b.create(&req, &opts).unwrap_err();
+    assert!(matches!(err, BackendError::Busy), "{err:?}");
+    assert!(!fx.listed().contains(&req.worktree_path));
+    assert!(!req.worktree_path.exists());
+    assert_eq!(fs::read_dir(fx.ops_dir()).map_or(0, Iterator::count), 0);
+    assert_eq!(
+        fx.g(&fx.main, &["rev-parse", "left-branch"]),
+        fx.commit.as_str()
+    );
+}
+
+#[test]
+fn a_cancel_after_git_registered_a_worktree_someone_wrote_into_still_needs_recovery() {
+    // The other direction: something that is not Tadpole's is in the new
+    // directory, so nothing proves it may go. The attempt stays visible with
+    // its record, guarded. A fix that always took the worktree back would
+    // delete it; one that always abandoned would lose a registered worktree's
+    // record.
+    let fx = Fx::new("cancel-register-kept");
+    let token: CancelToken = Arc::new(AtomicBool::new(false));
+    let b = backend_cancelled_by(&fx, &token);
+    let t = Arc::clone(&token);
+    let theirs = fx.wt("left").join("theirs.txt");
+    let t_file = theirs.clone();
+    b.set_step_hook(Box::new(move |step| {
+        if step == "registered" {
+            fs::write(&t_file, b"not Tadpole's\n").unwrap();
+            t.store(true, Ordering::SeqCst);
+        }
+    }));
+    let req = fx.branch("left", "left-branch");
+    let opts = CreateOptions {
+        cancel: Some(token),
+        ..CreateOptions::default()
+    };
+    let err = b.create(&req, &opts).unwrap_err();
     let BackendError::NeedsRecovery { op_id } = err else {
         panic!("expected NeedsRecovery, got {err:?}");
     };
     assert!(fx.listed().contains(&req.worktree_path));
+    assert_eq!(fs::read(&theirs).unwrap(), b"not Tadpole's\n");
     assert_eq!(fs::read_dir(fx.ops_dir()).map_or(0, Iterator::count), 1);
     let entries = b.journal(&fx.repo_id()).unwrap().entries().unwrap();
     let last = entries.iter().rfind(|e| e.op_id == op_id).unwrap();
@@ -1527,6 +1741,62 @@ fn a_cancel_after_git_registered_the_worktree_still_needs_recovery() {
         (last.step.as_str(), last.state),
         ("register", JournalState::Intent)
     );
+    assert_guarded(&fx, &req.worktree_path, "kept");
+}
+
+#[test]
+fn a_refresh_never_replaces_an_index_whose_lock_someone_else_took() {
+    // #629: the refresh replaces the index only while the lock is still the
+    // operation's. Someone removed it and another Git holds it now: that Git
+    // may be writing the index, so it is left alone and the creation stops.
+    let fx = Fx::new("lock-taken");
+    let b = fx.backend();
+    let admin = fx.common_dir().join("worktrees/taken");
+    let a = admin.clone();
+    b.set_step_hook(Box::new(move |step| {
+        if step == "refresh" {
+            fs::write(a.join("index.lock"), b"another git").unwrap();
+        }
+    }));
+    let req = fx.detached("taken");
+    let err = b.create(&req, &CreateOptions::default()).unwrap_err();
+    let BackendError::NeedsRecovery { op_id } = err else {
+        panic!("expected NeedsRecovery, got {err:?}");
+    };
+    let cause = b.failure_cause(&fx.repo_id(), &op_id).unwrap();
+    assert!(cause.contains("no longer Tadpole's"), "{cause}");
+    assert_eq!(fs::read(admin.join("index.lock")).unwrap(), b"another git");
+    let private: Vec<_> = fs::read_dir(&admin)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("index.tadpole-"))
+        .collect();
+    assert!(private.is_empty(), "{private:?}");
+}
+
+#[test]
+fn a_registration_git_reports_as_failed_is_kept_guarded() {
+    // #629: Git registered the worktree, then reported a failure (here a
+    // stand-in that runs the real `worktree add` and exits 1), so the index lock
+    // was never taken in `register`. The worktree is kept for recovery, and
+    // guarded like any other half-made one.
+    let fx = Fx::new("register-failed");
+    let wrapper = fx.root.join("git-wrapper.sh");
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\nif [ \"$1\" = worktree ] && [ \"$2\" = add ]; then\n\
+         /usr/bin/git \"$@\" || exit $?\n  exit 1\nfi\nexec /usr/bin/git \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let git = fx.git().program(&wrapper);
+    let b = CloneBackend::new(Arc::new(PathRepoResolver::with_git(fx.git()))).with_git(git);
+    let req = fx.branch("failed", "failed-branch");
+    let err = b.create(&req, &CreateOptions::default()).unwrap_err();
+    assert!(matches!(err, BackendError::NeedsRecovery { .. }), "{err:?}");
+    assert_eq!(fs::read_dir(fx.ops_dir()).map_or(0, Iterator::count), 1);
+    assert_guarded(&fx, &req.worktree_path, "failed");
 }
 
 #[test]
@@ -2796,6 +3066,11 @@ fn an_early_staged_change_is_never_reset() {
                 let f = Fx::reopen(&root);
                 let building = f.building();
                 fs::write(building.join("early.txt"), EARLY).unwrap();
+                // Git refuses while the creation holds the index lock (#629);
+                // a writer that removes it, as Git's message says, stages anyway.
+                assert!(!git_ok(&f, &building, &["add", "early.txt"]));
+                let admin = git_dir_of(&building).unwrap();
+                fs::remove_file(admin.join("index.lock")).unwrap();
                 f.g(&building, &["add", "early.txt"]);
             });
             let err = b
