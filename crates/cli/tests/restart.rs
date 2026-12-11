@@ -23,7 +23,13 @@ struct Home {
 
 impl Home {
     fn new() -> Home {
-        let t = tempfile::tempdir().unwrap();
+        // A short root: the default socket path lives under HOME, and under macOS's long
+        // default $TMPDIR it would pass the ~100 byte Unix socket limit (#656), so commands
+        // would refuse for that reason instead of the one a test means to exercise.
+        let t = tempfile::Builder::new()
+            .prefix("h")
+            .tempdir_in("/tmp")
+            .unwrap();
         let h = Home { t };
         executable(&h.shimbin().join("git"), "#!/bin/sh\n");
         fs::write(
