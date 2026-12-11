@@ -114,8 +114,13 @@ fn wait_for_holders(
 /// Read only the holders of this exact Unix socket; never inspect repository files.
 /// Exit 1 with no output means lsof found no holder; all other failures are unknown.
 pub(super) fn holders(socket: &Path, deadline: Instant) -> Result<String, String> {
-    let mut child = Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-a", "-U", "-Fpc", "--"])
+    holders_using(Path::new("/usr/sbin/lsof"), socket, deadline)
+}
+
+fn holders_using(program: &Path, socket: &Path, deadline: Instant) -> Result<String, String> {
+    // Suppress nonfatal mount warnings; ordinary errors still fail the checks below.
+    let mut child = Command::new(program)
+        .args(["-w", "-nP", "-a", "-U", "-Fpc", "--"])
         .arg(socket)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -252,6 +257,34 @@ mod tests {
     use std::cell::Cell;
     use std::os::unix::net::UnixListener;
 
+    // macOS cannot atomically mark a new socket close-on-exec. A concurrent test's
+    // fork may inherit it; build a fresh fixture until refusal proves it is stale,
+    // as service::tests::settle_stale_socket does. Never wait on wall-clock time.
+    fn stale_socket(socket: &Path, keep_client: bool) -> Option<std::os::unix::net::UnixStream> {
+        for _ in 0..100 {
+            let listener = UnixListener::bind(socket).unwrap();
+            let client = keep_client.then(|| {
+                let client = std::os::unix::net::UnixStream::connect(socket).unwrap();
+                let (server, _) = listener.accept().unwrap();
+                drop(server);
+                client
+            });
+            drop(listener);
+            let refused =
+                matches!(connect(socket), Err(e) if e.kind() == io::ErrorKind::ConnectionRefused);
+            #[cfg(target_os = "macos")]
+            let no_holder = refused && holders(socket, Instant::now() + LIMIT).unwrap().is_empty();
+            #[cfg(not(target_os = "macos"))]
+            let no_holder = refused;
+            if no_holder {
+                return client;
+            }
+            drop(client);
+            fs::remove_file(socket).unwrap();
+        }
+        panic!("could not build a socket fixture without an inherited server descriptor");
+    }
+
     fn clocked(check: impl FnMut() -> Result<(), String>) -> Result<(), String> {
         let time = Cell::new(Duration::ZERO);
         wait(check, || time.get(), |d| time.set(time.get() + d))
@@ -308,11 +341,61 @@ mod tests {
         assert_eq!(elapsed.get(), Duration::from_millis(250));
     }
 
+    fn tool(dir: &Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("holder-tool");
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn unrelated_mount_warnings_do_not_block_proven_stale_socket_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let program = tool(
+            dir.path(),
+            r#"#!/bin/sh
+warnings=yes
+for arg in "$@"; do
+    if [ "$arg" = '-w' ]; then warnings=no; fi
+done
+if [ "$warnings" = yes ]; then
+    echo "lsof: WARNING: can't stat() disconnected file system" >&2
+fi
+exit 1
+"#,
+        );
+        drop(stale_socket(&socket, false));
+        probe(&socket, None, |socket| {
+            holders_using(&program, socket, Instant::now() + LIMIT)
+        })
+        .unwrap();
+        assert!(!socket.exists());
+    }
+
+    #[test]
+    fn a_holder_tool_error_still_refuses_and_keeps_the_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let program = tool(
+            dir.path(),
+            "#!/bin/sh\necho 'cannot inspect service socket' >&2\nexit 2\n",
+        );
+        drop(stale_socket(&socket, false));
+        let err = probe(&socket, None, |socket| {
+            holders_using(&program, socket, Instant::now() + LIMIT)
+        })
+        .unwrap_err();
+        assert!(err.contains("cannot inspect service socket"), "{err}");
+        assert!(socket.exists());
+    }
+
     #[test]
     fn refused_socket_with_no_process_is_removed_and_a_rerun_succeeds() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("s");
-        drop(UnixListener::bind(&socket).unwrap());
+        drop(stale_socket(&socket, false));
         // Prove the fixture is stale, rather than relying on a pathname assertion.
         assert_eq!(
             connect(&socket).unwrap_err().kind(),
@@ -391,7 +474,7 @@ mod tests {
     fn a_foreign_live_pid_file_does_not_block_stale_socket_cleanup() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("s");
-        drop(UnixListener::bind(&socket).unwrap());
+        drop(stale_socket(&socket, false));
         fs::write(
             socket.with_file_name("tadpoled.pid"),
             std::process::id().to_string(),
@@ -409,7 +492,7 @@ mod tests {
         assert!(probe(&socket, None, |_| Ok(String::new())).is_err());
         assert_eq!(fs::read(&socket).unwrap(), b"keep");
         fs::remove_file(&socket).unwrap();
-        drop(UnixListener::bind(&socket).unwrap());
+        drop(stale_socket(&socket, false));
         // Keep the old inode allocated so the new path cannot reuse it.
         let old = dir.path().join("old");
         assert!(probe(&socket, None, |_| {
@@ -419,6 +502,20 @@ mod tests {
         })
         .is_err());
         assert_eq!(fs::read(&socket).unwrap(), b"replacement");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_remaining_client_does_not_keep_the_stopped_servers_socket_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let client = stale_socket(&socket, true).unwrap();
+        probe(&socket, None, |socket| {
+            holders(socket, Instant::now() + LIMIT)
+        })
+        .unwrap();
+        assert!(!socket.exists());
+        drop(client);
     }
 
     #[cfg(target_os = "macos")]
