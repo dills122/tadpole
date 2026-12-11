@@ -85,6 +85,11 @@ final class WorktreesTableContinuityTests: XCTestCase {
                                  state: state, selectedID: selectedID)
             let branch = try XCTUnwrap(original.tableColumns.first { $0.title == "Branch" })
             XCTAssertEqual(branch.isHidden, width < 720, "Branch visibility changes without removing the column")
+            if width >= 600 {
+                let scroll = try XCTUnwrap(original.enclosingScrollView)
+                XCTAssertLessThanOrEqual(original.frame.width, scroll.contentView.bounds.width + 1,
+                                         "The visible columns must still fit after narrowing from a wide pane")
+            }
         }
     }
 
