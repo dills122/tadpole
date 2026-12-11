@@ -1,0 +1,348 @@
+# Finish updating without Terminal: the app refreshes its own helpers
+
+2026-12-11 · worker session treepool-334 · **Status: design proposal, not built, not decided.** The owner's decision of 2026-12-11 ("yes, doc first", relayed by the coordinating orchestrator, [brief entry](../brief.md#2026-12-11-owner-decision-a-no-terminal-finish-updating-design-first)) asks for this document before any code. It changes no code, workflow or script. It expands **slice 2** of the [update plan](updates.md#10-build-plan-estimates-and-open-questions) ("the app runs Finish Updating itself"); where it differs from that row (scope, size), this page is the newer proposal and the row is kept as the record. The six questions for the owner are in [section 12](#12-open-questions-for-the-owner).
+
+Labels: **[measured]** a run, a test or an observation on a real Mac, with the evidence named; **[read in code]** read from `main` at `d535ed93` (or from the named pull request), not run; **[inferred]** reasoned from the above; **[unverified]** not checked. "Old" and "new" mean the version installed before and after the update.
+
+## 1. The problem
+
+Today, after the app bundle is updated (by Sparkle or by dragging a new `Tadpole.app` in), the programs Tadpole runs from `~/.tadpole` are still the old ones. The app shows a **Finish Updating…** banner. Pressing it opens a guide whose only instruction is "Open Terminal, paste this line and press Return": `'/Applications/Tadpole.app/Contents/Helpers/tadpole' setup` (`app/Sources/Setup/UpdateGuide.swift`, `app/Sources/Setup/SetupStrings.swift`, `finishGuideStep`) [read in code]. The app does not run it itself because the upgrade asks the recorded app to quit before it replaces the programs, so the app would end its own run half way ([#435](https://github.com/dills122/tadpole/issues/435)) [read in code: `upgrade-prep` in `crates/cli/src/setup/upgrade.rs` calls `quit_app` unless `--keep-app`].
+
+What the first real updates on the owner's Mac showed:
+
+| Date | What happened | Evidence | Status |
+|---|---|---|---|
+| 2026-12-10, about 19:56 | The Terminal line (`setup --yes`) from 0.1.0-alpha.1 to 0.1.0-alpha.2-rc2 **stopped at step 3**: "Something still answers on the service's socket after stopping it." Nothing was replaced; the same command a few minutes later finished. Cause: setup checked the socket the instant `launchctl bootout` returned, while the old service was still exiting. | [#627](https://github.com/dills122/tadpole/issues/627) [measured: owner's run; cause read in code] | Fix in [PR #646](https://github.com/dills122/tadpole/pull/646) (a bounded wait, about 10 s), open |
+| 2026-12-10 | Sparkle's **Install and Relaunch hung** (rc2 build 464 to alpha.2 build 466): a beep, the app stayed up, a force quit was needed; the bundle on disk had already been replaced. Cause: while any sheet is attached (About is a sheet, and Check now lives in it), AppKit drops `terminate` without asking the app delegate, so Sparkle's quit Apple Event is lost and its installer waits for ever. With no sheet, the quit worked and the new build relaunched in 0.3 s. | [#647](https://github.com/dills122/tadpole/issues/647) [measured by worker treepool-332 in scratch builds] | Fix in progress (one quit path, `QuitRequest`, treepool-332), not merged |
+| 2026-12-11 | After a clean `setup` run **from the app's Helpers copy**, doctor said the launch agent points at the wrong program and told the owner to run `tadpole service install`, which would point the agent into the app bundle. A false alarm: the same doctor from `~/.tadpole/bin` was clean. | [#644](https://github.com/dills122/tadpole/issues/644) [measured] | Fix in progress (treepool-333), not merged |
+
+The owner finds the Terminal step itself a problem (decision of 2026-12-11). A person who updated by pressing a button in the app is then asked to open a different program, paste a command they cannot read, and judge its output. On the first real try that output was a refusal telling them to stop a service that had already stopped (#627).
+
+## 2. Goals and non-goals
+
+**Goals**
+
+1. After an update, the person finishes it **inside the app**: one offer, one click, visible progress, a plain result. No Terminal on the normal path.
+2. **The same engine.** The app runs the `tadpole setup` upgrade that exists, with its freeze checks, one kept previous version, interrupted-upgrade recovery (#494, #514) and record lock. No second upgrade implementation in Swift.
+3. **Nothing new is trusted.** The app runs only the helper inside its own bundle, after checking that bundle's signature, and it runs only the upgrade steps.
+4. Every claim in [the trust page](../trust.md#3-what-does-it-do-on-my-mac) stays true, or the implementation pull request changes it in the same pull request ([section 5.5](#55-what-changes-on-the-trust-page)).
+5. Every failure ends in a state the person can read and leave: nothing changed, finished, or "stopped part way, press Try Again". Plain `git` keeps working throughout (fail open).
+
+**Non-goals**
+
+- **No automatic install** of anything (brief U9: no automatic install in the alpha; Sparkle stays opt-in and off by default). The helper refresh runs only after the person's click.
+- Not a new updater. Sparkle still replaces the bundle; this page starts after Sparkle's relaunch.
+- No change to what a first install asks (the PATH line, login items, repositories). Finish updating never asks those questions and never acts on them.
+- No in-app downgrade and no in-app rollback in the first build ([section 10](#10-what-stays-manual-and-why), [question 3](#12-open-questions-for-the-owner)).
+- No helper that runs as root, no privileged helper tool, no `SMJobBless`, no authorization prompt.
+
+## 3. The flow, from Sparkle's relaunch to "Done"
+
+### 3.1 Step by step
+
+1. **Sparkle has installed the new bundle and relaunched it.** (How it gets there, including the #647 quit fix, is [section 7](#7-interplay-with-sparkles-relaunch-and-the-quit-path-of-647).) The old service is still running from `~/.tadpole/bin`; `git` goes through the old shim [read in code; [updates.md section 3](updates.md#3-the-flow)].
+2. **The new app looks, read-only.** At launch it already runs `tadpole --json setup --dry-run --app <bundle>` from its own Helpers when an install record exists (`SetupModel.checkForUpdate`) [read in code]. Proposed: the dry run reports a top-level `update` object (new, [section 4.2](#42-flags-what-exists-and-what-is-new)), and the app trusts that, not a version-string compare. Today `SetupNeed.decide` compares version strings with a numeric compare [read in code]; that compare puts `0.1.0-alpha.2-rc2` after `0.1.0-alpha.2`, so it would not see the rc2-to-alpha.2 update; the dry-run look does, because the engine compares checksums [inferred, not run].
+3. **The offer opens by itself, once per new build.** When an update is pending and this build has not yet offered it (a per-build flag in the app's own preferences), the app opens its main window in front (`NSApp.activate`) with the **Finish updating** page. Nothing runs. If the person closes it, the offer stays as a line in the popover, a line in About, and the existing banner; it never opens by itself again for that build ([question 2](#12-open-questions-for-the-owner)).
+4. **The person reads what will happen and presses Finish Update.** That press is the consent ([section 5](#5-consent-and-trust)).
+5. **The app checks its bundle** (signature of the app and of each helper, then the checksums it will compare after the run; [section 5.2](#52-checks-before-anything-runs)). A failed check ends here with nothing run.
+6. **The app runs the helper**: `<bundle>/Contents/Helpers/tadpole --json setup --yes --keep-app --upgrade-only --events --app <bundle>` ([section 4](#4-mechanism)). `WorkGuard` marks a setup as running, so Quit is refused with its existing sentence and any further Sparkle relaunch is held (`RelaunchGate`) [read in code: `app/Sources/Settings/WorkGuard.swift`].
+7. **Progress**: one row per step, driven by the helper's events. The connection banner ("lost its connection to the service") is held back while the run is going, because the service is stopped on purpose.
+8. **The result**: the helper's final JSON report, plus the app's own after-check (the installed programs equal the bundle's, by checksum). The page shows **Tadpole is up to date** or one of the failure results of [section 3.3](#33-copy-drafts). The page stays until the person closes it (`outcomeOnScreen`, so a waiting Sparkle relaunch is held until then, as today).
+9. **The app reconnects** to the new service and refreshes its lists. Done.
+
+### 3.2 Where it shows, and the sheet problem
+
+- **A page in the main window, not a sheet stacked on About.** #647 showed that an attached sheet makes AppKit drop every quit. Until the quit fix is merged, a Finish updating sheet would make the same hang possible after it closes. The design shows Finish updating as the main window's content (closing the About sheet first if it is open). With the #647 fix in place a sheet would also be safe, because an allowed quit ends attached sheets first [read in code: treepool-332's work in progress, not merged]; the page is still the recommendation, because a sheet on a sheet is what failed.
+- **Nothing hidden in an accessory app.** Tadpole is a menu bar app (`LSUIElement`): a window or alert it opens can land behind other apps. The offer and the result therefore always activate the app and show in its main window, never as a free-floating alert, never as a system notification (that needs a new permission prompt, which [review checklist 5.6](../standards/review-checklist.md) rules out without an owner decision). The popover line and the About line are the backup when the window was missed.
+- **No Return key on Finish Update.** As with Set Up today ("pressed on purpose: it never answers Return", `app/Sources/Setup/SetupModel.swift`) [read in code]. Escape is Not Now before the run and does nothing during it.
+
+### 3.3 Copy drafts
+
+Plain words; `{old}` and `{new}` are versions. Drafts for the owner's review, not final text.
+
+**Offer.** Title: **Finish updating Tadpole**
+
+> Tadpole {new} is installed. Its background service and Git helper are still version {old}. Finishing the update switches them to {new}.
+>
+> What happens:
+> - Tadpole's service stops for a moment. Git keeps working the whole time. A worktree you create in that moment is made by plain Git.
+> - The service and the Git helper in your home folder (in `~/.tadpole`) are replaced with the ones inside this app. The old ones are kept in `~/.tadpole/previous`, so you can go back.
+> - The service starts again, and Tadpole checks that your repositories and worktrees are as they were.
+>
+> What does not change: your shell files, your Git settings, your repositories and worktrees, and your login items.
+>
+> Nothing changes until you press Finish Update.
+
+Buttons: **Not Now** · **Finish Update**
+
+**Working.** Title: **Finishing the update…** Rows (each with a state word and a symbol: Waiting, Working…, Done, Skipped, Stopped):
+
+1. Checking that now is a good moment
+2. Stopping the service
+3. Keeping a copy of version {old}
+4. Replacing the service and the `tadpole` command
+5. Replacing the Git helper
+6. Starting the service
+7. Checking your repositories and worktrees
+
+Note under the list: "Keep Tadpole open until this finishes. Git keeps working meanwhile." After 60 s without a new event: "Still working. Stopping the service can take a little longer when it has a lot to save." Buttons: **Cancel**, disabled, with the help text "The update cannot be stopped half way. It finishes in a minute or two."
+
+**Done.** Title: **Tadpole is up to date**
+
+> Version {new} is running. The app, the service and the Git helper all match. A copy of version {old} is kept in `~/.tadpole/previous` until the next update.
+
+Buttons: **Copy Report** · **Done**. If doctor found something (exit 5): title **Updated. One thing needs a look**, then doctor's own sentences under it; its "Run: …" advice is shown as text, never as a button.
+
+**Refused, nothing changed.** Title: **The update was not finished**
+
+> Nothing was changed. Version {old} is still running, and Git works as before.
+>
+> {reason}
+
+Reasons, in the person's terms:
+
+| Cause | Sentence |
+|---|---|
+| A worktree is being made, or an unfinished creation (freeze check) | "A worktree is being created right now. Wait for it to finish, then press Try Again." |
+| Another setup holds the lock | "Another Tadpole change is running on this Mac, perhaps from Terminal. Wait for it to finish, then press Try Again." |
+| The service did not stop in time (after the #646 wait) | "Tadpole's service did not stop in time, so nothing was replaced. Press Try Again. If it happens again, restart your Mac and open Tadpole: it offers to finish the update again." |
+| Not enough space for the copy of the old version | "There is not enough free space in your home folder to keep a copy of version {old}. Free some space, then press Try Again." |
+
+Buttons: **Copy Report** · **Try Again** · **Close**
+
+**Stopped part way** (something was replaced). Title: **The update stopped part way**
+
+> {reason} Your repositories and worktrees were not touched, and Git still works. Press Try Again: Tadpole finishes the update from where it stopped and keeps the copy of version {old}.
+
+Buttons: **Copy Report** · **Try Again** · **Close**. A disclosure, **Go back to version {old} instead**, explains the manual route ([section 10](#10-what-stays-manual-and-why)).
+
+**The bundle does not check out.** Title: **This copy of Tadpole cannot finish the update**
+
+> Its signature does not check out, so Tadpole did not run anything from it. Nothing was changed. Download Tadpole again from the Releases page and drag it to Applications.
+
+Buttons: **Open Releases Page** · **Close**
+
+**Older app than programs (downgrade).** Title: **This app is older than its programs**
+
+> The programs Tadpole set up are version {installed}, newer than this app ({bundle}). Finishing would go backwards, so Tadpole does not do it from here. To go back a version, follow "Roll back" in the install guide.
+
+Buttons: **Open Install Guide** · **Close**
+
+**A build without a release signature** (a developer build, signed ad hoc): the existing Terminal guide, unchanged.
+
+### 3.4 Accessibility and VoiceOver
+
+- Every row is one accessibility element: "Step 3 of 7, Keeping a copy of version 0.1.0-alpha.2, done". State is words plus a symbol, never colour alone; red only for Stopped ([review checklist 5.2](../standards/review-checklist.md)).
+- Each step change posts an announcement (`NSAccessibility` announcement request, normal priority); the result posts a high-priority one with the title, and keyboard focus moves to the result title.
+- The progress indicator has an accessibility value ("3 of 7 steps done"); with Reduce Motion it is a static count, no spinner.
+- Buttons have labels that name the action ("Finish Update", "Try Again"); the disabled Cancel has its help text as its accessibility hint.
+- Type and spacing from the tokens (`UIType`, `UISpacing`); light and dark checked.
+
+## 4. Mechanism
+
+### 4.1 What runs, as whom, where
+
+| Question | Answer |
+|---|---|
+| Which program | Exactly `<the running app's bundle>/Contents/Helpers/tadpole`. **Never** the fallback to `~/.tadpole/bin/tadpole` that `SetupProgramLocator` has for the first-run sheet [read in code: `app/Sources/Setup/SetupRunner.swift`]; that copy is the old program, which is the thing being replaced. |
+| How it is started | `Process` with an argument list, no shell, no `/bin/sh -c`, the same way `ProcessSetupRunner` starts setup today [read in code]. |
+| As which user | The logged-in person, the same user as the app. Setup refuses to run as root [read in code: preflight]. No `sudo`, no authorization prompt, no privileged helper. |
+| Environment | The fixed environment `ProcessSetupRunner` already builds: `HOME`, `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `SHELL` [read in code]. The pinned real Git does not depend on it: the pin is kept across upgrades unless `--repin` ([install-and-setup 5.2](install-and-setup.md#52-the-setup-steps)) [read in docs]. |
+| Working folder | An empty temporary folder, never a repository, as today [read in code]. |
+| Network | None. Setup never downloads anything ([install-and-setup 5.2](install-and-setup.md#52-the-setup-steps), rules) [read in docs]. |
+
+### 4.2 Flags: what exists and what is new
+
+| Flag | Exists? | Role here |
+|---|---|---|
+| `--json` (global) | yes | One final JSON report on stdout, read by `SetupReply.parse` [read in code]. |
+| `--yes` | yes | Accepts the questions whose default is yes. It never adds the PATH line or a login agent by itself [read in code: setup help text]. |
+| `--keep-app` | yes ([PR #490](https://github.com/dills122/tadpole/pull/490), merged) | `upgrade-prep` does not ask the running app to quit [read in code]. This is what lets the app survive its own run. |
+| `--app <path>` | yes | The bundle path, so the record keeps the right app. |
+| `--dry-run` | yes | The read-only look of step 2. |
+| `--only <step>` | yes ([PR #594](https://github.com/dills122/tadpole/pull/594), merged) | Not used: one process under one lock is simpler and avoids [#605](https://github.com/dills122/tadpole/issues/605)'s stale snapshot between calls. Kept as the fallback if `--events` is not built. |
+| **`--upgrade-only`** | **new** | The "`--yes` scoped to upgrade" guard. Runs only the upgrade steps (`upgrade-prep`, `binaries`, `shim`, `service`, `upgrade-verify`) and keeps the doctor report at the end. **Refuses before anything changes** (exit 4) unless the plan is an upgrade of an install that setup made, or the finishing of an interrupted one, in the upward direction. Refused together with `--rollback`, `--restore-state`, `--add-path-line`, `--login-service`, `--login-app`, `--repo`, `--repin`, `--git`, `--shell`, `--from`, `--only`, `--self-test` and `--no-service`. |
+| **`--events`** | **new** | Progress as JSON Lines on **stderr**, one object per line: `{"event":"step","n":3,"id":"upgrade-prep","state":"started"}`, `…"state":"done"` (or `failed`, `skipped`), and `{"event":"waiting","id":"upgrade-prep","for":"service_stop","seconds":4}` while #646's wait runs. Ids and states only: no paths, no repository names; the sentences stay in the final report. Stdout is unchanged. Today the runner writes stderr to a temporary file and reads it at the end [read in code]; the new runner reads it line by line. |
+| **`update` in the dry-run JSON** | **new** ([#435](https://github.com/dills122/tadpole/issues/435) wish 3) | `{"pending": true, "from": "<old>", "to": "<new>", "direction": "upgrade" \| "downgrade" \| "same_version", "interrupted": false}`. The direction comes from the engine's own version order, not from the app. |
+| `--relaunch-app` | not built (#435 wish 2) | **Not needed.** The app that runs the refresh is already the new build; nothing has to be reopened. |
+
+**One new CLI behaviour (not a flag):** today, if `upgrade-prep` fails **after** it stopped the service and **before** any program is replaced (for example the copy to `previous/` runs out of space), setup stops and leaves the service stopped [read in code: `UpgradePrep::apply` returns the error; nothing starts the service again]. Git then works as plain Git until the next run. Proposed: in that window setup starts the old service again (the old programs are untouched), and the report says so. It applies to Terminal runs as well.
+
+### 4.3 Who owns the service while the app is running
+
+**The helper alone.** `upgrade-prep` stops the old service with the installed (old) programs, the #646 wait confirms nothing answers, `binaries` and `shim` replace files by write-temporary-then-rename, and `service` starts the new one; the launch agent already names `~/.tadpole/bin/tadpoled`, so it needs no rewrite [read in code and [install-and-setup 6](install-and-setup.md#6-upgrade)]. The app must not touch the service during the run:
+
+- it does not reconnect in a loop or show "connection lost" while the run is going (it waits for the `service` step's done event, then reconnects once);
+- the **Start service** button (`ServiceManagementRegistrar`, which registers an agent from inside the bundle [read in code: `app/Sources/Client/ServiceManagementRegistrar.swift`]) is disabled during the run: starting the service from there in the middle would race setup, and an agent pointing into the bundle is exactly what the install design forbids;
+- **Check now** is disabled during the run (a relaunch is held anyway by `RelaunchGate`).
+
+### 4.4 How the app survives its own helper refresh
+
+The refresh replaces files under `~/.tadpole`, never the app bundle. The app runs from `/Applications/Tadpole.app`, which setup only reads [read in code and docs: setup "never copies [the app], it only records where it is", [install guide 8](../install.md#8-update)]. With `--keep-app` nothing asks the app to quit. What the app loses for a moment is its service connection, which section 4.3 covers. What would end the app mid-run is a crash, a force quit or a logout; the logout is refused while a setup runs (the existing quit guard). A child started by `Process` is not killed when its parent ends on macOS [inferred; #524 lists it as [unverified]], so the run finishes or stops on its own, and the next launch reads the state with the dry run ([section 6](#6-failure-and-rollback)).
+
+### 4.5 Timeouts and cancellation
+
+- **No cancel once the run starts.** Killing setup between "service stopped" and "service started" is the worst moment to stop it. Before the press, Not Now changes nothing; after it, the steps are bounded by the engine itself: the stop wait is about 10 s (#646), the lock wait 2 s (40 tries of 50 ms, `crates/cli/src/setup/manifest.rs`) [read in code].
+- **A soft timeout in the app, never a kill.** After 60 s without an event the page says it is still working; after 5 minutes it offers **Close and let it finish** (the run keeps going; the quit guard and the relaunch hold stay on until the child process has exited, tracked by its process id). The app never sends a signal to the helper.
+
+## 5. Consent and trust
+
+### 5.1 What the person agrees to
+
+One press of **Finish Update**, after reading the offer of [section 3.3](#33-copy-drafts), agrees to exactly this: stop Tadpole's service for a moment, replace `tadpole`, `tadpoled` and the Git shim under `~/.tadpole` with the copies in this app's bundle, keep the old ones in `~/.tadpole/previous`, start the service again, and check the result. Nothing else: no shell file, no login item, no repository, no Git setting.
+
+**Once per update** is the recommendation ([question 1](#12-open-questions-for-the-owner)). Each update brings new programs; asking each time matches "no automatic install in the alpha" (U9) and costs one click. "Once ever" would make the helper refresh an automatic install by another name. Counting Sparkle's **Install Update** click as this consent would ask before the person can see what the helper step does.
+
+### 5.2 Checks before anything runs
+
+In this order, all in the app, before the helper is started:
+
+1. **The app bundle's signature.** Security framework static check of the bundle on disk (strict validation, nested code included) against a requirement: Apple-anchored Developer ID chain, the app's bundle id, and the **team id of the running app itself** (read from its own signing information). An ad hoc build has no team id and fails this check by design: it falls back to the Terminal guide. Nothing outside the bundle is run; no `codesign` process is started [proposed].
+2. **Each helper's own signature.** `tadpole`, `tadpoled` and `tadpole-git-shim` are each signed with the Developer ID and the hardened runtime before the app is signed [read in code: `scripts/make-app-bundle.sh`, inside-out]. Each is checked against the same team id.
+3. **The checksums, against the install record.** The app computes the SHA-256 of the three helpers (CryptoKit, no process) and keeps them. Then it reads `~/.tadpole/install.json`: (a) the installed copies must still be the ones the record lists (otherwise something other than setup changed them, and setup's own refusal applies; the app shows it); (b) the bundle's helpers must **differ** from the record, or there is nothing to finish. After the run, (c) the installed copies and the record must equal the checksums the app computed in this step. That closes the loop: what was checked is what was installed.
+
+**What these checks prove, honestly:** they catch a damaged or partly copied bundle, a helper replaced after install by anything that cannot re-sign the whole app with the owner's Developer ID, and a developer build. They do **not** defend against software already running as the same user: it can write `~/.tadpole/bin` and `install.json` directly without Tadpole's help [inferred]. Authenticity of the bundle as a whole is established when it is installed (Sparkle's EdDSA signature, Developer ID, notarization, [updates.md section 6](updates.md#6-signing-the-update)); the run-time check confirms that is still the bundle on disk.
+
+### 5.3 Why running a helper from the signed bundle is safe
+
+- It is the **same program and the same engine** the person would run from Terminal today, with fewer powers (`--upgrade-only`).
+- It comes from the bundle Sparkle verified before extraction (`SUVerifyUpdateBeforeExtraction`) and Apple notarized, and the app re-checks it right before use.
+- It runs as the person, without root, without the network, and only after a click.
+- The bundle is never the thing the service runs: the helper **copies** itself into `~/.tadpole/bin`, and launchd keeps pointing there, so a later Sparkle swap of the bundle cannot replace a running service program ([updates.md section 1](updates.md#1-the-plan-in-five-lines)).
+
+### 5.4 What the app must never do
+
+- Add, change or remove the **PATH line** or any shell file. The existing ask on the first-run screen (default No) is the only route ([install-and-setup 5.3](install-and-setup.md#53-the-path-line)). The finish run never passes `--add-path-line`, and `--upgrade-only` refuses it.
+- Install or change **login agents**, **enrol** or touch any **repository**, **repin** Git, or pass any flag outside [section 4.2](#42-flags-what-exists-and-what-is-new)'s list.
+- Run **anything outside its own bundle**, or the old `~/.tadpole/bin/tadpole`, or through a shell.
+- Send a **signal** to the helper, or start or stop the **service** itself during the run.
+- Run before the click, or run again by itself after a failure (Try Again is a click).
+- Show the helper's raw output on screen (plain words only; the raw report is in Copy Report).
+
+### 5.5 What changes on the trust page
+
+[docs/trust.md section 3](../trust.md#3-what-does-it-do-on-my-mac) stays true with these edits, made in the app's implementation pull request, not here:
+
+- "After a new app arrives, the app offers **Finish Updating**, which runs `tadpole setup` on your say-so, as today." becomes: the app runs its own bundled `tadpole setup --keep-app --upgrade-only` after you press Finish Update, after checking its own signature; it changes only the programs in `~/.tadpole` and keeps the old ones.
+- "What it runs": `osascript` is no longer used by Finish updating (the Terminal route without `--keep-app`, `--rollback` and `uninstall` still use it).
+- No new network use, no new write location, no new permission. The writes listed for `~/.tadpole/previous/` already cover the kept copy.
+
+## 6. Failure and rollback
+
+"Nothing changed" means the old programs, the old service and the person's data are as before. In every row plain `git` keeps working: the shim runs the real Git unchanged when it cannot do its job (tenet 2, fail open) [read in docs: [trust.md](../trust.md#3-what-does-it-do-on-my-mac)]; while the service is stopped, `git worktree add` makes an ordinary, unmanaged worktree [inferred].
+
+| Failure | What happens | What the person sees |
+|---|---|---|
+| **Stop race (#627)** | With #646: setup waits up to about 10 s for the old service to let go of its socket, then refuses with nothing replaced. Without #646 the refusal comes at once. | "Refused, nothing changed" with the stop sentence; **Try Again**. #646 is a prerequisite. |
+| **Relaunch hang (#647)** | The update never reaches this page: Sparkle's quit is dropped while a sheet is open. | Prevented by the #647 quit fix (prerequisite) and by not using a sheet on About ([section 3.2](#32-where-it-shows-and-the-sheet-problem)). |
+| **Service will not stop** | After the wait something still answers: refused, nothing replaced. | Same as above; a second failure suggests restarting the Mac, then the offer comes back. |
+| **New service will not start, or fails its check** | `upgrade-verify` fails: "STOPPED at step N"; the old version is kept in `previous/`. | "Stopped part way"; Try Again; or the manual rollback ([section 10](#10-what-stays-manual-and-why)). |
+| **Disk full** | During `upgrade-prep`'s copy: nothing replaced; today the service stays stopped (proposed: start it again, [section 4.2](#42-flags-what-exists-and-what-is-new)). During `binaries`: an interrupted upgrade, finished by the next run (#494). | "Not enough free space"; Try Again after freeing space. |
+| **Helper signature or checksum mismatch** | The app refuses before running anything. | "This copy of Tadpole cannot finish the update"; download again. |
+| **Installed programs are not the recorded ones** | Setup's own refusal (#514): `previous/` is left alone. | Its sentence, in plain words; the manual route. |
+| **Power loss or crash mid-upgrade** | Recovered by the engine: a rerun finishes an interrupted upgrade and keeps the complete old copy (#494); an interrupted rollback blocks a plain setup until `--rollback` finishes (#514) [measured: tests with a fake service; [unverified] on a real Mac]. | Next launch: the dry run says "interrupted", the offer reads "An earlier update did not finish. Finish it now." and runs the same flow. |
+| **The app crashes or is force-quit mid-run** | The helper keeps running [inferred] and finishes or stops by itself, under the record lock. | Next launch: if the lock is still held, "Another Tadpole change is running"; then the dry run shows the real state. |
+| **A second app instance** (two copies of Tadpole open) | Both may show the offer. The record lock (2 s wait, then "another Tadpole change is running") and the recheck of `install.json` let only one run apply [read in code: `lock_and_recheck`]. The other gets "already done" or the lock sentence. | Harmless; one of them says "already up to date". |
+| **Two setups at once** (Terminal and app; #605) | The same lock: applies are serialized; a run whose plan was made from an older record stops before writing ("install.json changed after this plan was made") [read in code]. #605's other item (a stale snapshot between `--only` calls) does not arise: this design uses one process. | "Another Tadpole change is running"; Try Again. |
+| **Downgrade** (an older app dragged in by hand) | The engine treats any checksum difference as an upgrade today [read in code: `is_upgrade`]; an older daemon may then refuse the newer registry (`SchemaTooNew`). Proposed: `--upgrade-only` refuses a downgrade, and the app does not offer it. | "This app is older than its programs"; the manual rollback route. |
+| **A Sparkle update arrives during the run** | The relaunch is held (`RelaunchGate`) until the run ends and its result is closed [read in code]. | The existing line "An update is waiting…". |
+| **A worktree is being created** | The freeze check refuses before anything changes [read in code]. | "A worktree is being created right now…"; Try Again. |
+| **Doctor false alarm (#644)** | Doctor run from the Helpers copy compares the agent against the wrong folder. | Would read "Updated. One thing needs a look" after a clean run and print harmful advice. #644 is a prerequisite. |
+
+**Getting back to a working state, without guessing:**
+
+- **Finish the update** (the default): Try Again. The engine is idempotent and finishes a half-done run.
+- **Go back one version of the programs:** `tadpole setup --rollback` restores `~/.tadpole/previous/<old>`; data is restored only when the old service says it is too new, after a copy is kept in `previous/<old>/state-at-rollback/` (#513) [read in docs: [install guide 8](../install.md#8-update)]. For the app itself, reinstall the previous DMG by hand ([updates.md section 9](updates.md#9-rollback)). Both are manual in this design.
+
+## 7. Interplay with Sparkle's relaunch and the quit path of #647
+
+1. The person presses Check now (About), then **Install Update**, then **Install and Relaunch** in Sparkle's window.
+2. Sparkle's installer asks the app to quit with a quit Apple Event. With the #647 fix, every quit goes through one path: ask `WorkGuard` first; if refused, say why in front; if allowed, end the attached sheets, then terminate [read in code: treepool-332's work in progress, not merged; to be re-checked against the merged version]. Without it, an open About sheet drops the quit and the installer waits for ever (#647).
+3. Sparkle swaps the bundle and relaunches the new build (0.3 s with no sheet, [measured in #647]).
+4. The new app does the dry-run look and opens the offer ([section 3.1](#31-step-by-step)).
+5. During the run `WorkGuard.setupRunning` is true: the person's Quit is refused with the existing sentence, and a further `shouldPostponeRelaunchForUpdate` is held by `RelaunchGate` until the run ends **and** the result is closed [read in code].
+6. The finish run never sends a quit (`--keep-app`). A Terminal `tadpole setup` without `--keep-app` still does; it goes through the same quit path and is refused while the in-app run is going.
+
+What this design needs from the #647 work: the quit path must treat an in-app finish run exactly like any other setup run (refuse, hold), and the finish page must not be an attached sheet on top of another sheet. Nothing else; it does not need its own quit handling.
+
+## 8. The update rehearsal
+
+A rehearsal harness is being built in parallel by another worker (session treepool-335, branch `ao/update-rehearsal/harness`, nothing committed when this was written). It runs in a scratch `HOME` with a scratch socket, never the owner's install. For this design it must check:
+
+1. **The exact command line.** It runs the helper with the argument list the app will use, copied from one shared constant (a golden list), so the app and the rehearsal cannot drift.
+2. **Order of events.** `--events` lines arrive in step order, each started before done, and the last stdout document agrees with them.
+3. **The end state.** Installed programs and the record equal the new bundle's helpers by SHA-256; `previous/<old>` holds the complete old set; a second run reports every step already done and changes nothing.
+4. **Nothing else was written.** A before and after listing of the scratch `HOME` differs only under `~/.tadpole` and the service state folder: no shell file, no `LaunchAgents` change, no repository change.
+5. **No quit was sent.** The service seam records no `quit_app` call.
+6. **Git through the shim works during the run.** A loop of `git status` and one `git worktree add` in a scratch repository during the stop all exit 0 (the worktree is plain Git's).
+7. **Failure injections**, each ending in the documented state: a service that answers for 3 s after the stop (#627 class: passes with #646, refuses with nothing replaced if the answer outlasts the wait); no room for `previous/` (the old service is started again, if [section 4.2](#42-flags-what-exists-and-what-is-new)'s change is built); a process killed between the two program copies, then a rerun (#494); a held record lock (the lock sentence); an older bundle (refused as a downgrade); a damaged helper (the app-side check, with a fake verifier).
+8. **The real-Mac part, once, by the owner** (launchd and Sparkle cannot be rehearsed in a scratch `HOME`): Check now, Install and Relaunch with the About sheet open (no hang), the offer opens in front, Finish Update, time to Done [unverified until then], VoiceOver reads each step, the popover and About lines clear.
+
+## 9. Test plan
+
+**CLI** (crate `tadpole-cli`, fake services, scratch `HOME`; mutation-minded: each guard has a test that fails when the guard is removed):
+
+- `--upgrade-only` refuses, with nothing changed: a fresh install, `same_version`, a downgrade, every incompatible flag; it never acts on `path-line`, login agents or `enrol` even when they would act without it.
+- `--upgrade-only` runs the five steps and the doctor epilogue, and finishes an interrupted upgrade.
+- `--events`: one line per state change, valid JSON each, no path or repository name in any line; stdout unchanged with and without the flag.
+- The dry-run `update` object: `pending`, `direction` for upgrade, downgrade and same version, `interrupted`.
+- The old service is started again after a failure in `upgrade-prep` that comes after the stop and before any replacement; not started again after a replacement.
+- Existing upgrade, rollback and `--keep-app` tests unchanged and passing.
+
+**App** (`swift test`, fakes only; no test runs the real helper or reads the real home, as `SetupModel.live` already requires):
+
+- A finish model with a fake runner, a fake bundle verifier and a fake clock: states offer, checking, running, done, refused, stopped; the copy of each.
+- With a failing verifier the runner is **never called** (asserted).
+- The program URL is the bundle's helper, never `~/.tadpole/bin`, and the arguments equal the golden list.
+- `WorkGuard.isBusy` is true for the whole run and `outcomeOnScreen` until the result is closed; Check now and Start service are disabled during the run.
+- The offer opens by itself once per build and never runs anything by itself.
+- Accessibility: every row and button has a label; an announcement is posted per step change (fake announcer).
+- The after-check: a mismatch between the computed and installed checksums reads as a failure, not as Done.
+
+**Docs:** `scripts/test-docs-links.sh` on every changed page.
+
+**Real Mac:** the owner's run of [section 8](#8-the-update-rehearsal), item 8.
+
+## 10. What stays manual, and why
+
+| Stays manual | Why |
+|---|---|
+| **Rollback** (`tadpole setup --rollback`) | Rare, and it ends in a mixed state the app cannot explain well: a new app with old helpers would offer Finish updating again at once. It also asks the app to quit, by design. The "Stopped part way" result shows the line with a Copy button ([question 3](#12-open-questions-for-the-owner)). |
+| **Going back to an older app** | Sparkle offers no downgrade [unverified, updates.md section 9]; the previous DMG is reinstalled by hand, then the rollback above. |
+| **The PATH line, login agents, repositories, repinning Git** | First-run questions with their own consent; the finish run must not ask or act on them (section 5.4). They stay in the Set Up sheet and the CLI. |
+| **Developer builds** (ad hoc signed) | No release signature to check, so the app keeps today's Terminal guide for them. |
+| **A failure that Try Again does not fix** | Copy Report and the install guide; the Terminal line stays available behind a disclosure for one release ([question 4](#12-open-questions-for-the-owner)). |
+| **Uninstall** | Unchanged: `tadpole uninstall`. |
+
+## 11. Effort, phases and risks
+
+Estimates are agent-days [inferred]. Each phase is one task and one pull request (owner rule of 2026-12-09); both code phases are **HIGH RISK** (install and upgrade path).
+
+| Phase | Delivers | Effort |
+|---|---|---|
+| **0. Prerequisites (in flight)** | #646 (#627 stop wait), the #647 quit path (treepool-332), #644 doctor from Helpers (treepool-333). | already assigned |
+| **1. CLI** | `--upgrade-only`, `--events`, the dry-run `update` object with direction, starting the old service again after an early failure; tests; `tadpole setup --help` and [install guide 8](../install.md#8-update). | about **1.5 to 2** |
+| **2. App** | The finish page and model, the bundle verifier and checksum after-check, the once-per-build offer, the event-reading runner, `WorkGuard` wiring, Check now and Start service disabled during the run, VoiceOver, strings; the Terminal guide kept only for ad hoc builds and behind a disclosure; trust page edits of [section 5.5](#55-what-changes-on-the-trust-page). | about **2 to 3** |
+| **3. Rehearsal and the owner's run** | The checks of [section 8](#8-the-update-rehearsal) in the harness; the owner's one real update. | about **0.5 to 1**, plus about 20 minutes of the owner |
+
+Total about **4 to 6 agent-days**, against the 1.5 to 2 of the slice 2 row in [updates.md](updates.md#10-build-plan-estimates-and-open-questions); the difference is the bundle check, the scoped flag, the progress events and the failure copy, which that row did not include [inferred].
+
+**Risks**
+
+1. **The prerequisites slip.** Without #646 the first run fails for real users the way it did for the owner; without the #647 fix the update never reaches the page; without #644 a clean run says "needs a look" and gives harmful advice. Mitigation: phase 2 does not ship until all three are merged.
+2. **A real-Mac difference the fakes hide** (launchd timing, `Process` children after a crash, Security framework results on a notarized bundle). Mitigation: the owner's run in section 8 before a release claims it works; until then every such line stays [unverified].
+3. **Old app, new service, for a moment**, or the reverse after a failure. The protocol check in doctor exists; the app saying so in words when the service is older is a known follow-up (updates.md section 3) [read in docs].
+4. **The version-string compare in `SetupNeed`** misses rc-to-final updates [inferred]; the dry-run `update` object replaces it as the signal.
+5. **A run that outlives the app** cannot report to anyone; the next launch reads the state. Low impact, because the engine is idempotent and locked.
+6. **Scope creep into a supervisor.** The superseded own-updater plan ([updates-own-updater.md](updates-own-updater.md)) built a swap supervisor; this design deliberately adds none.
+
+## 12. Open questions for the owner
+
+1. **When does the person agree?** (a) Once per update: one press of Finish Update in Tadpole after each update. (b) Once ever: an "always finish updates for me" switch. (c) Sparkle's Install Update click also counts. **Recommendation: (a).** It costs one click and keeps "no automatic install in the alpha" true.
+2. **Should the offer open by itself after an update?** (a) Yes: once per new build, the main window comes to the front with the offer, running nothing. (b) No: only the banner, the popover line and About, as today. **Recommendation: (a).** A menu bar app's banner is easy to miss, and the helpers stay old until the person acts.
+3. **Undo in the app?** (a) No in the alpha: after a failed run that Try Again did not fix, show the `--rollback` line with a Copy button. (b) A "Go back to version {old}" button now (needs `--rollback --keep-app`, and leaves a new app with old helpers). **Recommendation: (a).** Rollback is rare, and (b) leads to a state the app would immediately offer to undo.
+4. **Keep the Terminal line visible for one release?** (a) Keep it behind a "Do it in Terminal instead" disclosure for the release that ships this, then remove it. (b) Remove it now (it stays only for developer builds). **Recommendation: (a).** It is the escape hatch if the in-app run meets a real-Mac surprise.
+5. **Release gate.** Ship the in-app finish only when #646, the #647 fix and #644 are merged and the owner's run of section 8 passed. **Recommendation: yes; target alpha.3,** keeping alpha.2's Terminal route as is.
+6. **Two tasks or one?** (a) Two sequential tasks, each one pull request: CLI first (phase 1), then the app (phase 2), as with `--keep-app` (#490) before its app use. (b) One task, one larger pull request. **Recommendation: (a).** They touch different areas, the app cannot be built before the flags exist, and each pull request stays reviewable.
+
+Related: [update plan](updates.md) · [install and setup](install-and-setup.md) · [launcher setup](launcher-setup.md) (section 10: an update never rewires) · [release guide](../release.md#the-update-key-made-once-kept-offline-loaded-once) · [trust page](../trust.md) · [install guide](../install.md#8-update) · [brief](../brief.md)
