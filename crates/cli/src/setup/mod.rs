@@ -15,6 +15,7 @@ mod preflight;
 pub(crate) mod sha256;
 mod steps_files;
 mod steps_service;
+mod stopped;
 #[cfg(test)]
 mod tests;
 pub(crate) mod upgrade;
@@ -112,6 +113,21 @@ pub enum Consent {
 pub trait Services {
     /// Does something answer on the service socket?
     fn answers(&self) -> bool;
+    /// Wait until the stopped service no longer owns its socket or state.
+    fn wait_stopped(&self) -> Result<(), String> {
+        let start = std::time::Instant::now();
+        stopped::wait(
+            || {
+                if self.answers() {
+                    Err("Something still answers on the service's socket.".into())
+                } else {
+                    Ok(())
+                }
+            },
+            || start.elapsed(),
+            std::thread::sleep,
+        )
+    }
     /// Is a plain-process service (not the launchd agent) running?
     fn manual_running(&self) -> bool;
     fn stop_manual(&self) -> Result<(), String>;
