@@ -21,6 +21,10 @@ public final class LaunchersModel {
     public private(set) var sheetChecked = false
 
     @ObservationIgnored private let runner: SetupRunner
+    /// Bumped on every begin and close; an answer asked for by an earlier sheet is dropped. Without it, a Cancel and a
+    /// reopen of the same program and action let the old dry run fill the new sheet, and the confirm would run over a
+    /// preview that was not this request's.
+    @ObservationIgnored private var session = 0
 
     public init(runner: SetupRunner) {
         self.runner = runner
@@ -86,12 +90,14 @@ public final class LaunchersModel {
     /// Opens the sheet and asks for a dry run. Changes nothing. Refused while another sheet is open.
     public func begin(_ kind: LauncherChangeKind, id: String) async {
         guard sheet == nil else { return }
+        session += 1
+        let mine = session
         sheetChecked = false
         let name = list?.launchers.first { $0.id == id }?.name ?? id
         sheet = LauncherSheet(kind: kind, id: id, name: name, phase: .loading)
         let answer = await ask(Self.dryRunArguments(kind, id: id), as: LauncherChange.self)
-        // The person may have pressed Cancel while the dry run ran.
-        guard sheet?.id == id, sheet?.kind == kind, sheet?.phase == .loading else { return }
+        // The person may have pressed Cancel while the dry run ran, and opened a sheet again.
+        guard mine == session else { return }
         switch answer {
         case .success(let change):
             // The program's own name for it, when the list was not read yet.
@@ -118,6 +124,7 @@ public final class LaunchersModel {
     @discardableResult
     public func close() -> Bool {
         guard !isWorking else { return false }
+        session += 1
         sheet = nil
         return true
     }
@@ -134,8 +141,10 @@ public final class LaunchersModel {
 
     /// The sheet's Check Again: read the list again (tiers 1 and 2 of `verify` run inside it) and show the row.
     public func checkAgain() async {
+        let mine = session
         await refresh()
-        if sheet != nil { sheetChecked = true }
+        // Only the sheet it was pressed in: not one opened while the list was read.
+        if mine == session, sheet != nil { sheetChecked = true }
     }
 
     /// The row of the open sheet's program in the latest list, for "Check Again" after a set up.
