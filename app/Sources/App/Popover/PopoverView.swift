@@ -166,8 +166,9 @@ public struct MenuBarContentView: View {
             UIActionRow(summary.reviewCleanupTitle, symbol: "trash.slash") { reviewCleanup() }
             UIActionRow("Settings…", symbol: "gearshape", hint: "⌘,") { openInWindow(.settings) }
                 .keyboardShortcut(",")
+            // Through the quit guard: a plain terminate is dropped while a sheet is open in the window.
             UIActionRow("Quit Tadpole", symbol: "power", tint: .secondary, hint: "⌘Q") {
-                NSApplication.shared.terminate(nil)
+                QuitRequest.shared.request()
             }
             .keyboardShortcut("q")
         }
