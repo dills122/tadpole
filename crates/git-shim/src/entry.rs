@@ -62,12 +62,6 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
         Err(why) => return fail_open(&args, &guard, exe.as_deref(), &why, &[]),
     };
 
-    // Apple's /usr/bin/git launcher costs an extra process per call. When the
-    // pinned Git is the launcher, run the real Git behind it (same version, see
-    // `tadpole_core::git::launcher`); anything uncertain keeps the pin as is.
-    // Done after the self-check above, once, and used for every Git this run starts.
-    let real_git = launcher::resolve_unverified(&real_git);
-
     let explain_on = explain_enabled(std::env::var_os(EXPLAIN_ENV).as_deref());
     let report = Report::default();
     if guard.nested() {
@@ -82,8 +76,15 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
             } else {
                 CancelToken::default()
             };
+            // Apple's /usr/bin/git launcher costs an extra process per call, so
+            // the Git calls a handler makes run the real Git behind it (same
+            // version, see `tadpole_core::git::launcher`). Resolved only when a
+            // handler is asked: the pass-through below runs the pin as
+            // configured, so what Git starts sees the launcher's environment
+            // exactly as under plain Git (#630).
             let pinned = Pinned {
                 real_git: real_git.clone(),
+                spawn_git: launcher::resolve_unverified,
                 child_marker: guard.child_marker(),
                 report: report.clone(),
             };
@@ -105,8 +106,10 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
     if explain_on {
         print_explain(&report);
     }
-    // Replaces this process: same argv tail, cwd, stdio and environment, plus
-    // the marker. Only returns on failure.
+    // Replaces this process with the pin as configured (never the Git behind
+    // Apple's launcher, #630): same argv tail, cwd, stdio and environment, plus
+    // the recursion guard (`MARKER_ENV` and its pre-rename `LEGACY_MARKER_ENV`).
+    // Only returns on failure.
     let err = Command::new(&real_git)
         .args(&args)
         .env(MARKER_ENV, guard.child_marker())

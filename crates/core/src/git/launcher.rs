@@ -18,8 +18,15 @@
 //!   is not the launcher itself.
 //!
 //! Anything else returns the program unchanged. This only picks the Git that
-//! Tadpole spawns and the one the shim execs for pass-through; it never
-//! changes which Git a user's own commands run.
+//! Tadpole itself spawns (the clone backend, and the shim's handler for the
+//! forms it takes over); it never changes which Git a user's own commands run.
+//!
+//! The shim's pass-through does **not** use it (#630): the launcher adds
+//! `SDKROOT`, `CPATH`, `LIBRARY_PATH` and `MANPATH` to the environment of
+//! everything Git starts, so skipping it would change what a user's hooks and
+//! aliases see. A known limit remains for the clone path: hooks that the Git
+//! calls of a creation fire (`reference-transaction`, and the `post-checkout`
+//! the shim runs itself) do not get those four variables.
 
 use std::ffi::OsString;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};

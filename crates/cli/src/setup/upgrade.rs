@@ -411,12 +411,10 @@ impl Step for UpgradePrep {
                 )
             })?;
         }
-        if ctx.services.answers() {
-            return Err(problem(
-                "Something still answers on the service's socket after stopping it.",
-                "Run `tadpole service status`, stop it, then run setup again. Nothing has been replaced.",
-            ));
-        }
+        ctx.services.wait_stopped().map_err(|why| problem(
+            why,
+            "Run `tadpole service status`, stop the reported process, then run setup again. Nothing has been replaced.",
+        ))?;
         // #494: an upgrade that was interrupted already kept the complete old set. The installed
         // programs may be a mix of old and new now, so they are NOT copied over it: it stays,
         // and `--rollback` still goes back to it.
@@ -719,11 +717,9 @@ fn restore_state(ctx: &Ctx<'_>, prev: &Previous) -> Result<PathBuf, String> {
     ctx.services
         .stop_service()
         .map_err(|e| format!("Could not stop the service: {e}. {UNCHANGED}"))?;
-    if ctx.services.answers() {
-        return Err(format!(
-            "Something still answers on the service's socket after stopping it. {UNCHANGED}"
-        ));
-    }
+    ctx.services
+        .wait_stopped()
+        .map_err(|why| format!("{why} {UNCHANGED}"))?;
     // 2. Keep the state as it is now.
     let live = state_files(&state)
         .map_err(|e| format!("Cannot read {}: {e}. {UNCHANGED}", ctx.tilde(&state)))?;
@@ -925,8 +921,11 @@ pub fn rollback(
     }
     if ctx.services.answers() {
         if let Err(e) = ctx.services.stop_service() {
-            return Ok(fail(format!("Could not stop the service: {e}"), false));
+            return Ok(refused(format!("Could not stop the service: {e}\nNothing has been replaced. Run `tadpole service status`, then try rollback again.")));
         }
+    }
+    if let Err(why) = ctx.services.wait_stopped() {
+        return Ok(refused(format!("{why} Nothing has been replaced. Run `tadpole service status`, stop the reported process, then try rollback again.")));
     }
     // #514: say on disk, before the first file is put back, that a rollback is under way. Until
     // it is done, `tadpole setup` leaves ~/.tadpole/previous alone and says to finish it.
@@ -1168,11 +1167,6 @@ impl Upgrader for RealUpgrader<'_> {
         let probe = crate::restart::Probe {
             home: self.home.clone(),
             app_running: &crate::restart::app_running,
-            installed_daemon: self
-                .home
-                .as_ref()
-                .map(|h| h.join(".tadpole/bin/tadpoled"))
-                .filter(|p| p.is_file()),
         };
         let path = std::env::var_os("PATH");
         let json = match crate::commands::doctor(self.client, path.as_deref(), None, &probe) {

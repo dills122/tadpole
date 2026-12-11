@@ -24,8 +24,11 @@ pub struct Context {
     /// (`CreateOptions::cancel`): it stops running Git children, keeps what
     /// exists, journaled, and returns for recovery.
     pub cancel: CancelToken,
-    /// The pinned real Git (absolute). A handler runs this program for every
-    /// Git it needs, never `git` from `PATH`, where it would find the shim.
+    /// The Git a handler runs for every Git call it makes, never `git` from
+    /// `PATH`, where it would find the shim: the pin, or the real Git behind
+    /// Apple's `/usr/bin/git` launcher ([`Pinned::spawn_git`]). Only Tadpole's
+    /// own Git calls skip the launcher; a pass-through runs the pin as
+    /// configured (#630).
     pub real_git: PathBuf,
     /// Value of the recursion marker (`guard::MARKER_ENV`) for every process a
     /// handler starts: a hook or alias of that Git that calls `git` through
@@ -40,7 +43,14 @@ pub struct Context {
 /// marker children get. The entry point fills it from its configuration and guard.
 #[derive(Debug, Clone)]
 pub struct Pinned {
+    /// The pin as configured. A pass-through runs exactly this program, so
+    /// everything Git starts sees the environment plain Git gives it (Apple's
+    /// launcher adds `SDKROOT`, `CPATH`, `LIBRARY_PATH` and `MANPATH`, #630).
     pub real_git: PathBuf,
+    /// Maps the pin to the Git a handler spawns ([`Context::real_git`]).
+    /// Called only when a handler is asked, so a pass-through never pays for
+    /// it. The entry point uses `tadpole_core::git::launcher::resolve_unverified`.
+    pub spawn_git: fn(&Path) -> PathBuf,
     pub child_marker: OsString,
     /// Filled by `decide` and the handler; the entry point reads it afterwards.
     pub report: Report,
@@ -133,7 +143,7 @@ pub fn decide(
         cwd: cwd.to_path_buf(),
         globals,
         cancel: cancel.clone(),
-        real_git: pinned.real_git.clone(),
+        real_git: (pinned.spawn_git)(&pinned.real_git),
         child_marker: pinned.child_marker.clone(),
         report: pinned.report.clone(),
     };
@@ -183,17 +193,20 @@ mod tests {
     fn pinned() -> Pinned {
         Pinned {
             real_git: PathBuf::from("/usr/bin/git"),
+            spawn_git: |p| p.to_path_buf(),
             child_marker: OsString::from("1"),
             report: Report::default(),
         }
     }
 
-    type Seen = (PathBuf, Vec<OsString>, Vec<OsString>, WorktreeAdd);
+    type Seen = (PathBuf, Vec<OsString>, Vec<OsString>, WorktreeAdd, PathBuf);
 
     /// Records what it was asked to do and answers with `answer`.
     struct Recorder {
         answer: Dispatch,
         seen: RefCell<Vec<Seen>>,
+        /// `Context::real_git` of each `unreproducible_flag` call.
+        flagged: RefCell<Vec<PathBuf>>,
     }
 
     impl Recorder {
@@ -201,6 +214,7 @@ mod tests {
             Recorder {
                 answer,
                 seen: RefCell::new(Vec::new()),
+                flagged: RefCell::new(Vec::new()),
             }
         }
     }
@@ -212,8 +226,13 @@ mod tests {
                 ctx.globals.dirs.clone(),
                 ctx.globals.config.clone(),
                 add.clone(),
+                ctx.real_git.clone(),
             ));
             self.answer
+        }
+
+        fn unreproducible_flag(&self, ctx: &Context, _reason: &'static str) {
+            self.flagged.borrow_mut().push(ctx.real_git.clone());
         }
     }
 
@@ -338,5 +357,43 @@ mod tests {
             ),
             Decision::Passthrough
         );
+    }
+
+    /// The pin is resolved for a handler only (#630): the handler's own Git
+    /// calls may skip Apple's launcher, a pass-through never does, and the
+    /// resolver does not run for a call no handler sees.
+    #[test]
+    fn only_a_handler_gets_the_resolved_git_and_only_when_asked() {
+        fn resolved(_: &Path) -> PathBuf {
+            PathBuf::from("/Xcode.app/Contents/Developer/usr/bin/git")
+        }
+        thread_local!(static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        fn counting(p: &Path) -> PathBuf {
+            CALLS.with(|c| c.set(c.get() + 1));
+            resolved(p)
+        }
+        let pin = Pinned {
+            spawn_git: counting,
+            ..pinned()
+        };
+        let h = Recorder::new(Dispatch::Passthrough);
+        let run =
+            |args: &[&str]| decide(&argv(args), Path::new("/cwd"), &no_env, &h, &token(), &pin);
+        assert_eq!(run(&["status"]), Decision::Passthrough);
+        assert_eq!(
+            CALLS.with(|c| c.get()),
+            0,
+            "a plain pass-through resolved the pin"
+        );
+        assert_eq!(run(SUPPORTED), Decision::Passthrough);
+        assert_eq!(h.seen.borrow()[0].4, resolved(Path::new("")));
+        assert_eq!(
+            run(&["worktree", "add", "--force", "/wt", "main"]),
+            Decision::Passthrough
+        );
+        assert_eq!(*h.flagged.borrow(), [resolved(Path::new(""))]);
+        assert_eq!(CALLS.with(|c| c.get()), 2);
+        // The pin itself, what the entry point execs, is left as configured.
+        assert_eq!(pin.real_git, PathBuf::from("/usr/bin/git"));
     }
 }

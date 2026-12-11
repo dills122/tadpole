@@ -97,19 +97,26 @@ fn running_pid(paths: &Paths) -> Option<u32> {
 
 /// Is `pid` alive and a `tadpoled`? Checked by name so a recycled pid is never signalled.
 fn is_our_daemon(pid: u32) -> bool {
-    Command::new("ps")
+    daemon_identity(pid).unwrap_or(false)
+}
+
+/// Setup must distinguish a foreign recycled pid from a failed identity check.
+pub(crate) fn daemon_identity(pid: u32) -> Result<bool, String> {
+    let out = Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "command="])
         .output()
-        .map(|o| {
-            o.status.success()
-                && String::from_utf8_lossy(&o.stdout)
-                    .split_whitespace()
-                    // argv0, or argv1 when the daemon is a script run through an interpreter.
-                    .take(2)
-                    .filter_map(|word| Path::new(word).file_name())
-                    .any(|n| n == DAEMON_NAME)
-        })
-        .unwrap_or(false)
+        .map_err(|e| format!("Cannot identify process {pid}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Cannot identify process {pid}; its process information is unavailable."
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        // argv0, or argv1 when the daemon is a script run through an interpreter.
+        .take(2)
+        .filter_map(|word| Path::new(word).file_name())
+        .any(|n| n == DAEMON_NAME))
 }
 
 fn alive(pid: u32) -> bool {
@@ -324,13 +331,24 @@ fn log_tail(log: &Path) -> String {
 }
 
 pub fn stop(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> {
+    stop_inner(env, dir, true)
+}
+
+/// Setup checks socket holders before removing stale state itself (#627).
+pub(crate) fn stop_for_upgrade(env: &AgentEnv) -> Result<Output, CliError> {
+    stop_inner(env, None, false)
+}
+
+fn stop_inner(env: &AgentEnv, dir: Option<&str>, cleanup: bool) -> Result<Output, CliError> {
     let paths = Paths::new(resolve_dir_with(dir, env.home.clone())?);
     let json_of = |state: &str| json!({ "state": state, "dir": paths.dir, "socket": paths.socket });
     if agent_for(env, &paths).is_some() && env.host.print(&env.domain(), SERVICE_LABEL).is_some() {
         env.host
             .bootout(&env.domain(), SERVICE_LABEL)
             .map_err(|e| local(format!("Could not stop the launchd agent: {e}")))?;
-        let _ = clean_stale(&paths);
+        if cleanup {
+            let _ = clean_stale(&paths);
+        }
         let mut out = json_of("stopped");
         out["how"] = json!("launchd_agent");
         return Ok(Output::ok(
@@ -374,8 +392,10 @@ pub fn stop(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> {
         std::thread::sleep(Duration::from_millis(50));
     }
     let _ = fs::remove_file(&paths.pid);
-    // Only the socket this module's directory owns.
-    let _ = fs::remove_file(&paths.socket);
+    // Setup defers socket cleanup until it has also checked for other holders.
+    if cleanup {
+        let _ = fs::remove_file(&paths.socket);
+    }
     Ok(Output::ok(
         json_of("stopped"),
         format!(
@@ -558,6 +578,38 @@ fn what_stays(paths: &Paths, log: &Path) -> String {
     )
 }
 
+/// The service program setup recorded, independent of which CLI copy is running.
+/// Only the pinned location is eligible: app updates must not replace a launchd program.
+pub(crate) fn installed_daemon(home: &Path) -> Result<PathBuf, String> {
+    let record = crate::setup::manifest::Manifest::load(&home.join(".tadpole/install.json"))
+        .map_err(|_| "The Tadpole install record cannot be read. Run `tadpole setup` to repair it.".to_string())?
+        .ok_or_else(|| "Tadpole has no install record. Run `tadpole setup` before installing the service at login.".to_string())?;
+    let pinned = home.join(".tadpole/bin/tadpoled");
+    if !record
+        .files
+        .iter()
+        .any(|file| Path::new(&file.path) == pinned)
+    {
+        return Err("The install record does not name ~/.tadpole/bin/tadpoled. Run `tadpole setup` to repair it.".into());
+    }
+    refuse_bundle_program(&pinned)?;
+    Ok(pinned)
+}
+
+fn refuse_bundle_program(path: &Path) -> Result<(), String> {
+    let in_bundle = |p: &Path| {
+        p.components().any(|c| {
+            Path::new(c.as_os_str())
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        })
+    };
+    if in_bundle(path) || path.canonicalize().is_ok_and(|p| in_bundle(&p)) {
+        return Err("The service cannot run at login from inside an app bundle. Run `tadpole setup` to copy the programs to ~/.tadpole/bin first. Nothing was changed.".into());
+    }
+    Ok(())
+}
+
 /// `tadpole service install`: write the launchd user agent and load it. Opt-in; `uninstall`
 /// undoes exactly this.
 pub fn install(
@@ -568,7 +620,17 @@ pub fn install(
     env.guard()?;
     let paths = Paths::new(resolve_dir_with(dir, env.home.clone())?);
     check_socket_len(&paths)?;
-    let daemon = absolute_path(daemon_binary(daemon)?)?;
+    let daemon = match daemon {
+        Some(given) => absolute_path(PathBuf::from(given))?,
+        None => {
+            let home = env.home.as_deref().ok_or_else(|| local("HOME is not set, so the installed service program cannot be found. Nothing was changed.".into()))?;
+            installed_daemon(home).map_err(local)?
+        }
+    };
+    refuse_bundle_program(&daemon).map_err(local)?;
+    if !daemon.is_file() {
+        return Err(local(format!("There is no `tadpoled` at {}. Run `tadpole setup` to repair the installed programs, or pass --daemon <path> outside an app bundle.", daemon.display())));
+    }
     let plist_path = env.plist_path(SERVICE_LABEL).ok_or_else(|| {
         local("HOME is not set, so there is no ~/Library/LaunchAgents to use.".into())
     })?;
@@ -646,7 +708,7 @@ pub fn install(
         json_of(if answers { "installed" } else { "installed_not_answering" }, pid),
         format!(
             "Installed the Tadpole service agent and loaded it. {state_line}\n  agent file: {}\n  runs:       {}\n  log:        {}\n\
-             It starts at every login and restarts only if it fails. If you move or rebuild the program, run `tadpole service install` again.{pinned}\n\
+             It starts at every login and restarts only if it fails. Run `tadpole setup` to repair the installed programs if they are moved or replaced.{pinned}\n\
              Undo: `tadpole service uninstall` (the manual `tadpole service start` and `stop` keep working).",
             plist_path.display(),
             daemon.display(),
@@ -840,6 +902,105 @@ mod tests {
         }
         fn install(&self) -> Result<Output, CliError> {
             install(&self.env(), self.dir.to_str(), self.daemon.to_str())
+        }
+    }
+
+    fn record_daemon(f: &Fixture) -> PathBuf {
+        use crate::setup::manifest::{FileEntry, Manifest};
+        let pinned = f.home.path().join(".tadpole/bin/tadpoled");
+        fs::create_dir_all(pinned.parent().unwrap()).unwrap();
+        fs::write(&pinned, "#!/bin/sh\n").unwrap();
+        let mut record = Manifest::new("test", std::time::SystemTime::UNIX_EPOCH);
+        record.files.push(FileEntry {
+            path: pinned.display().to_string(),
+            sha256: "fake".into(),
+        });
+        record
+            .save(&f.home.path().join(".tadpole/install.json"))
+            .unwrap();
+        pinned
+    }
+
+    #[test]
+    fn default_install_uses_the_recorded_copy_with_fake_launchctl() {
+        let f = fixture();
+        let pinned = record_daemon(&f);
+        let out = install(&f.env(), f.dir.to_str(), None).unwrap();
+        assert_eq!(out.json["binary"], pinned.display().to_string());
+        assert_eq!(
+            launchd::program_arguments(&fs::read_to_string(f.plist()).unwrap())[0],
+            pinned.display().to_string()
+        );
+        assert_eq!(
+            f.host.calls(),
+            vec![format!("bootstrap gui/501 {}", f.plist().display())]
+        );
+    }
+
+    #[test]
+    fn install_refuses_a_bundle_path_without_changing_the_agent() {
+        let f = fixture();
+        let bundle = f
+            .home
+            .path()
+            .join("Applications/Tadpole.app/Contents/Helpers/tadpoled");
+        fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+        fs::write(&bundle, "#!/bin/sh\n").unwrap();
+        let error = install(&f.env(), f.dir.to_str(), bundle.to_str())
+            .unwrap_err()
+            .human();
+        assert!(error.contains("tadpole setup"), "{error}");
+        assert!(!f.plist().exists());
+        assert!(f.host.calls().is_empty());
+    }
+
+    #[test]
+    fn default_install_refuses_an_unusable_record_without_launchctl() {
+        for state in ["absent", "broken", "unrecorded", "missing"] {
+            let f = fixture();
+            let pinned = record_daemon(&f);
+            let record = f.home.path().join(".tadpole/install.json");
+            match state {
+                "absent" => fs::remove_file(&record).unwrap(),
+                "broken" => fs::write(&record, "not json").unwrap(),
+                "unrecorded" => {
+                    let mut m = crate::setup::manifest::Manifest::load(&record)
+                        .unwrap()
+                        .unwrap();
+                    m.files.clear();
+                    m.save(&record).unwrap();
+                }
+                "missing" => fs::remove_file(pinned).unwrap(),
+                _ => unreachable!(),
+            }
+            let before = fs::read(&record).ok();
+            let error = install(&f.env(), f.dir.to_str(), None).unwrap_err().human();
+            assert!(error.contains("tadpole setup"), "{state}: {error}");
+            assert!(!f.plist().exists());
+            assert!(f.host.calls().is_empty());
+            assert_eq!(fs::read(&record).ok(), before);
+        }
+    }
+
+    #[test]
+    fn install_refuses_a_symlink_into_a_bundle_even_at_the_recorded_location() {
+        use std::os::unix::fs::symlink;
+        let f = fixture();
+        let pinned = record_daemon(&f);
+        let bundle = f
+            .home
+            .path()
+            .join("Apps/Tadpole.app/Contents/Helpers/tadpoled");
+        fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+        fs::rename(&pinned, &bundle).unwrap();
+        symlink(&bundle, &pinned).unwrap();
+        for daemon in [None, pinned.to_str()] {
+            let error = install(&f.env(), f.dir.to_str(), daemon)
+                .unwrap_err()
+                .human();
+            assert!(error.contains("inside an app bundle"), "{error}");
+            assert!(!f.plist().exists());
+            assert!(f.host.calls().is_empty());
         }
     }
 

@@ -176,9 +176,6 @@ pub fn to_json(i: &Inputs, steps: &[Step]) -> Value {
 pub struct Probe<'a> {
     pub home: Option<PathBuf>,
     pub app_running: &'a dyn Fn(&Path, &Path) -> bool,
-    /// The `tadpoled` next to this program, if there is one: what `service install` would
-    /// record.
-    pub installed_daemon: Option<PathBuf>,
 }
 
 /// Is the tray running? A process whose command line names the bundle's executable or the bare
@@ -230,7 +227,8 @@ pub fn gather(
     let service_agent_installed = have_home && matches!(service_plist, Ok(Some(_)));
     let service_agent_stale = match &service_plist {
         Ok(Some(text)) if have_home => {
-            service_agent_problem(text, probe.installed_daemon.as_deref())
+            let installed = crate::service::installed_daemon(&home).ok();
+            service_agent_problem(text, installed.as_deref())
         }
         _ => None,
     };
@@ -422,7 +420,6 @@ mod tests {
         let probe = Probe {
             home: Some(home.path().to_path_buf()),
             app_running: &running,
-            installed_daemon: None,
         };
         let i = gather(&probe, true, false, None, None);
         assert_eq!(i.app, App::NoBundle);
@@ -453,7 +450,6 @@ mod tests {
         let probe = Probe {
             home: Some(home.to_path_buf()),
             app_running: &running,
-            installed_daemon: None,
         };
         let mut i = gather(&probe, true, false, None, None);
         i.shim = ShimRestart::NotFirst {
@@ -542,10 +538,18 @@ mod tests {
 
     fn gather_with(home: &Path, installed: Option<&Path>) -> Inputs {
         let running = |_: &Path, _: &Path| true;
+        if let Some(installed) = installed {
+            use crate::setup::manifest::{FileEntry, Manifest};
+            let mut record = Manifest::new("test", std::time::SystemTime::UNIX_EPOCH);
+            record.files.push(FileEntry {
+                path: installed.display().to_string(),
+                sha256: "fake".into(),
+            });
+            record.save(&home.join(".tadpole/install.json")).unwrap();
+        }
         let probe = Probe {
             home: Some(home.to_path_buf()),
             app_running: &running,
-            installed_daemon: installed.map(Path::to_path_buf),
         };
         gather(&probe, true, false, None, None)
     }
@@ -553,6 +557,38 @@ mod tests {
     fn touch(p: &Path) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, "x").unwrap();
+    }
+
+    #[test]
+    fn doctor_compares_the_agent_with_the_install_record() {
+        use crate::setup::manifest::{FileEntry, Manifest};
+        let (home, agents) = agent_home();
+        let pinned = home.path().join(".tadpole/bin/tadpoled");
+        let helpers = home
+            .path()
+            .join("Applications/Tadpole.app/Contents/Helpers/tadpoled");
+        touch(&pinned);
+        touch(&helpers);
+        let mut record = Manifest::new("test", std::time::SystemTime::UNIX_EPOCH);
+        record.files.push(FileEntry {
+            path: pinned.display().to_string(),
+            sha256: "fake".into(),
+        });
+        record
+            .save(&home.path().join(".tadpole/install.json"))
+            .unwrap();
+        write_service_agent(&agents, &pinned);
+        let i = gather_with(home.path(), None);
+        assert_eq!(i.service_agent_stale, None);
+        assert!(!steps(&i).iter().any(|s| s.id == "service_agent"));
+        write_service_agent(&agents, &helpers);
+        let i = gather_with(home.path(), None);
+        let why = i
+            .service_agent_stale
+            .as_ref()
+            .expect("bundle agent must be repaired");
+        assert!(why.contains(&pinned.display().to_string()), "{why}");
+        assert_eq!(steps(&i)[0].command, "tadpole service install");
     }
 
     #[test]

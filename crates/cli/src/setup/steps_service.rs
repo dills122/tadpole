@@ -53,6 +53,21 @@ pub struct RealServices<'a> {
 }
 
 impl RealServices<'_> {
+    fn wait_for_stop(&self, pid: Option<u32>) -> Result<(), String> {
+        let socket = self
+            .socket()
+            .ok_or("HOME is not set; cannot check the stopped service.")?;
+        let start = std::time::Instant::now();
+        super::stopped::wait(
+            || {
+                super::stopped::probe(&socket, pid, |socket| {
+                    super::stopped::holders(socket, start + super::stopped::LIMIT)
+                })
+            },
+            || start.elapsed(),
+            std::thread::sleep,
+        )
+    }
     fn socket(&self) -> Option<PathBuf> {
         self.env
             .home
@@ -125,7 +140,18 @@ impl Services for RealServices<'_> {
         text(service::uninstall(self.env, None))
     }
     fn stop_service(&self) -> Result<(), String> {
-        text(service::stop(self.env, None))
+        // launchctl bootout can return before the process exits. Remember its pid while
+        // launchd still knows it, even if shutdown closes the listener before the registry.
+        // status consults launchd only for a plist belonging to this HOME and socket.
+        let pid = service::status(self.env, None)
+            .ok()
+            .and_then(|out| out.json["pid"].as_u64())
+            .and_then(|pid| u32::try_from(pid).ok());
+        text(service::stop_for_upgrade(self.env))?;
+        self.wait_for_stop(pid)
+    }
+    fn wait_stopped(&self) -> Result<(), String> {
+        self.wait_for_stop(None)
     }
     fn uninstall_app_login(&self) -> Result<(), String> {
         text(app_login::uninstall_login(self.env))

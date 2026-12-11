@@ -17,7 +17,7 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 #[cfg(test)]
@@ -38,15 +38,16 @@ pub(crate) fn take_events() -> Vec<String> {
     EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()))
 }
 
-/// Write `bytes` to `tmp` (created or truncated), give it `mode`, and flush it to disk.
+/// Exclusively create `tmp`, give it `mode`, write `bytes`, and flush it to disk.
+/// A planted link or stale temporary file is never opened or truncated.
 pub(crate) fn write_synced(tmp: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let mut f = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
+        .mode(mode)
         .open(tmp)?;
-    f.write_all(bytes)?;
     f.set_permissions(fs::Permissions::from_mode(mode))?;
+    f.write_all(bytes)?;
     f.sync_all()?;
     note(|| format!("sync {}", tmp.display()));
     Ok(())
@@ -69,6 +70,31 @@ pub(crate) fn rename_synced(tmp: &Path, target: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_planted_temporary_link_cannot_truncate_or_chmod_an_outside_file() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("keep");
+        fs::write(&target, "keep these bytes").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o666)).unwrap();
+        let tmp = home.path().join(".git.tmp");
+        std::os::unix::fs::symlink(&target, &tmp).unwrap();
+        assert!(write_synced(&tmp, b"new", 0o755).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"keep these bytes");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o666
+        );
+        fs::remove_file(&tmp).unwrap();
+        fs::hard_link(&target, &tmp).unwrap();
+        assert!(write_synced(&tmp, b"new", 0o755).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"keep these bytes");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o666
+        );
+    }
 
     #[test]
     fn the_file_is_flushed_before_the_rename_and_the_folder_after_it() {

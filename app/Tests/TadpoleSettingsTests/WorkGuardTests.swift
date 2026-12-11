@@ -330,4 +330,86 @@ final class WorkGuardTests: XCTestCase {
         w.cycleEnded()
         XCTAssertEqual(g.update, .heldForWork, "a held relaunch is the gate's to clear")
     }
+
+    // MARK: the update's own quit, refused because work started, resumes by itself (FIX-UPDATE-RELAUNCH)
+
+    /// Sparkle asks to hold its relaunch only once. When its quit then meets new work, the quit is refused and the gate
+    /// waits again; once the work and its result are done it asks Sparkle to try the quit again (Sparkle's own
+    /// "retry terminating the application"), so the person never has to quit by hand.
+    func testTheUpdatesRefusedQuitWaitsForTheWorkAndThenRetriesByItself() async {
+        let flags = Flags(busy: true, sheet: true)
+        let (gate, sleeper, g) = makeGate(busy: { flags.busy }, outcomeOnScreen: { flags.sheet })
+        g.onUpdateQuitRefused = { gate.resumeAfterRefusedQuit() }
+        var retried = 0
+        g.retryRelaunch = { retried += 1 }
+        g.update = .installing
+
+        XCTAssertEqual(g.answerQuit(), WorkGuard.updateWaitsForWorkSentence)
+        XCTAssertEqual(g.update, .heldForWork, "the app says an update is waiting while it holds")
+        XCTAssertTrue(gate.isWaiting)
+
+        await settle { sleeper.isWaiting }
+        flags.busy = false
+        sleeper.release()
+        await settle { sleeper.isWaiting }
+        XCTAssertEqual(retried, 0, "the result is still on screen")
+
+        flags.sheet = false
+        sleeper.release()
+        await settle { retried > 0 }
+        XCTAssertEqual(retried, 1)
+        XCTAssertEqual(g.update, .installing, "the quit that follows is the update's own")
+        XCTAssertFalse(gate.isWaiting)
+    }
+
+    func testWithoutSparklesRetryARefusedUpdateQuitArmsNothing() {
+        let (gate, _, g) = makeGate(busy: { true })
+        g.onUpdateQuitRefused = { gate.resumeAfterRefusedQuit() }
+        g.update = .installing
+        XCTAssertEqual(g.answerQuit(), WorkGuard.updateWaitsForWorkSentence)
+        XCTAssertFalse(gate.isWaiting)
+        XCTAssertEqual(g.update, .installing)
+    }
+
+    /// Only the update's quit re-arms the gate: a refused quit with no chosen update, or one still waiting for an answer,
+    /// leaves the update alone.
+    func testOnlyAChosenUpdatesRefusedQuitArmsTheGate() {
+        for u in [PendingUpdate.none, .awaitingAnswer, .heldForWork] {
+            let g = WorkGuard()
+            g.isBusy = { true }
+            var armed = 0
+            g.onUpdateQuitRefused = { armed += 1 }
+            g.update = u
+            XCTAssertNotNil(g.answerQuit(), "\(u)")
+            XCTAssertEqual(armed, 0, "\(u)")
+        }
+        let g = WorkGuard()
+        var armed = 0
+        g.onUpdateQuitRefused = { armed += 1 }
+        g.update = .installing
+        XCTAssertNil(g.answerQuit(), "nothing runs: the update's quit goes ahead")
+        XCTAssertEqual(armed, 0)
+    }
+
+    func testTheRefusedUpdateQuitSentenceSaysItInstallsByItself() {
+        let s = WorkGuard.updateWaitsForWorkSentence
+        XCTAssertTrue(s.contains("by itself"), s)
+        XCTAssertFalse(s.contains("quit Tadpole"), "the person no longer has to quit by hand: \(s)")
+        for word in ["error", "nil", "Sparkle", "relaunch", "postpone", "terminate"] { XCTAssertFalse(s.contains(word), s) }
+    }
+
+    func testSparklesRetryIsKeptOnlyForTheUpdateCycle() {
+        let g = WorkGuard()
+        let w = WaitingUpdate(workGuard: g)
+        var retried = 0
+        w.installerWaitsForQuit(retry: { retried += 1 })
+        g.retryRelaunch?()
+        XCTAssertEqual(retried, 1)
+        w.cycleEnded()
+        XCTAssertNil(g.retryRelaunch)
+        let gate = RelaunchGate(workGuard: g, sleeper: { _ in })
+        w.installerWaitsForQuit(retry: {})
+        gate.cancel()
+        XCTAssertNil(g.retryRelaunch, "a cancelled update forgets its retry")
+    }
 }

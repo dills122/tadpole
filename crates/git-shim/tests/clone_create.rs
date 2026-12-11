@@ -2887,6 +2887,48 @@ fn a_post_checkout_hook_is_run_by_the_shim_exactly_as_git_runs_it() {
     assert_eq!(a, b, "the hook's environment differs from plain Git's");
 }
 
+/// Git gives the hook the invoking directory's prefix in `GIT_PREFIX`, from a
+/// subdirectory and through `-C` alike (#630); the shim does the same.
+#[test]
+fn a_post_checkout_hook_run_from_a_subdirectory_gets_gits_prefix() {
+    let twin = Twin::with(&|s| {
+        let script = logging_post_checkout(s, 0);
+        put_hook(s, ".git/hooks", "post-checkout", &script);
+    });
+    twin.enable();
+    let cases: [(&str, &[&str]); 2] = [
+        (
+            "repo/sub",
+            &["worktree", "add", "--detach", "{root}/wt1", "{head}"],
+        ),
+        (
+            "repo",
+            &[
+                "-C",
+                "sub",
+                "worktree",
+                "add",
+                "--detach",
+                "{root}/wt2",
+                "{head}",
+            ],
+        ),
+    ];
+    for (i, (cwd, args)) in cases.iter().enumerate() {
+        let name = format!("wt{}", i + 1);
+        let (shim, plain) = twin.run_both(cwd, args, &[]);
+        assert_eq!(plain.code, Some(0), "{plain:?}");
+        assert_eq!(shim, plain, "{cwd} {args:?}");
+        assert_managed(&twin.shim, &name, "post-checkout from a subdirectory");
+        let (a, b) = (
+            env_without_shim_vars(&twin.shim),
+            env_without_shim_vars(&twin.plain),
+        );
+        assert!(b.iter().any(|l| l == "GIT_PREFIX=sub/"), "{b:?}");
+        assert_eq!(a, b, "the hook's environment differs from plain Git's");
+    }
+}
+
 #[test]
 fn a_failing_post_checkout_hook_keeps_the_worktree_and_gives_its_status() {
     let twin = Twin::with(&|s| {

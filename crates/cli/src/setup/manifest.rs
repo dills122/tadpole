@@ -290,7 +290,7 @@ impl Manifest {
         let mode = fs::symlink_metadata(path)
             .ok()
             .filter(|m| m.is_file())
-            .map(|m| m.permissions().mode() & 0o7777)
+            .map(|m| m.permissions().mode() & 0o644)
             .unwrap_or(0o644);
         let written = crate::durable::write_synced(&tmp, body.as_bytes(), mode)
             .and_then(|()| crate::durable::rename_synced(&tmp, path));

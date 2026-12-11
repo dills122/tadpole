@@ -79,25 +79,51 @@ public final class TadpoleAppDelegate: NSObject, NSApplicationDelegate {
     private let requests: ShowWindowRequests
     private let workGuard: WorkGuard
     private let notice: QuitNotice
+    private let quit: QuitRequest
 
     public override init() {
         self.requests = .shared
         self.workGuard = .shared
-        self.notice = AlertQuitNotice()
+        self.notice = AlertQuitNotice.shared
+        self.quit = .shared
         super.init()
     }
 
-    init(requests: ShowWindowRequests, workGuard: WorkGuard = WorkGuard(), notice: QuitNotice = NoQuitNotice()) {
+    init(
+        requests: ShowWindowRequests, workGuard: WorkGuard = WorkGuard(), notice: QuitNotice = NoQuitNotice(),
+        quit: QuitRequest? = nil
+    ) {
         self.requests = requests
         self.workGuard = workGuard
         self.notice = notice
+        self.quit = quit ?? QuitRequest(workGuard: workGuard, sheets: NoAttachedSheets(), notice: notice, terminate: {})
         super.init()
     }
 
-    /// Quit (the popover button, the app menu, Command-Q, a Terminal `tadpole setup` asking the app to quit) and an update's
-    /// relaunch all come through here. The answer is no, with one plain sentence, while a setup or a removal is running. A
-    /// downloaded update waiting for the person's answer is cancelled first and this one quit refused (Sparkle would install
-    /// it on this quit, #546). Nothing is lost and the person can quit again (`WorkGuard.answerQuit`).
+    /// The quit Apple Event (Sparkle's installer after Install and Relaunch, a Terminal `tadpole setup` or `--rollback`,
+    /// the Dock, logging out) goes through `QuitRequest`, not AppKit's own handler: AppKit's drops the quit without a word
+    /// while a sheet is open (FIX-UPDATE-RELAUNCH). Installed here, as Apple's documentation asks for replacing a standard
+    /// Apple Event handler.
+    public func applicationWillFinishLaunching(_ notification: Notification) {
+        NSAppleEventManager.shared().setEventHandler(
+            self, andSelector: #selector(handleQuitEvent(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kCoreEventClass), andEventID: AEEventID(kAEQuitApplication))
+    }
+
+    /// A refused quit answers "User canceled" (-128), the error a Terminal `tadpole setup` or `--rollback` reads from
+    /// osascript to stop with nothing changed. The sentence itself is shown after the answer, so the sender is not kept
+    /// waiting on the alert.
+    @objc func handleQuitEvent(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        if !quit.request() {
+            reply.setParam(NSAppleEventDescriptor(int32: Int32(userCanceledErr)), forKeyword: keyErrorNumber)
+        }
+    }
+
+    /// The last word on any terminate. Quit from the popover, the app menu and the quit Apple Event come through
+    /// `QuitRequest` first (which asks the same guard and closes the sheets); this answers anything else. The answer is no,
+    /// with one plain sentence, while a setup or a removal is running. A downloaded update waiting for the person's answer
+    /// is cancelled first and this one quit refused (Sparkle would install it on this quit, #546). Nothing is lost and the
+    /// person can quit again (`WorkGuard.answerQuit`).
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let sentence = workGuard.answerQuit() else { return .terminateNow }
         notice.tellStillWorking(sentence)
@@ -126,13 +152,34 @@ struct NoQuitNotice: QuitNotice {
 }
 
 /// The real notice: a plain alert with one button. NO TEST may construct it (it would put a window on the screen).
+///
+/// Shown after the quit has been answered (the next turn of the main loop), so an Apple Event sender such as Sparkle's
+/// installer or `tadpole setup` is not kept waiting on it. Tadpole is a menu bar app and is usually not the active app when
+/// a quit arrives, so the alert floats above other windows and is ordered to the front even if activation is refused.
+/// One at a time: a second refusal while one shows is not stacked.
 @MainActor
-struct AlertQuitNotice: QuitNotice {
+final class AlertQuitNotice: QuitNotice {
+    static let shared = AlertQuitNotice()
+    private var showing = false
+
+    private init() {}
+
     func tellStillWorking(_ sentence: String) {
-        let alert = NSAlert()
-        alert.messageText = "Tadpole is still working"
-        alert.informativeText = sentence
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+        guard !showing else { return }
+        showing = true
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                let alert = NSAlert()
+                alert.messageText = "Tadpole is still working"
+                alert.informativeText = sentence
+                alert.addButton(withTitle: "OK")
+                NSApplication.shared.activate()
+                alert.window.level = .floating
+                alert.window.hidesOnDeactivate = false
+                alert.window.orderFrontRegardless()
+                alert.runModal()
+                self.showing = false
+            }
+        }
     }
 }

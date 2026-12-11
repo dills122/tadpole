@@ -300,11 +300,12 @@ fn failing_commands_keep_their_exit_status() {
     assert_same(&["checkout", "no-such-branch"], "");
 }
 
-/// PERF-1: the shim execs the real Git behind Apple's `/usr/bin/git` launcher
-/// when it can prove it is the same Git. Every pass-through below must still
-/// match plain `/usr/bin/git` byte for byte: stdout, stderr and exit status.
+/// A pass-through runs the pin as configured, Apple's `/usr/bin/git` launcher
+/// included (#630; PERF-1 skips the launcher only for the clone path's own Git
+/// calls). Every pass-through below matches plain `/usr/bin/git` byte for byte:
+/// stdout, stderr and exit status.
 #[test]
-fn pass_through_with_the_resolved_pin_matches_the_launcher_over_a_command_set() {
+fn pass_through_with_the_pin_matches_the_launcher_over_a_command_set() {
     let real = Side::new();
     let shim = Side::new();
     let commands: &[&[&str]] = &[
@@ -1040,4 +1041,179 @@ fn the_hard_depth_limit_still_refuses_with_126() {
     assert_eq!(out.code, Some(126), "{out:?}");
     assert!(out.stderr.contains("nested too deeply"), "{out:?}");
     assert!(out.stdout.is_empty(), "{out:?}");
+}
+
+// ---------------------------------------------------------------------------
+// The environment of everything Git starts (#630)
+//
+// Plain Git is the oracle: a `!` alias and a hook run through the shim see the
+// caller's environment exactly as they do under plain `/usr/bin/git`, plus the
+// recursion guard and nothing else. On a Mac with an Xcode.app selected,
+// Apple's `/usr/bin/git` launcher adds `SDKROOT`, `CPATH`, `LIBRARY_PATH` and
+// `MANPATH`; a shim that skipped the launcher dropped them (#630).
+// ---------------------------------------------------------------------------
+
+/// The recursion guard: the one variable the shim adds, under its current name
+/// and its pre-rename name (set together for one release, R1).
+const GUARD_VARS: [&str; 2] = ["TADPOLE_GIT_SHIM_ACTIVE", "TREEPOOL_GIT_SHIM_ACTIVE"];
+
+/// An alias that prints its whole environment, sorted.
+const ENV_ALIAS: [&str; 3] = ["-c", "alias.env-dump=!env | sort", "env-dump"];
+
+/// `text` as sorted `NAME=value` lines without the guard, plus the guard lines.
+fn split_guard(text: &str) -> (Vec<String>, Vec<String>) {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    lines.sort();
+    lines
+        .into_iter()
+        .partition(|l| !GUARD_VARS.iter().any(|g| l.starts_with(&format!("{g}="))))
+}
+
+/// True on a host where the shim could swap `/usr/bin/git` for the Git behind
+/// Apple's launcher (an Xcode.app is selected). Only there can the launcher's
+/// variables be lost, so only there must plain Git show them.
+fn launcher_is_skippable() -> bool {
+    let launcher = Path::new(REAL_GIT);
+    tadpole_core::git::launcher::resolve_unverified(launcher) != launcher
+}
+
+/// The launcher's variables are in plain Git's environment on a host where
+/// they could be lost: proves a comparison below can see the loss at all.
+fn assert_sensitive(plain: &[String]) {
+    if launcher_is_skippable() {
+        assert!(
+            plain.iter().any(|l| l.starts_with("SDKROOT=")),
+            "plain /usr/bin/git should add SDKROOT here: {plain:?}"
+        );
+    }
+}
+
+/// Runs `program` in `side`'s repository with the same caller environment for
+/// plain Git and the shim (the shim's config variable included on both sides,
+/// plain Git ignores it), plus `extra`.
+fn same_caller(side: &Side, program: &str, args: &[&str], extra: &[(&str, &OsString)]) -> Out {
+    let cfg = side.config.clone().into_os_string();
+    let mut env = vec![("TADPOLE_GIT_SHIM_CONFIG", &cfg)];
+    env.extend_from_slice(extra);
+    side.normalize(run_with(
+        program,
+        &side.repo(),
+        args,
+        "/usr/bin:/bin",
+        &env,
+        None,
+    ))
+}
+
+#[test]
+fn an_alias_sees_plain_gits_environment_plus_only_the_guard() {
+    let side = Side::new();
+    let plain = same_caller(&side, REAL_GIT, &ENV_ALIAS, &[]);
+    let shim = same_caller(&side, SHIM, &ENV_ALIAS, &[]);
+    assert_eq!(plain.code, Some(0), "{plain:?}");
+    assert_eq!((shim.code, &shim.stderr), (plain.code, &plain.stderr));
+    let (p, p_guard) = split_guard(&plain.stdout);
+    let (s, s_guard) = split_guard(&shim.stdout);
+    assert_sensitive(&p);
+    assert!(p_guard.is_empty(), "{p_guard:?}");
+    assert_eq!(s, p, "the alias environment differs from plain Git's");
+    assert_eq!(
+        s_guard,
+        ["TADPOLE_GIT_SHIM_ACTIVE=1", "TREEPOOL_GIT_SHIM_ACTIVE=1"]
+    );
+}
+
+#[test]
+fn a_hook_sees_plain_gits_environment_plus_only_the_guard() {
+    let real = Side::new();
+    let shim = Side::new();
+    for side in [&real, &shim] {
+        let hooks = side.repo().join(".git/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("post-commit");
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\nenv | sort > '{}/hook.env'\n",
+                side.root.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let args = ["commit", "-q", "--allow-empty", "-m", "second"];
+    let a = same_caller(&real, REAL_GIT, &args, &[]);
+    let b = same_caller(&shim, SHIM, &args, &[]);
+    assert_eq!(a.code, Some(0), "{a:?}");
+    assert_eq!(b, a);
+    let read = |side: &Side| {
+        let text = fs::read_to_string(side.root.join("hook.env")).unwrap();
+        text.replace(&*side.root.to_string_lossy(), "<root>")
+    };
+    let (p, p_guard) = split_guard(&read(&real));
+    let (s, s_guard) = split_guard(&read(&shim));
+    assert_sensitive(&p);
+    assert!(p_guard.is_empty(), "{p_guard:?}");
+    assert_eq!(s, p, "the hook environment differs from plain Git's");
+    assert_eq!(
+        s_guard,
+        ["TADPOLE_GIT_SHIM_ACTIVE=1", "TREEPOOL_GIT_SHIM_ACTIVE=1"]
+    );
+}
+
+/// A nested shim (a hook or alias calling `git` through `PATH`) passes the
+/// environment through the same way, with the guard counted up.
+#[test]
+fn a_nested_pass_through_keeps_the_environment_and_counts_the_guard() {
+    let side = Side::new();
+    let one = OsString::from("1");
+    let marker = [
+        ("TADPOLE_GIT_SHIM_ACTIVE", &one),
+        ("TREEPOOL_GIT_SHIM_ACTIVE", &one),
+    ];
+    let plain = same_caller(&side, REAL_GIT, &ENV_ALIAS, &marker);
+    let shim = same_caller(&side, SHIM, &ENV_ALIAS, &marker);
+    assert_eq!(plain.code, Some(0), "{plain:?}");
+    assert_eq!((shim.code, &shim.stderr), (plain.code, &plain.stderr));
+    let (p, p_guard) = split_guard(&plain.stdout);
+    let (s, s_guard) = split_guard(&shim.stdout);
+    assert_sensitive(&p);
+    assert_eq!(s, p, "the nested environment differs from plain Git's");
+    assert_eq!(
+        p_guard,
+        ["TADPOLE_GIT_SHIM_ACTIVE=1", "TREEPOOL_GIT_SHIM_ACTIVE=1"]
+    );
+    assert_eq!(
+        s_guard,
+        ["TADPOLE_GIT_SHIM_ACTIVE=2", "TREEPOOL_GIT_SHIM_ACTIVE=2"]
+    );
+}
+
+/// Fail open (tenet 2): with the configuration lost the shim runs the next Git
+/// on `PATH`, and what that Git starts still sees plain Git's environment.
+#[test]
+fn a_failed_open_shim_still_gives_plain_gits_environment() {
+    let side = Side::new();
+    let dir = shim_dir(&side, false);
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    let plain = run_with(REAL_GIT, &side.repo(), &ENV_ALIAS, &path, &[], None);
+    let shim = dir.join("git");
+    let open = run_with(
+        shim.to_str().unwrap(),
+        &side.repo(),
+        &ENV_ALIAS,
+        &path,
+        &[],
+        None,
+    );
+    assert_eq!(plain.code, Some(0), "{plain:?}");
+    assert_eq!((open.code, &open.stderr), (plain.code, &plain.stderr));
+    let (p, _) = split_guard(&plain.stdout);
+    let (s, s_guard) = split_guard(&open.stdout);
+    assert_sensitive(&p);
+    assert_eq!(s, p, "the fail-open environment differs from plain Git's");
+    assert_eq!(
+        s_guard,
+        ["TADPOLE_GIT_SHIM_ACTIVE=1", "TREEPOOL_GIT_SHIM_ACTIVE=1"]
+    );
 }

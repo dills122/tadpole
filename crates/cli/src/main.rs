@@ -13,6 +13,7 @@ mod durable;
 mod error;
 mod help;
 mod install_epoch;
+mod install_permissions;
 mod launchd;
 mod launchers;
 #[cfg(test)]
@@ -229,10 +230,6 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
                     .filter(|h| !h.is_empty())
                     .map(PathBuf::from),
                 app_running: &restart::app_running,
-                installed_daemon: std::env::current_exe()
-                    .ok()
-                    .and_then(|exe| exe.parent().map(|d| d.join("tadpoled")))
-                    .filter(|p| p.is_file()),
             };
             commands::doctor(&client, path.as_deref(), shim_dir.as_deref(), &probe)
         }

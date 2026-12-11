@@ -53,6 +53,12 @@ public final class WorkGuard {
     public var update: PendingUpdate = .none
     /// Set while `update` is `.awaitingAnswer`: answers the update window with "cancel this update" (`WaitingUpdate`).
     @ObservationIgnored public var cancelWaitingUpdate: (@MainActor () -> Void)?
+    /// Set while a chosen update's installer waits for the app to quit (Sparkle's "retry terminating the application"):
+    /// asks Sparkle to send its quit again. Cleared when the update cycle ends.
+    @ObservationIgnored public var retryRelaunch: (() -> Void)?
+    /// Called when the update's own quit is refused because work is running (`answerQuit`). The update client wires it to
+    /// `RelaunchGate.resumeAfterRefusedQuit`, so the update waits for the work and then installs by itself.
+    @ObservationIgnored public var onUpdateQuitRefused: (@MainActor () -> Void)?
 
     public init() {}
 
@@ -66,15 +72,17 @@ public final class WorkGuard {
         let busy = isBusy()
         guard let sentence = QuitDecision.refusal(busy: busy, update: update) else { return nil }
         if !busy, update == .awaitingAnswer { cancelWaitingUpdate?() }
+        if busy, update == .installing { onUpdateQuitRefused?() }
         return sentence
     }
 
     /// The sentence shown when a quit is refused. Plain words: what is happening, what to do.
     nonisolated public static let stillWorkingSentence =
         "Tadpole is still setting up or removing something. Quitting now would leave it unfinished and you would not see how it ended. Wait for it to finish, then quit."
-    /// The quit the update itself sends found new work running (Sparkle asks to hold its relaunch only once).
+    /// The quit the update itself sends found new work running (Sparkle asks to hold its relaunch only once). The gate then
+    /// waits again and asks for the quit once more (`RelaunchGate.resumeAfterRefusedQuit`), so nobody has to quit by hand.
     nonisolated public static let updateWaitsForWorkSentence =
-        "The update is ready, but Tadpole is still setting up or removing something. The update will wait. When that has finished, quit Tadpole and the update installs."
+        "The update is ready, but Tadpole is still setting up or removing something. The update waits, and installs by itself when that has finished and you have closed its result."
     /// A quit while a downloaded update waited for the person's answer (#546): the update was cancelled, the quit refused.
     nonisolated public static let updateCancelledForQuitSentence =
         "An update had downloaded and was waiting for your answer, and quitting would have installed it. Tadpole cancelled that update, so nothing was installed. Quit again to quit Tadpole. Check now offers the update again."
@@ -148,9 +156,16 @@ public final class WaitingUpdate {
         return answer
     }
 
+    /// The person chose to install and the installer now waits for the app to quit. `retry` asks for that quit again; it
+    /// is kept for a quit refused because work started (`WorkGuard.retryRelaunch`).
+    public func installerWaitsForQuit(retry: @escaping () -> Void) {
+        workGuard.retryRelaunch = retry
+    }
+
     /// The update cycle is over (Sparkle closed its windows). A held relaunch is the gate's to clear.
     public func cycleEnded() {
         workGuard.cancelWaitingUpdate = nil
+        workGuard.retryRelaunch = nil
         if workGuard.update != .heldForWork { workGuard.update = .none }
     }
 }
@@ -207,11 +222,20 @@ public final class RelaunchGate {
 
     public var isWaiting: Bool { waiting != nil }
 
+    /// The update's own quit was refused because work started after the first hold (Sparkle asks to hold only once).
+    /// Hold again the same way, then ask the installer for its quit again (`WorkGuard.retryRelaunch`). Without a retry
+    /// there is nothing to resume, and nothing is held.
+    public func resumeAfterRefusedQuit() {
+        guard let retry = workGuard.retryRelaunch else { return }
+        if !postpone(until: retry) { retry() }
+    }
+
     /// Forget a held relaunch (the update was cancelled).
     public func cancel() {
         waiting?.cancel()
         waiting = nil
         held = nil
         workGuard.update = .none
+        workGuard.retryRelaunch = nil
     }
 }
