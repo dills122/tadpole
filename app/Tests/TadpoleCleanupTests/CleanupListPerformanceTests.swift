@@ -58,6 +58,21 @@ final class CleanupListPerformanceTests: XCTestCase {
         XCTAssertTrue(m.presentation.groups == before, "rows unchanged")
     }
 
+    /// A checkbox does not word the rows again: at 500 rows a click costs a small fraction of what rebuilding the rows
+    /// does (it took ~40 ms per 200 rows in a release build before issue #680, and grows with the list).
+    func testACheckboxCostsFarLessThanRebuildingTheRows() async throws {
+        let m = try await loaded(500)
+        func ms(_ body: () -> Void) -> Double {
+            let start = ContinuousClock.now
+            body()
+            let d = ContinuousClock.now - start
+            return Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
+        }
+        let rebuild = (0..<3).map { _ in ms { m.setShowCurrent(m.showCurrent) } }.min()!
+        let click = (0..<3).map { _ in ms { m.toggle("wt_7") } }.min()!
+        XCTAssertLessThan(click * 10, rebuild, String(format: "a click %.2f ms, a rebuild %.2f ms", click, rebuild))
+    }
+
     /// The row's checkbox is read from the selection: a selectable row in it is on, every other row is off.
     func testARowIsCheckedFromTheSelection() async throws {
         let m = try await loaded(13)
