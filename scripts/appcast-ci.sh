@@ -4,6 +4,7 @@
 # release workflow's sign job (the only place that has both the update key and Sparkle's macOS tools) and kept as a
 # workflow artifact; this script checks it against what is now public, and commits it to the `site` branch.
 #
+#   scripts/appcast-ci.sh fetch  --dir NEW_DIR --tag TAG --repo OWNER/REPO
 #   scripts/appcast-ci.sh check  --dir DIR --tag TAG
 #   scripts/appcast-ci.sh commit --dir DIR --tag TAG --repo OWNER/REPO [--dry-run]
 #
@@ -24,7 +25,7 @@
 #   through GitHub's contents API with the job's own token (GH_TOKEN): an update of one file at a known blob, so it can
 #   never overwrite a change made meanwhile, never force-pushes, never touches main, and the commit is made and
 #   signed by GitHub. Refuses a feed older than the one the site already serves; does nothing if it is identical.
-set -u
+set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=lib-sparkle.sh
@@ -40,12 +41,17 @@ while [ $# -gt 0 ]; do
             case "$1" in --dir) DIR="$2" ;; --tag) TAG="$2" ;; --repo) REPO="$2" ;; esac
             shift 2 ;;
         --dry-run) DRY=1; shift ;;
-        -h | --help) sed -n '2,/^set -u/p' "${BASH_SOURCE[0]}" | grep '^#' | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,/^set -/p' "${BASH_SOURCE[0]}" | grep '^#' | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) refuse "unknown argument: $1" ;;
     esac
 done
-case "$CMD" in check | commit) ;; *) refuse "say check or commit (try --help)" ;; esac
-[ -n "$DIR" ] && [ -d "$DIR" ] || refuse "give the folder of files: --dir DIR"
+case "$CMD" in fetch | check | commit) ;; *) refuse "say fetch, check or commit (try --help)" ;; esac
+[ -n "$DIR" ] || refuse "give the folder of files: --dir DIR"
+if [ "$CMD" = fetch ]; then
+    [ ! -e "$DIR" ] && [ ! -L "$DIR" ] || refuse "fetch needs a new folder: $DIR already exists."
+else
+    [ -d "$DIR" ] || refuse "give the folder of files: --dir DIR"
+fi
 [ -n "$TAG" ] || refuse "give the release tag: --tag vX.Y.Z"
 case "$SPARKLE_SITE_BRANCH" in main | master | "") refuse "the site branch is '$SPARKLE_SITE_BRANCH' in scripts/lib-sparkle.sh; it must never be main or empty." ;; esac
 
@@ -65,7 +71,62 @@ tag_is_release_shaped() {
 # A rehearsal is any tag that ENDS in -rc<number> (so v0.1.0-rc1 counts too: refusing too much here is the safe side).
 tag_is_rehearsal() { printf '%s' "$TAG" | grep -Eq -e '-rc[0-9]+$'; }
 
-check() {
+# fetch prints only found=true/false for GITHUB_OUTPUT. Absence must be proved by a successful
+# artifact-list response; a 404 (which may hide an auth failure) is never proof of absence.
+# All GitHub reads get at most three attempts, with 1s/2s backoff for transient failures only.
+retry_read() {
+    local output="$1" attempt=1 delay=1 rc
+    shift
+    while :; do
+        if "$@" >"$output" 2>"$FETCH_TMP/err"; then return 0; else rc=$?; fi
+        cat "$FETCH_TMP/err" >&2
+        if [ "$attempt" -ge 3 ] || ! grep -Eiq \
+            'HTTP (5[0-9]{2}|429)|rate limit|dial tcp|connection (reset|refused)|TLS handshake timeout|i/o timeout|context deadline exceeded|EOF|network is unreachable|temporary failure in name resolution|no such host' "$FETCH_TMP/err"; then
+            echo "::error::Appcast GitHub read failed after $attempt attempt(s); nothing was committed. See the error above." >&2
+            return "$rc"
+        fi
+        echo "Appcast: transient GitHub error; retrying in $delay second(s)." >&2
+        sleep "$delay" || return 1
+        attempt=$((attempt + 1)); delay=$((delay * 2))
+    done
+}
+
+download_once() {
+    # A failed extraction may leave files: every retry starts in a distinct empty directory.
+    FETCH_DOWNLOAD="$(mktemp -d "$FETCH_TMP/artifact.XXXXXX")" || return 1
+    gh run download "$RUN_ID" --repo "$REPO" --name sparkle-appcast --dir "$FETCH_DOWNLOAD"
+}
+
+fetch() {
+    local count f ver="${TAG#v}"
+    [ -n "$REPO" ] && [ -n "${GITHUB_SHA:-}" ] || refuse "fetch needs --repo and GITHUB_SHA."
+    tag_is_release_shaped || refuse "'$TAG' is not a version tag."
+    FETCH_TMP="$(mktemp -d "${TMPDIR:-/tmp}/appcast-fetch.XXXXXX")" || refuse "no scratch folder."
+    trap 'rm -rf "${FETCH_TMP:-}"' EXIT
+    retry_read "$FETCH_TMP/runs.json" gh api \
+        "repos/$REPO/actions/workflows/release.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=30" || return $?
+    # Same-commit tags must never select one another's signing run (#636, R10).
+    RUN_ID="$(jq -s -r --arg tag "$TAG" 'if length != 1 or (.[0].workflow_runs | type) != "array" then error("invalid Release run response") else [.[0].workflow_runs[] | select(.conclusion == "success" and .head_branch == $tag)] | sort_by(.created_at) | last | .id // empty end' "$FETCH_TMP/runs.json")" || return 1
+    if [ -z "$RUN_ID" ]; then
+        echo "::notice::No successful Release run for this tag and commit; nothing was committed." >&2
+        echo "found=false"; return 0
+    fi
+    retry_read "$FETCH_TMP/artifacts.json" gh api \
+        "repos/$REPO/actions/runs/$RUN_ID/artifacts?name=sparkle-appcast&per_page=100" --paginate || return $?
+    count="$(jq -s -r 'if length == 0 or any(.[]; (.artifacts | type) != "array") then error("invalid artifact response") else [.[].artifacts[] | select(.name == "sparkle-appcast" and .expired == false)] | length end' "$FETCH_TMP/artifacts.json")" || return 1
+    if [ "$count" = 0 ]; then
+        echo "::notice::Release run $RUN_ID has no unexpired sparkle-appcast artifact; nothing was committed." >&2
+        echo "found=false"; return 0
+    fi
+    retry_read "$FETCH_TMP/download.out" download_once || return $?
+    for f in appcast.xml "Tadpole-$ver.dmg.edsig" dmg.sha256; do
+        [ -s "$FETCH_DOWNLOAD/$f" ] || { echo "::error::Appcast artifact is incomplete: $f is missing or empty; nothing was committed." >&2; return 1; }
+    done
+    mv "$FETCH_DOWNLOAD" "$DIR" || return 1
+    echo "found=true"
+}
+
+check() (
     local ver dmg sha line_sha recorded appcast sig len url want_url pub ossl
     tag_is_release_shaped || refuse "'$TAG' is not a version tag like v0.1.0-alpha.2 (or a rehearsal tag like v0.1.0-alpha.2-rc1)."
     ver="${TAG#v}"
@@ -104,8 +165,9 @@ check() {
     pub="$(sparkle_public_key "$HERE")"
     sparkle_key_is_real "$pub" || refuse "scripts/sparkle-public-key.txt holds only the placeholder."
     local t; t="$(mktemp -d "${TMPDIR:-/tmp}/appcast-ci.XXXXXX")" || refuse "no scratch folder."
-    # shellcheck disable=SC2064
-    trap "rm -rf '$t'" RETURN
+    # The check runs in a subshell: this EXIT trap covers refuse/exit as well as success,
+    # and cannot replace commit()'s own EXIT trap (#636, R8).
+    trap 'rm -rf "$t"' EXIT
     # A raw 32-byte Ed25519 public key in a SubjectPublicKeyInfo wrapper, which OpenSSL reads.
     { printf '%b' "$(printf '%s' 302a300506032b6570032100 | sed 's/../\\x&/g')"; printf '%s' "$pub" | "$ossl" base64 -d -A; } >"$t/pub.der" 2>/dev/null
     [ "$(filesize "$t/pub.der")" = 44 ] || refuse "the committed public key is not a 32-byte Ed25519 key."
@@ -114,7 +176,7 @@ check() {
     "$ossl" pkeyutl -verify -pubin -inkey "$t/pub.der" -keyform DER -rawin -in "$dmg" -sigfile "$t/sig.bin" >/dev/null 2>&1 \
         || refuse "the update signature does NOT verify against the public key in scripts/sparkle-public-key.txt. Every update would be refused. The update key in the release environment is not the app's key."
     echo "ok: $TAG: the published image matches SHA256SUMS and the signing job's record, and its update signature verifies against the committed public key."
-}
+)
 
 commit() {
     local repo="$REPO" appcast="$DIR/appcast.xml" cur cur_sha cur_build new_build t body
@@ -155,4 +217,4 @@ commit() {
     echo "==> Committed. Cloudflare Pages deploys the $SPARKLE_SITE_BRANCH branch in a minute or so; then $SPARKLE_FEED_URL serves this appcast."
 }
 
-case "$CMD" in check) check ;; commit) commit ;; esac
+case "$CMD" in fetch) fetch ;; check) check ;; commit) commit ;; esac
