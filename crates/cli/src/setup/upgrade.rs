@@ -1168,11 +1168,6 @@ impl Upgrader for RealUpgrader<'_> {
         let probe = crate::restart::Probe {
             home: self.home.clone(),
             app_running: &crate::restart::app_running,
-            installed_daemon: self
-                .home
-                .as_ref()
-                .map(|h| h.join(".tadpole/bin/tadpoled"))
-                .filter(|p| p.is_file()),
         };
         let path = std::env::var_os("PATH");
         let json = match crate::commands::doctor(self.client, path.as_deref(), None, &probe) {

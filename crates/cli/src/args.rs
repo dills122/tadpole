@@ -119,7 +119,7 @@ commands:
     --dir <dir>        Where the service keeps its socket, registry, log and pid file
                        (default: ~/Library/Application Support/Tadpole, where
                        `tadpole status` and the app look).
-    --daemon <path>    The `tadpoled` to run (default: the one next to this program).
+    --daemon <path>    The `tadpoled` to run (start: next to this program; install: the recorded ~/.tadpole/bin copy).
 
 <repo> is a repository id, its name, or a path inside it (default: here).
 
@@ -259,7 +259,7 @@ Refuses: as root, off macOS, when the --daemon program is not there, when a manu
 and when a file of that name exists that Tadpole did not write (it is left alone).
 Undo: `tadpole service uninstall`.
   --dir <dir>        Where the service keeps its files.
-  --daemon <path>    The `tadpoled` the agent runs (default: the one next to this program).";
+  --daemon <path>    The `tadpoled` the agent runs (default: ~/.tadpole/bin/tadpoled from the install record). App bundle paths are refused.";
 
 const SERVICE_UNINSTALL_HELP: &str = "\
 tadpole service uninstall [--dir <dir>]
