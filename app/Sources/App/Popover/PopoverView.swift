@@ -15,6 +15,7 @@ public struct MenuBarContentView: View {
     /// tests pass a short screen to draw the row cap.
     let usableScreenHeight: CGFloat?
     @State private var presentationScreenHeight: CGFloat?
+    @State private var showsActionErrorDetails = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.windowLifecycle) private var lifecycle
     @Environment(\.openWindow) private var openWindow
@@ -94,6 +95,9 @@ public struct MenuBarContentView: View {
         .padding(UISpacing.popoverInset)
         .frame(width: Self.width)
         .background(PopoverScreenReader { presentationScreenHeight = $0 })
+        .onChange(of: model.actionError) { _, error in
+            if error == nil { showsActionErrorDetails = false }
+        }
     }
 
     /// The ordinary chrome and 48 pt row minimum bound the candidates we need to construct.
@@ -112,7 +116,8 @@ public struct MenuBarContentView: View {
                 ConnectionBannerView(banner: banner) { model.perform($0) }
             }
             if let error = model.actionError {
-                InlineBanner(tone: .critical, message: error, details: model.actionErrorDetails)
+                InlineBanner(tone: .critical, message: error, details: model.actionErrorDetails,
+                             showsDetails: $showsActionErrorDetails)
                     .reportsFrame("popover-banner-action-error")
             }
             if let held = model.updateHeldNotice {

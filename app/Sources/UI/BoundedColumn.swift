@@ -21,6 +21,8 @@ struct HeightBudgetLayout: Layout {
 /// Measures the actual header and footer at the available width, then scrolls the body in what
 /// remains. Content that already fits its own variants can pass `scrollsContent: false`. If the
 /// chrome itself cannot fit, the whole column scrolls so every control is reachable.
+/// Controls whose state must survive switching arrangements should receive state owned above
+/// this container, such as an InlineBanner disclosure binding.
 public struct BoundedColumn<Header: View, Content: View, Footer: View>: View {
     private let maxHeight: CGFloat
     private let scrollsContent: Bool
