@@ -101,6 +101,9 @@ rules() {
     job_block "$r" sign | grep -q 'plutil -extract SUPublicEDKey' || fail "sign must check the app's public key is the committed one before it signs for updates"
     job_block "$r" publish | awk '/appcast-ci.sh check/{c=NR} /gh release create/{g=NR} END{exit !(c && g && c<g)}' || fail "the update-signature check must come before gh release create"
     grep -q 'gh attestation verify' "$r" || fail "the release notes must say how to check the attestation (gh attestation verify)"
+    # A rehearsal tag (v...-rc<N>) makes a draft that is never published. The draft path may only CHECK the feed; only
+    # appcast.yml (after a person publishes) may commit it, and only through the script that refuses a rehearsal tag.
+    code_lines <"$r" | grep -q 'appcast-ci.sh commit' && fail "release.yml must never commit the appcast (only appcast.yml, after the owner publishes, does; a rehearsal tag has a draft and no feed)"
 
     # --- appcast.yml (after the owner publishes) ---------------------------------------------------------
     if [ ! -f "$a" ]; then
@@ -116,6 +119,7 @@ rules() {
         code_lines <"$a" | grep -q -E 'secrets\.' && fail "the appcast job must not read any secret but the job token"
         code_lines <"$a" | grep -q -E 'git push|--force|-f[[:space:]]' && fail "the appcast job must not push with git, and never force"
         code_lines <"$a" | grep -q -E 'refs/heads/main|branch=main|branch:[[:space:]]*main|ref: main' && fail "the appcast job must never touch main"
+        code_lines <"$a" | grep -q 'scripts/appcast-ci.sh commit' || fail "the appcast job must write the feed through scripts/appcast-ci.sh commit (the script that refuses a rehearsal -rc tag)"
         code_lines <"$a" | grep -q 'gh attestation verify' || fail "the appcast job must re-check the attestation of the published image"
         code_lines <"$a" | grep -q 'SHA256SUMS' || fail "the appcast job must re-check the published image against SHA256SUMS"
         grep -q -E "github\.event\.release\.draft|fork" "$a" || fail "the appcast job must refuse a fork"
@@ -150,6 +154,8 @@ mutate "xtrace on" release.yml 's/^(          set -eu)$/\1x/' "command tracing"
 mutate "appcast pushes with git" appcast.yml 's#gh api#git push origin site; gh api#' "must not push with git"
 mutate "appcast runs on push" appcast.yml 's/^on:/on:\n  push:/' "published event only"
 mutate "appcast job loses the SHA256SUMS check" appcast.yml 's/SHA256SUMS/SUMS/g' "re-check the published image against SHA256SUMS"
+mutate "appcast job stops using the script that refuses a rehearsal tag" appcast.yml 's#scripts/appcast-ci\.sh commit#scripts/publish-appcast.sh#' "must write the feed through scripts/appcast-ci.sh commit"
+mutate "the draft path commits the feed" release.yml 's#scripts/appcast-ci\.sh check --dir check --tag "\$TAG"#scripts/appcast-ci.sh check --dir check --tag "$TAG"; scripts/appcast-ci.sh commit --dir check --tag "$TAG" --repo "$GITHUB_REPOSITORY"#' "release.yml must never commit the appcast"
 mutate "appcast job gets id-token" appcast.yml 's/(    permissions:)/\1\n      id-token: write/' "must not write attestations"
 
 [ "$FAILS" -eq 0 ] && { echo "all checks passed"; exit 0; }

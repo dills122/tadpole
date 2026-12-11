@@ -18,6 +18,8 @@
 #     (OpenSSL 3, Ed25519): a key that is not the app's would make every update fail, so refuse it here
 #   - the feed carries Sparkle's own signature trailer (its cryptographic check needs Sparkle's macOS tool and was
 #     made by the sign job; it cannot be redone here, and so the bytes are committed unchanged)
+# A rehearsal tag (a release tag plus -rc<number>, like v0.1.0-alpha.2-rc1) passes `check`, so the workflow can make its
+#   draft; `commit` REFUSES it (exit 2), so a rehearsal never reaches the live appcast.
 # commit: the same checks, then ONE commit of appcast.xml to the branch named in scripts/lib-sparkle.sh (`site`),
 #   through GitHub's contents API with the job's own token (GH_TOKEN): an update of one file at a known blob, so it can
 #   never overwrite a change made meanwhile, never force-pushes, never touches main, and the commit is made and
@@ -50,10 +52,22 @@ case "$SPARKLE_SITE_BRANCH" in main | master | "") refuse "the site branch is '$
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 filesize() { wc -c <"$1" | tr -d ' '; }
 
+# Tag shapes (a subset of what scripts/set-version.sh accepts, which also allows hyphens anywhere in the suffix):
+#   release:    v<number>.<number>.<number> with an optional -suffix of letters, digits and dots: v0.1.0-alpha.2
+#   rehearsal:  a release tag, then -rc<number>: v0.1.0-alpha.2-rc1. The workflow makes a draft for it (the draft is
+#               never published) so the whole route can be tried; the suffix says it is not the release.
+# Sparkle compares the build number (CFBundleVersion, the commit count at build time), never this text, so a rehearsal
+# is no "older" or "newer" than the release for any updater; and it never reaches the feed at all (see commit).
+tag_is_release_shaped() {
+    printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+        || printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+-rc[0-9]+$'
+}
+# A rehearsal is any tag that ENDS in -rc<number> (so v0.1.0-rc1 counts too: refusing too much here is the safe side).
+tag_is_rehearsal() { printf '%s' "$TAG" | grep -Eq -e '-rc[0-9]+$'; }
+
 check() {
     local ver dmg sha line_sha recorded appcast sig len url want_url pub ossl
-    # The same shape scripts/set-version.sh accepts: v<number>.<number>.<number>, then an optional -suffix.
-    printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || refuse "'$TAG' is not a version tag like v0.1.0-alpha.2."
+    tag_is_release_shaped || refuse "'$TAG' is not a version tag like v0.1.0-alpha.2 (or a rehearsal tag like v0.1.0-alpha.2-rc1)."
     ver="${TAG#v}"
     dmg="$DIR/Tadpole-$ver.dmg"
     appcast="$DIR/appcast.xml"
@@ -104,6 +118,8 @@ check() {
 
 commit() {
     local repo="$REPO" appcast="$DIR/appcast.xml" cur cur_sha cur_build new_build t body
+    # First, before any file is read and before GitHub is asked anything: a rehearsal must never reach the update feed.
+    tag_is_rehearsal && refuse "'$TAG' is a rehearsal tag (it ends in -rc<number>); a rehearsal never goes into the live appcast. Only the release tag itself (like v0.1.0-alpha.2) does."
     [ -n "$repo" ] || refuse "give --repo OWNER/REPO."
     case "$repo" in */*) ;; *) refuse "--repo must be OWNER/REPO." ;; esac
     check || exit $?
