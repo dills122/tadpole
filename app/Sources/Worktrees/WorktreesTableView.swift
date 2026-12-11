@@ -200,6 +200,9 @@ public struct WorktreesTable: View {
     /// Below this width the Branch column is left out (issue #602): the columns' ideal widths and the 17 pt the system keeps
     /// between columns add up to about 740 pt, and at the smallest window (860 pt) the pane is 600, so State and Coverage
     /// were past the right edge. The branch is still in the inspector and the Worktree cell's hover text.
+    /// Without it the columns' minimums, spacing and the table's inset come to 578 pt, so they also fit beside a
+    /// legacy scroller (a Mac with only a mouse, or the Always scroll bar setting), which leaves 583 of the 600 pt.
+    /// Size fits "Measuring…", Coverage "Outside Tadpole"; Last active wraps its longest words.
     static let fullColumnsMinWidth: CGFloat = 720
 
     static func showsBranchColumn(paneWidth: CGFloat) -> Bool { paneWidth >= fullColumnsMinWidth }
@@ -272,14 +275,14 @@ public struct WorktreesTable: View {
         TableColumn("Size", sortUsing: WorktreeComparator(column: .space)) { row in
             SpaceCell(space: row.space).dimmed(row)
         }
-        .width(min: 84, ideal: 84)
+        .width(min: 76, ideal: compact ? 76 : 84)
     }
 
     private func lastActiveColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
         TableColumn("Last active", sortUsing: WorktreeComparator(column: .lastActive)) { row in
             LastActiveCell(activity: row.activity, now: now, current: loadError == nil).dimmed(row)
         }
-        .width(min: 90, ideal: compact ? 90 : 96)
+        .width(min: 86, ideal: compact ? 86 : 96)
     }
 
     private func stateColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
@@ -294,7 +297,7 @@ public struct WorktreesTable: View {
             StatusView(StatusMapping.coverage(row.coverage.state, kind: row.kind, pendingReason: row.coverage.reason))
                 .dimmed(row)
         }
-        .width(min: 108, ideal: compact ? 108 : 112)
+        .width(min: 104, ideal: compact ? 104 : 112)
     }
 
     private var footer: some View {
