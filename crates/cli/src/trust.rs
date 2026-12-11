@@ -493,18 +493,21 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
             .unwrap_or_else(|| tadpole_dir.join("shimbin").join("git")),
         _ => tadpole_dir.join("shimbin").join("git"),
     };
+    let permission_checks = crate::install_permissions::checks(home, Some(&shim_path));
+    let safe_install = permission_checks.is_empty();
+    needs_a_look.extend(permission_checks.into_iter().map(|c| c.detail));
     let shim = program("git shim", shim_path.clone(), &record);
     let real_git = shim_path
         .parent()
         .map(|d| d.join("git-shim.conf"))
         .and_then(|c| fs::read_to_string(c).ok())
         .and_then(|t| conf_real_git(&t));
-    let real_git_version = real_git
-        .as_deref()
-        .and_then(|g| match tools.run(g, &["--version"]) {
+    let real_git_version = real_git.as_deref().filter(|_| safe_install).and_then(|g| {
+        match tools.run(g, &["--version"]) {
             ToolRun::Ran { ok: true, text } => Some(text),
             _ => None,
-        });
+        }
+    });
     programs.push(shim);
     for p in &programs {
         if p.matches_record == Some(false) {
@@ -512,6 +515,13 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
                 "{} does not match the checksum in the install record",
                 p.name
             ));
+        }
+    }
+
+    if !safe_install {
+        // Bytes alone cannot establish trust when another account can replace the program.
+        for p in &mut programs {
+            p.matches_record = None;
         }
     }
 
@@ -756,7 +766,7 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
     } else {
         t.push("Needs a look:".into());
         for n in &needs_a_look {
-            t.push(format!("  - {n}"));
+            t.push(format!("  [look] {n}"));
         }
     }
 
@@ -816,6 +826,31 @@ mod tests {
     fn run_with(env: &Env, tools: &Fake) -> Output {
         let client = Client::new(env.home.join("none.sock"));
         run(&client, env, tools).unwrap()
+    }
+
+    #[test]
+    fn an_unsafe_install_never_runs_the_configured_git_to_get_its_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let env = env_with_app(tmp.path());
+        let dir = env.home.join(".tadpole/shimbin");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("git"), "shim").unwrap();
+        fs::write(dir.join("git-shim.conf"), "real_git = /made-up/git\n").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        let tools = Fake {
+            answers: vec![],
+            calls: RefCell::new(vec![]),
+            abs: String::new(),
+        };
+        let out = run_with(&env, &tools);
+        assert_eq!(out.code, 5);
+        assert!(out.json["shim"]["real_git_version"].is_null());
+        assert!(!tools
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with("/made-up/git")));
     }
 
     #[test]

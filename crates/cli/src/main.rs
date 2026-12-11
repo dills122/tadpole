@@ -13,6 +13,7 @@ mod durable;
 mod error;
 mod help;
 mod install_epoch;
+mod install_permissions;
 mod launchd;
 mod launchers;
 #[cfg(test)]

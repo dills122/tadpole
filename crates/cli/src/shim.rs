@@ -67,7 +67,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 }
 
 /// `'...'` with embedded quotes escaped, safe to paste into sh, bash and zsh.
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
@@ -149,6 +149,7 @@ fn shim_source(given: Option<&str>) -> Result<PathBuf, CliError> {
 /// an empty `git` first on PATH, which shells run as a no-op that exits 0).
 fn write_atomic(target: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let tmp = target.with_extension(format!("tmp-{}", std::process::id()));
+    let mode = crate::install_permissions::replacement_mode(target, mode);
     let result = crate::durable::write_synced(&tmp, bytes, mode)
         .and_then(|()| crate::durable::rename_synced(&tmp, target));
     if result.is_err() {

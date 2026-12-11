@@ -995,7 +995,21 @@ pub fn doctor(
     shim_dir: Option<&str>,
     probe: &crate::restart::Probe,
 ) -> Result<Output, CliError> {
-    let finish = |checks: Vec<Check>, code: u8, service_running: bool| {
+    let finish = |mut checks: Vec<Check>, code: u8, service_running: bool| {
+        if let Some(home) = probe.home.as_deref() {
+            let dir = shim_dir.map(PathBuf::from).or_else(|| {
+                crate::shim::path_dirs(path)
+                    .into_iter()
+                    .find(|d| d.join("git-shim.conf").is_file())
+            });
+            let shim = dir.map(|d| d.join("git"));
+            checks.extend(crate::install_permissions::checks(home, shim.as_deref()));
+        }
+        let code = if code == exit::OK && checks.iter().any(|c| c.status != "pass") {
+            exit::ATTENTION
+        } else {
+            code
+        };
         let unfinished = checks
             .iter()
             .any(|c| c.name == "unfinished" && c.status != "pass");
