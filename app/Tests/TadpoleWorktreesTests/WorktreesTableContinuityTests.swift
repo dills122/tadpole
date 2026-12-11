@@ -1,0 +1,129 @@
+import AppKit
+import SwiftUI
+import XCTest
+import TadpoleClient
+@testable import TadpoleWorktrees
+
+/// Offscreen only: no application launch, window ordering, daemon or persisted preferences.
+@MainActor
+final class WorktreesTableContinuityTests: XCTestCase {
+    private func state() throws -> WorktreeTableState {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        let response = try TadpoleCoding.makeDecoder().decode(
+            RPCResponse<WorktreesListResult>.self,
+            from: Data(contentsOf: url.appendingPathComponent("api/golden/worktrees.list.response.json")))
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let template = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoder.encode(response.result.worktrees[1])) as? [String: Any])
+        let rows = try (0..<200).map { index in
+            var object = template
+            object["id"] = "wt_\(index)"
+            object["branch"] = "feature/example-\(index)"
+            return WorktreeTableRow.make(try TadpoleCoding.makeDecoder().decode(
+                Worktree.self, from: JSONSerialization.data(withJSONObject: object)))
+        }
+        let state = WorktreeTableState(store: MemoryWorktreeSortStore())
+        state.setRows(rows)
+        return state
+    }
+
+    private func all<V: NSView>(_ type: V.Type, in view: NSView) -> [V] {
+        ((view as? V).map { [$0] } ?? []) + view.subviews.flatMap { all(type, in: $0) }
+    }
+
+    /// Drain SwiftUI's scheduled updates without sleeping or asserting on elapsed time.
+    private func layout(_ host: NSView) async {
+        for _ in 0..<30 {
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+        }
+        host.layoutSubtreeIfNeeded()
+    }
+
+    private func host(_ state: WorktreeTableState) -> NSHostingView<WorktreesTable> {
+        let host = NSHostingView(rootView: WorktreesTable(table: state))
+        host.frame = CGRect(x: 0, y: 0, width: 840, height: 520)
+        return host
+    }
+
+    private func assertContinuity(
+        _ host: NSView, original: NSTableView, scrollY: CGFloat, selectedRow: Int,
+        state: WorktreeTableState, selectedID: String, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let current = try XCTUnwrap(all(NSTableView.self, in: host).first, file: file, line: line)
+        XCTAssertTrue(current === original, "Resizing must retain the native table", file: file, line: line)
+        let scroll = try XCTUnwrap(current.enclosingScrollView, file: file, line: line)
+        XCTAssertEqual(scroll.contentView.bounds.minY, scrollY, accuracy: 1, file: file, line: line)
+        XCTAssertEqual(current.selectedRow, selectedRow, file: file, line: line)
+        XCTAssertEqual(state.selection, selectedID, file: file, line: line)
+        XCTAssertTrue(current.rows(in: scroll.documentVisibleRect).contains(selectedRow), file: file, line: line)
+    }
+
+    func testResizingAcrossTheOldBreakpointRetainsTableScrollAndSelection() async throws {
+        let state = try state()
+        let selectedRow = 139
+        let selectedID = state.visible[selectedRow].id
+        state.select(selectedID)
+        state.showsInspector = false
+        let host = host(state)
+        await layout(host)
+        let original = try XCTUnwrap(all(NSTableView.self, in: host).first)
+        original.selectRowIndexes(IndexSet(integer: selectedRow), byExtendingSelection: false)
+        original.scrollRowToVisible(selectedRow)
+        await layout(host)
+        let scrollY = try XCTUnwrap(original.enclosingScrollView).contentView.bounds.minY
+        XCTAssertGreaterThan(scrollY, 1000, "Exercise a deeply scrolled table, not its first screen")
+        try assertContinuity(host, original: original, scrollY: scrollY, selectedRow: selectedRow,
+                             state: state, selectedID: selectedID)
+
+        for width: CGFloat in [543, 860, 600, 840] {
+            host.setFrameSize(NSSize(width: width, height: 520))
+            await layout(host)
+            try assertContinuity(host, original: original, scrollY: scrollY, selectedRow: selectedRow,
+                                 state: state, selectedID: selectedID)
+            let branch = try XCTUnwrap(original.tableColumns.first { $0.title == "Branch" })
+            XCTAssertEqual(branch.isHidden, width < 720, "Branch visibility changes without removing the column")
+        }
+    }
+
+    func testFirstSelectionAndInspectorAndSidebarWidthChangesRetainTheScrolledRow() async throws {
+        let state = try state()
+        let selectedRow = 139
+        let selectedID = state.visible[selectedRow].id
+        let host = host(state)
+        await layout(host)
+        let original = try XCTUnwrap(all(NSTableView.self, in: host).first)
+        original.scrollRowToVisible(selectedRow)
+        await layout(host)
+        let scrollY = try XCTUnwrap(original.enclosingScrollView).contentView.bounds.minY
+        XCTAssertGreaterThan(scrollY, 1000)
+
+        // The native selection notification drives the real SwiftUI binding, as a row click does.
+        original.selectRowIndexes(IndexSet(integer: selectedRow), byExtendingSelection: false)
+        await layout(host)
+        XCTAssertEqual(state.selection, selectedID)
+        XCTAssertTrue(state.inspectorVisible, "The first row selection opens the inspector")
+        try assertContinuity(host, original: original, scrollY: scrollY, selectedRow: selectedRow,
+                             state: state, selectedID: selectedID)
+
+        // Sidebar hide/show changes available width by 210 pt while the inspector stays open.
+        for width: CGFloat in [1050, 840, 1050, 840] {
+            host.setFrameSize(NSSize(width: width, height: 520))
+            await layout(host)
+            try assertContinuity(host, original: original, scrollY: scrollY, selectedRow: selectedRow,
+                                 state: state, selectedID: selectedID)
+            let branch = try XCTUnwrap(original.tableColumns.first { $0.title == "Branch" })
+            XCTAssertEqual(branch.isHidden, width == 840)
+        }
+        for visible in [false, true, false, true] {
+            state.showsInspector = visible
+            await layout(host)
+            try assertContinuity(host, original: original, scrollY: scrollY, selectedRow: selectedRow,
+                                 state: state, selectedID: selectedID)
+            let branch = try XCTUnwrap(original.tableColumns.first { $0.title == "Branch" })
+            XCTAssertEqual(branch.isHidden, visible)
+        }
+    }
+}
