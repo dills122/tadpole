@@ -1,0 +1,190 @@
+# Rehearsing an update without using the installed app
+
+The alpha.3 update rehearsal exercises real CLI setup, the daemon, shim and
+rollback in disposable directories. It is an **on-demand test**, with no PR CI
+job and no automatic schedule. If it is scheduled later, run it at most nightly,
+following [the CI tiers and real-volume rule](../ci.md). The
+[tier table](../../scripts/ci-tiers.txt) selects Cargo targets, so it needs no
+entry for this standalone script.
+
+```sh
+scripts/rehearse-update.sh --json /tmp/update-summary.json
+python3 -B scripts/test-rehearse-update.py
+```
+
+Needs macOS on Apple silicon/APFS, Bash 3.2+, Python 3.9+, clang, codesign,
+OpenSSL with Ed25519 support, and cached Rust dependencies. The default builds
+release helpers twice **offline**, from a disposable `git archive HEAD`, using
+[set-version.sh](../../scripts/set-version.sh). The workspace is not versioned
+or edited. OLD is `0.0.1-rehearsal`, build 1001; NEW is `0.0.2-rehearsal`, build
+1002. The differing versions are real compile-time helper versions, not bytes
+appended to an executable.
+
+Reuse two trusted builds, or select a pinned source commit:
+
+```sh
+scripts/rehearse-update.sh --old-bin-dir /tmp/old --new-bin-dir /tmp/new \
+  --json /tmp/update-summary.json --keep
+scripts/rehearse-update.sh --source-ref <commit> --scenario slow-stop \
+  --json /tmp/slow-stop.json
+```
+
+Each binary directory must contain `tadpole`, `tadpoled` and `git`. Both CLIs
+must report different versions. When reusing binaries, the caller is responsible
+for their source provenance: the summary's `source_ref` identifies the requested
+source ref, not an attestation about externally supplied binaries. `--scenario`
+is repeatable and rejects unknown names before building. `--keep` keeps scratch
+files for inspection, but still stops the scratch processes. Without it, the
+marked root is removed even on failure. Put `--json` in a temporary directory to
+preserve the summary after cleanup; paths outside temporary directories are
+refused. Exit 0 means no FAIL, 1 means at least one FAIL, 2 means an argument or
+safety refusal. **A SKIP is incomplete coverage, never a release pass.**
+
+## The route and its seams
+
+The shell entry point [rehearse-update.sh](../../scripts/rehearse-update.sh)
+reuses [lib-safe-tmp.sh](../../scripts/lib-safe-tmp.sh) and
+[lib-sparkle.sh](../../scripts/lib-sparkle.sh). The
+[Python driver](../../scripts/lib-update-rehearsal.py) uses the existing
+[app assembler](../../scripts/make-app-bundle.sh) and
+[fake framework library](../../scripts/lib-fake-sparkle.sh). The bundle's main
+executable and framework are packaging fixtures, not the real Swift UI. Each
+bundle and its real helpers are ad-hoc signed; the bundle's versions differ.
+
+Every scenario gets a new HOME, socket, prefix, registry, Git repository,
+linked worktree and environment. Its PATH contains only the fixture tools and
+system directories. It never reads the real `~/.tadpole`, launches a real app,
+uses `/Applications`, or registers anything with real launchd.
+
+The CLI uses absolute `/bin/launchctl` and `/usr/bin/osascript` paths. Before
+signing, the driver replaces those literal strings **in the scratch CLI copy**
+with same-length relative names, preserving Mach-O offsets. It refuses a CLI
+without the launchctl literal. Setup runs with cwd equal to the guarded scratch
+HOME; those relative programs are copies of
+[lib-fake-update-host.py](../../scripts/lib-fake-update-host.py). A scratch
+`pgrep` simulates app presence for the busy-quit case. The fake host checks cwd
+and its HOME marker before acting. It records calls and only starts/stops the
+real scratch daemon; it never delegates to the real launchctl or osascript.
+The patch changes no production source or production executable.
+
+Setup installs OLD, opts into the fake login service and a scratch PATH line,
+enrolls the fixture and creates a linked worktree. NEW is archived as a ZIP (the
+DMG-like archive supported by Sparkle); no image is mounted for this route.
+A random, throwaway Ed25519 seed is generated in memory. Its public half is
+written into both scratch bundles. The private seed is passed only on stdin to
+Sparkle's tools with **every call explicitly using `--ed-key-file -`**. Neither
+`generate_keys` nor the real keychain/release key is used.
+
+The tools default to the pinned SwiftPM artifact's `bin` directory, or
+`--sparkle-bin DIR`. Missing tools produce explicit SKIP rows; the script never
+fetches or installs them. Tools are copied and ad-hoc signed in scratch. A
+[Foundation cache seam](../../scripts/lib-update-cache.m) redirects
+`NSCachesDirectory` there: this OS ignores HOME for that API. Each tool also runs
+inside a sandbox that permits writes only under the marked scratch root and
+refuses network access, reads of the account HOME and keychain-service access.
+A Foundation probe and a denied-write probe must pass before a feed command can
+run, and Sparkle must actually create its scratch cache. This prevents an OS or
+upstream cache fallback from writing into the account's cache. With the tools
+present it:
+
+1. Generates and verifies the signed appcast with `generate_appcast` and
+   `sign_update`, and verifies the enclosure signature.
+2. Serves the feed and enclosure from a bound `127.0.0.1` ephemeral port,
+   downloads them, and checks URL, byte length, signature and build number.
+3. Requires Sparkle to reject a corrupted enclosure. Generates OLD and NEW
+   entries together and checks Sparkle orders builds 1002, 1001. Generates a
+   valid signed OLD offer and checks the local feed guard rejects it when the
+   installed build is 1002. This tests tool ordering and the local guard; it
+   does not claim SPUUpdater's user-driver downgrade handling was driven.
+4. Extracts the verified downloaded archive and checks its bundle signature
+   and helper bytes. The simulated bundle swap uses this extracted bundle.
+
+The driver models Sparkle's bundle swap into scratch `Applications/Tadpole.app`
+and invokes NEW `Contents/Helpers/tadpole setup` as **Finish updating** does.
+Assertions check every helper's installed SHA-256 against the bundle and
+`install.json`, the shim's real-Git pin, the agent's installed-daemon path, the
+running daemon's RPC version, the manifest version/app path, complete OLD bytes
+and state under `previous/`, and real `setup --rollback` returning to OLD.
+Repository/worktree IDs, branches, paths, HEADs, enrollment marker bytes and
+worktree contents must survive. Volatile UI fields and `recovery.lock` (a
+coordination file, not an enrollment marker) are excluded from identity
+comparisons. Plain Git is the oracle for status, HEAD and worktree listing
+before and after updates, failures and reruns.
+
+## Failure scenarios and expected outcomes
+
+Each scenario has its own fresh install; a failure never prevents subsequent
+scenarios. A fault point not reached is FAIL, not PASS or SKIP. The
+[test-only fault dylib](../../scripts/lib-update-fault.c) is loaded only into the
+ad-hoc-signed scratch CLI. Its target must lie below that scenario's HOME.
+
+| Scenario | Expected result |
+| --- | --- |
+| `update-and-rollback` | NEW helpers, shim, agent, daemon and manifest agree; OLD rollback restores bytes/version and preserves Git/registry state. |
+| `slow-stop` | Fake bootout returns while OLD still listens, then stops OLD after an injected delay; setup waits and completes with NEW. No elapsed-time assertion. Regression for #627/#646. |
+| `stale-socket` | A real dead Unix socket with no process is cleaned; NEW starts. |
+| `keeps-answering` | Fake bootout leaves OLD answering; setup refuses, leaves installed bytes unchanged and plain Git works. |
+| `quit-refused` | Fake app-presence/quit returns WorkGuard busy; setup refuses before replacement. Real Swift WorkGuard is not executed. |
+| `concurrent-setup` | First setup is held inside fake bootout with its lock held; second setup is refused; first completes after release. |
+| `helper-checksum` | A temp copy is changed at close, before setup reads it back; setup reports checksum mismatch, leaves installed helpers intact, and a clean rerun succeeds. |
+| `disk-full-seam` | Rename of the new CLI returns ENOSPC; setup reports failure; plain Git works and a clean rerun succeeds. This is syscall injection, not a full volume. |
+| `kill-{upgrade-prep,binaries-cli,binaries-daemon,shim,pin}-{before,after}` | SIGKILL before/after each selected atomic placement; plain Git works, rerun installs NEW and preserves a complete OLD rollback. |
+| `kill-record-1` through `kill-record-8` | SIGKILL at successive install-record commits, including version movement and app-path recording; clean rerun recovers. |
+| `kill-{bootout,bootstrap}-{before,after}` | SIGKILL setup from inside fake launchctl; clean rerun recovers and preserves OLD rollback. |
+| `downgrade-feed` | Sparkle orders NEW above OLD and the local guard rejects the valid signed OLD offer. SKIP without the tools. |
+
+Read-only/unchosen steps have no mid-step mutation to kill: preflight, the
+existing manifest/PATH checks, enrolment and self-test not selected by Finish
+updating, and app-login not opted into. This is reported as SKIP instead of
+claiming kill coverage. The actual disk-full-volume scenario is also SKIP:
+this harness does not fill or mount any volume. Its bounded ENOSPC seam covers
+error propagation and rerun; volume exhaustion remains unverified.
+
+## What is still GUI-only or needs a production seam
+
+**SPUUpdater and a headless user driver are not instantiated.** Feed generation,
+signature verification, enclosure transport and build ordering use Sparkle's
+own tools; the actual installer, application quit acknowledgement and relaunch
+are not run. The #647 GUI relaunch case remains SKIP. A release gate still needs
+a disposable-account GUI run showing the real app can quit, relaunch NEW, and
+finish setup, including the real busy WorkGuard refusal.
+
+**Real launchd remains SKIP** (#307/#429). The labels/domain are hard-coded:
+a scratch HOME is still the same login launchd domain. A real rehearsal needs
+injectable labels, domain and launchctl executable (or a disposable login
+account), plus observable shutdown acknowledgement. The fake exercises setup's
+agent writing, path pinning, stop barrier and daemon restart; it cannot prove
+real launchd's scheduling/restart behavior. No app/crate/schema/frozen file is
+changed to add those seams here.
+
+## Recorded comparison
+
+[measured on macOS/APFS, 2026-12-10 Toronto] Two scratch debug builds from pinned
+`origin/main` **`d535ed938583be71b65dfb4ee17593b78774ed22`** reproduced #627:
+`slow-stop` exited 1, `upgrade-prep` failed with “Something still answers on the
+service's socket after stopping it.” The fake recorded `bootout`; no installed
+programs had been replaced. This is a product regression result, distinct from
+harness-development assertion/checkpoint corrections.
+
+[measured, same host] Two scratch builds from #646's verified head
+**`03e0bf3c443c9e212269c8361c8287c30555232a`** passed `slow-stop`: after the same
+fake bootout delay, setup waited, installed NEW, restarted its daemon and passed
+byte/manifest/registry checks. #646 was open when this comparison was run; the
+harness does not edit or carry its source fix. The final PR records the complete
+matrix, tool verification and exact local-check counts.
+
+[measured, same host] The final acceptance matrix against that #646 head, using
+its two release helper builds, completed with **33 PASS, 0 FAIL, 4 SKIP**, exit 0.
+The final confined transport check also passed with network, account-HOME reads
+and keychain-service access denied. The full local `scripts/check.sh fast`
+passed: formatting, Clippy with warnings denied, 1,887 Rust tests across 39
+targets (8 ignored), and 1,024 Swift tests (1 skipped, 0 failures). The harness's
+12 cheap self-tests, Bash parsing, ShellCheck and documentation link checks
+passed. No crate or app source was changed, so there is no touched-crate
+before/after test count. The earlier HOME-only Sparkle development runs did not
+confine Foundation's cache; that gap was found and corrected before the final
+acceptance matrix. The account cache was not inspected or cleaned.
+
+The earlier [install rehearsal](../usability/install-rehearsal.md) remains the
+record for install/uninstall; its measurements are not replaced by this update
+rehearsal.
