@@ -141,10 +141,20 @@ alive() { # alive <pidfile> <root>
 
 # ---------- LaunchServices probe ----------
 
+same_dir() { # same_dir <a> <b>: both exist and resolve to one folder (/tmp is an alias of /private/tmp)
+    local a b
+    a="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+    b="$(cd "$2" 2>/dev/null && pwd -P)" || return 1
+    [ -n "$a" ] && [ "$a" = "$b" ]
+}
+
 probe_ok() { # probe_ok <probe-output> <root>: LaunchServices passed the scratch home and Foundation used it
-    local f="$1" home="$2/home"
+    # LaunchServices keeps its own HOME and TMPDIR [measured on the owner's Mac]; what matters is Foundation's home,
+    # which it may report through the /tmp alias.
+    local f="$1" home="$2/home" ns
     [ -f "$f" ] || return 1
-    grep -qx "CFFIXED_USER_HOME=$home" "$f" && grep -qx "NSHomeDirectory=$home" "$f" && grep -qx "TADPOLE_SOCKET=$(sock_path "$2")" "$f"
+    ns="$(sed -n 's/^NSHomeDirectory=//p' "$f")"
+    grep -qx "CFFIXED_USER_HOME=$home" "$f" && grep -qx "TADPOLE_SOCKET=$(sock_path "$2")" "$f" && same_dir "$ns" "$home"
 }
 
 # ---------- leftovers outside the root (scratch identifiers only) ----------
@@ -483,7 +493,7 @@ cmd_start() {
     # Confinement, measured on the running app: its single-instance lock must be the scratch one.
     n=0; lock=""
     while [ -z "$lock" ] && [ "$n" -lt 40 ]; do lock="$("$LSOF_BIN" -p "$pid" -Fn 2>/dev/null | sed -n 's/^n\(.*\/tray\.lock\)$/\1/p' | head -n 1)"; [ -n "$lock" ] || sleep 0.25; n=$((n + 1)); done
-    if [ "$lock" != "$root/home/Library/Application Support/Tadpole/tray.lock" ]; then
+    if [ "${lock##*/}" != tray.lock ] || ! same_dir "${lock%/*}" "$root/home/Library/Application Support/Tadpole"; then
         warn "the scratch app's lock is '${lock:-none}', not in the scratch home: stopping it"
         kill_verified "$pid" "$root"
         exit 1
