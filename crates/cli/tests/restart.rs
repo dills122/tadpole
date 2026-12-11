@@ -434,3 +434,77 @@ fn service_start_leaves_a_file_that_is_not_a_socket_alone() {
     );
     assert!(!bin.join("args").exists(), "no daemon was started");
 }
+
+// #644: real entry points, scratch HOME/socket, no launchctl calls.
+#[test]
+fn helpers_and_installed_cli_agree_about_the_recorded_service() {
+    let home = Home::new();
+    let d = Daemon::start();
+    healthy(&d, &home);
+    let pinned_dir = home.path().join(".tadpole/bin");
+    let helpers = home
+        .path()
+        .join("Applications/Tadpole.app/Contents/Helpers");
+    for dir in [&pinned_dir, &helpers] {
+        fs::create_dir_all(dir).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_tadpole"), dir.join("tadpole")).unwrap();
+        executable(&dir.join("tadpoled"), "#!/bin/sh\n");
+    }
+    let pinned = pinned_dir.join("tadpoled");
+    let manifest = json!({
+        "schema": 1, "version": "0.0.0", "created_at": "2026-12-10T00:00:00Z",
+        "created_by": "test", "files": [{"path": pinned, "sha256": "fake"}],
+        "agents": [], "repos": [], "app_path": home.bundle(),
+    });
+    fs::write(
+        home.path().join(".tadpole/install.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    let agents = home.path().join("Library/LaunchAgents");
+    fs::create_dir_all(&agents).unwrap();
+    let plist = agents.join("io.github.dills122.tadpole.service.plist");
+    fs::write(&plist, format!("<!-- Written by `tadpole` (Tadpole). Remove with `tadpole -->\n<plist><dict><key>Label</key><string>io.github.dills122.tadpole.service</string><key>ProgramArguments</key><array><string>{}</string></array></dict></plist>", pinned.display())).unwrap();
+    let before = fs::read(&plist).unwrap();
+    for dir in [&helpers, &pinned_dir] {
+        let out = Command::new(dir.join("tadpole"))
+            .args(["--socket", d.socket.to_str().unwrap(), "--json", "doctor"])
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", home.path_var(true))
+            .output()
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let steps = doc["after_restart"]["steps"].as_array().unwrap();
+        assert!(
+            !steps.iter().any(|s| s["id"] == "service_agent"),
+            "{}: {doc}",
+            dir.display()
+        );
+        // The tray really is absent. That warning alone is not an install mismatch.
+        assert_eq!(
+            steps
+                .iter()
+                .map(|s| s["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["app"]
+        );
+        // Remove BOTH candidates before invoking service install. Even a regression to
+        // executable-relative selection must refuse before reaching real launchctl.
+        // Successful record-based installation is exercised with the unit-test FakeHost.
+        fs::remove_file(&pinned).unwrap();
+        fs::remove_file(helpers.join("tadpoled")).unwrap();
+        let refused = Command::new(dir.join("tadpole"))
+            .args(["service", "install"])
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("tadpole setup"));
+        assert_eq!(fs::read(&plist).unwrap(), before);
+        executable(&pinned, "#!/bin/sh\n");
+        executable(&helpers.join("tadpoled"), "#!/bin/sh\n");
+    }
+}

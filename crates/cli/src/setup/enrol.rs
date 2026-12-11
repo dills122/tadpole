@@ -637,10 +637,6 @@ impl Enroller for RealEnroller<'_> {
         let probe = crate::restart::Probe {
             home,
             app_running: &crate::restart::app_running,
-            installed_daemon: std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(|d| d.join("tadpoled")))
-                .filter(|p| p.is_file()),
         };
         let path = std::env::var_os("PATH");
         match crate::commands::doctor(self.client, path.as_deref(), None, &probe) {
