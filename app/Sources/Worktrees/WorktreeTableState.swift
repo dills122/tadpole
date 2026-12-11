@@ -55,6 +55,8 @@ public final class WorktreeTableState {
     public private(set) var searchFocusRequest = 0
 
     @ObservationIgnored private let store: WorktreeSortStore
+    @ObservationIgnored private var preparedRows: [WorktreeTableRow]?
+    @ObservationIgnored private var preparedSort: [WorktreeSort]?
 
     public init(store: WorktreeSortStore = UserDefaultsWorktreeSortStore()) {
         self.store = store
@@ -63,7 +65,12 @@ public final class WorktreeTableState {
 
     /// The rows in the order shown: filtered by the search and the chips, then sorted.
     public var visible: [WorktreeTableRow] {
-        WorktreeTableQuery.sorted(WorktreeTableQuery.filtered(rows, search: search, chips: chips), by: sort)
+        // Read rows even when using the prepared order, so Observation tracks list changes.
+        let rows = self.rows
+        if preparedSort == sort, let preparedRows {
+            return WorktreeTableQuery.filtered(preparedRows, search: search, chips: chips)
+        }
+        return WorktreeTableQuery.sorted(WorktreeTableQuery.filtered(rows, search: search, chips: chips), by: sort)
     }
 
     public var footer: String { WorktreeTableQuery.footer(all: rows, shown: visible) }
@@ -77,6 +84,17 @@ public final class WorktreeTableState {
 
     /// New rows from the daemon. The selection stays on its worktree if it is still listed.
     public func setRows(_ new: [WorktreeTableRow]) {
+        preparedRows = nil
+        preparedSort = nil
+        rows = new
+        if let selection, !new.contains(where: { $0.id == selection }) { self.selection = nil }
+    }
+
+    /// The refresh worker has already sorted these values. Filtering keeps that order, and a
+    /// later header click falls back to the person's new sort until the next refresh prepares it.
+    func setPreparedRows(_ new: [WorktreeTableRow], ordered: [WorktreeTableRow], sort: [WorktreeSort]) {
+        preparedRows = ordered
+        preparedSort = sort
         rows = new
         if let selection, !new.contains(where: { $0.id == selection }) { self.selection = nil }
     }

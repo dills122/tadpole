@@ -18,6 +18,7 @@ public actor DaemonClient {
     /// wait at once, and a timeout is still worded "check the list before trying again".
     public nonisolated let removalTimeout: Duration
     private let timer: RequestTimer
+    private let reconnectSleeper: ReconnectSleeper
     private let decoder = TadpoleCoding.makeDecoder()
     private let encoder = TadpoleCoding.makeEncoder()
 
@@ -33,6 +34,9 @@ public actor DaemonClient {
     /// tests pass one they fire by hand, so no test waits on the clock (checklist 3.4).
     public typealias RequestTimer = @Sendable (Duration, @escaping @Sendable () async -> Void) -> Void
 
+    /// How a reconnect waits. Tests advance retries without waiting for wall-clock time.
+    public typealias ReconnectSleeper = @Sendable (Duration) async -> Void
+
     public static let sleepingTimer: RequestTimer = { duration, fire in
         Task {
             try? await Task.sleep(for: duration)
@@ -45,13 +49,15 @@ public actor DaemonClient {
         policy: ReconnectPolicy = .standard,
         requestTimeout: Duration = .seconds(10),
         removalTimeout: Duration = .seconds(300),
-        timer: @escaping RequestTimer = DaemonClient.sleepingTimer
+        timer: @escaping RequestTimer = DaemonClient.sleepingTimer,
+        reconnectSleeper: @escaping ReconnectSleeper = { try? await Task.sleep(for: $0) }
     ) {
         self.socketPath = socketPath
         self.policy = policy
         self.requestTimeout = requestTimeout
         self.removalTimeout = removalTimeout
         self.timer = timer
+        self.reconnectSleeper = reconnectSleeper
     }
 
     // MARK: Observation
@@ -85,7 +91,9 @@ public actor DaemonClient {
     private func runLoop() async {
         var failures = 0
         while !Task.isCancelled {
-            states.yield(.connecting(attempt: failures))
+            // Keep the last failure visible during retries. A successful session publishes
+            // its connected state itself; trying again is not a recovery.
+            if failures == 0 { states.yield(.connecting(attempt: failures)) }
             let outcome = await runSession()
             if Task.isCancelled { return }
             switch outcome {
@@ -100,7 +108,7 @@ public actor DaemonClient {
                 failures += 1
                 states.yield(.incompatible(supported: supported))
             }
-            try? await Task.sleep(for: policy.delay(forAttempt: failures))
+            await reconnectSleeper(policy.delay(forAttempt: failures))
         }
     }
 

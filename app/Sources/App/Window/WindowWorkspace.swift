@@ -25,6 +25,9 @@ public final class WindowWorkspace {
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
     @ObservationIgnored private let spaceSource: WorktreesSource?
+    @ObservationIgnored private let worktreesSource: WorktreesSource?
+    @ObservationIgnored private var isVisible = true
+    @ObservationIgnored private var observingWorktrees: WorktreesModel?
     @ObservationIgnored private let loginItem: LoginItemControl
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
@@ -34,11 +37,12 @@ public final class WindowWorkspace {
 
     init(
         client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil, spaceSource: WorktreesSource? = nil,
-        loginItem: LoginItemControl = UnavailableLoginItem()
+        loginItem: LoginItemControl = UnavailableLoginItem(), worktreesSource: WorktreesSource? = nil
     ) {
         self.client = client
         self.cleanupPerformer = cleanupPerformer
         self.spaceSource = spaceSource
+        self.worktreesSource = worktreesSource
         self.loginItem = loginItem
     }
 
@@ -58,6 +62,7 @@ public final class WindowWorkspace {
     public func navigate(to target: MainSection) -> Bool {
         guard !navigationLocked else { return false }
         section = target
+        updateWorktreesObservation()
         pendingLoad = nil
         // Leaving Cleanup drops a preview that is waiting for the daemon (it deletes nothing), so a
         // late answer or failure cannot land on a screen nobody is looking at, nor lock navigation.
@@ -110,8 +115,8 @@ public final class WindowWorkspace {
         guard !navigationLocked else { return false }
         worktrees?.stop()
         closeRepoScreens()
-        let detail = WorktreesModel(repoId: repoId, source: DaemonWorktreesSource(client: client))
-        detail.observe(client.eventUpdates())
+        let detail = WorktreesModel(repoId: repoId, source: worktreesSource ?? DaemonWorktreesSource(client: client))
+        detail.stop()
         worktrees = detail
         return navigate(to: target.needsRepository ? target : .worktrees)
     }
@@ -125,10 +130,27 @@ public final class WindowWorkspace {
 
     /// Reads every open list again.
     func refresh() async {
-        await worktrees?.refresh()
+        guard isVisible else { return }
+        if section == .worktrees { await worktrees?.refresh() }
         await space?.refresh()
         await cleanup?.refresh()
         await settings?.refresh()
+    }
+
+    /// A closed window retains table choices but does no worktree reads or measuring polls.
+    /// Reopening subscribes before fetching, so changes while hidden are picked up at once.
+    public func setVisible(_ visible: Bool) {
+        guard isVisible != visible else { return }
+        isVisible = visible
+        updateWorktreesObservation()
+    }
+
+    private func updateWorktreesObservation() {
+        let visibleModel = isVisible && section == .worktrees ? worktrees : nil
+        guard observingWorktrees !== visibleModel else { return }
+        observingWorktrees?.stop()
+        observingWorktrees = visibleModel
+        visibleModel?.observe(client.eventUpdates())
     }
 
     /// Forgets the kept lists: something may have changed (a removal, a pause, an unenroll), or the window is going.
@@ -138,6 +160,7 @@ public final class WindowWorkspace {
     }
 
     func stop() {
+        observingWorktrees = nil
         worktrees?.stop()
         worktrees = nil
         closeRepoScreens()  // saves the open screen's list...

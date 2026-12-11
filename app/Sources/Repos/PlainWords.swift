@@ -97,21 +97,24 @@ public enum PlainWords {
 
     // MARK: Dates
 
+    private static let secondsParser = Date.ISO8601FormatStyle()
+    private static let fractionalParser = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    // DateFormatter supports concurrent formatting; configure once and never mutate it.
+    private static let utcFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm 'UTC'"
+        return formatter
+    }()
+
     public static func date(_ iso: String) -> Date? {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime]
-        if let d = parser.date(from: iso) { return d }
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return parser.date(from: iso)
+        (try? secondsParser.parse(iso)) ?? (try? fractionalParser.parse(iso))
     }
 
     /// "2026-12-05 14:30 UTC": fixed, so it does not change with the person's locale or zone.
     public static func utc(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "yyyy-MM-dd HH:mm 'UTC'"
-        return f.string(from: d)
+        utcFormatter.string(from: d)
     }
 }
 
@@ -142,6 +145,7 @@ public final class MinuteClock {
     /// Starts the minute tick. Does nothing when it is already running.
     public func start() {
         guard task == nil else { return }
+        now = read()
         let sleeper = self.sleeper
         task = Task { [weak self] in
             while !Task.isCancelled {

@@ -32,17 +32,20 @@ public final class WindowLifecycle {
     private let launchGrace: Duration
     private let now: @MainActor () -> ContinuousClock.Instant
     private let startedAt: ContinuousClock.Instant
+    private let visibilityChanged: @MainActor (Bool) -> Void
     private var requested = false
     private var open: Set<ObjectIdentifier> = []
 
     public init(
         activation: ActivationControlling, launchGrace: Duration = .seconds(2),
-        now: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
+        now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+        visibilityChanged: @escaping @MainActor (Bool) -> Void = { _ in }
     ) {
         self.activation = activation
         self.launchGrace = launchGrace
         self.now = now
         self.startedAt = now()
+        self.visibilityChanged = visibilityChanged
     }
 
     public var openWindowCount: Int { open.count }
@@ -67,7 +70,10 @@ public final class WindowLifecycle {
     /// the window opens at launch only when no repository is enrolled. The caller closes it.
     public func windowAppeared(_ window: NSWindow) -> Bool {
         if !requested && now() - startedAt < launchGrace { return false }
-        if open.insert(ObjectIdentifier(window)).inserted { activation.setRegular() }
+        if open.insert(ObjectIdentifier(window)).inserted {
+            activation.setRegular()
+            if open.count == 1 { visibilityChanged(true) }
+        }
         return true
     }
 
@@ -75,7 +81,10 @@ public final class WindowLifecycle {
     /// keeps running with only its menu bar icon.
     public func windowClosed(_ window: NSWindow) {
         guard open.remove(ObjectIdentifier(window)) != nil else { return }
-        if open.isEmpty { activation.setAccessory() }
+        if open.isEmpty {
+            visibilityChanged(false)
+            activation.setAccessory()
+        }
     }
 }
 

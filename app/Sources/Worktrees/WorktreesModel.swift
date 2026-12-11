@@ -33,6 +33,10 @@ public final class WorktreesModel {
     /// Some worktree has no size yet and the service has not said it cannot measure it. Decided from the
     /// service's numbers, not from what the table shows, so giving up does not undo itself.
     @ObservationIgnored private var anyAwaitingSize = false
+    @ObservationIgnored private var snapshot: WorktreesRefreshSnapshot?
+    @ObservationIgnored private var refreshTask: Task<WorktreesRefreshSnapshot, Error>?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var isActive = true
 
     /// `pollInterval` and `maxPolls` bound how long the model keeps asking for space that the
     /// daemon's one-second first look has not measured yet (issue #260); a change event ends the
@@ -50,18 +54,51 @@ public final class WorktreesModel {
     }
 
     public func refresh() async {
-        do {
+        guard isActive, !Task.isCancelled else { return }
+        generation += 1
+        let mine = generation
+        refreshTask?.cancel()
+        let source = self.source, repoId = self.repoId
+        let previous = snapshot, sort = table.sort, givenUp = polls >= maxPolls
+        let worker = Task.detached {
+            try Task.checkCancellation()
             let worktrees = try await source.load(repoId: repoId)
-            anyAwaitingSize = worktrees.contains { WorktreesPresentation.isUnmeasured($0.space) && $0.space.unmeasurable.files == 0 }
-            presentation = WorktreesPresentation.make(worktrees: worktrees)
-            table.setRows(worktrees.map { WorktreeTableRow.make($0, measuringGivenUp: polls >= maxPolls) })
+            return try WorktreesRefreshSnapshot.make(
+                worktrees: worktrees, previous: previous, sort: sort, measuringGivenUp: givenUp)
+        }
+        refreshTask = worker
+        defer { if generation == mine { refreshTask = nil } }
+        do {
+            var answer = try await result(of: worker)
+            while isActive, generation == mine, !Task.isCancelled, answer.sort != table.sort {
+                let value = answer, sort = table.sort
+                let reorder = Task.detached { try value.sorted(by: sort) }
+                refreshTask = reorder
+                answer = try await result(of: reorder)
+            }
+            guard isActive, generation == mine, !Task.isCancelled else { return }
+            anyAwaitingSize = answer.anyAwaitingSize
+            if answer.presentationChanged { presentation = answer.presentation }
+            if answer.rowsChanged || snapshot?.sort != answer.sort {
+                table.setPreparedRows(answer.rows, ordered: answer.orderedRows, sort: answer.sort)
+            }
+            snapshot = answer
             hasLoaded = true
             loadError = nil
             loadErrorDetails = nil
             scheduleMeasuringPoll()
         } catch {
+            guard isActive, generation == mine, !Task.isCancelled, !(error is CancellationError) else { return }
             loadError = RepoActionWording.failure(error)
             loadErrorDetails = RepoActionWording.developerDetails(error)
+        }
+    }
+
+    private func result(of worker: Task<WorktreesRefreshSnapshot, Error>) async throws -> WorktreesRefreshSnapshot {
+        try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
         }
     }
 
@@ -85,6 +122,7 @@ public final class WorktreesModel {
     /// Refreshes now (unless `refreshNow` is false), then on every event that can change
     /// this repository's list.
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
+        isActive = true
         task?.cancel()
         coalescer?.cancel()
         clock.start()
@@ -94,6 +132,7 @@ public final class WorktreesModel {
         task = Task { [weak self] in
             if refreshNow { await self?.refresh() }
             for await event in events {
+                guard !Task.isCancelled else { return }
                 switch event {
                 case .connected, .notification(.resync):
                     coalescer.request()
@@ -109,6 +148,10 @@ public final class WorktreesModel {
     }
 
     public func stop() {
+        isActive = false
+        generation += 1
+        refreshTask?.cancel()
+        refreshTask = nil
         task?.cancel()
         task = nil
         coalescer?.cancel()

@@ -58,7 +58,7 @@ public struct WorktreesPresentation: Equatable, Sendable {
 
     // MARK: Rows
 
-    private static func row(_ w: Worktree) -> Row {
+    static func row(_ w: Worktree) -> Row {
         let reclaim = w.space.estimatedReclaimableBytes
         return Row(
             id: w.id,
