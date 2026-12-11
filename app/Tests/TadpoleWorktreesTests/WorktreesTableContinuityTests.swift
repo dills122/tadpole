@@ -61,7 +61,31 @@ final class WorktreesTableContinuityTests: XCTestCase {
         XCTAssertTrue(current.rows(in: scroll.documentVisibleRect).contains(selectedRow), file: file, line: line)
     }
 
+    /// Runs `body` as on a Mac with the given scroller style, whatever this host's scroll bar setting is. Legacy
+    /// scrollers (a Mac with only a mouse, the Always setting, the macOS CI runner) take 17 pt from the visible
+    /// columns; overlay scrollers take none. AppKit caches the setting per process and SwiftUI re-applies it on every
+    /// update, so the class getter is replaced for this process only and restored before returning.
+    private func withScrollerStyle(_ style: NSScroller.Style, _ body: () async throws -> Void) async throws {
+        let method = try XCTUnwrap(
+            class_getClassMethod(NSScroller.self, #selector(getter: NSScroller.preferredScrollerStyle)))
+        let block: @convention(block) (AnyObject) -> NSScroller.Style = { _ in style }
+        let original = method_setImplementation(method, imp_implementationWithBlock(block))
+        defer { method_setImplementation(method, original) }
+        XCTAssertEqual(NSScroller.preferredScrollerStyle, style)
+        try await body()
+    }
+
     func testResizingAcrossTheOldBreakpointRetainsTableScrollAndSelection() async throws {
+        try await withScrollerStyle(.overlay) { try await resizeAcrossTheOldBreakpoint(legacyScrollers: false) }
+    }
+
+    /// The smallest window's 600 pt pane must fit the visible columns beside a legacy scroller too: the macOS CI
+    /// runner found 594 pt of columns in 583 pt of room.
+    func testResizingWithLegacyScrollersKeepsTheVisibleColumnsInsideThePane() async throws {
+        try await withScrollerStyle(.legacy) { try await resizeAcrossTheOldBreakpoint(legacyScrollers: true) }
+    }
+
+    private func resizeAcrossTheOldBreakpoint(legacyScrollers: Bool) async throws {
         let state = try state()
         let selectedRow = 139
         let selectedID = state.visible[selectedRow].id
@@ -87,8 +111,14 @@ final class WorktreesTableContinuityTests: XCTestCase {
             XCTAssertEqual(branch.isHidden, width < 720, "Branch visibility changes without removing the column")
             if width >= 600 {
                 let scroll = try XCTUnwrap(original.enclosingScrollView)
+                // The legacy case must really lose the scroller's width, or it proves nothing.
+                XCTAssertEqual(scroll.contentView.bounds.width < scroll.frame.width - 10, legacyScrollers,
+                               "clip \(scroll.contentView.bounds.width) in scroll view \(scroll.frame.width)")
                 XCTAssertLessThanOrEqual(original.frame.width, scroll.contentView.bounds.width + 1,
-                                         "The visible columns must still fit after narrowing from a wide pane")
+                                         "The visible columns must still fit after narrowing from a wide pane: "
+                                         + original.tableColumns.filter { !$0.isHidden }
+                                             .map { "\($0.title) \($0.width) (min \($0.minWidth))" }
+                                             .joined(separator: ", "))
             }
         }
     }
