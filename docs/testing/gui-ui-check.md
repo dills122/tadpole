@@ -49,12 +49,17 @@ GUI-run stub, which holds a Set Up run on request. Nothing on the Mac changes.
 
 | Repository | Rows | Contents |
 | --- | --- | --- |
-| `large-project` | 200 | main + 199 linked worktrees: 76 idle 60 days and merged (Cleanup "Ready to remove"), 19 idle with uncommitted files, 95 active (a commit today), 2 locked, 1 detached, 5 **missing** (folder deleted, `wt-195` to `wt-199`), and `deep-long-path-worktree`, 22 folders deep with a 90-character branch. Even rows have short branch names (`wt-012`), odd rows long ones. |
+| `large-project` | 200 | main + 199 linked worktrees: 76 idle 60 days and merged (Cleanup "Ready to remove" once the service has classified them), 19 idle with uncommitted files, 95 active (a commit today), 2 locked, 1 detached, 5 **missing** (folder deleted, `wt-195` to `wt-199`), and `deep-long-path-worktree`, 22 folders deep with a 90-character branch. Even rows have short branch names (`wt-012`), odd rows long ones. |
 | `small-project` | 13 | main + 12: 4 idle and merged, 2 idle with uncommitted files, 5 active, 1 missing (`wt-012`). |
 | `moved-project` | 1 | Enrolled, then its folder moved away: the Attention item "repository moved". |
 
-Idle rows need the service's five-minute settle after the files were written;
-`prepare` makes the fixture first, so it has passed by the time the build ends.
+Idle rows need the service's five-minute settle after the files were written
+(it reads file change times, which cannot be set back). `prepare` makes the
+fixture first, so most of that wait overlaps the build. The service then fills
+the Cleanup groups in over a few minutes [measured 2026-12-11: about 8 minutes
+after the fixture, large-project showed 24 Ready and 36 Needs review, and
+small-project its 4 Ready]. Start the owner check at least 10 minutes after
+`prepare` began.
 **Not included:** an offline-volume row. It would need mounting a scratch disk
 image, a system mount outside the repository; the missing rows use the same
 dimmed row style that #667 is about.
@@ -62,7 +67,7 @@ dimmed row style that #667 is about.
 ## Operator commands
 
 ```sh
-scripts/gui-ui-check.sh prepare --fetch --replace   # at GO: rebuild from the then-current origin/main (10-15 min, headless)
+scripts/gui-ui-check.sh prepare --fetch --replace   # at GO: rebuild app AND daemon from the then-current origin/main (headless)
 scripts/gui-ui-check.sh start --go                  # the ONLY command that opens anything on screen
 scripts/gui-ui-check.sh scenario NAME               # switch the scratch world; the owner never runs commands
 scripts/gui-ui-check.sh record U3 pass              # or: record U3 fail what the owner saw
@@ -85,7 +90,9 @@ Skip an item whose fix is not in the build, or run it to record the "before".
 
 ## Before GO
 
-- The operator runs `prepare --fetch --replace` and waits for `READY`.
+- The operator runs `prepare --fetch --replace` without `--daemon-bin`, so the
+  service is built from the same commit as the app, and waits for `READY` plus
+  the settle above.
 - The owner quits the real Tadpole (menu bar icon > **Quit Tadpole**). Its
   service keeps running. `start` refuses while the real app runs.
 - During the whole check **do not click**: **Start service** (it would register a
@@ -318,5 +325,14 @@ socket, `~/.tadpole` programs, `install.json`, the launch agent,
 
 ## Recorded runs
 
-See the PR that added this runbook for the headless `prepare` and `teardown`
-output. The owner checklist has not been run yet.
+[measured, 2026-12-11 Toronto, build Mac] One headless `prepare` from
+`origin/main` 727e453d (with a prebuilt `tadpoled` from the same commit, via
+`--daemon-bin`), every scenario switch, `record`, `status` and `teardown`. No
+window was opened and no app was started. Prepare printed `READY`; the world
+check showed 200 rows (195 present, 5 missing) and 13 rows (12 present, 1
+missing); the canary was unchanged after `prepare`, in `status` and in
+`teardown` (the live service-state metadata changed, which is informational
+only, as in the rehearsal). `teardown` reported nothing left: processes,
+LaunchServices, account files, launchd jobs and login agents. That build
+contained #682 to #686, not #687 or a #667 fix. The owner checklist has not
+been run yet: every item is [unverified] on a real Mac.

@@ -156,6 +156,13 @@ refuses "record with a bad item is refused" bash -c '. "$1"; TMP_PARENT="$2"; cm
 refuses "record with a bad answer is refused" bash -c '. "$1"; TMP_PARENT="$2"; cmd_record U1 maybe' _ "$SCRIPT" "$T"
 [ "$(cut -f1,2,3 "$EVID/results.tsv" | sed -n '2,$p' | tr '\t\n' '|;')" = "U1|pass|;U2|fail|jumped to the top;" ] && ok "results.tsv rows" || bad "results: $(cat "$EVID/results.tsv")"
 
+# ---------- prepare: one root at a time; --replace tears the old one down first ----------
+refuses "prepare refuses while a UI-check root exists" bash -c '. "$1"; TMP_PARENT="$2"; cmd_prepare --ref no-such-ref-uicheck' _ "$SCRIPT" "$T"
+grep -q 'already exists' "$T/last.out" && [ -d "$R" ] && ok "the refusal names the existing root and keeps it" || bad "refusal: $(cat "$T/last.out")"
+refuses "prepare --replace with an unknown ref still stops" bash -c '. "$1"; TMP_PARENT="$2"; cmd_prepare --replace --ref no-such-ref-uicheck' _ "$SCRIPT" "$T"
+grep -q 'unknown ref' "$T/last.out" && [ ! -d "$R" ] && ok "--replace tore the old root down before stopping" || bad "replace: $(cat "$T/last.out")"
+R="$(make_root)" || exit 2
+
 # ---------- leftovers: this script's own command line is not a leftover ----------
 printf '  11 /bin/bash %s/gui-ui-check.sh teardown --root %s\n  12 %s/bin/tadpoled --socket x\n  13 /bin/bash /x/gui-update-run.sh status --root %s\n' "$HERE/scripts" "$R" "$R" "$R" >"$T/ps-table"
 [ "$(scratch_processes "$R" | tr -s ' ')" = " 12 $R/bin/tadpoled --socket x" ] && ok "scratch_processes skips the harness scripts only" || bad "scratch_processes: $(scratch_processes "$R")"
