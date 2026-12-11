@@ -97,19 +97,26 @@ fn running_pid(paths: &Paths) -> Option<u32> {
 
 /// Is `pid` alive and a `tadpoled`? Checked by name so a recycled pid is never signalled.
 fn is_our_daemon(pid: u32) -> bool {
-    Command::new("ps")
+    daemon_identity(pid).unwrap_or(false)
+}
+
+/// Setup must distinguish a foreign recycled pid from a failed identity check.
+pub(crate) fn daemon_identity(pid: u32) -> Result<bool, String> {
+    let out = Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "command="])
         .output()
-        .map(|o| {
-            o.status.success()
-                && String::from_utf8_lossy(&o.stdout)
-                    .split_whitespace()
-                    // argv0, or argv1 when the daemon is a script run through an interpreter.
-                    .take(2)
-                    .filter_map(|word| Path::new(word).file_name())
-                    .any(|n| n == DAEMON_NAME)
-        })
-        .unwrap_or(false)
+        .map_err(|e| format!("Cannot identify process {pid}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Cannot identify process {pid}; its process information is unavailable."
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        // argv0, or argv1 when the daemon is a script run through an interpreter.
+        .take(2)
+        .filter_map(|word| Path::new(word).file_name())
+        .any(|n| n == DAEMON_NAME))
 }
 
 fn alive(pid: u32) -> bool {

@@ -166,7 +166,7 @@ pub(super) fn probe(
     match fs::read_to_string(&pid_file) {
         Ok(text) => {
             if let Ok(pid) = text.trim().parse::<u32>() {
-                if process_alive(pid) {
+                if process_alive(pid) && crate::service::daemon_identity(pid)? {
                     return Err(format!(
                         "Process {pid} from {} is still running.",
                         pid_file.display()
@@ -315,8 +315,53 @@ mod tests {
         let pid = std::process::id();
         let err = probe(&socket, Some(pid), |_| Ok(String::new())).unwrap_err();
         assert!(err.contains(&pid.to_string()), "{err}");
-        fs::write(socket.with_file_name("tadpoled.pid"), pid.to_string()).unwrap();
-        assert!(probe(&socket, None, |_| Ok(String::new())).is_err());
+        // A pid file needs an identified daemon, unlike the pid captured from our own job.
+        use std::io::BufRead;
+        use std::os::unix::fs::PermissionsExt;
+        struct Daemon(std::process::Child);
+        impl Drop for Daemon {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let program = dir.path().join("tadpoled");
+        fs::write(&program, "#!/bin/sh\nprintf 'ready\\n'\nread line\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut daemon = Daemon(
+            Command::new(&program)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut ready = String::new();
+        std::io::BufReader::new(daemon.0.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready, "ready\n");
+        let daemon_pid = daemon.0.id();
+        fs::write(
+            socket.with_file_name("tadpoled.pid"),
+            daemon_pid.to_string(),
+        )
+        .unwrap();
+        let err = probe(&socket, None, |_| Ok(String::new())).unwrap_err();
+        assert!(err.contains(&daemon_pid.to_string()), "{err}");
+    }
+
+    #[test]
+    fn a_foreign_live_pid_file_does_not_block_stale_socket_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        drop(UnixListener::bind(&socket).unwrap());
+        fs::write(
+            socket.with_file_name("tadpoled.pid"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+        probe(&socket, None, |_| Ok(String::new())).unwrap();
+        assert!(!socket.exists());
     }
 
     #[test]
