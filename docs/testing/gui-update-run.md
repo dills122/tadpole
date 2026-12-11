@@ -245,10 +245,12 @@ Observed check: no scratch app process afterwards.
 
 ## Teardown
 
-`teardown` stops the scenario watchers, the scratch app (by its exact path),
-the probe, the feed server and the scratch service, each only after checking
-that the process runs from the scratch root. It waits for Sparkle's installer,
-removes only the two scratch installer jobs if still listed, unregisters the
+`teardown` stops the scenario watchers, then removes Sparkle's two scratch
+installer jobs (so a waiting update cannot install and relaunch when the app
+quits), then stops the scratch app (by its exact path), the probe, the feed
+server and the scratch service, each only after checking that the process runs
+from the scratch root. It waits until no scratch installer job is listed,
+removes any that are left, unregisters the
 scratch bundles from LaunchServices, deletes the scratch preferences domains and
 the scratch identifiers' folders in `~/Library` (caches, HTTP storage, saved
 state, WebKit, Application Support), compares the owner canary, removes the
