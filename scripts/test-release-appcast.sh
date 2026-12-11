@@ -16,6 +16,78 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1" >&2; FAILS=$((FAILS + 1)); }
 skip() { echo "SKIP $1"; exit 0; }
 
+# Portable check/refusal coverage: OpenSSL signs dummy bytes, not a release image or a Sparkle feed.
+# This catches the check() RETURN-trap leak even when the macOS Sparkle suite is unavailable.
+portable_checks() (
+    set -euo pipefail
+    P="$(safe_tmp_dir appcast-portable)"
+    trap 'safe_rm_rf "$P"' EXIT
+    mkdir -p "$P/home" "$P/tmp" "$P/files" "$P/bin"
+    export HOME="$P/home" TMPDIR="$P/tmp"
+    local ossl="${OPENSSL:-openssl}" tag=v0.1.0-alpha.9 dmg=Tadpole-0.1.0-alpha.9.dmg
+    case "$("$ossl" version)" in "OpenSSL 3"*) ;; *) ossl=/opt/homebrew/opt/openssl@3/bin/openssl ;; esac
+    export OPENSSL="$ossl" TADPOLE_SPARKLE_KEY_FILE="$P/pub.txt"
+    "$ossl" genpkey -algorithm ED25519 -out "$P/key.pem"
+    "$ossl" pkey -in "$P/key.pem" -pubout -outform DER | tail -c 32 | base64 >"$P/pub.txt"
+    printf 'dummy image bytes\n' >"$P/files/$dmg"
+    ( cd "$P/files" && shasum -a 256 "$dmg" >SHA256SUMS )
+    cp "$P/files/SHA256SUMS" "$P/files/dmg.sha256"
+    "$ossl" pkeyutl -sign -inkey "$P/key.pem" -rawin -in "$P/files/$dmg" -out "$P/sig.bin"
+    base64 <"$P/sig.bin" | tr -d '\n' >"$P/files/$dmg.edsig"
+    local sig len rc=0
+    sig="$(cat "$P/files/$dmg.edsig")"; len="$(wc -c <"$P/files/$dmg" | tr -d ' ')"
+    cat >"$P/files/appcast.xml" <<XML
+<rss><channel><item>
+<sparkle:version>42</sparkle:version>
+<sparkle:shortVersionString>0.1.0-alpha.9</sparkle:shortVersionString>
+<enclosure url="https://github.com/dills122/tadpole/releases/download/$tag/$dmg" length="$len" sparkle:edSignature="$sig"/>
+</item></channel></rss>
+<!-- sparkle-signatures: fixture only; the real Sparkle suite below verifies a signed feed. -->
+XML
+    "$ROOT/scripts/appcast-ci.sh" check --dir "$P/files" --tag "$tag" >"$P/log" 2>&1
+    [ -z "$(ls -A "$P/tmp")" ] || { cat "$P/log"; echo 'FAIL portable successful check cleanup' >&2; exit 1; }
+    ok "portable signed-image check succeeds and cleans scratch files"
+    cat >"$P/bin/gh" <<'GH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$HOME/gh.log"
+if [ "$1" = api ] && [ "$2" = -X ] && [ "$3" = PUT ]; then
+    while [ $# -gt 0 ]; do
+        if [ "$1" = --input ]; then cp "$2" "$HOME/body.json"; exit 0; fi
+        shift
+    done
+fi
+if [ "$1" = api ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
+exit 99
+GH
+    chmod +x "$P/bin/gh"
+    PATH="$P/bin:$PATH" "$ROOT/scripts/appcast-ci.sh" commit --dir "$P/files" --tag "$tag" --repo o/r >"$P/log" 2>&1
+    jq -r .content "$HOME/body.json" | tr -d '\n' | "$ossl" base64 -d -A >"$P/submitted.xml"
+    cmp "$P/submitted.xml" "$P/files/appcast.xml"
+    [ "$(jq -r .branch "$HOME/body.json")" = site ]
+    [ -z "$(ls -A "$P/tmp")" ]
+    ok "portable commit submits exactly the original feed bytes to site and cleans scratch files"
+    rm "$HOME/gh.log" "$HOME/body.json"
+    "$ossl" genpkey -algorithm ED25519 -out "$P/other.pem"
+    "$ossl" pkey -in "$P/other.pem" -pubout -outform DER | tail -c 32 | base64 >"$P/pub.txt"
+    cat >"$P/bin/gh" <<'GH'
+#!/usr/bin/env bash
+printf 'unexpected network call\n' >>"$HOME/gh.log"
+exit 99
+GH
+    chmod +x "$P/bin/gh"
+    for cmd in check commit; do
+        rc=0
+        PATH="$P/bin:$PATH" "$ROOT/scripts/appcast-ci.sh" "$cmd" --dir "$P/files" --tag "$tag" --repo o/r >"$P/log" 2>&1 || rc=$?
+        [ "$rc" = 2 ] && grep -q 'does NOT verify' "$P/log" && [ ! -e "$HOME/gh.log" ] || { cat "$P/log"; echo "FAIL portable $cmd refusal" >&2; exit 1; }
+        [ -z "$(ls -A "$P/tmp")" ] || { echo "FAIL portable $cmd refusal leaked scratch files" >&2; exit 1; }
+        ok "portable $cmd refuses wrong-key bytes, cleans scratch files and never calls GitHub"
+    done
+)
+portable_checks
+portable_rc=$?
+[ "$portable_rc" = 0 ] || exit 1
+
 [ "$(uname -s)" = Darwin ] || skip "needs a Mac (hdiutil)"
 SP="${TADPOLE_SPARKLE_BIN:-$ROOT/app/.build/artifacts/sparkle/Sparkle/bin}"
 [ -x "$SP/generate_appcast" ] && [ -x "$SP/sign_update" ] || skip "Sparkle's tools are not in $SP (cd app && swift package resolve)"
