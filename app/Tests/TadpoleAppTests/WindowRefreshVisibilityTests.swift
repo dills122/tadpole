@@ -301,4 +301,47 @@ final class WindowReopenTests: XCTestCase {
         XCTAssertFalse(window.isVisible, "the probe never shows a window")
         await model.stop()
     }
+
+    /// The app's model with the window's reads paused, as at launch before this fix, and no window ever counted.
+    private func pausedModel(_ source: VisibilityWorktreesSource) -> AppModel {
+        let client = DaemonClient(socketPath: "/tmp/fixture-not-started/s.sock")
+        let model = AppModel(
+            client: client, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(),
+            repos: ReposModel(source: FakeReposSource(empty: false)), worktreesSource: source)
+        model.workspace.setVisible(false)
+        return model
+    }
+
+    func testOpeningARepositoryLoadsItsWorktreesEvenIfNoWindowWasEverCounted() async throws {
+        let source = try VisibilityWorktreesSource()
+        let model = pausedModel(source)
+        // A repository clicked on Overview (or a popover deep link): a person asked, so a window is showing.
+        XCTAssertTrue(model.navigateToRepository("repo_a"))
+        let worktrees = try XCTUnwrap(model.workspace.worktrees)
+        await Wait.until("worktrees load though the lifecycle never counted a window") {
+            worktrees.hasLoaded && worktrees.clock.isRunning
+        }
+        await model.stop()
+    }
+
+    func testRefreshAndTheSidebarLoadTheWorktreesWhileTheReadsWerePaused() async throws {
+        let source = try VisibilityWorktreesSource()
+        let model = pausedModel(source)
+        // A repository open while the reads were paused (the workspace on its own keeps them paused, #685).
+        model.workspace.navigateToRepository("repo_a")
+        let worktrees = try XCTUnwrap(model.workspace.worktrees)
+        await model.workspace.refresh()
+        XCTAssertEqual(source.loads, 0)
+        // The toolbar's Refresh (or Cmd-R): always reads.
+        await model.refreshAll()
+        await Wait.until("Refresh loads the worktrees") { worktrees.hasLoaded && worktrees.clock.isRunning }
+
+        // The same through the sidebar: paused again, on Overview, then Worktrees is clicked.
+        model.workspace.setVisible(false)
+        XCTAssertTrue(model.navigate(to: .overview))
+        let before = source.loads
+        XCTAssertTrue(model.navigate(to: .worktrees))
+        await Wait.until("the sidebar's Worktrees reads again") { source.loads > before && worktrees.clock.isRunning }
+        await model.stop()
+    }
 }
