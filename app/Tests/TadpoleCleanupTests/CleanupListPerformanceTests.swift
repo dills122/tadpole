@@ -15,7 +15,7 @@ final class CleanupListPerformanceTests: XCTestCase {
     }
 
     func screen(_ m: CleanupModel) -> OffscreenScreen {
-        OffscreenScreen(CleanupView(model: m, hostsSheet: true), width: 890, maxWidth: nil)
+        OffscreenScreen(CleanupView(model: m, hostsSheet: true), width: 890)
     }
 
     /// 200 rows build no more than 13 do (a handful more at most): only what is on screen is built.

@@ -1,0 +1,100 @@
+import SwiftUI
+
+/// The one page container of the main window: every screen (Overview, Worktrees, Space, Cleanup, Attention,
+/// Launchers, Settings, and their empty, loading and "choose a repository" states) is laid out in it.
+///
+/// The content column uses the full width of the pane, with `UISpacing.windowInset` on all four sides, so the
+/// title and the content line up on the same left and right edges on every screen, at every window width
+/// (FIX-PAGE-WIDTH, owner request 2026-12-11). There is no maximum width: prose wraps at the column's width, like
+/// the tables beside it. A screen never sets a width of its own for its page.
+///
+/// `scrolls: true` (the default) scrolls the page vertically, and the column is at least as tall as the pane so
+/// a `CenteredState` centres in the space under the title (issue #479). `scrolls: false` is for a screen whose
+/// content scrolls itself and fills the pane, such as the Worktrees table.
+public struct ScreenPage<Content: View>: View {
+    /// The padding on each side of the column.
+    public static var inset: CGFloat { UISpacing.windowInset }
+
+    private let scrolls: Bool
+    private let spacing: CGFloat
+    private let content: Content
+
+    public init(scrolls: Bool = true, spacing: CGFloat = UISpacing.betweenSections, @ViewBuilder content: () -> Content) {
+        self.scrolls = scrolls
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    public var body: some View {
+        if scrolls {
+            GeometryReader { viewport in
+                ScrollView(.vertical) {
+                    column.frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
+                }
+            }
+            .pageLayoutRole(.pane)
+        } else {
+            column
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .pageLayoutRole(.pane)
+        }
+    }
+
+    private var column: some View {
+        VStack(alignment: .leading, spacing: spacing) { content }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .pageLayoutRole(.column)
+            .padding(Self.inset)
+    }
+}
+
+/// Where a main-window page was laid out, for layout tests: the pane the page was given, the content column
+/// inside its padding and the screen's body, in the window's coordinates. Nothing in the layout reads it; the
+/// app never sets one (the environment default is nil).
+@MainActor
+public final class PageLayoutProbe {
+    /// The pane the page fills; the column inside its padding; the screen's own body under the title and notices.
+    public enum Role: Sendable { case pane, column, body }
+
+    public private(set) var pane: CGRect?
+    public private(set) var column: CGRect?
+    public private(set) var body: CGRect?
+
+    public init() {}
+
+    func record(_ role: Role, _ frame: CGRect) {
+        switch role {
+        case .pane: pane = frame
+        case .column: column = frame
+        case .body: body = frame
+        }
+    }
+}
+
+private struct PageLayoutProbeKey: EnvironmentKey {
+    static let defaultValue: PageLayoutProbe? = nil
+}
+
+extension EnvironmentValues {
+    /// A test sets this to read where the page and its column were laid out.
+    public var pageLayoutProbe: PageLayoutProbe? {
+        get { self[PageLayoutProbeKey.self] }
+        set { self[PageLayoutProbeKey.self] = newValue }
+    }
+}
+
+private struct PageLayoutReporter: ViewModifier {
+    @Environment(\.pageLayoutProbe) private var probe
+    let role: PageLayoutProbe.Role
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { probe?.record(role, $0) }
+    }
+}
+
+extension View {
+    /// Reports this view's frame to the environment's `PageLayoutProbe`, if a test set one.
+    public func pageLayoutRole(_ role: PageLayoutProbe.Role) -> some View {
+        modifier(PageLayoutReporter(role: role))
+    }
+}

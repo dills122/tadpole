@@ -47,9 +47,6 @@ public struct SettingsScreen: View {
 
 /// The pure content, so a render test needs no model or daemon.
 public struct SettingsContentView: View {
-    /// The widest the form gets in the window (docs/design/app-ui.md 4.2: a readable line length).
-    static let maxWidth: CGFloat = 640
-
     let presentation: SettingsPresentation
     let saved: SettingsField?
     /// A change is on its way to the service. The stepper waits: a click made now would be dropped.
@@ -96,7 +93,7 @@ public struct SettingsContentView: View {
                 section("Tadpole service", ServiceGuidance.start + " " + ServiceGuidance.stop)
             }
         }
-        .frame(maxWidth: Self.maxWidth, alignment: .leading)
+        // No width of its own: the form fills the page's column like every other screen (FIX-PAGE-WIDTH).
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
