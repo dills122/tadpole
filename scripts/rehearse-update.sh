@@ -40,7 +40,7 @@ cleanup() {
 trap cleanup EXIT
 interrupt() {
     local status="$1"
-    trap '' INT TERM
+    trap '' INT TERM HUP
     if [ -n "$CHILD" ]; then
         kill -TERM "$CHILD" 2>/dev/null || true
         wait "$CHILD" 2>/dev/null || true
@@ -49,6 +49,7 @@ interrupt() {
 }
 trap 'interrupt 130' INT
 trap 'interrupt 143' TERM
+trap 'interrupt 129' HUP
 # Refuse before builds or any program can execute.
 ROOT="$(PATH=/usr/bin:/bin:/usr/sbin:/sbin safe_tmp_dir tp-up "$SCRATCH_ROOT")" || exit 2
 [ "$(uname -s)" = Darwin ] || { echo 'rehearse-update: needs macOS' >&2; exit 2; }

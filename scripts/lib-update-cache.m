@@ -14,6 +14,7 @@ static NSArray<NSURL *> *scratchURLs(id object, SEL selector, NSSearchPathDirect
     return originalURLs(object, selector, directory, domains);
 }
 __attribute__((constructor)) static void redirectCache(void) {
+    unsetenv("DYLD_INSERT_LIBRARIES");
     @autoreleasepool {
         const char *raw = getenv("HOME");
         if (!raw || raw[0] != '/') abort();

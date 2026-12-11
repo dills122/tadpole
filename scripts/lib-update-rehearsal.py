@@ -8,6 +8,7 @@ import argparse
 import base64
 from contextlib import contextmanager
 import hashlib
+import importlib.util
 import http.server
 import json
 import os
@@ -27,6 +28,10 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
+_safety_spec = importlib.util.spec_from_file_location("update_safety", Path(__file__).with_name("lib-update-safety.py"))
+SAFETY = importlib.util.module_from_spec(_safety_spec)
+_safety_spec.loader.exec_module(SAFETY)
+
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 COMMANDS = {b"/bin/launchctl": b"./launchctl___", b"/usr/bin/osascript": b"./osascript_______", b"/usr/bin/pgrep": b"./pgrep_______"}
 HELPERS = {"bin/tadpole": "tadpole", "bin/tadpoled": "tadpoled", "shimbin/git": "tadpole-git-shim"}
@@ -35,6 +40,9 @@ HELPERS = {"bin/tadpole": "tadpole", "bin/tadpoled": "tadpoled", "shimbin/git": 
 def patch_commands(data):
     if b"/bin/launchctl" not in data:
         raise ValueError("launchctl seam absent; refusing to execute unpatched CLI")
+    if SAFETY.REAL_LABEL.encode() not in data:
+        raise ValueError("service label seam absent; refusing to execute unpatched CLI")
+    data = data.replace(SAFETY.REAL_LABEL.encode(), SAFETY.FAKE_LABEL.encode())
     for old, new in COMMANDS.items():
         if len(old) != len(new):
             raise ValueError("command seam must preserve Mach-O offsets")
@@ -49,13 +57,16 @@ def clean_env(root, home):
     home.relative_to(root)
     if len(os.fsencode(home / "Library/Application Support/Tadpole/tadpole.sock")) >= 100:
         raise ValueError("scratch HOME too long for Unix socket")
-    return {"HOME": str(home), "CFFIXED_USER_HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "SHELL": "/bin/zsh", "TMPDIR": str(home), "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_AUTHOR_NAME": "Rehearsal", "GIT_AUTHOR_EMAIL": "rehearsal@example.invalid", "GIT_COMMITTER_NAME": "Rehearsal", "GIT_COMMITTER_EMAIL": "rehearsal@example.invalid"}
+    return {"REHEARSE_ROOT": str(root), "HOME": str(home), "CFFIXED_USER_HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "SHELL": "/bin/zsh", "TMPDIR": str(home), "LC_ALL": "C", "xcrun_nocache": "1", "CLANG_MODULE_CACHE_PATH": str(home / "clang-cache"), "XDG_CACHE_HOME": str(home / ".cache"), "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_AUTHOR_NAME": "Rehearsal", "GIT_AUTHOR_EMAIL": "rehearsal@example.invalid", "GIT_COMMITTER_NAME": "Rehearsal", "GIT_COMMITTER_EMAIL": "rehearsal@example.invalid"}
 
 
 def run(argv, *, env, cwd, timeout=60, input=None, check=True):
-    child = subprocess.Popen([str(a) for a in argv], env=env, cwd=cwd, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    SAFETY.audit_command(argv)
+    if "REHEARSE_ROOT" in env:
+        SAFETY.guard_scope(env["REHEARSE_ROOT"], env["HOME"])
+    child = SAFETY.confined_popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
-        output, _ = child.communicate(input=input, timeout=timeout)
+        output, errors = child.communicate(input=input, timeout=timeout)
     except BaseException:
         # Only the process group created above, never a process found by name.
         try:
@@ -64,7 +75,7 @@ def run(argv, *, env, cwd, timeout=60, input=None, check=True):
             pass
         child.communicate()
         raise
-    result = subprocess.CompletedProcess(argv, child.returncode, output)
+    result = subprocess.CompletedProcess(argv, child.returncode, output, errors)
     if check and result.returncode:
         # Never echo arguments or tool output here: signing tools take ephemeral keys.
         raise AssertionError(f"{Path(argv[0]).name} exited {result.returncode}")
@@ -83,8 +94,11 @@ def sha(path):
 
 
 class Report:
-    def __init__(self, path, source_ref):
+    def __init__(self, path, source_ref, selected=None):
         self.path, self.source_ref, self.rows = path, source_ref, []
+        self.selected = selected
+        self.exit_code = None
+        self.canary = None
 
     def record(self, name, status, detail):
         if status not in ("PASS", "FAIL", "SKIP"):
@@ -94,7 +108,7 @@ class Report:
         self.save()
 
     def save(self):
-        data = {"schema": 1, "source_ref": self.source_ref, "evidence": "measured scratch helpers; fake launchctl; simulated bundle swap", "counts": {s: sum(r["status"] == s for r in self.rows) for s in ("PASS", "FAIL", "SKIP")}, "scenarios": self.rows}
+        data = {"schema": 1, "source_ref": self.source_ref, "selected_scenarios": self.selected, "exit_code": self.exit_code, "canary": self.canary, "evidence": "measured scratch helpers; fake launchctl; simulated bundle swap", "counts": {s: sum(r["status"] == s for r in self.rows) for s in ("PASS", "FAIL", "SKIP")}, "scenarios": self.rows}
         with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, prefix=".update-summary-", delete=False) as output:
             tmp = Path(output.name)
             try:
@@ -106,8 +120,10 @@ class Report:
                 tmp.unlink(missing_ok=True)
 
     def finish(self):
+        if self.exit_code is None:
+            self.exit_code = int(any(row["status"] == "FAIL" for row in self.rows))
         self.save()
-        return int(any(row["status"] == "FAIL" for row in self.rows))
+        return self.exit_code
 
 
 def feed_item(feed, old_build, archive):
@@ -125,6 +141,13 @@ def feed_item(feed, old_build, archive):
     if int(enclosure.get("length", "-1")) != len(archive) or not enclosure.get(SPARKLE + "edSignature"):
         raise ValueError("enclosure length/signature missing or wrong")
     return {"build": build, "url": enclosure.get("url"), "signature": enclosure.get(SPARKLE + "edSignature")}
+
+
+def assert_failed_step(result, expected):
+    assert result.returncode != 0, "expected a setup refusal"
+    output = json.loads(result.stdout)
+    actual = [step["id"] for step in output["steps"] if step["status"] == "failed"]
+    assert actual == [expected], f"expected failed step {expected}, got {actual}"
 
 
 def require_managed(rows, path):
@@ -145,10 +168,18 @@ class Fixture:
         self.before = None
         self.managed_marker = None
 
+    def guard(self):
+        if Path(self.env["HOME"]).resolve() != self.home.resolve():
+            raise ValueError("product HOME differs from scratch HOME")
+        SAFETY.guard_scope(self.root, self.home, self.inst)
+        self.sock.parent.resolve().relative_to(self.home.resolve())
+
     def command(self, argv, **kw):
+        self.guard()
         return run(argv, env=self.env, cwd=self.home, **kw)
 
     def setup(self, bundle, *args, check=True, fault=None, json_output=True):
+        self.guard()
         env = dict(self.env)
         if fault:
             env.update(fault)
@@ -246,7 +277,7 @@ class Fixture:
         manifest = json.loads((self.inst / "install.json").read_text())
         assert manifest["version"] == version, "install.json version stale"
         assert manifest["app_path"] == str(self.home / "Applications/Tadpole.app"), "bundle path not updated"
-        agent = self.home / "Library/LaunchAgents/io.github.dills122.tadpole.service.plist"
+        agent = self.home / "Library/LaunchAgents" / (SAFETY.FAKE_LABEL + ".plist")
         plist = plistlib.loads(agent.read_bytes())
         assert plist["ProgramArguments"][0] == str(self.inst / "bin/tadpoled"), "agent not pinned to installed daemon"
         status = self.rpc("diagnostics.status")
@@ -268,6 +299,13 @@ class Fixture:
         shutil.rmtree(app)
         shutil.copytree(self.new, app, symlinks=True)
         return app
+
+    def assert_fake_calls(self):
+        calls = [json.loads(line) for line in (self.home / "host-calls.jsonl").read_text().splitlines()]
+        assert calls, "no fake launchctl call observed"
+        for args in calls:
+            assert SAFETY.REAL_LABEL not in " ".join(args), "real launchd label reached fake host"
+            assert SAFETY.FAKE_LABEL in args[-1], "launchctl-like call did not target the fake label"
 
     def cleanup(self):
         if self.child and self.child.poll() is None:
@@ -291,7 +329,8 @@ def fixture(root, number, old, new, scripts):
     home = root / f"h{number}"
     home.mkdir()
     (home / ".update-home").touch()
-    for name in (*COMMANDS.values(), b"pgrep"):
+    (home / "fake-label").write_text(SAFETY.FAKE_LABEL)
+    for name in (*COMMANDS.values(), b"pgrep", b"launchctl", b"osascript"):
         target = home / name.decode()
         target.write_text(f"#!{sys.executable}\n" + (scripts / "lib-fake-update-host.py").read_text().split("\n", 1)[1])
         target.chmod(0o700)
@@ -309,18 +348,19 @@ def build_programs(root, repo, ref, env):
     source = root / "source"
     source.mkdir()
     archive = root / "source.tar"
-    with archive.open("wb") as output:
-        subprocess.run(["/usr/bin/git", "-C", str(repo), "archive", ref], stdout=output, check=True, timeout=30, env=env)
+    archived = run(["/usr/bin/git", "-C", repo, "archive", ref], env=env, cwd=root, timeout=30)
+    archive.write_bytes(archived.stdout)
     run(["/usr/bin/tar", "-xf", archive, "-C", source], env=env, cwd=root)
     cargo = shutil.which("cargo")
     if not cargo:
         raise ValueError("cargo missing; supply --old-bin-dir and --new-bin-dir")
+    cargo_home = SAFETY.copy_offline_registry(root, source / "Cargo.lock", os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")))
     build_env = dict(env)
-    build_env.update({"PATH": str(Path(cargo).parent) + ":/usr/bin:/bin:/usr/sbin:/sbin", "CARGO_HOME": os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")), "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")), "CARGO_NET_OFFLINE": "true"})
+    build_env.update({"PATH": str(Path(cargo).parent) + ":/usr/bin:/bin:/usr/sbin:/sbin", "CARGO_HOME": str(cargo_home), "RUSTUP_AUTO_INSTALL": "0", "REHEARSE_NO_NETWORK": "1", "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")), "CARGO_NET_OFFLINE": "true"})
     for tag, version in (("old", "0.0.1-rehearsal"), ("new", "0.0.2-rehearsal")):
         run(["/bin/bash", repo / "scripts/set-version.sh", "--root", source, "--version", version], env=env, cwd=root)
         result = run([cargo, "build", "--release", "--offline", "--locked", "--target-dir", root / "build", "-p", "tadpole-cli", "-p", "tadpole-daemon", "-p", "tadpole-git-shim"], env=build_env, cwd=source, timeout=900, check=False)
-        (root / f"build-{tag}.log").write_bytes(result.stdout)
+        (root / f"build-{tag}.log").write_bytes(result.stdout + result.stderr)
         assert result.returncode == 0, f"offline {tag} build failed; see scratch build-{tag}.log"
         dest = root / tag
         dest.mkdir()
@@ -339,6 +379,8 @@ def make_bundle(root, repo, tag, programs, version, build, env, public):
         shutil.copy2(src, helpers / name)
     cli = helpers / "tadpole"
     cli.write_bytes(patch_commands(cli.read_bytes()))
+    for name in ("tadpole", "tadpoled", "git"):
+        SAFETY.binary_preflight((helpers / name).read_bytes(), pwd.getpwuid(os.getuid()).pw_dir)
     # Reuse the established bundle assembler and fake-framework library. The shell
     # app executable is a packaging fixture, never a claim of UI/Sparkle execution.
     stub = root / "app-stub"
@@ -390,8 +432,10 @@ def sparkle_check(root, tools, old, new, env, key):
     # outside this marked root (including any cache fallback or child process).
     scripts = Path(__file__).resolve().parent
     tool_copies = root / "sparkle-tools"
-    shutil.copytree(tools, tool_copies, symlinks=True)
+    tool_copies.mkdir()
     for name in ("generate_appcast", "sign_update", "BinaryDelta"):
+        if (tools / name).is_file():
+            shutil.copy2(tools / name, tool_copies / name)
         if (tool_copies / name).exists():
             run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "0", tool_copies / name], env=env, cwd=root)
     cache_lib = root / "cache.dylib"
@@ -401,7 +445,7 @@ def sparkle_check(root, tools, old, new, env, key):
     policy = root / "sparkle.sb"
     # JSON string quoting is compatible with these sandbox string literals.
     account_home = pwd.getpwuid(os.getuid()).pw_dir
-    policy.write_text('(version 1)\n(allow default)\n(deny network*)\n(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.secd"))\n(deny file-read* (subpath ' + json.dumps(account_home, ensure_ascii=False) + '))\n(deny file-write*)\n(allow file-write* (subpath ' + json.dumps(str(root), ensure_ascii=False) + ') (literal "/dev/null"))\n')
+    policy.write_text('(version 1)\n(allow default)\n(deny network*)\n(deny file-read* (subpath ' + json.dumps(account_home, ensure_ascii=False) + '))\n(deny file-write*)\n(allow file-write* (subpath ' + json.dumps(str(root), ensure_ascii=False) + ') (literal "/dev/null"))\n' + SAFETY.keychain_denials(account_home))
     sandbox = Path("/usr/bin/sandbox-exec")
     if not sandbox.is_file():
         raise ValueError("sandbox-exec unavailable: refusing unconfined Sparkle cache writes")
@@ -415,6 +459,19 @@ def sparkle_check(root, tools, old, new, env, key):
     assert not outside.exists(), "sandbox negative-test path already exists"
     blocked = run([sandbox, "-f", policy, "/usr/bin/touch", outside], env=env, cwd=root, check=False)
     assert blocked.returncode != 0 and not outside.exists(), "Sparkle write sandbox did not confine writes"
+    key_probe_source = root / "keychain-probe.c"
+    key_probe_source.write_text('#include <mach/mach.h>\n#include <servers/bootstrap.h>\n#include <stdio.h>\nint main(int argc, char **argv) { if (argc != 2) return 2; mach_port_t p = MACH_PORT_NULL; kern_return_t k = bootstrap_look_up(bootstrap_port, argv[1], &p); if (k == KERN_SUCCESS) mach_port_deallocate(mach_task_self(), p); printf("%d\\n", k); return 0; }\n')
+    key_probe = root / "keychain-probe"
+    run(["/usr/bin/clang", "-Wall", "-Wextra", "-Werror", key_probe_source, "-o", key_probe], env=env, cwd=root)
+    registered = set()
+    for source_plist in ("/System/Library/LaunchDaemons/com.apple.securityd.plist", "/System/Library/LaunchAgents/com.apple.secd.plist"):
+        registered.update(plistlib.loads(Path(source_plist).read_bytes())["MachServices"])
+    groups = (("com.apple.SecurityServer",), tuple(sorted(n for n in registered if n.startswith("com.apple.securityd"))), tuple(sorted(n for n in registered if n.startswith("com.apple.security."))))
+    for group in groups:
+        available = next((name for name in group if SAFETY.bootstrap_lookup(name) == 0), None)
+        assert available, "cannot establish positive bootstrap-port lookup for a keychain service rule"
+        denied = run([sandbox, "-f", policy, key_probe, available], env=env, cwd=root)
+        assert int(denied.stdout.strip()) != 0, "sandbox allowed a registered keychain service lookup"
     tools = tool_copies
     feed_dir = root / "feed"
     feed_dir.mkdir()
@@ -493,31 +550,54 @@ def main():
     names += [f"kill-{step}-{when}" for step in ("upgrade-prep", "binaries-cli", "binaries-daemon", "shim", "pin") for when in ("before", "after")]
     names += [f"kill-record-{n}" for n in range(1, 9)]
     names += [f"kill-{event}-{when}" for event in ("bootout", "bootstrap") for when in ("before", "after")]
-    parser.add_argument("--scenario", action="append", choices=names, default=[])
+    parser.add_argument("--scenario", action="append", default=[])
     args = parser.parse_args()
     root, repo = args.root.resolve(), args.repo.resolve()
-    home = root / "t"
-    home.mkdir()
-    env = clean_env(root, home)
-    source = run(["/usr/bin/git", "-C", repo, "rev-parse", "--verify", "--end-of-options", args.source_ref + "^{commit}"], env=env, cwd=root).stdout.decode().strip()
     summary = args.json.resolve() if args.json else root / "summary.json"
     allowed = (Path("/tmp").resolve(), Path(tempfile.gettempdir()).resolve())
-    if not any(summary.is_relative_to(parent) for parent in allowed):
-        parser.error("--json must be inside a temporary directory; never write into the real HOME or Applications")
-    report = Report(summary, source)
+    safe_summary = any(summary.is_relative_to(parent) for parent in allowed)
+    report = Report(summary if safe_summary else root / "summary.json", args.source_ref,
+                    selected=list(args.scenario) if args.scenario else list(names))
+    canary = None
+    def scrub(error):
+        return str(error).replace(str(root), "<scratch>").replace(pwd.getpwuid(os.getuid()).pw_dir, "<account-home>")
+    try:
+        if not safe_summary:
+            raise ValueError("--json must be inside a temporary directory")
+        invalid = next((name for name in args.scenario if name not in names), None)
+        if invalid:
+            raise ValueError("argument --scenario: invalid choice: " + invalid)
+        home = root / "t"
+        home.mkdir()
+        env = clean_env(root, home)
+        source = run(["/usr/bin/git", "-C", repo, "rev-parse", "--verify", "--end-of-options", args.source_ref + "^{commit}"], env=env, cwd=root).stdout.decode().strip()
+        report.source_ref = source
+    except Exception as error:
+        report.exit_code = 2
+        report.record("prerequisites", "FAIL", scrub(error))
+        print("rehearse-update: " + scrub(error), file=sys.stderr)
+        print(f"JSON: {report.path}")
+        return report.finish()
     counter = 0
     def scenario(name, action):
         nonlocal counter
         if args.scenario and name not in args.scenario:
             return
         counter += 1
+        canary.check(name + ":before")
         try:
             with fixture(root, counter, old, new, repo / "scripts") as f:
                 detail = action(f)
+                f.assert_fake_calls()
             report.record(name, "PASS", detail or "expected outcome observed")
+        except SAFETY.CanaryChanged:
+            raise
         except Exception as error:
-            report.record(name, "FAIL", str(error).replace(str(root), "<scratch>"))
+            report.record(name, "FAIL", scrub(error))
+        finally:
+            canary.check(name + ":after")
     try:
+        canary = SAFETY.OwnerCanary(pwd.getpwuid(os.getuid()).pw_dir)
         if bool(args.old_bin_dir) != bool(args.new_bin_dir):
             raise ValueError("supply both binary directories or neither")
         if args.old_bin_dir:
@@ -532,14 +612,20 @@ def main():
         new = make_bundle(root, repo, "new", programs[1], versions[1], 1002, env, public)
         run(["/usr/bin/clang", "-dynamiclib", "-Wall", "-Wextra", "-Werror", repo / "scripts/lib-update-fault.c", "-o", root / "fault.dylib"], env=env, cwd=root)
         report.record("scratch-bundles", "PASS", "different helper versions/builds; ad-hoc signatures verified; fixture app executable")
+        report.record("patched-host-preflight", "PASS", "real commands, real service label and account install paths absent from scratch helpers")
+        canary.check("bundles")
         try:
             archive = sparkle_check(root, args.sparkle_bin.resolve(), old, new, env, key)
             report.record("sparkle-feed", "PASS" if archive else "SKIP", "Sparkle tools verified signed feed/enclosure; corrupt archive rejected; local HTTP" if archive else "SwiftPM Sparkle tools unavailable; supply --sparkle-bin (no download)")
             report.record("downgrade-feed", "PASS" if archive else "SKIP", "Sparkle ordering and rehearsal guard passed; product downgrade protection unverified (GUI)" if archive else "requires Sparkle tools; cheap equal/older build guard tests run separately")
             if archive:
                 new = archive
+        except SAFETY.CanaryChanged:
+            raise
         except Exception as error:
-            report.record("sparkle-feed", "FAIL", str(error))
+            report.record("sparkle-feed", "FAIL", scrub(error))
+            report.record("downgrade-feed", "SKIP", "not evaluated because sparkle-feed failed")
+        canary.check("sparkle")
         key = None
 
         def happy(f):
@@ -569,9 +655,14 @@ def main():
             f.sock.unlink(missing_ok=True)
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.bind(str(f.sock))
+            dead = (f.sock.stat().st_dev, f.sock.stat().st_ino)
+            (f.home / "stale-at-bootstrap").touch()
             f.setup(f.swap())
+            passed_to_daemon = json.loads((f.home / "bootstrap-dead-socket.json").read_text())
+            assert (f.sock.stat().st_dev, f.sock.stat().st_ino) != dead, "setup did not replace the original stale socket"
+            assert tuple(passed_to_daemon) != (f.sock.stat().st_dev, f.sock.stat().st_ino), "daemon did not replace the stale socket passed at bootstrap"
             f.verify_new()
-            return "dead Unix socket cleaned; NEW starts"
+            return "CLI cleaned initial dead socket; daemon replaced bootstrap residue inode; NEW answers RPC"
         scenario("stale-socket", stale)
 
         def answering(f):
@@ -579,7 +670,7 @@ def main():
             (f.home / "stop-mode").write_text("answering")
             result = f.setup(f.swap(), check=False)
             assert result.returncode != 0, "setup accepted live OLD socket"
-            assert b"stop" in result.stdout.lower(), "unrelated setup refusal"
+            assert_failed_step(result, "upgrade-prep")
             assert f.programs() == before, "programs replaced while OLD answered"
             f.assert_git()
             return "refused before replacement; OLD files and Git intact"
@@ -589,7 +680,8 @@ def main():
             before = f.programs()
             (f.home / "busy").touch()
             result = f.setup(f.swap(), check=False)
-            assert result.returncode != 0 and b"WorkGuard busy" in result.stdout, "quit refusal did not reach setup"
+            assert_failed_step(result, "upgrade-prep")
+            assert b"WorkGuard busy" in result.stdout, "quit refusal did not reach setup"
             assert f.programs() == before
             f.assert_git()
             return "fake quit refusal blocks setup; real WorkGuard/GUI still require manual test"
@@ -600,7 +692,7 @@ def main():
             (f.home / "stop-mode").write_text("hold")
             log = (f.home / "concurrent.log").open("wb")
             try:
-                f.child = subprocess.Popen([str(app / "Contents/Helpers/tadpole"), "setup", "--yes", "--from", str(app / "Contents/Helpers")], env=f.env, cwd=f.home, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                f.child = SAFETY.confined_popen([str(app / "Contents/Helpers/tadpole"), "setup", "--yes", "--from", str(app / "Contents/Helpers")], env=f.env, cwd=f.home, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 for _ in range(1800):
                     if (f.home / "held").exists():
                         break
@@ -628,37 +720,59 @@ def main():
         def injected(f, mode, match, nth=1):
             app = f.swap()
             before = f.programs()
-            fault = {"REHEARSE_FAULT": mode, "REHEARSE_MATCH": match, "REHEARSE_NTH": str(nth)}
-            result = f.setup(app, check=False, fault=fault)
+            # The unchanged-PATH update has seven manifest commits. The eighth
+            # case opts into repairing a removed, fixture-owned PATH line, which
+            # adds an actual commit; an unreachable fault must never pass.
+            path_repair = match == "install.json" and nth == 8
+            profile = f.home / ".zprofile"
+            saved_profile = profile.read_bytes() if path_repair else None
+            if path_repair:
+                profile.unlink()
+            setup_options = ("--add-path-line",) if path_repair else ()
+            if match == "previous-record":
+                old_version = json.loads((f.inst / "install.json").read_text())["version"]
+                target = f.inst / "previous" / old_version / "before.json"
+            else:
+                target = f.inst / match
+            fault = {"REHEARSE_FAULT": mode, "REHEARSE_MATCH": str(target), "REHEARSE_NTH": str(nth)}
+            result = f.setup(app, *setup_options, check=False, fault=fault)
             assert (f.home / "fault-hit").exists(), "fault seam not reached (no coverage)"
+            hit = (f.home / "fault-hit").read_text().strip()
+            if mode == "checksum":
+                assert re.fullmatch(re.escape(str(target)) + r"[0-9]+", hit), "wrong temporary copy was corrupted"
+            else:
+                assert hit == str(target), "wrong placement triggered the fault"
             if mode.startswith("kill"):
                 assert result.returncode == -signal.SIGKILL, "setup was not SIGKILLed"
             else:
                 assert result.returncode != 0, "injected failure accepted"
             if mode == "checksum":
-                assert b"checksum" in result.stdout.lower(), "copy mismatch was not reported"
+                assert_failed_step(result, "binaries")
+                assert "checksum" in json.loads(result.stdout)["steps"][3]["detail"].lower(), "copy mismatch was not reported"
                 assert f.programs() == before, "bad checksum replaced installed helper"
             if mode == "enospc":
-                assert b"space" in result.stdout.lower(), "ENOSPC was not reported"
+                assert_failed_step(result, "binaries")
             f.assert_git()
-            f.setup(app)
+            f.setup(app, *setup_options)
             f.verify_new()
-            return "fault reached; plain Git intact; clean rerun recovers and preserves complete OLD rollback"
-        scenario("helper-checksum", lambda f: injected(f, "checksum", "/bin/.tadpole.tmp-"))
-        scenario("disk-full-seam", lambda f: injected(f, "enospc", "/.tadpole/bin/tadpole"))
+            if path_repair:
+                assert profile.read_bytes() == saved_profile, "scratch PATH line was not restored"
+            return "fault reached; plain Git intact; clean rerun recovers and preserves complete OLD rollback" + ("; scratch PATH repair checked" if path_repair else "")
+        scenario("helper-checksum", lambda f: injected(f, "checksum", "bin/.tadpole.tmp-"))
+        scenario("disk-full-seam", lambda f: injected(f, "enospc", "bin/tadpole"))
         # Kill during every mutating part of this update: preparation, each helper,
         # pin, path line, agent bootstrap and version commit. Read-only/unchosen
         # steps have no kill seam; reported below rather than called tested.
-        for name, match in (("upgrade-prep", "/before.json"), ("binaries-cli", "/.tadpole/bin/tadpole"), ("binaries-daemon", "/.tadpole/bin/tadpoled"), ("shim", "/.tadpole/shimbin/git"), ("pin", "/.tadpole/shimbin/git-shim.conf")):
+        for name, match in (("upgrade-prep", "previous-record"), ("binaries-cli", "bin/tadpole"), ("binaries-daemon", "bin/tadpoled"), ("shim", "shimbin/git"), ("pin", "shimbin/git-shim.conf")):
             for when in ("before", "after"):
                 scenario(f"kill-{name}-{when}", lambda f, m=match, w=when: injected(f, "kill-" + w, m))
         for nth in range(1, 9):
-            scenario(f"kill-record-{nth}", lambda f, n=nth: injected(f, "kill-after", "/.tadpole/install.json", n))
+            scenario(f"kill-record-{nth}", lambda f, n=nth: injected(f, "kill-after", "install.json", n))
         def host_killed(f, event):
             app = f.swap()
             (f.home / "host-fault").write_text(event)
             result = f.setup(app, check=False)
-            assert (f.home / "fault-hit").exists(), "host fault seam not reached"
+            assert (f.home / "fault-hit").read_text() == "host:" + event, "host fault seam not reached"
             assert result.returncode == -signal.SIGKILL, "setup not SIGKILLed inside service operation"
             (f.home / "host-fault").unlink()
             f.assert_git()
@@ -672,9 +786,23 @@ def main():
         report.record("readonly-and-optional-steps", "SKIP", "preflight/self-test read only; enrol/app-login not chosen on update; no mid-step kill seam")
         report.record("real-launchd", "SKIP", "#307/#429 labels fixed; need injectable executable/domain/labels for a real launchd rehearsal")
         report.record("GUI-relaunch-647", "SKIP", "SPUUpdater user driver, actual WorkGuard quit, installer and app relaunch need GUI; bundle swap simulated")
+    except SAFETY.CanaryChanged as error:
+        report.record("owner-canary", "FAIL", scrub(error))
     except Exception as error:
-        report.record("prerequisites", "FAIL", str(error).replace(str(root), "<scratch>"))
-    print(f"JSON: {summary}")
+        report.exit_code = 2
+        report.record("prerequisites", "FAIL", scrub(error))
+    finally:
+        if canary is not None:
+            try:
+                canary.check("exit")
+                report.canary = canary.summary()
+                report.record("owner-canary", "PASS", "hard owner surfaces unchanged; keychain metadata informational; access denied by command sandbox")
+            except SAFETY.CanaryChanged as error:
+                report.canary = {"checks": canary.checks, "unchanged": False}
+                if not any(row["scenario"] == "owner-canary" and row["status"] == "FAIL" for row in report.rows):
+                    report.record("owner-canary", "FAIL", scrub(error))
+                report.exit_code = 1
+    print(f"JSON: {report.path}")
     return report.finish()
 
 
@@ -682,6 +810,7 @@ if __name__ == "__main__":
     def interrupted(_signum, _frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
     try:
         sys.exit(main())
     except KeyboardInterrupt:

@@ -16,7 +16,10 @@ Needs macOS on Apple silicon/APFS, Bash 3.2+, Python 3.9+, clang, codesign,
 OpenSSL with Ed25519 support, and cached Rust dependencies. The default builds
 release helpers twice **offline**, from a disposable `git archive HEAD`, using
 [set-version.sh](../../scripts/set-version.sh). The workspace is not versioned
-or edited. OLD is `0.0.1-rehearsal`, build 1001; NEW is `0.0.2-rehearsal`, build
+or edited. Only checksum-verified public crate archives and the required sparse
+index entries are copied into a scratch Cargo HOME; account credentials/config
+are excluded. Cargo has offline mode, network denial and `RUSTUP_AUTO_INSTALL=0`;
+a missing cache/toolchain refuses the run instead of installing anything. OLD is `0.0.1-rehearsal`, build 1001; NEW is `0.0.2-rehearsal`, build
 1002. The differing versions are real compile-time helper versions, not bytes
 appended to an executable.
 
@@ -38,7 +41,9 @@ files for inspection, but still stops the scratch processes. Without it, the
 marked root is removed even on failure. Put `--json` in a temporary directory to
 preserve the summary after cleanup; paths outside temporary directories are
 refused. Exit 0 means no FAIL, 1 means at least one FAIL, 2 means an argument or
-safety refusal. **A SKIP is incomplete coverage, never a release pass.**
+prerequisite or safety refusal. JSON records the selected scenario subset and
+final exit code; source-ref and prerequisite failures also write JSON.
+INT, TERM and HUP stop/reap the driver before cleanup. **A SKIP is incomplete coverage, never a release pass.**
 
 ## The route and its seams
 
@@ -54,17 +59,41 @@ bundle and its real helpers are ad-hoc signed; the bundle's versions differ.
 Every scenario gets a new HOME, socket, prefix, registry, Git repository,
 linked worktree and environment. Its PATH contains only the fixture tools and
 system directories. The pre-HOME temp guard and cleanup use system Git, and the
-build PATH is limited to the selected Rust toolchain and system tools. It never reads the real `~/.tadpole`, launches a real app,
-uses `/Applications`, or registers anything with real launchd.
+build PATH is limited to the selected Rust toolchain and system tools. Product
+commands run inside a write sandbox allowing only the marked root and `/dev/null`;
+`xcrun_nocache=1` disables the Apple Git launcher's account temp-cache writes.
+The harness never launches a real app, uses `/Applications`, or registers a job
+with real launchd.
+
+The [safety library](../../scripts/lib-update-safety.py) takes read-only owner
+canaries before the run, after each scenario and at exit: real service state/PID
+(the only real launchctl call, fixed `print`), socket inode, binary checksums,
+shim/install record/agent, `/Applications/Tadpole.app` metadata and the account
+Sparkle-cache listing. Any change to those hard surfaces aborts the entire run;
+it does not attribute the cause. Login-keychain metadata is recorded as
+**informational** because the equal-duration quiet control below changed it with
+no harness running. Every product/build/tool command sandbox denies reads and
+writes of the account `Library/Keychains`, execution of `/usr/bin/security` and
+keychain-service Mach lookup. Fake-path negative tests prove those kernel rules
+without opening a real keychain or executing the real security tool. This is
+enforced prevention, not a measured zero count of attempted/denied accesses;
+no denial-log trace is collected. JSON records nonsecret before/after values
+(PID/state, inode, checksums, metadata and a hash of the cache listing). Self-tests
+mutate fake owner surfaces to prove detection. No account-cache contents or
+keychain items are read; the existing account cache is never cleaned.
 
 The CLI uses absolute `/bin/launchctl` and `/usr/bin/osascript` paths. Before
 signing, the driver replaces those literal strings **in the scratch CLI copy**
 with same-length relative names, preserving Mach-O offsets. It refuses a CLI
-without the launchctl literal. Setup runs with cwd equal to the guarded scratch
+without the launchctl or real-label literal. The real service label is replaced
+with a same-length scratch label. A preflight rejects every copied helper that
+still contains the real absolute commands, label or account install paths. Setup runs with cwd equal to the guarded scratch
 HOME; those relative programs are copies of
 [lib-fake-update-host.py](../../scripts/lib-fake-update-host.py). A scratch
 `pgrep` simulates app presence for the busy-quit case. The fake host checks cwd
-and its HOME marker before acting. It records calls and only starts/stops the
+and its HOME marker before acting, validates its scratch label and verifies a
+recorded PID's executable is beneath this HOME before signalling (read-only
+`proc_pidpath`; setuid `ps` cannot run inside the sandbox). It records calls and only starts/stops the
 real scratch daemon; it never delegates to the real launchctl or osascript.
 The patch changes no production source or production executable.
 
@@ -77,7 +106,9 @@ DMG-like archive supported by Sparkle); no image is mounted for this route.
 A random, throwaway Ed25519 seed is generated in memory. Its public half is
 written into both scratch bundles. The private seed is passed only on stdin to
 Sparkle's tools with **every call explicitly using `--ed-key-file -`**. Neither
-`generate_keys` nor the real keychain/release key is used.
+`generate_keys` nor the real keychain/release key is used. A command-runner
+preflight rejects signing calls without that explicit stdin key argument,
+keychain commands and key generation; a self-test exercises those refusals.
 
 The tools default to the pinned SwiftPM artifact's `bin` directory, or
 `--sparkle-bin DIR`. Missing tools produce explicit SKIP rows; the script never
@@ -86,8 +117,12 @@ fetches or installs them. Tools are copied and ad-hoc signed in scratch. A
 `NSCachesDirectory` there: this OS ignores HOME for that API. Each tool also runs
 inside a sandbox that permits writes only under the marked scratch root and
 refuses network access, reads of the account HOME and keychain-service access.
-A Foundation probe and a denied-write probe must pass before a feed command can
-run, and Sparkle must actually create its scratch cache. This prevents an OS or
+The shared command policy denies `com.apple.SecurityServer`, the
+`com.apple.securityd` prefix and the `com.apple.security.` prefix, matching this
+host's securityd/secd plist registrations. Harmless `bootstrap_look_up` probes
+must succeed outside the policy and fail inside it for each rule group; they do
+not access a keychain item. A Foundation probe and a denied-write probe must also
+pass before a feed command can run, and Sparkle must actually create its scratch cache. This prevents an OS or
 upstream cache fallback from writing into the account's cache. With the tools
 present it:
 
@@ -118,22 +153,25 @@ before and after updates, failures and reruns.
 ## Failure scenarios and expected outcomes
 
 Each scenario has its own fresh install; a failure never prevents subsequent
-scenarios. A fault point not reached is FAIL, not PASS or SKIP. The
+scenarios, except an owner-canary change aborts immediately. A fault point not reached is FAIL, not PASS or SKIP. The
 [test-only fault dylib](../../scripts/lib-update-fault.c) is loaded only into the
 ad-hoc-signed scratch CLI. Its target must lie below that scenario's HOME.
+It matches exact final paths (or a checksum temp prefix followed only by a PID),
+records the actual matched path and clears DYLD injection before any child exec.
+The scenarios assert that path and the exact failed setup step ID.
 
 | Scenario | Expected result |
 | --- | --- |
 | `update-and-rollback` | NEW helpers, shim, agent, daemon and manifest agree; OLD rollback restores bytes/version and preserves Git/registry state. |
 | `slow-stop` | Fake bootout returns while OLD still listens, then stops OLD after an injected delay; setup waits and completes with NEW. No elapsed-time assertion. Regression for #627/#646. |
-| `stale-socket` | A real dead Unix socket with no process is cleaned; NEW starts. |
+| `stale-socket` | The CLI cleans an initial dead socket. Fake bootstrap creates additional dead residue after CLI cleanup and leaves it in place; the daemon replaces that inode and NEW answers RPC. |
 | `keeps-answering` | Fake bootout leaves OLD answering; setup refuses, leaves installed bytes unchanged and plain Git works. |
 | `quit-refused` | Fake app-presence/quit returns WorkGuard busy; setup refuses before replacement. Real Swift WorkGuard is not executed. |
 | `concurrent-setup` | First setup is held inside fake bootout with its lock held; second setup is refused; first completes after release. |
-| `helper-checksum` | A temp copy is changed at close, before setup reads it back; setup reports checksum mismatch, leaves installed helpers intact, and a clean rerun succeeds. |
-| `disk-full-seam` | Rename of the new CLI returns ENOSPC; setup reports failure; plain Git works and a clean rerun succeeds. This is syscall injection, not a full volume. |
+| `helper-checksum` | The installed-bin temp copy (never the previous/ backup) is changed at close; the `binaries` step reports checksum mismatch, leaves installed helpers intact, and a clean rerun succeeds. |
+| `disk-full-seam` | Rename of the new CLI returns ENOSPC; the `binaries` step fails; plain Git works and a clean rerun succeeds. This is syscall injection, not a full volume. |
 | `kill-{upgrade-prep,binaries-cli,binaries-daemon,shim,pin}-{before,after}` | SIGKILL before/after each selected atomic placement; plain Git works, rerun installs NEW and preserves a complete OLD rollback. |
-| `kill-record-1` through `kill-record-8` | SIGKILL at successive install-record commits, including version movement and app-path recording; clean rerun recovers. |
+| `kill-record-1` through `kill-record-8` | Cases 1–7 kill each observed commit on the unchanged-PATH update. Case 8 removes the fixture-owned PATH line and opts into repair, producing an eighth real commit; rerun restores that line and recovers version/app-path state. |
 | `kill-{bootout,bootstrap}-{before,after}` | SIGKILL setup from inside fake launchctl; clean rerun recovers and preserves OLD rollback. |
 | `downgrade-feed` | Sparkle orders NEW above OLD and the local guard rejects the valid signed OLD offer. SKIP without the tools. |
 
@@ -183,8 +221,10 @@ completed with **33 PASS, 0 FAIL, 4 SKIP**, exit 0. Review later found that its
 combined `-qb` flag delegated creation to plain Git. That count therefore did
 not establish preservation of a managed worktree. The corrected fixture now
 refuses unmanaged fallback, uses separate flags and checks the durable marker.
-The final confined transport check also passed with network, account-HOME reads
-and keychain-service access denied. The full local `scripts/check.sh fast`
+The transport check passed with network and account-HOME reads denied.
+Its original keychain Mach names were later found incorrect; that run did not
+establish service denial. Explicit throwaway-key arguments still protected the
+signing calls. The full local `scripts/check.sh fast`
 passed: formatting, Clippy with warnings denied, 1,887 Rust tests across 39
 targets (8 ignored), and 1,024 Swift tests (1 skipped, 0 failures). The harness's
 15 cheap self-tests, Bash parsing, ShellCheck and documentation link checks
@@ -193,7 +233,7 @@ before/after test count. The earlier HOME-only Sparkle development runs did not
 confine Foundation's cache; that gap was found and corrected before the final
 acceptance matrix. The account cache was not inspected or cleaned.
 
-[measured, same host; corrected managed-fixture acceptance] Against the newer
+[measured, same host; corrected managed fixture, **superseded for checksum/stale-socket coverage**] Against the newer
 #646 head **`2f51f6bbb0a8e7d6726fa1f82bd47e5ec68bc858`**, the default offline
 release build and confined transport check passed. The complete matrix with
 required managed coverage and durable-marker preservation then completed with
@@ -201,6 +241,52 @@ required managed coverage and durable-marker preservation then completed with
 baseline on `d535ed93` still failed at the same #627 socket barrier. The 15
 self-tests include actual `/bin/bash` empty-argument dispatch and a hostile
 caller-PATH Git probe; both failed before their launcher fixes and pass now.
+Independent review then found the checksum seam hit a previous/ backup before
+Binaries, and fake launchd removed dead sockets before the daemon could handle
+them. Those two PASS rows did not establish the claimed product coverage. The
+new seams assert the failed `binaries` step and the daemon's inode replacement.
+
+
+[measured, 2026-12-11 Toronto] Merged main
+**`b81258f83bc82f794f2f0bc74829a244b8f032ef`** built both release versions with
+the scratch-only offline Cargo cache and passed `slow-stop`; all eight owner
+canary surfaces remained unchanged (5 comparisons). The corrected original-main
+baseline again failed at #627, with unchanged canaries. The first full corrected
+main matrix passed Sparkle, update/rollback, slow-stop and both stale-socket
+boundaries, then **aborted** because the login-keychain metadata canary changed.
+The cause was not attributed; the other seven surfaces remained stable. That
+aborted run is not a complete acceptance matrix. Correct keychain-service Mach
+lookup negative probes had passed before signing. All 29 harness self-tests,
+ShellCheck, Bash syntax, standalone Cargo fmt and documentation-link checks pass.
+
+
+[measured, 2026-12-11 Toronto; controlled keychain experiment] Three consecutive
+`stale-socket` runs all exited 0, taking 69.3767, 69.1010 and 69.0345 seconds
+(total 207.5132). Before and after each run the login-keychain metadata was
+identical: mtime `1796965837463203000` ns, inode `311998455`, size `374748` bytes.
+A subsequent **207.5139-second quiet control**, with no harness/task commands
+running, changed it to mtime `1796966736685329000` ns, inode `312003649`, size
+`372492` bytes. This demonstrates an outside writer; the earlier change was not
+reproduced by the scenario and cannot be attributed from mtime. Per the owner
+coordination, metadata is informational, with kernel-enforced access denials
+and unchanged hard canaries required for the final matrix.
+
+
+[measured, final guarded matrix, same merged main] The complete run finished
+**34 PASS, 1 FAIL, 4 SKIP**, exit 1. All **63 hard-canary comparisons** were
+unchanged, including the real app's metadata. The only FAIL was `kill-record-8`:
+no eighth rename occurred. A fresh scratch trace observed exactly seven
+`install.json` renames on the unchanged-PATH update route; all seven were
+already covered by passing SIGKILL cases. The fixture now makes case 8 explicitly
+repair its removed, setup-owned PATH line with `--add-path-line`, adding an actual
+eighth commit instead of weakening the unreached-fault assertion. This exercises
+PATH repair but does not claim SIGKILL inside the append itself. The original
+failed summary is retained. The corrected `kill-record-8` targeted run then
+finished **6 PASS, 0 FAIL, 4 SKIP**, exit 0, with all five hard-canary comparisons
+unchanged. Its SIGKILL hit the eighth real commit and rerun restored the exact
+scratch profile bytes. All 29 self-tests and hygiene checks passed again after
+the fixture correction. This is full-run evidence plus a targeted correction,
+not a claim that a second complete matrix was run.
 
 The earlier [install rehearsal](../usability/install-rehearsal.md) remains the
 record for install/uninstall; its measurements are not replaced by this update

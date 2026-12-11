@@ -15,14 +15,193 @@ SPEC = importlib.util.spec_from_file_location("update", Path(__file__).with_name
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
+_FAKE_SPEC = importlib.util.spec_from_file_location("fake_host", Path(__file__).with_name("lib-fake-update-host.py"))
+FAKE = importlib.util.module_from_spec(_FAKE_SPEC)
+_FAKE_SPEC.loader.exec_module(FAKE)
+
 
 class HarnessTests(unittest.TestCase):
+    def test_fake_host_leaves_dead_socket_for_the_daemon(self):
+        import socket
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            path = Path(tmp) / "dead.sock"
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(str(path))
+            inode = path.stat().st_ino
+            self.assertFalse(FAKE.socket_is_live(path))
+            self.assertEqual(path.stat().st_ino, inode)
+
+    def test_bootstrap_preserves_stale_socket_until_daemon_exec(self):
+        import os
+        import socket
+        import plistlib
+        from unittest import mock
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            home = Path(tmp).resolve()
+            (home / ".update-home").touch()
+            (home / "fake-label").write_text(MODULE.SAFETY.FAKE_LABEL)
+            path = home / "dead.sock"
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(str(path))
+            before = [path.stat().st_dev, path.stat().st_ino]
+            plist = home / "agent.plist"
+            plist.write_bytes(plistlib.dumps({"Label": MODULE.SAFETY.FAKE_LABEL, "ProgramArguments": [str(home / "tadpoled"), "--socket", str(path), "--db", str(home / "registry.db")]}))
+            with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=True), mock.patch.object(FAKE.Path, "cwd", return_value=home), mock.patch.object(FAKE.sys, "argv", ["launchctl", "bootstrap", "gui/501", str(plist)]), mock.patch.object(FAKE.subprocess, "Popen", return_value=mock.Mock(pid=123)):
+                self.assertEqual(FAKE.main(), 0)
+            self.assertEqual([path.stat().st_dev, path.stat().st_ino], before)
+            self.assertEqual(json.loads((home / "bootstrap-dead-socket.json").read_text()), before)
+
+    def test_fake_host_never_signals_an_unrelated_recorded_pid(self):
+        import os
+        child = subprocess.Popen(["/bin/sleep", "60"])
+        try:
+            with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+                self.assertFalse(FAKE.signal_owned(Path(tmp), child.pid))
+                self.assertIsNone(child.poll())
+        finally:
+            child.kill()
+            child.wait(timeout=5)
+
+    def test_fault_paths_are_exact_and_injection_is_not_inherited(self):
+        import os
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp).resolve()
+            (root / ".tadpole-scratch").touch()
+            home = root / "h"
+            home.mkdir()
+            env = MODULE.clean_env(root, home)
+            source = root / "probe.c"
+            source.write_text('#include <stdio.h>\n#include <stdlib.h>\nint main(int c,char **v) { if(getenv("DYLD_INSERT_LIBRARIES")) return 8; if(c==1) return system("/usr/bin/env"); if(c!=3) return 2; return rename(v[1],v[2]) ? 3 : 0; }\n')
+            MODULE.run(["/usr/bin/clang", "-Wall", "-Wextra", "-Werror", source, "-o", root / "probe"], env=env, cwd=root)
+            MODULE.run(["/usr/bin/clang", "-dynamiclib", "-Wall", "-Wextra", "-Werror", Path(__file__).with_name("lib-update-fault.c"), "-o", root / "fault.dylib"], env=env, cwd=root)
+            target = home / "tadpole"
+            fault = dict(env, DYLD_INSERT_LIBRARIES=str(root / "fault.dylib"), REHEARSE_MATCH=str(target), REHEARSE_FAULT="enospc", REHEARSE_HIT=str(home / "hit"))
+            inherited = MODULE.run([root / "probe"], env=fault, cwd=root)
+            self.assertNotIn(b"DYLD_INSERT_LIBRARIES=", inherited.stdout)
+            src = home / "source"
+            src.write_text("good")
+            result = MODULE.run([root / "probe", src, home / "tadpoled"], env=fault, cwd=root, check=False)
+            self.assertEqual(result.returncode, 0)
+            self.assertFalse((home / "hit").exists())
+            src.write_text("good")
+            result = MODULE.run([root / "probe", src, target], env=fault, cwd=root, check=False)
+            self.assertEqual(result.returncode, 3)
+            self.assertEqual((home / "hit").read_text().strip(), str(target))
+            self.assertFalse(target.exists())
+
+    def test_offline_cache_copies_only_verified_public_archives(self):
+        import hashlib
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            cache = root / "original"
+            index = cache / "registry/index/index.crates.io-test"
+            (index / ".cache/de/mo").mkdir(parents=True)
+            (index / "config.json").write_text(json.dumps({"dl": "https://static.crates.io/crates"}))
+            (index / ".cache/de/mo/demo").write_bytes(b"index")
+            archive = cache / "registry/cache/index.crates.io-test/demo-1.0.0.crate"
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(b"public archive")
+            (cache / "credentials.toml").write_text("MUST NOT COPY")
+            lock = root / "Cargo.lock"
+            lock.write_text('[[package]]\nname = "demo"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "' + hashlib.sha256(archive.read_bytes()).hexdigest() + '"\n')
+            destination = MODULE.SAFETY.copy_offline_registry(root, lock, cache)
+            self.assertFalse((destination / "credentials.toml").exists())
+            self.assertEqual((destination / "registry/cache/index.crates.io-test/demo-1.0.0.crate").read_bytes(), b"public archive")
+
+    def test_signing_commands_fail_closed_without_explicit_key_and_never_generate_keys(self):
+        for argv in (["/scratch/sign_update", "archive.zip"], ["/usr/bin/sandbox-exec", "-f", "policy", "/usr/bin/env", "X=1", "/scratch/generate_appcast", "feed"], ["/scratch/generate_keys"], ["/scratch/sign_update", "--ed-key-file", "-", "-s", "forbidden"]):
+            with self.assertRaises(ValueError):
+                MODULE.SAFETY.audit_command(argv)
+        MODULE.SAFETY.audit_command(["/scratch/sign_update", "archive.zip", "--ed-key-file", "-"])
+
+    def test_canary_detects_cache_keychain_binary_and_service_changes_without_real_host(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            home = Path(tmp)
+            state = ["running", 123]
+            canary = MODULE.SAFETY.OwnerCanary(home, lambda: tuple(state))
+            canary.check("unchanged")
+            cache = home / "Library/Caches/Sparkle_generate_appcast"
+            cache.mkdir(parents=True)
+            (cache / "unexpected").touch()
+            with self.assertRaises(MODULE.SAFETY.CanaryChanged):
+                canary.check("cache mutation")
+            canary = MODULE.SAFETY.OwnerCanary(home, lambda: tuple(state))
+            keychain = home / "Library/Keychains/login.keychain-db"
+            keychain.parent.mkdir(parents=True)
+            keychain.touch()
+            canary.check("keychain mutation")
+            self.assertTrue(canary.summary()["informational"]["login_keychains_changed"])
+            canary = MODULE.SAFETY.OwnerCanary(home, lambda: tuple(state))
+            binary = home / ".tadpole/bin/tadpole"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"changed")
+            with self.assertRaises(MODULE.SAFETY.CanaryChanged):
+                canary.check("binary mutation")
+            canary = MODULE.SAFETY.OwnerCanary(home, lambda: tuple(state))
+            state[1] = 124
+            with self.assertRaises(MODULE.SAFETY.CanaryChanged):
+                canary.check("service mutation")
+
+    def test_keychain_metadata_is_informational_but_real_app_metadata_aborts(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            home = Path(tmp)
+            app = home / "Applications/Tadpole.app"
+            canary = MODULE.SAFETY.OwnerCanary(home, lambda: ("running", 123), app_path=app)
+            keychain = home / "Library/Keychains/login.keychain-db"
+            keychain.parent.mkdir(parents=True)
+            keychain.write_text("fake metadata control")
+            canary.check("outside keychain writer")
+            self.assertTrue(canary.summary()["informational"]["login_keychains_changed"])
+            app.mkdir(parents=True)
+            with self.assertRaises(MODULE.SAFETY.CanaryChanged):
+                canary.check("real app changed")
+
+    def test_keychain_policy_prevents_read_write_and_security_exec_with_fake_paths(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp).resolve()
+            home = root / "account"
+            keychain = home / "Library/Keychains/login.keychain-db"
+            keychain.parent.mkdir(parents=True)
+            keychain.write_text("fake keychain; no real keychain is opened")
+            security = root / "security"
+            security.write_text("#!/bin/sh\ntouch '" + str(root / "executed") + "'\n")
+            security.chmod(0o700)
+            policy = root / "deny.sb"
+            policy.write_text('(version 1)\n(allow default)\n' + MODULE.SAFETY.keychain_denials(home, security_program=security))
+            for command in (["/bin/cat", str(keychain)], ["/usr/bin/touch", str(keychain)], [str(security)]):
+                result = subprocess.run(["/usr/bin/sandbox-exec", "-f", str(policy), *command], capture_output=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((root / "executed").exists())
+            self.assertEqual(keychain.read_text(), "fake keychain; no real keychain is opened")
+
+    def test_checksum_requires_the_binaries_failed_step(self):
+        bad = subprocess.CompletedProcess([], 1, json.dumps({"steps": [{"id": "upgrade-prep", "status": "failed"}]}).encode())
+        with self.assertRaises(AssertionError):
+            MODULE.assert_failed_step(bad, "binaries")
+        good = subprocess.CompletedProcess([], 1, json.dumps({"steps": [{"id": "binaries", "status": "failed"}]}).encode())
+        MODULE.assert_failed_step(good, "binaries")
+
+    def test_subset_is_recorded_in_json(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            report = MODULE.Report(Path(tmp) / "summary.json", "ref", selected=["slow-stop"])
+            report.finish()
+            result = json.loads(report.path.read_text())
+            self.assertEqual(result["selected_scenarios"], ["slow-stop"])
+
+    def test_bad_source_ref_exits_two_with_json(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            summary = Path(tmp) / "summary.json"
+            result = subprocess.run([str(Path(__file__).with_name("rehearse-update.sh")), "--source-ref", "missing-rehearsal-ref", "--json", str(summary)], capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(json.loads(summary.read_text())["exit_code"], 2)
+
     def test_patch_removes_every_dangerous_absolute_command_without_resizing(self):
-        original = b"prefix/bin/launchctl\0suffix/usr/bin/osascript\0end"
+        original = b"prefix/bin/launchctl\0suffix/usr/bin/osascript\0io.github.dills122.tadpole.service\0end"
         patched = MODULE.patch_commands(original)
         self.assertEqual(len(original), len(patched))
         self.assertNotIn(b"/bin/launchctl", patched)
         self.assertNotIn(b"/usr/bin/osascript", patched)
+        self.assertNotIn(b"io.github.dills122.tadpole.service", patched)
         self.assertIn(b"./launchctl___", patched)
         self.assertIn(b"./osascript_______", patched)
 
@@ -120,6 +299,47 @@ class HarnessTests(unittest.TestCase):
             self.assertNotIn("unbound variable", result.stderr)
             self.assertEqual(sorted(p.name for p in root.iterdir()), ["python-reached", "python3"])
 
+    def test_hup_reaps_driver_before_removing_scratch(self):
+        import os
+        import signal
+        import time
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            fake = root / "python3"
+            fake.write_text("#!" + sys.executable + "\nimport pathlib,signal,time\np=pathlib.Path(" + repr(str(root)) + ")\ndef stop(*args):\n (p/'stopped').touch()\n raise SystemExit(0)\nsignal.signal(signal.SIGTERM,stop)\n(p/'ready').touch()\nwhile True: time.sleep(.05)\n")
+            fake.chmod(0o700)
+            env = dict(os.environ, PATH=str(root) + ":" + os.environ["PATH"])
+            child = subprocess.Popen(["/bin/bash", str(Path(__file__).with_name("rehearse-update.sh")), "--scratch-root", str(root)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                for _ in range(100):
+                    if (root / "ready").exists():
+                        break
+                    time.sleep(.05)
+                self.assertTrue((root / "ready").exists())
+                child.send_signal(signal.SIGHUP)
+                output, errors = child.communicate(timeout=10)
+                self.assertEqual(child.returncode, 129, errors)
+                self.assertTrue((root / "stopped").exists())
+                scratch = Path(next(line.split(": ", 1)[1] for line in output.decode().splitlines() if line.startswith("Scratch: ")))
+                self.assertFalse(scratch.exists())
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate(timeout=5)
+
+    def test_command_sandbox_refuses_write_outside_root(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            parent = Path(tmp).resolve()
+            root = parent / "root"
+            root.mkdir()
+            (root / ".tadpole-scratch").touch()
+            home = root / "home"
+            home.mkdir()
+            outside = parent / "forbidden"
+            result = MODULE.run(["/usr/bin/touch", outside], env=MODULE.clean_env(root, home), cwd=home, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(outside.exists())
+
     def test_temp_guard_never_calls_a_git_from_the_callers_path(self):
         import os
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
@@ -150,7 +370,7 @@ class HarnessTests(unittest.TestCase):
             cli.chmod(0o700)
             summary = root / "summary.json"
             result = subprocess.run([str(Path(__file__).with_name("rehearse-update.sh")), "--old-bin-dir", str(binary), "--new-bin-dir", str(binary), "--scratch-root", str(root), "--json", str(summary)], capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn("different versions", result.stdout)
             self.assertEqual(json.loads(summary.read_text())["counts"]["FAIL"], 1)
             self.assertEqual(sorted(p.name for p in root.iterdir()), ["bin", "summary.json"])
