@@ -324,13 +324,24 @@ fn log_tail(log: &Path) -> String {
 }
 
 pub fn stop(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> {
+    stop_inner(env, dir, true)
+}
+
+/// Setup checks socket holders before removing stale state itself (#627).
+pub(crate) fn stop_for_upgrade(env: &AgentEnv) -> Result<Output, CliError> {
+    stop_inner(env, None, false)
+}
+
+fn stop_inner(env: &AgentEnv, dir: Option<&str>, cleanup: bool) -> Result<Output, CliError> {
     let paths = Paths::new(resolve_dir_with(dir, env.home.clone())?);
     let json_of = |state: &str| json!({ "state": state, "dir": paths.dir, "socket": paths.socket });
     if agent_for(env, &paths).is_some() && env.host.print(&env.domain(), SERVICE_LABEL).is_some() {
         env.host
             .bootout(&env.domain(), SERVICE_LABEL)
             .map_err(|e| local(format!("Could not stop the launchd agent: {e}")))?;
-        let _ = clean_stale(&paths);
+        if cleanup {
+            let _ = clean_stale(&paths);
+        }
         let mut out = json_of("stopped");
         out["how"] = json!("launchd_agent");
         return Ok(Output::ok(
@@ -374,8 +385,10 @@ pub fn stop(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> {
         std::thread::sleep(Duration::from_millis(50));
     }
     let _ = fs::remove_file(&paths.pid);
-    // Only the socket this module's directory owns.
-    let _ = fs::remove_file(&paths.socket);
+    // Setup defers socket cleanup until it has also checked for other holders.
+    if cleanup {
+        let _ = fs::remove_file(&paths.socket);
+    }
     Ok(Output::ok(
         json_of("stopped"),
         format!(

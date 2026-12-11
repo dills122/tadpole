@@ -129,6 +129,8 @@ struct Fake {
     // The service and launchd, as setup sees them (the `Services` side of this fake).
     answers: Cell<bool>,
     manual: Cell<bool>,
+    shutdown_polls: Cell<usize>,
+    stopping: Cell<bool>,
     agent: RefCell<Option<PathBuf>>,
     app_login: RefCell<Option<PathBuf>>,
     calls: RefCell<Vec<String>>,
@@ -178,6 +180,8 @@ impl Fake {
             ran: RefCell::new(Vec::new()),
             answers: Cell::new(false),
             manual: Cell::new(false),
+            shutdown_polls: Cell::new(0),
+            stopping: Cell::new(false),
             agent: RefCell::new(None),
             app_login: RefCell::new(None),
             calls: RefCell::new(Vec::new()),
@@ -256,7 +260,25 @@ impl Upgrader for Fake {
 
 impl Services for Fake {
     fn answers(&self) -> bool {
+        if self.stopping.get() && self.shutdown_polls.get() > 0 {
+            self.shutdown_polls.set(self.shutdown_polls.get() - 1);
+            return true;
+        }
         self.answers.get()
+    }
+    fn wait_stopped(&self) -> Result<(), String> {
+        let elapsed = Cell::new(Duration::ZERO);
+        super::stopped::wait(
+            || {
+                if self.answers() {
+                    Err("process 4242 (fixture service) still holds the socket".into())
+                } else {
+                    Ok(())
+                }
+            },
+            || elapsed.get(),
+            |d| elapsed.set(elapsed.get() + d),
+        )
     }
     fn manual_running(&self) -> bool {
         self.manual.get()
@@ -279,6 +301,11 @@ impl Services for Fake {
         Ok(())
     }
     fn start_plain(&self, daemon: &Path) -> Result<(), String> {
+        assert_eq!(
+            self.shutdown_polls.get(),
+            0,
+            "starting while the old service is still shutting down"
+        );
         self.probe();
         self.calls
             .borrow_mut()
@@ -317,6 +344,7 @@ impl Services for Fake {
             *self.snapshot.borrow_mut() = Some(snap);
         }
         self.answers.set(false);
+        self.stopping.set(true);
         Ok(())
     }
     fn uninstall_app_login(&self) -> Result<(), String> {
@@ -4971,4 +4999,97 @@ fn rollback_to_a_version_that_does_not_know_the_launcher_records_says_so_first_g
     launchers_setup_by_hand(s.home.path());
     let out = roll(&s, &host);
     assert!(!out.text.contains("does not keep"), "{}", out.text);
+}
+
+// #627: removing the post-stop wait must fail this upgrade before any copies.
+#[test]
+fn upgrade_waits_for_slow_shutdown_before_keeping_and_replacing_programs() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    assert_eq!(
+        run_as(&s, &host, "1.2.3", Flags::default(), yes()).code,
+        exit::OK
+    );
+    let installed = s.home.path().join(".tadpole/bin/tadpole");
+    let old = bytes(&installed);
+    new_build(&s, "v2");
+    host.shutdown_polls.set(3);
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_ne!(bytes(&installed), old);
+    assert_eq!(
+        bytes(&s.home.path().join(".tadpole/previous/1.2.3/bin/tadpole")),
+        old
+    );
+}
+
+// #627: rollback must also wait before replacing any installed program.
+#[test]
+fn rollback_waits_for_slow_shutdown_before_restoring_programs() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let installed = s.home.path().join(".tadpole/bin/tadpole");
+    let old = bytes(&installed);
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    host.shutdown_polls.set(3);
+    let out = roll_back(&s, &host, false);
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(bytes(&installed), old);
+}
+
+#[test]
+fn upgrade_timeout_keeps_programs_and_state_then_a_half_stopped_rerun_continues() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let tad = s.home.path().join(".tadpole");
+    let old = bytes(&tad.join("bin/tadpole"));
+    let state = bytes(
+        &s.home
+            .path()
+            .join("Library/Application Support/Tadpole/registry.db"),
+    );
+    new_build(&s, "v2");
+    host.shutdown_polls.set(1_000);
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert!(out.text.contains("4242"), "{}", out.text);
+    assert_eq!(bytes(&tad.join("bin/tadpole")), old);
+    assert_eq!(
+        bytes(
+            &s.home
+                .path()
+                .join("Library/Application Support/Tadpole/registry.db")
+        ),
+        state
+    );
+    assert!(!tad.join("previous").exists());
+    // The first run stopped the agent; shutdown has now finished. No second stop is needed.
+    host.shutdown_polls.set(0);
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(bytes(&tad.join("previous/1.2.3/bin/tadpole")), old);
+}
+
+#[test]
+fn rollback_timeout_keeps_the_new_programs_and_live_state() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    let tad = s.home.path().join(".tadpole");
+    let current = bytes(&tad.join("bin/tadpole"));
+    host.shutdown_polls.set(1_000);
+    let out = roll_back(&s, &host, true);
+    assert_ne!(out.code, exit::OK, "{}", out.text);
+    assert!(out.text.contains("4242"), "{}", out.text);
+    assert_eq!(bytes(&tad.join("bin/tadpole")), current);
+    assert!(!kept_at_rollback(&s).exists());
 }
