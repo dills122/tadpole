@@ -263,6 +263,9 @@ not deleted.
   a scratch-only launch argument that marks the app busy for N seconds right
   after `RelaunchGate.postpone` answers "go". Not built here: no product code
   changes in this task.
+- #662: while setup works, its sheet cannot be cancelled and every quit is
+  refused; a hung setup leaves only Force Quit (owner decision needed).
+- #663: a refused quit writes no `AppLog` line, so field reports cannot show it.
 - After an update, the scratch record makes the app offer "Finish updating";
   the stub completes it without changes. The real Finish-updating path is the
   update rehearsal's ([update-rehearsal.md](update-rehearsal.md)).
