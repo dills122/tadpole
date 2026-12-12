@@ -1,5 +1,6 @@
 import Foundation
 import os
+import TadpoleUI
 
 /// Measured facts about one ignored directory. `logicalBytes` is the sum of file sizes;
 /// `allocatedBytes` is what the disk reserves (blocks), shared blocks included in full.
@@ -94,13 +95,19 @@ public struct GitIgnoredPathLister: IgnoredPathLister {
     }
 
     let timeoutSeconds: Double
-    public init(timeoutSeconds: Double = 30) { self.timeoutSeconds = timeoutSeconds }
+    /// The program and its leading arguments; the Git arguments follow. Tests give it a fake script.
+    let launch: [String]
+    public init(timeoutSeconds: Double = 30) { self.init(timeoutSeconds: timeoutSeconds, launch: ["/usr/bin/env", "git"]) }
+    init(timeoutSeconds: Double, launch: [String]) {
+        self.timeoutSeconds = timeoutSeconds
+        self.launch = launch
+    }
 
     public func ignoredPaths(worktreePath: String) throws -> [String] {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [
-            "git", "-C", worktreePath, "ls-files", "--others", "--ignored", "--exclude-standard",
+        process.executableURL = URL(fileURLWithPath: launch[0])
+        process.arguments = Array(launch.dropFirst()) + [
+            "-C", worktreePath, "ls-files", "--others", "--ignored", "--exclude-standard",
             "--directory", "--no-empty-directory", "-z",
         ]
         var env = ProcessInfo.processInfo.environment
@@ -114,8 +121,18 @@ public struct GitIgnoredPathLister: IgnoredPathLister {
         do { try process.run() } catch { throw Failure(description: "Git could not be started: \(error.localizedDescription)") }
         let killer = DispatchWorkItem { if process.isRunning { process.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: killer)
+        // Both pipes are read at once: Git can fill the error pipe (64 KiB) before it ends its answer, and then it waits
+        // for a reader that is still waiting for the answer (swift-audit B3, U).
+        let errRead = DispatchGroup()
+        let errBox = OSAllocatedUnfairLock(initialState: Data())
+        let errHandle = err.fileHandleForReading
+        DispatchQueue.global(qos: .utility).async(group: errRead) {
+            let data = errHandle.readDataToEndOfFile()
+            errBox.withLock { $0 = data }
+        }
         let data = out.fileHandleForReading.readDataToEndOfFile()
-        let errData = err.fileHandleForReading.readDataToEndOfFile()
+        errRead.wait()
+        let errData = errBox.withLock { $0 }
         process.waitUntilExit()
         killer.cancel()
         guard process.terminationStatus == 0 else {
@@ -154,11 +171,11 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         // OSAllocatedUnfairLock is Sendable: the lock is what protects the flag.
         let stopped = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
-            await Task.detached(priority: .utility) {
+            await BlockingWork.run(qos: .utility) {
                 Self.scanSync(
                     worktreePath: worktreePath, lister: lister, limits: limits, homePath: home,
                     isCancelled: { stopped.withLock { $0 } })
-            }.value
+            }
         } onCancel: {
             stopped.withLock { $0 = true }
         }
