@@ -573,3 +573,70 @@ final class CleanupCachedListTests: XCTestCase {
         XCTAssertFalse(m.isFromLastTime)
     }
 }
+
+/// FIX-SECTION-SWAP: the "from the last time" note waits, so a quick answer shows no note that comes and goes.
+/// Selection stays off for the whole time the list is from the last time, note or not.
+@MainActor
+final class CleanupFromLastTimeNoticeTests: XCTestCase {
+    private let wait = Gate()
+
+    private func make(_ p: FakePerformer) -> CleanupModel {
+        let gate = wait
+        return CleanupModel(repoId: nil, performer: p, fromLastTimeNotice: .init(wait: { await gate.pass() }))
+    }
+
+    private func snapshot() async throws -> CandidatesResult {
+        let first = CleanupModel(repoId: nil, performer: try FakePerformer())
+        await first.refresh()
+        return try XCTUnwrap(first.candidatesSnapshot)
+    }
+
+    private func turns(until done: () -> Bool, _ what: String) async {
+        for _ in 0..<200 where !done() { await Task.yield() }
+        XCTAssertTrue(done(), what)
+    }
+
+    func testAQuickAnswerShowsNoNoteAndSelectionWaitsForIt() async throws {
+        let m = make(try FakePerformer())
+        m.seed(try await snapshot())
+        XCTAssertFalse(m.showsFromLastTimeNotice, "no note at first paint")
+        m.toggle("wt_feat01")
+        XCTAssertTrue(m.selection.isEmpty, "selection is still off before the answer")
+        await m.refresh()
+        XCTAssertFalse(m.showsFromLastTimeNotice)
+        wait.open()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(m.showsFromLastTimeNotice, "a wait that ends after the answer shows nothing")
+        m.stop()
+    }
+
+    func testASlowAnswerShowsTheNoteUntilItLands() async throws {
+        let m = make(try FakePerformer())
+        m.seed(try await snapshot())
+        await wait.reached()
+        wait.open()
+        await turns(until: { m.showsFromLastTimeNotice }, "the note shows once the wait is over")
+        await m.refresh()
+        XCTAssertFalse(m.showsFromLastTimeNotice, "and goes when the answer lands")
+        m.stop()
+    }
+
+    func testAFailedRefreshSaysSoAtOnce() async throws {
+        let m = make(try FakePerformer(candidates: .failure(ClientError.notConnected)))
+        m.seed(try await snapshot())
+        await m.refresh()
+        XCTAssertTrue(m.showsFromLastTimeNotice, "an old list that could not be refreshed says so, with selection off")
+        XCTAssertNotNil(m.loadError)
+        m.stop()
+    }
+
+    func testStoppingEndsTheWait() async throws {
+        let m = make(try FakePerformer())
+        m.seed(try await snapshot())
+        await wait.reached()
+        m.stop()
+        wait.open()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(m.showsFromLastTimeNotice, "a stopped screen shows no late note")
+    }
+}

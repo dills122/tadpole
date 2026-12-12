@@ -183,13 +183,16 @@ public final class CleanupModel {
     typealias PollSleeper = @MainActor (Duration) async -> Void
     @ObservationIgnored var pollSleeper: PollSleeper = { try? await Task.sleep(for: $0) }
     @ObservationIgnored private var polls = 0
+    @ObservationIgnored private let fromLastTimeNotice: FromLastTimeNotice
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
     /// `pollInterval` and `maxPolls` bound how long the model keeps asking for sizes the service has not
     /// measured yet; after that the size is said to be unknown.
     public init(
         repoId: String? = nil, performer: CleanupPerformer, pollInterval: Duration = .seconds(3), maxPolls: Int = 10,
-        clock: MinuteClock = MinuteClock()
+        clock: MinuteClock = MinuteClock(), fromLastTimeNotice: FromLastTimeNotice = .standard
     ) {
+        self.fromLastTimeNotice = fromLastTimeNotice
         self.clock = clock
         self.repoId = repoId
         self.performer = performer
@@ -201,6 +204,10 @@ public final class CleanupModel {
     /// The list on screen is the one from the last time, painted before the service has answered (or the refresh
     /// failed). It is marked as such, and nothing can be selected or reviewed from it.
     public private(set) var isFromLastTime = false
+    /// The screen says the list is from the last time: only once the service has not answered for a short while
+    /// (`FromLastTimeNotice`), or at once when the refresh failed, so a quick answer shows no note that comes and goes
+    /// (FIX-SECTION-SWAP). Selection stays off for the whole of `isFromLastTime` either way.
+    public private(set) var showsFromLastTimeNotice = false
     /// The list in hand is the service's latest answer and no removal has happened since.
     @ObservationIgnored private var listIsCurrent = false
 
@@ -217,6 +224,19 @@ public final class CleanupModel {
         isFromLastTime = true
         listIsCurrent = false
         rebuild()
+        let wait = fromLastTimeNotice.wait
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            await wait()
+            guard !Task.isCancelled, let self, self.isFromLastTime else { return }
+            self.showsFromLastTimeNotice = true
+        }
+    }
+
+    private func endNoticeWait(show: Bool) {
+        noticeTask?.cancel()
+        noticeTask = nil
+        showsFromLastTimeNotice = show
     }
 
     public func refresh() async {
@@ -229,6 +249,7 @@ public final class CleanupModel {
             loadError = nil
             loadErrorDetails = nil
             isFromLastTime = false
+            endNoticeWait(show: false)
             listIsCurrent = true
             rebuild()
             scheduleMeasuringPoll()
@@ -237,6 +258,8 @@ public final class CleanupModel {
             loadErrorDetails = RepoActionWording.developerDetails(error)
             // What is on screen may be old now; it is not kept for next time.
             listIsCurrent = false
+            // A list from the last time that could not be refreshed: the screen says so now.
+            if isFromLastTime { endNoticeWait(show: true) }
             rebuild()  // so the rows stop saying "Active now" (issue #526 F7)
         }
         await refreshIdleDays()
@@ -265,6 +288,8 @@ public final class CleanupModel {
     public func stop() {
         pollTask?.cancel()
         pollTask = nil
+        noticeTask?.cancel()
+        noticeTask = nil
         clock.stop()
     }
 

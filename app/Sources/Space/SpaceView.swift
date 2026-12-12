@@ -11,7 +11,7 @@ public struct SpaceView: View {
     public var body: some View {
         SpaceContentView(
             presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError, loadErrorDetails: model.loadErrorDetails,
-            isFromLastTime: model.isFromLastTime,
+            isFromLastTime: model.showsFromLastTimeNotice,
             onScan: { id in Task { await model.scan(worktreeId: id) } },
             onScanAll: { Task { await model.scanAll() } },
             onStop: { model.stopScans() },
@@ -84,6 +84,7 @@ public struct SpaceContentView: View {
             }
             if isFromLastTime, loadError == nil {
                 InlineBanner(tone: .neutral, message: "This is the list from the last time you looked. Refreshing…")
+                    .presenceMark("space.fromLastTime")
             }
             toolbarRow
             switch Self.content(hasLoaded: hasLoaded, loadError: loadError, isEmpty: presentation.sections.isEmpty) {
@@ -112,6 +113,7 @@ public struct SpaceContentView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .presenceMark("space")
     }
 
     /// "What these numbers are" behind an (i) button, and Scan all.
