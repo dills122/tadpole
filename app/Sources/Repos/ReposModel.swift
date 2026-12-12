@@ -26,15 +26,18 @@ public enum RepoActionKind: Equatable, Sendable { case pause, resume, remove }
 @MainActor
 @Observable
 public final class ReposModel {
-    public private(set) var presentation: ReposPresentation = .empty
-    public private(set) var hasLoaded = false
+    /// The list, how far to trust it, and the tasks that keep it fresh (ADR-2, ADR-3).
+    @ObservationIgnored let feed = ScreenFeed<ReposPresentation>()
+    /// The last answer; empty until the service has answered once.
+    public var presentation: ReposPresentation { feed.state.value ?? .empty }
+    public var hasLoaded: Bool { feed.state.hasValue }
     /// The last successful read; a failed refresh keeps this time and the previous data.
-    public private(set) var lastUpdated: Date?
+    public var lastUpdated: Date? { feed.state.lastSuccess }
     @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
     /// Set when the last refresh failed. The previous presentation stays on screen.
-    public private(set) var loadError: String?
+    public var loadError: String? { feed.state.lastFailure?.words }
     /// Technical text behind `loadError`, shown only behind a Details control.
-    public private(set) var loadErrorDetails: String?
+    public var loadErrorDetails: String? { feed.state.lastFailure?.details }
 
     /// The action waiting for the user's yes or no. Nothing is sent until `confirmPending()`.
     public private(set) var pending: RepoAction?
@@ -45,12 +48,11 @@ public final class ReposModel {
 
     @ObservationIgnored private let source: ReposSource
     @ObservationIgnored private let actions: RepoActionsPerformer?
-    @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var coalescer: RefreshCoalescer?
-    /// Only the newest read applies its answer, and none after `stop()` (swift-audit B1).
-    @ObservationIgnored private var newest = NewestAnswer()
     /// How the window after a read is waited out; tests replace it.
-    @ObservationIgnored var refreshSleeper: RefreshCoalescer.Sleeper = { try? await Task.sleep(for: $0) }
+    var refreshSleeper: RefreshCoalescer.Sleeper {
+        get { feed.coalesceSleeper }
+        set { feed.coalesceSleeper = newValue }
+    }
 
     /// `actions` nil means this model is read only (previews, older tests).
     public init(source: ReposSource, actions: RepoActionsPerformer? = nil) {
@@ -112,49 +114,33 @@ public final class ReposModel {
     }
 
     public func refresh() async {
-        let ticket = newest.begin()
+        let ticket = feed.begin()
         do {
             let loaded = try await source.load()
-            guard newest.accepts(ticket) else { return }
-            presentation = ReposPresentation.make(list: loaded.list, attention: loaded.attention)
-            hasLoaded = true
-            lastUpdated = refreshDate()
-            loadError = nil
-            loadErrorDetails = nil
+            guard feed.accepts(ticket) else { return }
+            feed.succeeded(ReposPresentation.make(list: loaded.list, attention: loaded.attention), at: refreshDate())
         } catch {
-            guard newest.accepts(ticket) else { return }
-            loadError = RepoActionWording.failure(error)
-            loadErrorDetails = RepoActionWording.developerDetails(error)
+            guard feed.accepts(ticket) else { return }
+            feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
         }
     }
 
     /// Refreshes on every event that can change the list, and first right away unless
     /// `refreshNow` is false (the client's `.connected` event already triggers one).
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
-        newest.resume()
-        task?.cancel()
-        coalescer?.cancel()
-        let coalescer = RefreshCoalescer(sleeper: refreshSleeper) { [weak self] in await self?.refresh() }
-        self.coalescer = coalescer
-        task = Task { [weak self] in
-            if refreshNow { await self?.refresh() }
-            for await event in events {
+        feed.observe(
+            events, refreshNow: refreshNow,
+            wants: { event in
                 switch event {
                 case .connected, .notification(.repoChanged), .notification(.worktreeChanged),
                     .notification(.attentionChanged), .notification(.resync):
-                    coalescer.request()
+                    true
                 case .notification(.settingsChanged):
-                    break
+                    false
                 }
-            }
-        }
+            },
+            refresh: { [weak self] in await self?.refresh() })
     }
 
-    public func stop() {
-        newest.stop()
-        task?.cancel()
-        task = nil
-        coalescer?.cancel()
-        coalescer = nil
-    }
+    public func stop() { feed.stop() }
 }
