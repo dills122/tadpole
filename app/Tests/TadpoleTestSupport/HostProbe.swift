@@ -151,17 +151,19 @@ public final class HostProbe {
 
 public extension HostProbe {
     /// The L1 rule for every budgeted root: the zero, zero-by-zero, large and nil answers and the panel's minimum
-    /// are all the ideal height; the ideal is within the budget and taller than the chrome alone.
+    /// are all the ideal height; the ideal is within the budget and taller than the chrome alone. `fittingSize` is
+    /// rounded up to a whole point and `sizeThatFits` is not, so the proposals are compared rounded up: a host whose
+    /// font metrics are fractional (the macOS CI runner: 373.2275 against 374) agrees with one whose are whole.
     static func assertHoldsItsHeight(_ sizes: HostProbe.Sizes, budget: CGFloat, atLeast floor: CGFloat, _ label: String,
                                      file: StaticString = #filePath, line: UInt = #line) {
         print("HOST-PROBE \(label) \(sizes)")
         XCTAssertGreaterThanOrEqual(sizes.ideal.height, floor, "\(label): ideal collapsed", file: file, line: line)
         XCTAssertLessThanOrEqual(sizes.ideal.height, budget + 0.5, "\(label): over its budget", file: file, line: line)
-        XCTAssertEqual(sizes.zero.height, sizes.ideal.height, accuracy: 0.5,
+        XCTAssertEqual(sizes.zero.height.rounded(.up), sizes.ideal.height, accuracy: 0.5,
                        "\(label): a zero-height proposal must answer the ideal height", file: file, line: line)
-        XCTAssertEqual(sizes.zeroByZero.height, sizes.ideal.height, accuracy: 0.5,
+        XCTAssertEqual(sizes.zeroByZero.height.rounded(.up), sizes.ideal.height, accuracy: 0.5,
                        "\(label): a 0 x 0 proposal must answer the ideal height", file: file, line: line)
-        XCTAssertEqual(sizes.large.height, sizes.ideal.height, accuracy: 0.5,
+        XCTAssertEqual(sizes.large.height.rounded(.up), sizes.ideal.height, accuracy: 0.5,
                        "\(label): a very large proposal must not grow past the ideal", file: file, line: line)
         XCTAssertEqual(sizes.minimum.height, sizes.ideal.height, accuracy: 0.5,
                        "\(label): the hosting panel's minimum must be the ideal height", file: file, line: line)

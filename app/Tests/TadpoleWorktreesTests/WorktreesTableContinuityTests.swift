@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 import TadpoleClient
+import TadpoleTestSupport
 @testable import TadpoleWorktrees
 
 /// Offscreen only: no application launch, window ordering, daemon or persisted preferences.
@@ -61,28 +62,14 @@ final class WorktreesTableContinuityTests: XCTestCase {
         XCTAssertTrue(current.rows(in: scroll.documentVisibleRect).contains(selectedRow), file: file, line: line)
     }
 
-    /// Runs `body` as on a Mac with the given scroller style, whatever this host's scroll bar setting is. Legacy
-    /// scrollers (a Mac with only a mouse, the Always setting, the macOS CI runner) take 17 pt from the visible
-    /// columns; overlay scrollers take none. AppKit caches the setting per process and SwiftUI re-applies it on every
-    /// update, so the class getter is replaced for this process only and restored before returning.
-    private func withScrollerStyle(_ style: NSScroller.Style, _ body: () async throws -> Void) async throws {
-        let method = try XCTUnwrap(
-            class_getClassMethod(NSScroller.self, #selector(getter: NSScroller.preferredScrollerStyle)))
-        let block: @convention(block) (AnyObject) -> NSScroller.Style = { _ in style }
-        let original = method_setImplementation(method, imp_implementationWithBlock(block))
-        defer { method_setImplementation(method, original) }
-        XCTAssertEqual(NSScroller.preferredScrollerStyle, style)
-        try await body()
-    }
-
     func testResizingAcrossTheOldBreakpointRetainsTableScrollAndSelection() async throws {
-        try await withScrollerStyle(.overlay) { try await resizeAcrossTheOldBreakpoint(legacyScrollers: false) }
+        try await ScrollerStyle.with(.overlay) { try await resizeAcrossTheOldBreakpoint(legacyScrollers: false) }
     }
 
     /// The smallest window's 600 pt pane must fit the visible columns beside a legacy scroller too: the macOS CI
     /// runner found 594 pt of columns in 583 pt of room.
     func testResizingWithLegacyScrollersKeepsTheVisibleColumnsInsideThePane() async throws {
-        try await withScrollerStyle(.legacy) { try await resizeAcrossTheOldBreakpoint(legacyScrollers: true) }
+        try await ScrollerStyle.with(.legacy) { try await resizeAcrossTheOldBreakpoint(legacyScrollers: true) }
     }
 
     private func resizeAcrossTheOldBreakpoint(legacyScrollers: Bool) async throws {
