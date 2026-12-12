@@ -57,7 +57,7 @@ public enum UIListRowHeight: Equatable, Sendable {
 
 /// What a row builder gets besides its data. Only the three flags take part in `==`: the actions are the same for
 /// every update of the same row.
-public struct UIListRowContext: Equatable {
+public struct UIListRowContext: Equatable, Sendable {
     public let isSelected: Bool
     public let isFocused: Bool
     public let isExpanded: Bool
@@ -192,7 +192,7 @@ extension EnvironmentValues {
 }
 
 /// The standard long list. See the rules at the top of this file.
-public struct UILongList<SectionID: Hashable & Sendable, Row: Identifiable & Equatable, Header: View, RowContent: View>: View
+public struct UILongList<SectionID: Hashable & Sendable, Row: Identifiable & Equatable & Sendable, Header: View, RowContent: View>: View
 where Row.ID: Sendable {
     let accessibilityLabel: String
     let sections: [UIListSection<SectionID, Row>]
@@ -344,7 +344,7 @@ where Row.ID: Sendable {
 
 /// One row: its height rule, the focus ring, hover for rows that open on click, and the equality that lets an
 /// unchanged row skip its body.
-struct UIListRowHost<Row: Identifiable & Equatable, Content: View>: View, Equatable {
+struct UIListRowHost<Row: Identifiable & Equatable & Sendable, Content: View>: View, Equatable {
     let row: Row
     let context: UIListRowContext
     let height: UIListRowHeight

@@ -478,7 +478,7 @@ struct CleanupReviewBody: View {
 /// list sits in a box of its own height that scrolls, drawn by the standard long list, so the sheet opens with the lines
 /// on screen built and not every line: at 2,000 lines the eager list took 3.6 s to open the review and 28 ms a scroll
 /// frame [measured, release]. The lines stay selectable.
-struct CleanupSheetLines<Line: Identifiable & Equatable, Row: View>: View where Line.ID: Sendable {
+struct CleanupSheetLines<Line: Identifiable & Equatable & Sendable, Row: View>: View where Line.ID: Sendable {
     /// The most lines drawn as plain lines; more go in the box.
     static var eagerLimit: Int { 12 }
     /// The box's height: about eight path lines, so the sheet's other lines and buttons stay in its 500 pt.
