@@ -169,8 +169,9 @@ public enum SetupPresentation {
     /// Everything a person could paste into a message: each step and where it stands, the health check, what now.
     public static func copyableReport(_ report: SetupReport) -> String {
         var lines = ["Tadpole setup report"]
-        for (row, step) in zip(resultRows(report), report.steps) {
-            lines.append("\(step.n). \(step.id): \(chip(for: row.state).words). \(step.detail)")
+        // Every step, each with its own status: the screen hides the quiet upgrade steps, the report does not.
+        for step in report.steps {
+            lines.append("\(step.n). \(step.id): \(chip(for: state(step.status, .result)).words). \(step.detail)")
             if let fix = step.fix { lines.append("   How to fix: \(fix)") }
         }
         if let doctor = report.doctor { lines += ["", "Health check:", doctor.text] }
@@ -191,6 +192,8 @@ public enum SetupPresentation {
         case .wouldDo:
             if let rest = d.after("add one line to "), let (file, line) = rest.splitFileAndLine() { return .offer(file: file, line: line) }
             if let rest = d.after("note the line already in ") { return .alreadyThere(file: rest.before(" in the record")) }
+            // The line is there because `tadpole launchers setup` put it there; setup takes it as its own.
+            if let rest = d.after("keep the line in ") { return .alreadyThere(file: rest.before(" as setup's own")) }
         case .skipped:
             if let rest = d.after("add this one line to "), let (file, line) = rest.splitFileAndLine() {
                 let bare = line.before("  To add it")
@@ -234,7 +237,7 @@ public enum SetupPresentation {
             }
         case .alreadyDone:
             guard let rest = step.detail.after("already enrolled: ") else { return [] }
-            return rest.components(separatedBy: ", ").map { RepositoryLook(path: $0, lines: ["already enrolled"]) }
+            return rest.repositoryPaths().map { RepositoryLook(path: $0, lines: ["already enrolled"]) }
         default:
             return []
         }
@@ -246,6 +249,15 @@ private extension String {
     func after(_ marker: String) -> String? { range(of: marker).map { String(self[$0.upperBound...]) } }
     /// The text before the first `marker` (all of it when absent).
     func before(_ marker: String) -> String { range(of: marker).map { String(self[..<$0.lowerBound]) } ?? self }
+    /// The program joins absolute paths with ", ". A piece that does not start with "/" is the rest of a folder name that
+    /// holds a comma and a space, so it stays with the piece before it.
+    func repositoryPaths() -> [String] {
+        var paths: [String] = []
+        for piece in components(separatedBy: ", ") {
+            if piece.hasPrefix("/") || paths.isEmpty { paths.append(piece) } else { paths[paths.count - 1] += ", " + piece }
+        }
+        return paths
+    }
     /// "<file>: <line>" split at the first colon-and-space.
     func splitFileAndLine() -> (String, String)? {
         guard let r = range(of: ": ") else { return nil }
