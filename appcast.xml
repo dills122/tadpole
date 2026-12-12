@@ -4,16 +4,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Tadpole</title>
         <item>
-            <title>0.1.0-alpha.2</title>
-            <pubDate>Fri, 11 Dec 2026 02:45:08 +0000</pubDate>
-            <sparkle:version>466</sparkle:version>
-            <sparkle:shortVersionString>0.1.0-alpha.2</sparkle:shortVersionString>
+            <title>0.1.0-alpha.3</title>
+            <pubDate>Sat, 12 Dec 2026 22:49:30 +0000</pubDate>
+            <sparkle:version>510</sparkle:version>
+            <sparkle:shortVersionString>0.1.0-alpha.3</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/dills122/tadpole/releases/download/v0.1.0-alpha.2/Tadpole-0.1.0-alpha.2.dmg" length="8489050" type="application/octet-stream" sparkle:edSignature="uEHHGzN2LMKoZcgBxKoLF8OeB+im0Fc/XYvqE6dHWALgSKgmy7tsaGZ8LbeRRwJWJdkKB2oS3R8I2ltTsde0DA=="></enclosure>
+            <enclosure url="https://github.com/dills122/tadpole/releases/download/v0.1.0-alpha.3/Tadpole-0.1.0-alpha.3.dmg" length="8946086" type="application/octet-stream" sparkle:edSignature="quM8GB7amxEouEmqmjOgKHxX1la4AtJatNT0w19sIYWMYV7RbSgRrkhKE3B8eddKZkSOwKHsY+IfXfDQiFNTAA=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: VscHNmLtL+xCKEz2JZHVoSlThB00qKVQpOT8aFz11cDOFxEEBjLBcxVWzLV65cw+oS7a0q7ofF20dfJxaDm3AA==
+edSignature: uFP/QOClwpqUyxfdae7Lp0i+OHL5npHwcMmM5q8A/NXvKKUgR42+EZluH9IW0AxP1H4mh/PI8SzlCcChRRIiBw==
 length: 1151
 -->
