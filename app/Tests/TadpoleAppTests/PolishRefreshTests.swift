@@ -23,16 +23,28 @@ final class PolishRefreshTests: XCTestCase {
         let source = HeldPolishRepos()
         let model = AppModel(client: DaemonClient(socketPath: "/tmp/made-up-polish.sock"), registrar: NoLaunchd(),
                              firstLaunch: MemoryFirstLaunchStore(), repos: ReposModel(source: source))
-        let first = Task { await model.refreshAll() }
-        await Wait.until("first refresh starts") { source.calls == 1 }
-        let second = Task { await model.refreshAll() }
-        // Drain runnable main-actor work; no clock is involved.
-        for _ in 0..<100 { await Task.yield() }
-        let calls = source.calls
-        XCTAssertEqual(calls, 1, "a second click must join the running refresh")
+        let first = model.beginManualRefresh()
+        let second = model.beginManualRefresh()
+        XCTAssertTrue(model.isRefreshing)
+        await Wait.until("shared refresh starts") { source.calls == 1 }
         source.release()
         await first.value
         await second.value
+        XCTAssertEqual(source.calls, 1, "both handles join one read")
+        XCTAssertFalse(model.isRefreshing)
         await model.stop()
     }
+    func testStartingManualRefreshPublishesStateBeforeReturningItsHandle() async {
+        let source = HeldPolishRepos()
+        let model = AppModel(client: DaemonClient(socketPath: "/tmp/made-up-refresh-state.sock"), registrar: NoLaunchd(),
+                             firstLaunch: MemoryFirstLaunchStore(), repos: ReposModel(source: source))
+        let handle = model.beginManualRefresh()
+        XCTAssertTrue(model.isRefreshing)
+        await Wait.until("refresh enters its source") { source.calls == 1 }
+        source.release()
+        await handle.value
+        XCTAssertFalse(model.isRefreshing)
+        await model.stop()
+    }
+
 }

@@ -248,18 +248,20 @@ public final class AppModel {
     public private(set) var isRefreshing = false
     @ObservationIgnored private var manualRefresh: Task<Void, Never>?
 
-    public func refreshAll() async {
+    public func refreshAll() async { await beginManualRefresh().value }
+
+    /// Starts or joins one read immediately; the task owns its in-flight state and cleanup.
+    func beginManualRefresh() -> Task<Void, Never> {
         personAsked()
-        if let manualRefresh { await manualRefresh.value; return }
+        if let manualRefresh { return manualRefresh }
         isRefreshing = true
         let task = Task<Void, Never> { [weak self] in
             guard let self else { return }
+            defer { self.manualRefresh = nil; self.isRefreshing = false }
             await self.dialogClosed()
         }
         manualRefresh = task
-        await task.value
-        manualRefresh = nil
-        isRefreshing = false
+        return task
     }
 
     // MARK: First launch (owner decision 2026-12-08: open the window only when no repository is enrolled)
