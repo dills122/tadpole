@@ -263,7 +263,7 @@ public struct WorktreesTable: View {
 
     private func worktreeColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
         TableColumn("Worktree", sortUsing: WorktreeComparator(column: .path)) { WorktreeCell(row: $0) }
-            .width(min: 108, ideal: compact ? 108 : 130)
+            .width(min: Self.worktreeColumnMinimum, ideal: compact ? Self.worktreeColumnMinimum : 130)
     }
 
     private var branchColumn: some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
@@ -272,31 +272,24 @@ public struct WorktreesTable: View {
     }
 
     private func sizeColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
-        TableColumn("Size", sortUsing: WorktreeComparator(column: .space)) { row in
-            SpaceCell(space: row.space).dimmed(row)
-        }
+        TableColumn("Size", sortUsing: WorktreeComparator(column: .space)) { Self.sizeCell($0) }
         .width(min: 76, ideal: compact ? 76 : 84)
     }
 
     private func lastActiveColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
         TableColumn("Last active", sortUsing: WorktreeComparator(column: .lastActive)) { row in
-            LastActiveCell(activity: row.activity, now: now, current: loadError == nil).dimmed(row)
+            Self.lastActiveCell(row, now: now, current: loadError == nil)
         }
         .width(min: 86, ideal: compact ? 86 : 96)
     }
 
     private func stateColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
-        TableColumn("State", sortUsing: WorktreeComparator(column: .changes)) { row in
-            StatusView(StatusMapping.localChanges(row.changes)).dimmed(row)
-        }
+        TableColumn("State", sortUsing: WorktreeComparator(column: .changes)) { Self.stateCell($0) }
         .width(min: 104, ideal: compact ? 104 : 108)
     }
 
     private func coverageColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
-        TableColumn("Coverage", sortUsing: WorktreeComparator(column: .coverage)) { row in
-            StatusView(StatusMapping.coverage(row.coverage.state, kind: row.kind, pendingReason: row.coverage.reason))
-                .dimmed(row)
-        }
+        TableColumn("Coverage", sortUsing: WorktreeComparator(column: .coverage)) { Self.coverageCell($0) }
         .width(min: 104, ideal: compact ? 104 : 112)
     }
 
@@ -312,28 +305,60 @@ public struct WorktreesTable: View {
 
 // MARK: Cells
 
+extension WorktreesTable {
+    /// The Worktree column's narrowest; its cell fits this width, chip included (#689).
+    static let worktreeColumnMinimum: CGFloat = 108
+
+    static func sizeCell(_ row: WorktreeTableRow) -> some View { SpaceCell(space: row.space).dimmed(row) }
+
+    static func lastActiveCell(_ row: WorktreeTableRow, now: Date, current: Bool) -> some View {
+        LastActiveCell(activity: row.activity, now: now, current: current).dimmed(row)
+    }
+
+    static func stateCell(_ row: WorktreeTableRow) -> some View {
+        StatusView(StatusMapping.localChanges(row.changes)).dimmed(row)
+    }
+
+    static func coverageCell(_ row: WorktreeTableRow) -> some View {
+        StatusView(StatusMapping.coverage(row.coverage.state, kind: row.kind, pendingReason: row.coverage.reason)).dimmed(row)
+    }
+
+    /// Every cell of `row`, named by column, exactly as the columns draw them (tests measure these).
+    static func namedCells(_ row: WorktreeTableRow, now: Date = Date()) -> [(String, AnyView)] {
+        [("worktree", AnyView(WorktreeCell(row: row))), ("branch", AnyView(BranchCell(row: row))),
+         ("size", AnyView(sizeCell(row))), ("last-active", AnyView(lastActiveCell(row, now: now, current: true))),
+         ("state", AnyView(stateCell(row))), ("coverage", AnyView(coverageCell(row)))]
+    }
+}
+
 private extension View {
-    /// A worktree whose folder is missing or whose disk is offline is dimmed (4.6.3).
-    func dimmed(_ row: WorktreeTableRow) -> some View { opacity(row.isDimmed ? 0.55 : 1) }
+    /// A worktree whose folder is missing or whose disk is offline is muted (4.6.3): its words take `UITextColor.muted`,
+    /// which keeps 4.5:1 on every row background (#667). Never opacity: 55% measured 3.54:1 in light. Why the row is muted
+    /// stays in the Worktree cell's chip, a symbol and words.
+    func dimmed(_ row: WorktreeTableRow) -> some View { environment(\.uiRowUnavailable, row.isDimmed) }
 }
 
 /// The Worktree column, two lines: the folder's name in bold, then its path in secondary text cut in the
 /// middle (the whole path on hover and in Copy Path). A lock marks a protected checkout and a chip says when the
-/// folder is missing or the disk is offline.
+/// folder is missing or the disk is offline. The chip shows its words when the whole name and the chip fit; in a
+/// narrower column it shows only its symbol, with the words on hover and in VoiceOver (#689: "Folder missing" is
+/// 113 pt, wider than the column's 108 pt minimum).
 struct WorktreeCell: View {
     let row: WorktreeTableRow
 
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.scale[0] / 2) {
-            HStack(spacing: UISpacing.betweenRows) {
-                if row.isProtected {
-                    Image(systemName: "lock.fill").font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint)
-                        .accessibilityHidden(true)
+            if let chip = StatusMapping.presence(row.presence), chip.style == .chip {
+                ViewThatFits(in: .horizontal) {
+                    firstLine(name.fixedSize(horizontal: true, vertical: false)) { StatusChip(chip).fixedSize() }
+                    firstLine(name) { StatusChip(chip, symbolOnly: true).fixedSize() }
                 }
-                Text(row.folder).font(UIType.font(.body).weight(.medium)).uiPathLine()
-                if let presence = StatusMapping.presence(row.presence) { StatusView(presence).fixedSize() }
+            } else {
+                firstLine(name) {
+                    if let presence = StatusMapping.presence(row.presence) { StatusView(presence).fixedSize() }
+                }
             }
-            Text(row.shortPath).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.content).uiPathLine()
+            Text(row.shortPath).font(UIType.font(.subheadline)).uiRowWords().uiPathLine()
         }
         .padding(.vertical, UISpacing.scale[0] / 2)
         .dimmed(row)
@@ -342,6 +367,21 @@ struct WorktreeCell: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(row.spokenName)
         .accessibilityValue(row.shortPath)
+    }
+
+    private var name: some View {
+        Text(row.folder).font(UIType.font(.body).weight(.medium)).uiRowWords().uiPathLine()
+    }
+
+    private func firstLine<Name: View, Chip: View>(_ name: Name, @ViewBuilder chip: () -> Chip) -> some View {
+        HStack(spacing: UISpacing.betweenRows) {
+            if row.isProtected {
+                Image(systemName: "lock.fill").font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint)
+                    .accessibilityHidden(true)
+            }
+            name
+            chip()
+        }
     }
 }
 
@@ -352,7 +392,7 @@ struct BranchCell: View {
     var body: some View {
         Text(row.branchText ?? "")
             .font(UIType.font(.body))
-            .foregroundStyle(row.branch == nil ? UITextColor.content : HierarchicalShapeStyle.primary)
+            .uiRowWords(row.branch == nil ? UITextColor.content : HierarchicalShapeStyle.primary)
             .uiPathTail()
             .dimmed(row)
             .help(row.branch ?? "This worktree is not on a branch (detached HEAD) at commit \(row.shortHead).")
@@ -371,7 +411,7 @@ struct LastActiveCell: View {
         let w = PlainWords.lastActive(activity, now: now, current: current)
         Text(w.text)
             .font(UIType.font(.body))
-            .foregroundStyle(w.text == "Unknown" ? UITextColor.content : HierarchicalShapeStyle.primary)
+            .uiRowWords(w.text == "Unknown" ? UITextColor.content : HierarchicalShapeStyle.primary)
             .uiWrapping()
             .help(w.help)
     }
@@ -385,7 +425,7 @@ struct SpaceCell: View {
     var body: some View {
         Text(space.cellText)
             .font(UIType.font(.body))
-            .foregroundStyle(space.privateBytes == nil ? UITextColor.content : HierarchicalShapeStyle.primary)
+            .uiRowWords(space.privateBytes == nil ? UITextColor.content : HierarchicalShapeStyle.primary)
             .uiNumeric()
             .frame(maxWidth: .infinity, alignment: .trailing)
             .help(space.help)
