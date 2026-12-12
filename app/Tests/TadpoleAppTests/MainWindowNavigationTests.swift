@@ -389,13 +389,16 @@ final class CachedFirstPaintTests: XCTestCase {
         let model = makeWindowTestModel(space: ScriptedSpaceSource(lists: [old, fresh]))
         await model.openRepository("repo_a", section: .space)
         await model.workspace.space?.refresh()  // the first read; then the repository's own observe may add more
+        // Only the newest read applies, so this call can return while the observe's read is still the newest one.
+        let first = try XCTUnwrap(model.workspace.space)
+        await Wait.until("the service has answered") { first.hasLoaded && !first.isFromLastTime }
         XCTAssertTrue(model.navigate(to: .worktrees))
         XCTAssertTrue(model.navigate(to: .space))
         let again = try XCTUnwrap(model.workspace.space)
         XCTAssertTrue(again.hasLoaded, "first paint from the last list")
         XCTAssertTrue(again.isFromLastTime)
         await again.refresh()
-        XCTAssertFalse(again.isFromLastTime)
+        await Wait.until("the service has answered again") { !again.isFromLastTime }
         XCTAssertEqual(again.presentation.sections.count, 1, "replaced by the service's newer list")
         await model.stop()
     }
