@@ -42,9 +42,9 @@ pub struct Worktree {
 impl Git {
     /// Lists the worktrees of the repository containing `cwd`, main entry first.
     ///
-    /// A list that fails because another process is half way through `git worktree
-    /// add` (its admin directory exists before its `commondir` file does) is read again
-    /// a few times; the read changes nothing. A directory that stays broken is still an
+    /// A list that fails because another process is half way through, or just finishing,
+    /// `git worktree add` (its admin directory exists before its `commondir` file does,
+    /// and its "initializing" `locked` file goes away) is read again a few times; the read changes nothing. A directory that stays broken is still an
     /// error, never a partial list.
     pub fn worktree_list(&self, cwd: &Path) -> Result<Vec<Worktree>, GitError> {
         retrying(|| self.worktree_list_once(cwd), std::thread::sleep)
@@ -73,11 +73,15 @@ const RACE_RETRY_PAUSES: [Duration; 3] = [
 ];
 
 /// Git's own text when a read meets another process's `git worktree add` half way:
-/// `fatal: failed to read worktrees/<id>/commondir`. [measured: docs/gates/evidence/flakes.md
-/// sections 1 and 17]
+/// `fatal: failed to read worktrees/<id>/commondir` (the admin directory exists before its
+/// files do) [measured: docs/gates/evidence/flakes.md sections 1 and 17], or
+/// `fatal: failed to read '.git/worktrees/<id>/locked': No such file or directory` (the add
+/// removes its "initializing" lock after the list saw it) [measured: main CI run
+/// 48922381129, #716].
 fn is_half_made_sibling(e: &GitError) -> bool {
     matches!(e, GitError::Failed { stderr, .. }
-        if stderr.contains("failed to read") && stderr.contains("commondir"))
+        if stderr.contains("failed to read")
+            && (stderr.contains("/commondir") || stderr.contains("/locked")))
 }
 
 /// Runs `op`, and again after each pause while it fails with [`is_half_made_sibling`], at
@@ -314,6 +318,58 @@ mod tests {
         );
         assert_eq!(got, Err(commondir_failure()));
         assert_eq!(calls, 1 + RACE_RETRY_PAUSES.len());
+    }
+
+    fn locked_failure() -> GitError {
+        GitError::Failed {
+            command: "worktree".into(),
+            code: Some(128),
+            stderr: "fatal: failed to read '.git/worktrees/w09/locked': No such file or directory"
+                .into(),
+        }
+    }
+
+    #[test]
+    fn a_read_that_lost_the_initializing_lock_to_a_finishing_add_is_tried_again() {
+        // `git worktree add` removes its `locked` ("initializing") file when it ends; a list
+        // that saw the file and then lost it prints this (main CI run 48922381129, #716).
+        let mut calls = 0;
+        let got = retrying(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Err(locked_failure())
+                } else {
+                    Ok(calls)
+                }
+            },
+            |_| {},
+        );
+        assert_eq!(got, Ok(2));
+    }
+
+    #[test]
+    fn a_locked_file_that_stays_unreadable_is_still_an_error_with_gits_own_words() {
+        // The predicate must match what real Git prints, and it must fail closed.
+        let r = TestRepo::with_commit("wt-locked-unreadable");
+        r.git()
+            .run_ok(
+                &r.dir,
+                &[
+                    OsStr::new("worktree"),
+                    OsStr::new("add"),
+                    OsStr::new("-b"),
+                    OsStr::new("side"),
+                    r.dir.join("side").as_os_str(),
+                ],
+                RunOpts::default(),
+            )
+            .unwrap();
+        let admin = r.dir.join(".git/worktrees/side");
+        // A directory where the file should be: reading it fails the same way.
+        std::fs::create_dir(admin.join("locked")).unwrap();
+        let err = r.git().worktree_list(&r.dir).unwrap_err();
+        assert!(is_half_made_sibling(&err), "{err:?}");
     }
 
     #[test]
