@@ -131,7 +131,7 @@ final class SheetRootHostTests: XCTestCase {
                 AnyView(SetupSheetView(model: setup).environment(\.sheetNotice, Self.held))
             },
             SheetRoot(name: "launchers", width: 520) { AnyView(LauncherSheetView(model: launchers)) },
-            SheetRoot(name: "about", width: 460) { AnyView(AboutSheetView(model: about)) },
+            SheetRoot(name: "about", width: AboutSheetView.width) { AnyView(AboutSheetView(model: about)) },
             SheetRoot(name: "finish-updating", width: 520) { AnyView(FinishUpdatingSheetView(model: setup)) },
         ])
     }
