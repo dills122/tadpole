@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import TadpoleCleanup
 import TadpoleClient
+import TadpoleCore
 import TadpoleRepos
 import TadpoleSettings
 import TadpoleSpace
@@ -23,15 +24,14 @@ public final class WindowWorkspace {
     public private(set) var settings: SettingsModel?
 
     @ObservationIgnored private let client: DaemonClient
-    @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
-    @ObservationIgnored private let spaceSource: WorktreesSource?
-    @ObservationIgnored private let worktreesSource: WorktreesSource?
+    @ObservationIgnored private let cleanupPerformer: CleanupPerformer
+    @ObservationIgnored private let spaceSource: WorktreesSource
+    @ObservationIgnored private let worktreesSource: WorktreesSource
     @ObservationIgnored private var isVisible = true
     @ObservationIgnored private var hasLiveConnection = true
     @ObservationIgnored private var observingWorktrees: WorktreesModel?
     @ObservationIgnored private var observingSettings: SettingsModel?
-    /// Overrides the real settings performer. Tests only.
-    @ObservationIgnored private let settingsPerformer: SettingsPerformer?
+    @ObservationIgnored private let settingsPerformer: SettingsPerformer
     @ObservationIgnored private let loginItem: LoginItemControl
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
@@ -43,17 +43,14 @@ public final class WindowWorkspace {
     /// Walks the ignored folders of a Space screen. Tests replace it, so that no real folder is read.
     @ObservationIgnored var spaceScanner: IgnoredScanner = FileSystemIgnoredScanner()
 
-    init(
-        client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil, spaceSource: WorktreesSource? = nil,
-        loginItem: LoginItemControl = UnavailableLoginItem(), worktreesSource: WorktreesSource? = nil,
-        settingsPerformer: SettingsPerformer? = nil
-    ) {
-        self.client = client
-        self.settingsPerformer = settingsPerformer
-        self.cleanupPerformer = cleanupPerformer
-        self.spaceSource = spaceSource
-        self.worktreesSource = worktreesSource
-        self.loginItem = loginItem
+    /// Reads the adapters it builds its screens over from `environment`; it builds none of its own.
+    init(environment: AppEnvironment) {
+        self.client = environment.client
+        self.settingsPerformer = environment.settings
+        self.cleanupPerformer = environment.cleanup
+        self.spaceSource = environment.spaceSource
+        self.worktreesSource = environment.worktreesSource
+        self.loginItem = environment.loginItem
     }
 
     /// True while a cleanup removal in the window is running, or its result has not been
@@ -87,7 +84,7 @@ public final class WindowWorkspace {
             if let repoId = worktrees?.repoId, space == nil {
                 closeRepoScreens()
                 let model = SpaceModel(
-                    repoId: repoId, source: spaceSource ?? DaemonWorktreesSource(client: client), scanner: spaceScanner,
+                    repoId: repoId, source: spaceSource, scanner: spaceScanner,
                     fromLastTimeNotice: fromLastTimeNotice)
                 // Subscribe before the first fetch so no event between the two is missed.
                 model.observe(client.eventUpdates())
@@ -98,7 +95,7 @@ public final class WindowWorkspace {
             if let repoId = worktrees?.repoId, cleanup == nil {
                 closeRepoScreens()
                 let model = CleanupModel(
-                    repoId: repoId, performer: cleanupPerformer ?? DaemonCleanupPerformer(client: client),
+                    repoId: repoId, performer: cleanupPerformer,
                     fromLastTimeNotice: fromLastTimeNotice)
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
@@ -111,7 +108,7 @@ public final class WindowWorkspace {
             }
         case .attention, .settings:
             if settings == nil {
-                let model = SettingsModel(performer: settingsPerformer ?? DaemonSettingsPerformer(client: client), login: loginItem)
+                let model = SettingsModel(performer: settingsPerformer, login: loginItem)
                 settings = model
                 // Subscribe before the first fetch so no event between the two is missed; that fetch is the first read.
                 if isVisible {
@@ -139,7 +136,7 @@ public final class WindowWorkspace {
         guard !navigationLocked else { return false }
         worktrees?.stop()
         closeRepoScreens()
-        let detail = WorktreesModel(repoId: repoId, source: worktreesSource ?? DaemonWorktreesSource(client: client))
+        let detail = WorktreesModel(repoId: repoId, source: worktreesSource)
         detail.stop()
         detail.setConnected(hasLiveConnection)
         worktrees = detail

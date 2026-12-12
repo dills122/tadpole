@@ -115,7 +115,7 @@ struct TadpoleCommands: Commands {
 struct FirstLaunchWindowHook<Content: View>: View {
     let model: AppModel
     let lifecycle: WindowLifecycle?
-    var requests: ShowWindowRequests = .shared
+    let requests: ShowWindowRequests
     @ViewBuilder let content: () -> Content
     @Environment(\.openWindow) private var openWindow
 

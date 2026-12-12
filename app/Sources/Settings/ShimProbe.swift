@@ -1,4 +1,5 @@
 import Foundation
+import TadpoleCore
 
 /// Where the Tadpole git shim sits on a PATH. The shim only helps when it is the first
 /// `git` the program creating a worktree finds.
@@ -81,7 +82,7 @@ public struct PathShimProbe: ShimProbe {
         func hasGit(_ d: String) -> Bool { fm.isExecutableFile(atPath: d + "/git") }
         func isShimDir(_ d: String) -> Bool { hasGit(d) && fm.fileExists(atPath: d + "/git-shim.conf") }
 
-        let usual = home + "/.tadpole/shimbin"
+        let usual = InstallLayout.shimDirectory(home: home)
         let installed = { Self.isInstalledShim(usual) ? ShimState.installed(dir: usual) : nil }
         guard let firstDir = dirs.first(where: hasGit) else {
             return installed() ?? .notFound(firstGit: nil)

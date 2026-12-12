@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import TadpoleCleanup
 import TadpoleClient
+import TadpoleCore
 import TadpoleEnroll
 import TadpoleRemove
 import TadpoleRepos
@@ -81,8 +82,6 @@ public final class AppModel {
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let registrar: LaunchAgentRegistrar
     @ObservationIgnored private let firstLaunch: FirstLaunchStore
-    /// Overrides the real cleanup performer. Tests only.
-    @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     /// Reads the status once for a burst of events instead of once per event.
     @ObservationIgnored private var statusRefresh: RefreshCoalescer?
@@ -92,26 +91,12 @@ public final class AppModel {
     /// stale, so a late answer cannot put a status back after the daemon went down (swift-audit B1, F).
     @ObservationIgnored private var statusAnswers = NewestAnswer()
 
-    /// `loginItem` is the real "open at login" control in the app and a stand-in that says it is not
-    /// available everywhere else (tests, previews).
-    public convenience init(
-        client: DaemonClient, registrar: LaunchAgentRegistrar, loginItem: LoginItemControl = UnavailableLoginItem(),
-        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none, launchers: LaunchersModel = .unavailable
-    ) {
-        self.init(
-            client: client, registrar: registrar, firstLaunch: UserDefaultsFirstLaunchStore(), loginItem: loginItem, setup: setup,
-            aboutSource: aboutSource, launchers: launchers)
-    }
-
-    /// `repos`, `cleanupPerformer`, `removeFlow` and `worktreesSource` replace the daemon-backed ones in tests.
-    init(
-        client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore,
-        repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil,
-        loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: WorktreesSource? = nil,
-        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none, removeFlow: RemoveFlowModel? = nil,
-        workGuard: WorkGuard = .shared, launchers: LaunchersModel = .unavailable,
-        worktreesSource: WorktreesSource? = nil
-    ) {
+    /// Built from one `AppEnvironment` (swift-arch WP4, ADR-6.5): `main` builds the real one, a test builds one over a
+    /// scratch socket and replaces the parts it needs.
+    public init(environment: AppEnvironment) {
+        let client = environment.client, registrar = environment.registrar, firstLaunch = environment.firstLaunch
+        let workGuard = environment.workGuard, setup = environment.setup, launchers = environment.launchers
+        let aboutSource = environment.aboutSource
         self.workGuard = workGuard
         self.setup = setup
         self.launchers = launchers
@@ -126,17 +111,12 @@ public final class AppModel {
         self.registrar = registrar
         self.firstLaunch = firstLaunch
         self.firstLaunchDecided = firstLaunch.hasDecided
-        self.cleanupPerformer = cleanupPerformer
-        self.workspace = WindowWorkspace(
-            client: client, cleanupPerformer: cleanupPerformer, spaceSource: spaceSource, loginItem: loginItem,
-            worktreesSource: worktreesSource)
-        self.repos = repos ?? ReposModel(
-            source: DaemonReposSource(client: client), actions: DaemonRepoActions(client: client))
-        self.repoDialog = RepoDialogModel(
-            actions: DaemonRepoActions(client: client), coverage: DaemonCoverageSource(client: client))
-        self.removeFlow = removeFlow ?? RemoveFlowModel(
-            normal: RemoveWorktreeModel(performer: DaemonWorktreeRemoval(client: client)),
-            force: ForceRemoveModel(performer: DaemonForceRemoval(client: client)))
+        self.workspace = WindowWorkspace(environment: environment)
+        self.repos = ReposModel(source: environment.reposSource, actions: environment.repoActions)
+        self.repoDialog = RepoDialogModel(actions: environment.repoActions, coverage: environment.coverage)
+        self.removeFlow = RemoveFlowModel(
+            normal: RemoveWorktreeModel(performer: environment.worktreeRemoval),
+            force: ForceRemoveModel(performer: environment.forceRemoval))
         self.connection = client.state
         self.launchAgent = registrar.status()
         // One sheet at a time: About closes before the update guide opens.
@@ -152,21 +132,44 @@ public final class AppModel {
     /// The quit guard and the update client's shared state (audit F4, #546, #547).
     @ObservationIgnored private let workGuard: WorkGuard
 
-    /// A setup, removal or cleanup sheet is open: work may be running, or its outcome is on screen and not closed yet.
-    var workSheetOpen: Bool { setup.isOpen || removeFlow.isOpen || cleanupSheetOpen || launchers.isOpen }
+    /// The flows that change the person's Mac or repositories (ADR-7, swift-arch WP4). The app does not read their phases:
+    /// each flow's model answers `mutationInProgress` and `outcomeNeedsAcknowledgement`, and the guard combines them. A new
+    /// mutating flow adds a case here (the switch below stops compiling until it names the model) and a row in the contract
+    /// table of `UpdateSafetyTests`, which fails for a case without one. Read-only flows are not listed.
+    enum MutatingFlowName: String, CaseIterable {
+        case setup, launchers, normalRemoval, forceRemoval, cleanup
+    }
+
+    /// The model behind `name`, or nil while it does not exist (the cleanup screen is built when the person opens it).
+    func mutatingFlow(_ name: MutatingFlowName) -> (any MutatingFlow)? {
+        switch name {
+        case .setup: setup
+        case .launchers: launchers
+        case .normalRemoval: removeFlow.normal
+        case .forceRemoval: removeFlow.force
+        case .cleanup: workspace.cleanup
+        }
+    }
+
+    private var mutatingFlows: [any MutatingFlow] { MutatingFlowName.allCases.compactMap { mutatingFlow($0) } }
+
+    /// A setup, removal, launcher or cleanup sheet is open: work may be running, or its outcome is on screen and not closed yet.
+    var workSheetOpen: Bool { mutatingFlows.contains { $0.outcomeNeedsAcknowledgement } }
 
     /// One plain line while an update the person chose waits for the work and its outcome (#547). Nil otherwise.
     public var updateHeldNotice: String? { workGuard.update == .heldForWork ? WorkGuard.updateHeldNotice : nil }
 
     /// Setup the app is still waiting for, a launcher change, or a removal that must not be cut off.
     /// Confirmed Stop waiting releases setup's app-side quit hold; its helper can remain active (#662).
-    public var isBusyWithWork: Bool { workInFlight.isBusy }
+    public var isBusyWithWork: Bool { mutatingFlows.contains { $0.mutationInProgress } }
 
+    /// The same facts by kind, for the tests and for a message that names what runs.
     var workInFlight: WorkInFlight {
-        WorkInFlight(
+        func running(_ name: MutatingFlowName) -> Bool { mutatingFlow(name)?.mutationInProgress ?? false }
+        return WorkInFlight(
             // A launcher set up or undo edits a shell file: it is setup work, and the app must not quit under it.
-            setupRunning: setup.isWaitingForSetup || launchers.isWorking, normalRemoval: removeFlow.normal.phase == .removing,
-            forceRemoval: removeFlow.force.phase == .removing, cleanupRemoval: workspace.cleanup?.phase == .removing)
+            setupRunning: running(.setup) || running(.launchers), normalRemoval: running(.normalRemoval),
+            forceRemoval: running(.forceRemoval), cleanupRemoval: running(.cleanup))
     }
 
     /// Starts the connection. Never registers anything with launchd.

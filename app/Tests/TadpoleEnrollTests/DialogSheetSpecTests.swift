@@ -1,6 +1,6 @@
 import XCTest
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 import TadpoleUI
 @testable import TadpoleEnroll
 

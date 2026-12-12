@@ -1,6 +1,5 @@
 import SwiftUI
 import TadpoleClient
-import TadpoleRepos
 import TadpoleUI
 
 /// The cleanup screen. Selecting and previewing delete nothing; only the confirm button

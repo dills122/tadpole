@@ -1,0 +1,57 @@
+import Foundation
+import TadpoleCleanup
+import TadpoleClient
+import TadpoleCore
+import TadpoleEnroll
+import TadpoleRemove
+import TadpoleRepos
+import TadpoleSettings
+import TadpoleSetup
+
+/// Everything the app's models are built from, as one value that `main` builds (swift-arch WP4, ADR-6.5): the connection,
+/// the process-wide guard and stores, and the adapters that reach the daemon. `AppModel` and `WindowWorkspace` take it and
+/// build nothing of their own, so no model falls back to a real adapter or to a process-wide singleton on its own, and a
+/// test replaces exactly the part it cares about.
+///
+/// `daemonBacked` is the one place a `Daemon…(client:)` adapter is built.
+public struct AppEnvironment {
+    public var client: DaemonClient
+    public var registrar: LaunchAgentRegistrar
+    public var firstLaunch: FirstLaunchStore
+    /// The quit guard and the update client's shared state. `main` passes the app's one.
+    public var workGuard: WorkGuard
+    public var loginItem: LoginItemControl
+    public var setup: SetupModel
+    public var aboutSource: AboutSource
+    public var launchers: LaunchersModel
+
+    public var reposSource: ReposSource
+    public var repoActions: RepoActionsPerformer
+    public var coverage: CoverageSource
+    public var worktreeRemoval: WorktreeRemovalPerformer
+    public var forceRemoval: ForceRemovalPerformer
+    /// The open repository's worktrees table.
+    public var worktreesSource: WorktreesSource
+    /// The Space screen's list. The same read as `worktreesSource`; a separate field so a test can hold one of them.
+    public var spaceSource: WorktreesSource
+    public var cleanup: CleanupPerformer
+    public var settings: SettingsPerformer
+
+    /// Every adapter reads and writes through `client`. `loginItem`, `setup`, `aboutSource` and `launchers` default to the
+    /// stand-ins that say they are not available (tests, previews); `main` passes the real ones.
+    @MainActor
+    public static func daemonBacked(
+        client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore, workGuard: WorkGuard,
+        loginItem: LoginItemControl = UnavailableLoginItem(), setup: SetupModel = .unavailable,
+        aboutSource: AboutSource = .none, launchers: LaunchersModel = .unavailable
+    ) -> AppEnvironment {
+        AppEnvironment(
+            client: client, registrar: registrar, firstLaunch: firstLaunch, workGuard: workGuard, loginItem: loginItem,
+            setup: setup, aboutSource: aboutSource, launchers: launchers,
+            reposSource: DaemonReposSource(client: client), repoActions: DaemonRepoActions(client: client),
+            coverage: DaemonCoverageSource(client: client), worktreeRemoval: DaemonWorktreeRemoval(client: client),
+            forceRemoval: DaemonForceRemoval(client: client), worktreesSource: DaemonWorktreesSource(client: client),
+            spaceSource: DaemonWorktreesSource(client: client), cleanup: DaemonCleanupPerformer(client: client),
+            settings: DaemonSettingsPerformer(client: client))
+    }
+}

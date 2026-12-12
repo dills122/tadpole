@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import TadpoleCore
 import TadpoleSettings
 import XCTest
 @testable import TadpoleApp

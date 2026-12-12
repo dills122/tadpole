@@ -1,6 +1,6 @@
 import Foundation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 
 /// What the repository view shows for `worktrees.list`: a compact row per registered
 /// worktree (the primary checkout, linked, detached and unmanaged ones included) and

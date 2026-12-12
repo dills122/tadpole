@@ -1,7 +1,7 @@
 import SwiftUI
 import TadpoleClient
+import TadpoleCore
 import TadpoleEnroll
-import TadpoleRepos
 import TadpoleUI
 
 /// Title and buttons of the force sheet for each state (docs/design/app-ui.md 4.6.6). Pure. Force Remove

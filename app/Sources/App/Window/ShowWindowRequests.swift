@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import TadpoleCore
 import TadpoleSettings
 
 /// "Open the window" asked from outside the window: a second launch, `--show-window`, or a

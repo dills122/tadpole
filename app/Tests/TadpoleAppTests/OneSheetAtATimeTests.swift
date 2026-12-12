@@ -1,5 +1,6 @@
 import Foundation
 import TadpoleClient
+import TadpoleCore
 import TadpoleCleanup
 import TadpoleEnroll
 import TadpoleRepos
@@ -85,13 +86,13 @@ final class OneSheetAtATimeTests: XCTestCase {
             policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
         let setup = SetupModel(
             runner: setupRunner, picker: NoFolders(), clipboard: NoClipboard(), appPath: "/Applications/Tadpole.app", need: need)
-        let flow = RemoveFlowModel(
-            normal: RemoveWorktreeModel(performer: FailingRemoval()), force: ForceRemoveModel(performer: FailingForce()))
         let performer = try cleanup ?? ScriptedCleanupPerformer(lists: [goldenResult("cleanup.candidates")])
         let model = AppModel(
             client: client, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(),
-            repos: ReposModel(source: FakeReposSource(empty: false)), cleanupPerformer: performer, setup: setup,
-            removeFlow: flow, workGuard: WorkGuard(), launchers: LaunchersModel(runner: Refuses()))
+            reposSource: FakeReposSource(empty: false), cleanupPerformer: performer, setup: setup,
+            worktreeRemoval: FailingRemoval(), forceRemoval: FailingForce(), workGuard: WorkGuard(),
+            launchers: LaunchersModel(runner: Refuses()))
+        let flow = model.removeFlow
         await model.repos.refresh()
         // A cleanup selection ready for review, so the cleanup request has something to open.
         await model.openRepository(firstRepoId(model), section: .cleanup)

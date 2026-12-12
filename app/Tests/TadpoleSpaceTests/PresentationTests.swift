@@ -1,6 +1,6 @@
 import XCTest
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 @testable import TadpoleSpace
 
 final class PresentationTests: XCTestCase {

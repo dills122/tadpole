@@ -4,6 +4,7 @@ import XCTest
 import TadpoleUI
 import TadpoleSettings
 import TadpoleClient
+import TadpoleCore
 import TadpoleRepos
 import TadpoleTestSupport
 @testable import TadpoleApp
@@ -103,7 +104,7 @@ final class PopoverBudgetTests: XCTestCase {
         try daemon.start()
         let guardState = WorkGuard()
         let model = AppModel(client: DaemonClient(socketPath: daemon.path), registrar: FailedServiceStart(),
-                             firstLaunch: Decided(), repos: ReposModel(source: source), workGuard: guardState)
+                             firstLaunch: Decided(), reposSource: source, workGuard: guardState)
         model.start()
         await Wait.until("fixture connected") { model.connection.isConnected && model.repos.hasLoaded }
         return (model, source, daemon, guardState)

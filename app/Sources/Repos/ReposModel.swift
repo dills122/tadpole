@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TadpoleClient
+import TadpoleCore
 
 /// Where the model reads from. The live one wraps `DaemonClient`; tests use a fake.
 public protocol ReposSource: Sendable {

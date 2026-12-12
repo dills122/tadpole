@@ -1,7 +1,7 @@
 import XCTest
 import TadpoleTestSupport
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 @testable import TadpoleSpace
 
 struct FakeSource: WorktreesSource {

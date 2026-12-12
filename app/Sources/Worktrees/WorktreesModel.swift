@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 
 /// The worktree list of one repository. Notifications are hints, so every relevant one
 /// triggers a refetch.

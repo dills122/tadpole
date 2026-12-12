@@ -68,19 +68,22 @@ public struct ConnectionBannerView: View {
 public struct TadpoleMenuBarScene: Scene {
     let model: AppModel
     let lifecycle: WindowLifecycle?
+    let requests: ShowWindowRequests
 
     /// `lifecycle` is nil in tests that build the scene without a window; the popover then has
-    /// no "Open Tadpole" button and the first-launch rule does nothing.
-    public init(model: AppModel, lifecycle: WindowLifecycle? = nil) {
+    /// no "Open Tadpole" button and the first-launch rule does nothing. `requests` is the one the app's second-launch
+    /// and reopen paths post to (`main` passes it).
+    public init(model: AppModel, lifecycle: WindowLifecycle? = nil, requests: ShowWindowRequests) {
         self.model = model
         self.lifecycle = lifecycle
+        self.requests = requests
     }
 
     public var body: some Scene {
         MenuBarExtra {
             MenuBarContentView(model: model).environment(\.windowLifecycle, lifecycle)
         } label: {
-            FirstLaunchWindowHook(model: model, lifecycle: lifecycle) { iconLabel }
+            FirstLaunchWindowHook(model: model, lifecycle: lifecycle, requests: requests) { iconLabel }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Tadpole")
                 .accessibilityValue(MenuBarStatus.value(

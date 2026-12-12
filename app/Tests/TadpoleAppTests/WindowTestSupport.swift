@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 import TadpoleClient
+import TadpoleCore
 import TadpoleCleanup
 import TadpoleSpace
 import TadpoleRepos
@@ -101,7 +102,7 @@ func makeWindowTestModel(
         policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
     return AppModel(
         client: client, registrar: NoLaunchd(), firstLaunch: store,
-        repos: emptyRepos.map { ReposModel(source: FakeReposSource(empty: $0)) },
+        reposSource: emptyRepos.map { FakeReposSource(empty: $0) },
         cleanupPerformer: cleanup, spaceSource: space)
 }
 

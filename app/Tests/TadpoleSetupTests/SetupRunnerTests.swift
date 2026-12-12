@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import TadpoleCore
 @testable import TadpoleSetup
 
 /// The real runner against a FAKE `tadpole` (a shell script in a disposable folder) and a scratch HOME. No test

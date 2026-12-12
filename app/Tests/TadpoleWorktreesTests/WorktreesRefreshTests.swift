@@ -3,7 +3,7 @@ import Observation
 import os
 import XCTest
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 import TadpoleTestSupport
 @testable import TadpoleWorktrees
 

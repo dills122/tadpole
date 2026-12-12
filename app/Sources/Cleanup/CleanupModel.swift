@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 
 /// `cleanup.candidates` and `cleanup.remove`. The live one wraps `DaemonClient`; tests use a fake.
 public protocol CleanupPerformer: Sendable {
@@ -143,7 +143,7 @@ enum CleanupWording {
 /// confirm. The confirm sends exactly the ids the preview said it would remove.
 @MainActor
 @Observable
-public final class CleanupModel {
+public final class CleanupModel: MutatingFlow {
     public enum Phase: Equatable, Sendable {
         case list
         case previewing
@@ -154,6 +154,10 @@ public final class CleanupModel {
 
     public let repoId: String?
     public private(set) var phase: Phase = .list
+    /// `MutatingFlow`: the confirmed cleanup removal is running (the preview and review delete nothing).
+    public var mutationInProgress: Bool { phase == .removing }
+    /// `MutatingFlow`: the preview, review, removal or result sheet is up over the list.
+    public var outcomeNeedsAcknowledgement: Bool { phase != .list }
     public private(set) var selection: Set<String> = []
     public private(set) var hasLoaded = false
     /// The last successful read; a failed refresh keeps this time and the previous data.

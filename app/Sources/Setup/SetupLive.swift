@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import TadpoleCore
 
 /// The real folder chooser: the system's open panel.
 @MainActor

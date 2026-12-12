@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import TadpoleClient
+import TadpoleCore
 import TadpoleCleanup
 import TadpoleEnroll
 import TadpoleRepos
@@ -169,9 +170,10 @@ final class UpdateSafetyTests: XCTestCase {
     func testARunningNormalRemovalIsSeenByTheGuard() async throws {
         let g = WorkGuard()
         let performer = GatedNormalRemoval()
-        let flow = RemoveFlowModel(
-            normal: RemoveWorktreeModel(performer: performer), force: ForceRemoveModel(performer: GatedForceRemoval()))
-        let model = AppModel(client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), removeFlow: flow, workGuard: g)
+        let model = AppModel(
+            client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), worktreeRemoval: performer,
+            forceRemoval: GatedForceRemoval(), workGuard: g)
+        let flow = model.removeFlow
         await model.requestRemoveWorktree(worktreeId: "wt_feat01")
         guard case .reviewing = flow.normal.phase else { return XCTFail("expected the review, got \(flow.normal.phase)") }
         XCTAssertTrue(g.holdsRelaunch, "an open removal sheet holds a relaunch even before anything is deleted")
@@ -189,8 +191,10 @@ final class UpdateSafetyTests: XCTestCase {
     func testARunningForceRemovalIsSeenByTheGuard() async throws {
         let g = WorkGuard()
         let performer = GatedForceRemoval()
-        let flow = RemoveFlowModel(normal: RemoveWorktreeModel(performer: GatedNormalRemoval()), force: ForceRemoveModel(performer: performer))
-        let model = AppModel(client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), removeFlow: flow, workGuard: g)
+        let model = AppModel(
+            client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), worktreeRemoval: GatedNormalRemoval(),
+            forceRemoval: performer, workGuard: g)
+        let flow = model.removeFlow
         await model.requestForceRemove(worktreeId: "wt_feat01")
         guard case .reviewing(let review) = flow.force.phase else { return XCTFail("expected the review, got \(flow.force.phase)") }
         flow.force.typed = review.path
@@ -212,7 +216,7 @@ final class UpdateSafetyTests: XCTestCase {
             policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
         let model = AppModel(
             client: c, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(),
-            repos: ReposModel(source: FakeReposSource(empty: false)), cleanupPerformer: performer, workGuard: g)
+            reposSource: FakeReposSource(empty: false), cleanupPerformer: performer, workGuard: g)
         await model.openRepository("repo_a", section: .cleanup)
         let cleanup = try XCTUnwrap(model.workspace.cleanup)
         cleanup.toggle("wt_feat01")
@@ -227,6 +231,167 @@ final class UpdateSafetyTests: XCTestCase {
             close: { await cleanup.dismissOutcome() })
         await run.value
         await model.stop()
+    }
+
+    // MARK: ADR-7: the contract table, one row per mutating flow
+
+    /// What one row tells the table after each step: the flow's own two answers, from the model of the flow.
+    private typealias Check = @MainActor (_ model: AppModel, _ stage: String, _ inProgress: Bool, _ needsAcknowledgement: Bool) -> Void
+
+    /// One row per flow in `AppModel.MutatingFlowName`. `drive` builds the flow's model over fakes, walks it through its
+    /// steps (nothing open, previewed, running, finished, closed) and calls `check` after each one with what the contract
+    /// must answer then. A flow that is added to the enum without a row fails `testEveryMutatingFlowHasARowInTheTable`.
+    private struct FlowRow {
+        let name: AppModel.MutatingFlowName
+        let drive: @MainActor (_ guard: WorkGuard, _ check: Check) async throws -> Void
+    }
+
+    private func flowRows() -> [FlowRow] {
+        [
+            FlowRow(name: .setup) { g, check in
+                let runner = GatedSetupRunner()
+                let setup = SetupModel(
+                    runner: runner, picker: NoFolders(), clipboard: NoClipboard(), appPath: "/Applications/Tadpole.app", need: .firstTime)
+                let model = AppModel(client: self.client(), registrar: NoLaunchd(), setup: setup, workGuard: g)
+                check(model, "closed", false, false)
+                setup.open()
+                for _ in 0..<5 { await setup.next() }
+                check(model, "review (a dry run changes nothing)", false, true)
+                let run = Task { await setup.setUp() }
+                try await waitFor("setup to be working") { setup.screen == .working }
+                check(model, "running", true, true)
+                runner.gate.release()
+                try await waitFor("setup to finish") { setup.screen == .result }
+                check(model, "result on screen", false, true)
+                _ = setup.close()
+                check(model, "closed again", false, false)
+                await run.value
+            },
+            FlowRow(name: .launchers) { g, check in
+                let runner = HeldRunner()
+                let launchers = LaunchersModel(runner: runner)
+                let model = AppModel(client: self.client(), registrar: NoLaunchd(), workGuard: g, launchers: launchers)
+                check(model, "closed", false, false)
+                await launchers.begin(.setUp, id: "plain_terminal")
+                check(model, "preview (a dry run is only a look)", false, true)
+                let run = Task { await launchers.confirm() }
+                await runner.waitUntilHeld()
+                check(model, "running", true, true)
+                runner.release()
+                await run.value
+                check(model, "result on screen", false, true)
+                _ = launchers.close()
+                check(model, "closed again", false, false)
+            },
+            FlowRow(name: .normalRemoval) { g, check in
+                let performer = GatedNormalRemoval()
+                let model = AppModel(
+                    client: self.client(), registrar: NoLaunchd(), worktreeRemoval: performer, forceRemoval: GatedForceRemoval(), workGuard: g)
+                let flow = model.removeFlow
+                check(model, "closed", false, false)
+                await model.requestRemoveWorktree(worktreeId: "wt_feat01")
+                check(model, "preview (a dry run deletes nothing)", false, true)
+                let run = Task { await flow.normal.confirm() }
+                try await waitFor("the removal to run") { flow.normal.phase == .removing }
+                check(model, "running", true, true)
+                performer.gate.release()
+                try await waitFor("the removal to finish") { if case .finished = flow.normal.phase { return true } else { return false } }
+                check(model, "result on screen", false, true)
+                flow.normal.close()
+                check(model, "closed again", false, false)
+                await run.value
+            },
+            FlowRow(name: .forceRemoval) { g, check in
+                let performer = GatedForceRemoval()
+                let model = AppModel(
+                    client: self.client(), registrar: NoLaunchd(), worktreeRemoval: GatedNormalRemoval(), forceRemoval: performer, workGuard: g)
+                let flow = model.removeFlow
+                check(model, "closed", false, false)
+                await model.requestForceRemove(worktreeId: "wt_feat01")
+                guard case .reviewing(let review) = flow.force.phase else { return XCTFail("expected the review, got \(flow.force.phase)") }
+                check(model, "preview (a dry run deletes nothing)", false, true)
+                flow.force.typed = review.path
+                let run = Task { await flow.force.confirm() }
+                try await waitFor("the force removal to run") { flow.force.phase == .removing }
+                check(model, "running", true, true)
+                performer.gate.release()
+                try await waitFor("the force removal to finish") { if case .finished = flow.force.phase { return true } else { return false } }
+                check(model, "result on screen", false, true)
+                flow.force.close()
+                check(model, "closed again", false, false)
+                await run.value
+            },
+            FlowRow(name: .cleanup) { g, check in
+                let performer = GatedCleanupPerformer()
+                let model = AppModel(
+                    client: self.client(), registrar: NoLaunchd(), reposSource: FakeReposSource(empty: false), cleanupPerformer: performer,
+                    workGuard: g)
+                check(model, "no cleanup screen yet", false, false)
+                await model.openRepository("repo_a", section: .cleanup)
+                let cleanup = try XCTUnwrap(model.workspace.cleanup)
+                check(model, "the list", false, false)
+                cleanup.toggle("wt_feat01")
+                await cleanup.review()
+                check(model, "review (a dry run deletes nothing)", false, true)
+                let run = Task { await cleanup.confirm() }
+                try await waitFor("the cleanup removal to run") { cleanup.phase == .removing }
+                check(model, "running", true, true)
+                performer.release()
+                try await waitFor("the cleanup removal to finish") { if case .finished = cleanup.phase { return true } else { return false } }
+                check(model, "result on screen", false, true)
+                await cleanup.dismissOutcome()
+                check(model, "closed again", false, false)
+                await run.value
+                await model.stop()
+            },
+        ]
+    }
+
+    func testEveryMutatingFlowHasARowInTheTable() {
+        let rows = flowRows().map(\.name)
+        XCTAssertEqual(Set(rows), Set(AppModel.MutatingFlowName.allCases), "a mutating flow needs a row (ADR-7)")
+        XCTAssertEqual(rows.count, Set(rows).count, "one row per flow")
+    }
+
+    /// The contract table: at every step the flow's own two answers, what the app model reports, and what the guard does
+    /// (Quit refused only while work runs; an update's relaunch held while work runs or its outcome is on screen) agree.
+    func testTheContractTableHoldsAtEveryStepOfEveryFlow() async throws {
+        for row in flowRows() {
+            let g = WorkGuard()
+            try await row.drive(g) { model, stage, inProgress, needsAcknowledgement in
+                let label = "\(row.name.rawValue), \(stage)"
+                let flow = model.mutatingFlow(row.name)
+                XCTAssertEqual(flow?.mutationInProgress ?? false, inProgress, "\(label): mutationInProgress")
+                XCTAssertEqual(flow?.outcomeNeedsAcknowledgement ?? false, needsAcknowledgement, "\(label): outcomeNeedsAcknowledgement")
+                XCTAssertEqual(model.isBusyWithWork, inProgress, "\(label): the app model combines the first")
+                XCTAssertEqual(model.workSheetOpen, needsAcknowledgement, "\(label): the app model combines the second")
+                XCTAssertEqual(g.isBusy(), inProgress, "\(label): Quit is refused only while work runs")
+                XCTAssertEqual(g.holdsRelaunch, inProgress || needsAcknowledgement, "\(label): the relaunch waits for either")
+                XCTAssertEqual(
+                    self.delegate(g).applicationShouldTerminate(NSApplication.shared), inProgress ? .terminateCancel : .terminateNow,
+                    "\(label): the person's own Quit")
+            }
+        }
+    }
+
+    /// Read-only flows declare neither and need no row: while they are up, nothing holds Quit or a relaunch.
+    func testReadOnlyFlowsDeclareNeither() {
+        let g = WorkGuard()
+        let model = AppModel(client: client(), registrar: NoLaunchd(), workGuard: g)
+        model.openAbout()
+        XCTAssertTrue(model.about.isOpen)
+        XCTAssertFalse(model.isBusyWithWork)
+        XCTAssertFalse(g.holdsRelaunch, "the About sheet only reads")
+        model.about.close()
+        model.openFinishGuide()
+        XCTAssertTrue(model.windowFinishGuideOpen)
+        XCTAssertFalse(g.holdsRelaunch, "the update guide only explains")
+        // The enroll, pause, resume and remove-from-Tadpole dialog changes the registry with one quick daemon call and has
+        // never been on the guard (unchanged by WP4); it is not a row. Whether it should hold a relaunch is a separate decision.
+        model.setup.closeFinishGuide()
+        model.startEnroll()
+        XCTAssertTrue(model.repoDialog.isOpen)
+        XCTAssertFalse(g.holdsRelaunch)
     }
 
     // MARK: #547: the line that says an update is waiting

@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 import TadpoleClient
+import TadpoleCore
 import TadpoleCleanup
 import TadpoleRepos
 import TadpoleUI

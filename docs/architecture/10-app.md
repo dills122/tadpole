@@ -13,8 +13,9 @@ Show the daemon's facts (repositories, worktrees, coverage, space, cleanup candi
 | Target | Folder | Role |
 |---|---|---|
 | `TadpoleClient` | `Client/` | wire models (`Models.swift`), JSON-RPC client (`DaemonClient`, `RPC.swift`, `DaemonClient+Methods.swift`), socket (`UnixSocketConnection`), `ConnectionState`, `RefreshCoalescer`, `LaunchAgent` and `ServiceManagementRegistrar` |
+| `TadpoleCore` | `Core/` | UI-free policy every screen shares (swift-arch WP4, ADR-6): wording (`PlainWords`, `RepoActionWording`), formatting (`ByteFormat`), clocks, `FromLastTimeNotice`, `WorktreesSource`, the quit and update policy (`WorkGuard`), `InstallLayout` and `InstallRecord`, `BlockingWork`, and the `MutatingFlow` contract |
 | `TadpoleUI` | `UI/` | design tokens (`Tokens.swift`), status chips and mapping from daemon enums to words and colour, banners, empty state, sheets, bounded scroll |
-| `TadpoleRepos` | `Repos/` | All repositories list: `ReposModel`, `ReposPresentation`, `ReposView`, `RepoActions` |
+| `TadpoleRepos` | `Repos/` | All repositories list: `ReposModel`, `ReposPresentation`, `ReposView`. A leaf: only `TadpoleApp` imports it |
 | `TadpoleWorktrees` | `Worktrees/` | repository and worktree table, inspector, sort and filter (`WorktreeTableQuery`), `WorktreesModel` |
 | `TadpoleEnroll` | `Enroll/` | enroll, pause, resume, release dialogs, honest launcher coverage wording (`CoverageExplanation`), removal guide |
 | `TadpoleSpace` | `Space/` | Space screen, `IgnoredScanner` (a per-directory scan done in the app), `DependencyDetection`, `BuildAdvice` |
@@ -25,7 +26,7 @@ Show the daemon's facts (repositories, worktrees, coverage, space, cleanup candi
 | `TadpoleApp` | `App/` | `AppModel`, popover (`Popover/`), main window (`Window/`), menu bar scene (`Views.swift`), resources (brand images) |
 | `TadpoleMenuBar` (executable) | `App/Main/TadpoleMenuBarMain.swift` | `@main`; the only place the real client and the real login-item control are constructed |
 
-Dependencies point one way: `TadpoleClient` has none; `TadpoleUI` depends on the client; each screen target depends on the client, `TadpoleRepos` and `TadpoleUI`; `TadpoleApp` depends on all of them; the executable depends on `TadpoleApp`. Tests: `app/Tests/Tadpole*Tests/` (one test target per screen target, plus `TadpoleAPITests` for the golden files and `TadpoleClientTests` with the wiring tests).
+Dependencies point one way (Client, Core, UI, screens, App, executable): `TadpoleClient` has none; `TadpoleCore` and `TadpoleUI` depend on the client; each screen target depends on the client, `TadpoleCore` and `TadpoleUI`, and never on another screen except `TadpoleRemove` on `TadpoleEnroll`; `TadpoleApp` depends on all of them and builds one `AppEnvironment` of adapters; the executable depends on `TadpoleApp`. `PackageGraphTests` fails on an undeclared import or a sideways edge. Tests: `app/Tests/Tadpole*Tests/` (one test target per screen target, plus `TadpoleAPITests` for the golden files and `TadpoleClientTests` with the wiring tests).
 
 ## Technology and patterns
 
@@ -68,6 +69,7 @@ flowchart TB
     set["TadpoleSettings"]
   end
   ui["TadpoleUI<br/>tokens, chips, banners"]
+  core["TadpoleCore<br/>wording, formatting, quit policy"]
   subgraph cl["TadpoleClient"]
     dc["DaemonClient actor"]
     co["RefreshCoalescer"]
@@ -82,6 +84,8 @@ flowchart TB
   ws --> screens
   pop --> repos
   screens --> ui
+  screens --> core
+  appmodel --> core
   appmodel --> cl
   screens --> cl
   dc --> sock

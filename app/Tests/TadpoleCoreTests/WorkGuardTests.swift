@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import TadpoleSettings
+@testable import TadpoleCore
 
 /// No test here waits on a clock: the gate's pause is a sleeper the test releases by hand, and the tests yield to the main
 /// actor until the gate is waiting, never for a number of seconds.

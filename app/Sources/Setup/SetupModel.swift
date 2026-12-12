@@ -1,4 +1,5 @@
 import Foundation
+import TadpoleCore
 import Observation
 import TadpoleUI
 
@@ -28,13 +29,17 @@ public protocol ClipboardWriting {
 /// real run. Closing the window before that leaves the Mac exactly as it was.
 @MainActor
 @Observable
-public final class SetupModel {
+public final class SetupModel: MutatingFlow {
     /// Owner decision 2026-12-11 (#662): after five minutes the person may end the app's wait.
     nonisolated public static let stopWaitingDelay: Duration = .seconds(300)
     public private(set) var showsStopWaitingConfirmation = false
     /// The helper may still run after the app stops waiting. It must finish before another run starts.
     public private(set) var hasActiveRun = false
     public var isWaitingForSetup: Bool { screen == .working && isBusy }
+    /// `MutatingFlow`: the app is waiting for the setup program (after Stop waiting, it no longer holds the quit, #662).
+    public var mutationInProgress: Bool { isWaitingForSetup }
+    /// `MutatingFlow`: the setup sheet is up, at any screen.
+    public var outcomeNeedsAcknowledgement: Bool { isOpen }
     private var waitWasStopped = false
     private var waitClockRevision = 0
     @ObservationIgnored private let waitNow: @MainActor () -> ContinuousClock.Instant

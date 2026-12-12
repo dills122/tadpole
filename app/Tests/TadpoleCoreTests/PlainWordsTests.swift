@@ -1,6 +1,6 @@
 import XCTest
 import TadpoleClient
-@testable import TadpoleRepos
+@testable import TadpoleCore
 
 /// The words of the worktree and cleanup tables (owner feedback 2026-12-08, issue #330): folder, size,
 /// last active, in plain language, with an honest "unknown" and a reason on hover instead of jargon.

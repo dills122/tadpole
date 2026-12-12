@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 import TadpoleClient
+import TadpoleCore
 @testable import TadpoleRepos
 
 /// Text snapshots of the All repositories presentation, built from the shared golden

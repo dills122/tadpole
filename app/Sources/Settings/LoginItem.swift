@@ -1,4 +1,5 @@
 import Foundation
+import TadpoleCore
 import TadpoleUI
 
 /// Whether the Tadpole app opens when the person logs in.
@@ -40,20 +41,13 @@ public struct CLILoginItem: LoginItemControl {
     static let agentLabel = "io.github.dills122.tadpole.app"
 
     static func plistPath(home: String) -> String { "\(home)/Library/LaunchAgents/\(agentLabel).plist" }
-    static func cliPath(home: String) -> String { "\(home)/.tadpole/bin/tadpole" }
+    static func cliPath(home: String) -> String { InstallLayout.installedProgramPath(home: home) }
     /// Where a source build puts the app (`scripts/make-app-bundle.sh`).
-    static func defaultBundlePath(home: String) -> String { "\(home)/.tadpole/Tadpole.app" }
+    static func defaultBundlePath(home: String) -> String { InstallLayout.sourceBuildAppPath(home: home) }
 
     /// The app path `tadpole setup` recorded in `~/.tadpole/install.json` (for example
     /// `/Applications/Tadpole.app`), or nil when there is none. The command line reads the same file.
-    static func recordedAppPath(home: String) -> String? {
-        let url = URL(fileURLWithPath: "\(home)/.tadpole/install.json")
-        guard let data = try? Data(contentsOf: url),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let path = object["app_path"] as? String, !path.isEmpty
-        else { return nil }
-        return path
-    }
+    static func recordedAppPath(home: String) -> String? { InstallRecord.appPath(home: home) }
 
     /// The app the login item opens: the recorded path, else the source-build place.
     static func bundlePath(home: String) -> String { recordedAppPath(home: home) ?? defaultBundlePath(home: home) }

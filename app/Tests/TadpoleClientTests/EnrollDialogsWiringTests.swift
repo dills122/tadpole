@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 import TadpoleTestSupport
 import TadpoleClient
+import TadpoleCore
 import TadpoleRepos
 @testable import TadpoleEnroll
 
