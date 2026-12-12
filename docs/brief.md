@@ -793,3 +793,24 @@ Decided 2026-12-12 (explicit) by the owner on the nine open questions of the Swi
 Nothing here changes a frozen contract, the deployment target, the language mode, a dependency or a workflow.
 
 - **Q1 built (WP1, 2026-12-12, [S125](sources.md)):** [ADR-1 in the Swift guide](standards/swift-macos-guide.md#adr-1--wire-compatibility) is the written rule. No word on screen changed: an unreadable answer keeps the banner sentence the failed handshake had, an unrecognized attention item has no line and is not counted, and an unrecognized delegation reason is left out. The skew banner and "Unknown" row wording stay held (Q2).
+
+## 2026-12-12 Owner decision: Rust build settings for worker sessions [S126]
+
+Decided 2026-12-12 (explicit) by the owner, relayed to worker treepool-442 by the coordinating orchestrator (session treepool-1) in a task kept outside Git; evidence in [S126](sources.md), figures and setup in [rust-build-output.md](rust-build-output.md#measured-settings-for-worker-worktrees).
+
+**Adopted (steps 1 and 2 of the ordered list in the step-3 report):**
+
+1. **Build settings in the environment of every new worker session:** `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0`.
+2. **sccache, local only:** `RUSTC_WRAPPER=/opt/homebrew/bin/sccache` (sccache 0.21.0, installed with `brew install sccache`), cache on local disk in `$HOME/.cache/tadpole-sccache` (mode 0700), the server on a Unix socket in that folder (never the default loopback TCP port), `SCCACHE_CACHE_SIZE=10G`, `SCCACHE_BASEDIRS=$HOME/.ao/data/worktrees` and `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH`. No remote backend.
+
+These were set in the Orchestrator **project configuration** (outside this repository), so they reach new sessions only. Nothing in the repository changes: no Cargo file, no `.cargo/config.toml`, no script, no workflow.
+
+**Measured on the owner's Mac (three checkouts of one commit, [S126](sources.md)):** nothing set 5237 MiB, 100 s wall, 457 s CPU; the settings with sccache 1577 MiB, 55 s, 243 s; sccache hit rate 95.7% with `SCCACHE_BASEDIRS`, 78.7% without. Release builds are small (142 MiB; stripping saves 7 MiB). lld works but links 20 to 80% slower: **not adopted**. The seven real worker `target/` folders held 21.2 GiB, about 65% of it debug and incremental output.
+
+**Explicitly NOT decided:**
+
+- **Cleanup of old `target/` folders** (what to delete, who runs it, when). The page records it as an open decision, not a rule. Nothing has been deleted.
+- **Any shared cache** beyond the local one on this Mac (a remote backend, or a cache shared between machines or users).
+- **The edit-loop tradeoff for the owner's own copy.** The settings make an edit-and-rebuild 2 to 3 times slower and remove debugger symbols, so they are for fresh worker worktrees; whether the owner sets them in their own long-lived checkout is the owner's choice, and the page says not to.
+- **nextest and cargo-expand** are written up as dev-only tools. A `check.sh` switch to nextest is a later, separate decision.
+- Unchanged: no shared `CARGO_TARGET_DIR` across worktrees, no compiler wrapper in `.cargo/config.toml` or CI, no lld.
