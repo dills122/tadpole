@@ -157,23 +157,25 @@ public struct WorktreesPresentation: Equatable, Sendable {
         case .pending: return "pending"
         case .missed: return "missed"
         case .unmanaged: return "unmanaged"
-        case .unknown: return "coverage unknown"
+        case .unknown, .unrecognized: return "coverage unknown"
         }
     }
 
     private static func coverageRowText(_ c: Coverage) -> String {
-        guard c.state == .pending, let reason = c.reason else { return coverageName(c.state) }
+        // A reason this app has not heard of is not shown: its wire name is the service's, not the app's words.
+        guard c.state == .pending, let reason = c.reason, !reason.isUnrecognized else { return coverageName(c.state) }
         return "pending (\(reason.rawValue.replacingOccurrences(of: "_", with: " ")))"
     }
 
     private static func coverageDetail(_ c: Coverage) -> String {
-        guard c.state == .pending, let reason = c.reason else { return coverageName(c.state) }
+        guard c.state == .pending, let reason = c.reason, !reason.isUnrecognized else { return coverageName(c.state) }
         let why: String
         switch reason {
         case .busyProcess: why = "a process is using it"
         case .recentChange: why = "changed recently"
         case .awaitingSettle: why = "waiting for it to settle"
         case .permissionUnknown: why = "permission not confirmed"
+        case .unrecognized: return coverageName(c.state)
         }
         return "pending, \(why)"
     }

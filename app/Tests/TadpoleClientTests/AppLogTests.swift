@@ -21,7 +21,8 @@ final class AppLogTests: XCTestCase {
         XCTAssertEqual(AppLog.kind(ClientError.notConnected), "ClientError")
     }
 
-    /// Every value marked public in a log call is `AppLog.kind(...)`; a path, branch or message is never public.
+    /// Every value marked public in a log call is `AppLog.kind(...)` or the connection entry's text (a closed-set
+    /// category and a model type with its coding path, `ConnectionLogEntry`); a path, branch or message is never public.
     func testNothingButTheErrorKindIsEverLoggedPublic() throws {
         var sources = URL(fileURLWithPath: #filePath)
         for _ in 0..<3 { sources.deleteLastPathComponent() }
@@ -32,7 +33,8 @@ final class AppLogTests: XCTestCase {
             let text = try String(contentsOf: url, encoding: .utf8)
             for line in text.split(separator: "\n") where line.contains("privacy: .public") {
                 checked += 1
-                XCTAssertTrue(line.contains("AppLog.kind("), "\(url.lastPathComponent): \(line)")
+                XCTAssertTrue(line.contains("AppLog.kind(") || line.contains("entry.text, privacy: .public"),
+                              "\(url.lastPathComponent): \(line)")
             }
         }
         XCTAssertGreaterThan(checked, 0, "the scan found the log calls")

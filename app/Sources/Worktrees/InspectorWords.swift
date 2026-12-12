@@ -32,7 +32,7 @@ enum InspectorWords {
         switch w.coverage.state {
         case .pending: return d.help.map { "\(d.words). \($0)" } ?? d.words
         case .missed: return "\(d.words). Made without Tadpole."
-        case .managed, .unmanaged, .unknown: return d.words
+        case .managed, .unmanaged, .unknown, .unrecognized: return d.words
         }
     }
 

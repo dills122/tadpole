@@ -10,6 +10,8 @@ public enum AppLog {
 
     /// Reads and refreshes that talk to the daemon.
     public static let daemon = Logger(subsystem: subsystem, category: "daemon")
+    /// The link to the service: every change of its state, with a closed-set category (`ConnectionLog`).
+    public static let connection = Logger(subsystem: subsystem, category: "connection")
     /// The cleanup and removal screens.
     public static let cleanup = Logger(subsystem: subsystem, category: "cleanup")
 

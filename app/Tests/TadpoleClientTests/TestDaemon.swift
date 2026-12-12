@@ -118,6 +118,15 @@ final class TestDaemon: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Sends a notification built by the test to every connection (a service newer than the app might send one
+    /// the golden files do not have).
+    func push(notification: [String: Any]) throws {
+        let one = try JSONSerialization.data(withJSONObject: notification)
+        lock.lock()
+        for fd in conns { write(fd, one) }
+        lock.unlock()
+    }
+
     private func acceptLoop(_ listenFd: Int32) {
         while true {
             let fd = accept(listenFd, nil, nil)

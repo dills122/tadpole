@@ -35,7 +35,8 @@ public struct ConnectionBanner: Equatable, Sendable {
                 return ConnectionBanner(
                     severity: .info, title: "Rebuilding the repository list",
                     message: "The service is rebuilding its list of repositories. Lists may be incomplete for a moment.")
-            case .error:
+            case .error, .unrecognized:
+                // A state this app has not heard of (ADR-1.2) is worded with the cautious one: lists may be out of date.
                 return ConnectionBanner(
                     severity: .warning, title: "Problem with the repository list",
                     message: "The service reports a problem with its list of repositories. What you see may be out of date.")
@@ -76,7 +77,8 @@ public struct ConnectionBanner: Equatable, Sendable {
         case .refused: return "The service is not answering. The app keeps trying by itself."
         case .permissionDenied: return "This Mac user is not allowed to reach the service."
         case .connectionLost: return "The app lost its connection to the service and is reconnecting."
-        case .handshakeFailed: return "The service did not answer as expected. The app keeps trying by itself."
+        // Unreadable and failed handshakes keep the one sentence they had; their wording is the owner's to change (ADR-1, held).
+        case .handshakeFailed, .unreadableAnswer: return "The service did not answer as expected. The app keeps trying by itself."
         case .unreachable: return "The app cannot reach the service. It keeps trying by itself."
         }
     }

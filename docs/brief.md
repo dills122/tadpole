@@ -791,3 +791,5 @@ Decided 2026-12-12 (explicit) by the owner on the nine open questions of the Swi
 - **Q9. One `.sheet(item:)` for all window sheets: held.** The About to Finish Updating handover animation may change, so it waits for the owner's eyes. Sheet presentation is not touched until they say so.
 
 Nothing here changes a frozen contract, the deployment target, the language mode, a dependency or a workflow.
+
+- **Q1 built (WP1, 2026-12-12, [S125](sources.md)):** [ADR-1 in the Swift guide](standards/swift-macos-guide.md#adr-1--wire-compatibility) is the written rule. No word on screen changed: an unreadable answer keeps the banner sentence the failed handshake had, an unrecognized attention item has no line and is not counted, and an unrecognized delegation reason is left out. The skew banner and "Unknown" row wording stay held (Q2).
