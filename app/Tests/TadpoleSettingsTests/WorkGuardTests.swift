@@ -412,4 +412,32 @@ final class WorkGuardTests: XCTestCase {
         gate.cancel()
         XCTAssertNil(g.retryRelaunch, "a cancelled update forgets its retry")
     }
+
+    // MARK: swift-audit B3 (R): the update's own final quit honours an outcome that is still on screen
+
+    func testTheUpdatesFinalQuitWaitsForAnOutcomeOnScreen() {
+        let g = WorkGuard()
+        g.isBusy = { false }
+        g.outcomeOnScreen = { true }
+        g.update = .installing
+        var refused = 0
+        g.onUpdateQuitRefused = { refused += 1 }
+        XCTAssertEqual(g.answerQuit(), WorkGuard.updateWaitsForWorkSentence)
+        XCTAssertEqual(refused, 1, "the gate is told, so it holds the relaunch and asks for the quit again")
+    }
+
+    func testThePersonsOwnQuitIgnoresAnOutcomeOnScreen() {
+        let g = WorkGuard()
+        g.isBusy = { false }
+        g.outcomeOnScreen = { true }
+        XCTAssertNil(g.answerQuit(), "an open result never stops the person's own Quit")
+    }
+
+    func testTheUpdatesFinalQuitGoesAheadWhenNothingRunsAndNoOutcomeIsOpen() {
+        let g = WorkGuard()
+        g.isBusy = { false }
+        g.outcomeOnScreen = { false }
+        g.update = .installing
+        XCTAssertNil(g.answerQuit())
+    }
 }

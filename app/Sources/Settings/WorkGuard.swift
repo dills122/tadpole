@@ -69,7 +69,9 @@ public final class WorkGuard {
     /// for an answer and nothing runs, the update is cancelled first (#546): Sparkle would install it on this quit, and its
     /// "Ready to Install" window cannot be closed, so quitting is the person's only other way out. The next quit goes ahead.
     public func answerQuit() -> String? {
-        let busy = isBusy()
+        // The update's own final quit also waits for an outcome that is still on screen, as the relaunch gate did (#547);
+        // the person's own quit does not (swift-audit B3, R).
+        let busy = update == .installing ? holdsRelaunch : isBusy()
         guard let sentence = QuitDecision.refusal(busy: busy, update: update) else { return nil }
         if !busy, update == .awaitingAnswer { cancelWaitingUpdate?() }
         if busy, update == .installing { onUpdateQuitRefused?() }
