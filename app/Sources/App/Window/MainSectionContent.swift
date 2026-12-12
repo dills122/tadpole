@@ -60,29 +60,18 @@ struct MainSectionContent: View {
         "\(model.section.rawValue) \(model.workspace.settings == nil) \(model.workspace.space == nil) \(model.workspace.cleanup == nil) \(model.workspace.worktrees?.repoId ?? "-")"
     }
 
-    /// The widest the content column gets, so a line of text stays readable in a wide window.
-    static let contentMaxWidth: CGFloat = 720
-
     var body: some View {
         Group {
             if model.section == .worktrees, let detail = model.workspace.worktrees {
                 worktreesScreen(detail)
             } else {
-                // The column is at least as tall as the window's content area, so an empty, loading or
-                // "choose" state (`CenteredState`) centres in the space left under the title; a taller
-                // screen scrolls as before (issue #479).
-                GeometryReader { viewport in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-                            notices
-                            titleBlock
-                            sectionBody
-                        }
-                        .padding(UISpacing.windowInset)
-                        // The cleanup table needs the width of the window; text screens stay at a readable width.
-                        .frame(maxWidth: model.section == .cleanup ? .infinity : Self.contentMaxWidth, alignment: .topLeading)
-                        .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
-                    }
+                // Every other screen scrolls in the shared page: the full width of the pane, equal padding on both
+                // sides (FIX-PAGE-WIDTH). The column is at least as tall as the pane, so an empty, loading or
+                // "choose" state (`CenteredState`) centres in the space left under the title (issue #479).
+                ScreenPage {
+                    notices
+                    titleBlock
+                    sectionBody.pageLayoutRole(.body)
                 }
             }
         }
@@ -106,10 +95,10 @@ struct MainSectionContent: View {
         }
     }
 
-    /// The worktrees table scrolls inside itself and fills the window, so it is not in the scroll
-    /// view the other screens share.
+    /// The worktrees table scrolls inside itself and fills the pane, so its page does not scroll; the
+    /// width and padding are the same as every other screen's.
     private func worktreesScreen(_ detail: WorktreesModel) -> some View {
-        VStack(alignment: .leading, spacing: UISpacing.scale[2]) {
+        ScreenPage(scrolls: false, spacing: UISpacing.scale[2]) {
             notices
             titleBlock
             WorktreesTableView(
@@ -117,8 +106,6 @@ struct MainSectionContent: View {
                 onRemove: { id in Task { await model.requestRemoveWorktree(worktreeId: id) } },
                 onForceRemove: { id in Task { await model.requestForceRemove(worktreeId: id) } })
         }
-        .padding(UISpacing.windowInset)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     /// The screen's title in its content (docs/design/app-ui.md 4.3). A repository's screens are

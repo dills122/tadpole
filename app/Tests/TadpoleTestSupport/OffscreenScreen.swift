@@ -1,24 +1,24 @@
 import AppKit
 import SwiftUI
 
-/// Hosts a screen the way the window's shared scroll column does (`MainSectionContent`: a `GeometryReader` around a
-/// `ScrollView` around a `VStack` with the title), in an `NSWindow` that is never ordered front, so a test can measure
-/// layout and count what was built without drawing anything on the display (issue #680).
+/// Hosts a screen the way the window's shared page does (`ScreenPage` in TadpoleUI: a `GeometryReader` around a
+/// `ScrollView` around a full-width `VStack` with the title), in an `NSWindow` that is never ordered front, so a test
+/// can measure layout and count what was built without drawing anything on the display (issue #680). This target does
+/// not depend on TadpoleUI, so the page is mirrored here; it has no maximum width (FIX-PAGE-WIDTH).
 @MainActor
 public final class OffscreenScreen {
     public let host: NSHostingView<AnyView>
     private let window: NSWindow
 
-    /// `maxWidth` is the content column's widest (720 pt for text screens, nil for Cleanup, which takes the window's width).
-    public init<V: View>(_ content: V, width: CGFloat, height: CGFloat = 640, maxWidth: CGFloat? = 720) {
+    public init<V: View>(_ content: V, width: CGFloat, height: CGFloat = 640) {
         let screen = GeometryReader { viewport in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     Text("Title").font(.title)
                     content
                 }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
                 .padding(20)
-                .frame(maxWidth: maxWidth ?? .infinity, alignment: .topLeading)
                 .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
             }
         }
