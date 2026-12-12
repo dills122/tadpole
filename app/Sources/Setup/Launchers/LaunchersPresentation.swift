@@ -149,7 +149,7 @@ public struct LauncherSheet: Equatable, Sendable {
     /// answers Return (docs/design/launcher-setup.md 7); Undo is drawn as a removal.
     public var spec: SheetSpec {
         let cancel = SheetButtonSpec("cancel", LauncherStrings.buttonCancel.text, .cancel)
-        let done = SheetButtonSpec("done", LauncherStrings.buttonDone.text, .primary, returnKey: true)
+        let done = SheetButtonSpec("done", LauncherStrings.buttonDone.text, .primary, returnKey: true, escapeKey: true)
         switch phase {
         case .loading:
             return SheetSpec(title: title, buttons: [cancel])

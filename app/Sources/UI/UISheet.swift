@@ -37,6 +37,8 @@ public struct SheetButtonSpec: Equatable, Sendable, Identifiable {
     public let leading: Bool
     /// Answers Return. A destructive button never does, whatever is asked for here.
     public let answersReturn: Bool
+    /// A finished, nonworking result may dismiss with Escape as well as Return.
+    public let dismissesOnEscape: Bool
     public let help: String?
     /// What VoiceOver reads when it is not the title: a destructive button names what it deletes.
     public let accessibilityLabel: String?
@@ -45,7 +47,7 @@ public struct SheetButtonSpec: Equatable, Sendable, Identifiable {
 
     public init(
         _ id: String, _ title: String, _ kind: Kind, enabled: Bool = true, leading: Bool = false,
-        returnKey: Bool = false, help: String? = nil, accessibilityLabel: String? = nil, symbol: String? = nil
+        returnKey: Bool = false, help: String? = nil, accessibilityLabel: String? = nil, symbol: String? = nil, escapeKey: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -53,12 +55,13 @@ public struct SheetButtonSpec: Equatable, Sendable, Identifiable {
         self.isEnabled = enabled
         self.leading = leading
         self.answersReturn = kind == .destructive ? false : returnKey
+        self.dismissesOnEscape = kind == .cancel || (kind == .primary && escapeKey)
         self.help = help
         self.accessibilityLabel = accessibilityLabel
         self.symbol = symbol
     }
 
-    public var answersEscape: Bool { kind == .cancel }
+    public var answersEscape: Bool { dismissesOnEscape }
 }
 
 /// A sheet's title and buttons for one state of its dialog.
@@ -75,13 +78,13 @@ public struct SheetSpec: Equatable, Sendable {
     }
 
     /// The rules of 4.6.6 and F10 for any sheet: at most one button answers Return and it is not a
-    /// destructive one, at most one answers Escape and it is a cancel, and a destructive button is
+    /// destructive one, at most one answers Escape (Cancel or an explicit result dismissal), and a destructive button is
     /// never the only way out.
     public var followsTheRules: Bool {
         let returns = buttons.filter(\.answersReturn)
         let escapes = buttons.filter(\.answersEscape)
         return returns.count <= 1 && returns.allSatisfy { $0.kind != .destructive }
-            && escapes.count <= 1
+            && escapes.count <= 1 && escapes.allSatisfy { $0.kind == .cancel || $0.kind == .primary }
             && (buttons.allSatisfy { $0.kind != .destructive } || buttons.contains { $0.kind == .cancel || $0.kind == .primary })
     }
 }
@@ -150,8 +153,12 @@ public struct UISheet<Content: View>: View {
             }
         }
         .frame(width: width)
-        // Only the sheet's own buttons close it; Escape reaches Cancel through its shortcut.
+        .fixedSize(horizontal: false, vertical: true)
+        // Only the sheet's own actions close it; Escape uses the enabled dismissal action.
         .interactiveDismissDisabled()
+        .onExitCommand {
+            if let button = spec.buttons.first(where: { $0.answersEscape && $0.isEnabled }) { perform(button.id) }
+        }
     }
 }
 

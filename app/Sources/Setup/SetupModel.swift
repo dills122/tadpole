@@ -284,7 +284,7 @@ public final class SetupModel {
             if result == nil || summary?.needsAttention == true {
                 buttons.append(SheetButtonSpec("runAgain", SetupStrings.buttonRunAgain.text, .secondary))
             }
-            buttons.append(SheetButtonSpec("done", SetupStrings.buttonDone.text, .primary, returnKey: true))
+            buttons.append(SheetButtonSpec("done", SetupStrings.buttonDone.text, .primary, returnKey: true, escapeKey: true))
             return SheetSpec(title: title, buttons: buttons)
         }
     }

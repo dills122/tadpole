@@ -33,7 +33,7 @@ public enum RepoDialogSheet {
                                 enabled: !working, returnKey: !isRemoval, symbol: isRemoval ? SheetSymbol.forgets : nil),
             ])
         case .finished:
-            return SheetSpec(title: "Result", buttons: [SheetButtonSpec("done", "Done", .primary, returnKey: true)])
+            return SheetSpec(title: "Result", buttons: [SheetButtonSpec("done", "Done", .primary, returnKey: true, escapeKey: true)])
         }
     }
 }
@@ -137,7 +137,7 @@ public enum RemoveWorktreeSheet {
                 SheetButtonSpec("cancel", "Cancel", .cancel, enabled: false, help: "Removal has started and cannot be cancelled."),
             ])
         case .finished:
-            var buttons = [SheetButtonSpec("done", "Done", .primary, returnKey: true)]
+            var buttons = [SheetButtonSpec("done", "Done", .primary, returnKey: true, escapeKey: true)]
             if canEscalate { buttons.insert(SheetButtonSpec("force", "Force Remove…", .destructive, leading: true, symbol: SheetSymbol.deletes), at: 0) }
             return SheetSpec(title: "Result", buttons: buttons)
         }

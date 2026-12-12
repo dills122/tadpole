@@ -81,6 +81,10 @@ public struct TadpoleMenuBarScene: Scene {
             MenuBarContentView(model: model).environment(\.windowLifecycle, lifecycle)
         } label: {
             FirstLaunchWindowHook(model: model, lifecycle: lifecycle) { iconLabel }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Tadpole")
+                .accessibilityValue(MenuBarStatus.value(
+                    connection: model.connection, attention: model.attentionGroupCount, busy: model.isBusyWithWork))
         }
         .menuBarExtraStyle(.window)
     }

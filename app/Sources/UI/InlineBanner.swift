@@ -50,8 +50,9 @@ public struct InlineBanner: View {
                 Spacer(minLength: UISpacing.scale[1])
                 if details != nil {
                     Button(expanded ? "Hide details" : "Details") { disclosure.wrappedValue.toggle() }
-                        .buttonStyle(.plain).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint).uiPointer()
+                        .buttonStyle(.bordered).controlSize(.small).font(UIType.font(.subheadline)).foregroundStyle(.primary)
                         .accessibilityLabel(expanded ? "Hide technical details" : "Show technical details")
+                        .accessibilityValue(AccessibilityWords.disclosure(expanded))
                 }
                 if let actionTitle, let action {
                     Button(actionTitle, action: action)
