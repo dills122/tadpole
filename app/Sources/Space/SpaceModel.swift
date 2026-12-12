@@ -8,21 +8,24 @@ import TadpoleCore
 /// at a time.
 @MainActor
 @Observable
-public final class SpaceModel {
+public final class SpaceModel: SectionHost {
     public let repoId: String
     public private(set) var presentation: SpacePresentation = .make(worktrees: [], scans: [:])
-    public private(set) var hasLoaded = false
+    /// The list, how far to trust it, and the tasks that keep it fresh (ADR-2, ADR-3).
+    @ObservationIgnored let feed: ScreenFeed<[Worktree]>
+    /// There is a list to show: from the service, or painted from the last time.
+    public var hasLoaded: Bool { feed.state.hasValue }
     /// The last successful read; a failed refresh keeps this time and the previous data.
-    public private(set) var lastUpdated: Date?
+    public var lastUpdated: Date? { feed.state.lastSuccess }
     @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
     /// Set when the last refresh failed. The previous list stays on screen.
-    public private(set) var loadError: String?
+    public var loadError: String? { feed.state.lastFailure?.words }
     /// Technical text behind `loadError`, shown only behind a Details control.
-    public private(set) var loadErrorDetails: String?
+    public var loadErrorDetails: String? { feed.state.lastFailure?.details }
 
     @ObservationIgnored private let source: WorktreesSource
     @ObservationIgnored private let scanner: IgnoredScanner
-    @ObservationIgnored private var worktrees: [Worktree] = []
+    private var worktrees: [Worktree] { feed.state.value ?? [] }
     @ObservationIgnored private var scans: [String: ScanState] = [:]
     /// The scans that are running now, with what each worktree showed before, so Stop can put it back.
     @ObservationIgnored private var running: [String: RunningScan] = [:]
@@ -30,12 +33,7 @@ public final class SpaceModel {
     @ObservationIgnored private var stopGeneration = 0
     /// Set while a "Scan all" loop runs: a second one is not started beside it. Holds the `stopGeneration` it began in.
     @ObservationIgnored private var scanAllRun: Int?
-    /// Only the newest read applies its answer, and none after `stop()` (swift-audit B1).
-    @ObservationIgnored private var newest = NewestAnswer()
-    @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var coalescer: RefreshCoalescer?
     @ObservationIgnored private let fromLastTimeNotice: FromLastTimeNotice
-    @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
     private struct RunningScan {
         let task: Task<IgnoredScan, Never>
@@ -52,17 +50,15 @@ public final class SpaceModel {
         self.repoId = repoId
         self.source = source
         self.scanner = scanner
-        self.pollInterval = pollInterval
-        self.maxPolls = maxPolls
+        self.feed = ScreenFeed(pollInterval: pollInterval, maxPolls: maxPolls)
     }
 
-    @ObservationIgnored private var pollTask: Task<Void, Never>?
-    @ObservationIgnored private let pollInterval: Duration
-    @ObservationIgnored private let maxPolls: Int
-    @ObservationIgnored private var polls = 0
     /// How the poll waits between two asks. Tests replace it, so that no clock is involved.
     typealias PollSleeper = @MainActor (Duration) async -> Void
-    @ObservationIgnored var pollSleeper: PollSleeper = { try? await Task.sleep(for: $0) }
+    var pollSleeper: PollSleeper {
+        get { feed.pollSleeper }
+        set { feed.pollSleeper = newValue }
+    }
 
     /// The service has not measured some worktree and has not said it cannot.
     private var anyAwaitingSize: Bool {
@@ -72,21 +68,11 @@ public final class SpaceModel {
     /// While a worktree still says "Measuring…", asks again after a short wait, a bounded number of times,
     /// so the numbers appear without the person doing anything.
     private func scheduleMeasuringPoll() {
-        pollTask?.cancel()
-        guard anyAwaitingSize else { polls = 0; return }
-        guard polls < maxPolls else { return }
-        polls += 1
-        let wait = pollInterval
-        let sleeper = pollSleeper
-        pollTask = Task { [weak self] in
-            await sleeper(wait)
-            guard !Task.isCancelled else { return }
-            await self?.refresh()
-        }
+        feed.schedulePoll(awaiting: anyAwaitingSize) { [weak self] in await self?.refresh() }
     }
 
     /// The list on screen is the one from the last time (painted before the service answered, or the refresh failed).
-    public private(set) var isFromLastTime = false
+    public var isFromLastTime: Bool { feed.state.origin == .cached }
     /// The screen says the list is from the last time: only once the service has not answered for a short while
     /// (`FromLastTimeNotice`), so a quick answer shows no note that comes and goes (FIX-SECTION-SWAP).
     public private(set) var showsFromLastTimeNotice = false
@@ -97,49 +83,36 @@ public final class SpaceModel {
 
     /// First paint from an earlier list; `refresh()` then replaces it. Marked as from the last time.
     public func seed(_ list: [Worktree]) {
-        guard !hasLoaded else { return }  // never over a list the service has already answered
-        worktrees = list
-        hasLoaded = true
-        isFromLastTime = true
+        guard feed.seeded(list) else { return }  // never over a list the service has already answered
         rebuild()
-        let wait = fromLastTimeNotice.wait
-        noticeTask?.cancel()
-        noticeTask = Task { [weak self] in
-            await wait()
-            guard !Task.isCancelled, let self, self.isFromLastTime else { return }
+        feed.startNotice(after: fromLastTimeNotice.wait) { [weak self] in
+            guard let self, self.isFromLastTime else { return }
             self.showsFromLastTimeNotice = true
         }
     }
 
     public func refresh() async {
-        let ticket = newest.begin()
+        let ticket = feed.begin()
         do {
             let loaded = try await source.load(repoId: repoId)
-            guard newest.accepts(ticket) else { return }
-            worktrees = loaded
+            guard feed.accepts(ticket) else { return }
+            feed.succeeded(loaded, at: refreshDate())
             // A worktree that is gone takes its scan with it.
-            let live = Set(worktrees.map(\.id))
+            let live = Set(loaded.map(\.id))
             scans = scans.filter { live.contains($0.key) }
-            hasLoaded = true
-            lastUpdated = refreshDate()
-            isFromLastTime = false
             endNoticeWait(show: false)
-            loadError = nil
-            loadErrorDetails = nil
             rebuild()
             scheduleMeasuringPoll()
         } catch {
-            guard newest.accepts(ticket) else { return }
-            loadError = RepoActionWording.failure(error)
-            loadErrorDetails = RepoActionWording.developerDetails(error)
+            guard feed.accepts(ticket) else { return }
+            feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
             // The list may be old and could not be refreshed: the screen says so now.
             if isFromLastTime { endNoticeWait(show: true) }
         }
     }
 
     private func endNoticeWait(show: Bool) {
-        noticeTask?.cancel()
-        noticeTask = nil
+        feed.cancelNotice()
         showsFromLastTimeNotice = show
     }
 
@@ -194,44 +167,35 @@ public final class SpaceModel {
     }
 
     private func rebuild() {
-        presentation = SpacePresentation.make(worktrees: worktrees, scans: scans, measuring: polls < maxPolls)
+        presentation = SpacePresentation.make(worktrees: worktrees, scans: scans, measuring: !feed.pollsExhausted)
     }
 
     /// Refreshes now (unless `refreshNow` is false), then on every event that can change
     /// this repository's list. Notifications are hints, so each one triggers a refetch.
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
-        newest.resume()
-        task?.cancel()
-        coalescer?.cancel()
         let repoId = self.repoId
-        let coalescer = RefreshCoalescer { [weak self] in await self?.refresh() }
-        self.coalescer = coalescer
-        task = Task { [weak self] in
-            if refreshNow { await self?.refresh() }
-            for await event in events {
+        feed.observe(
+            events, refreshNow: refreshNow,
+            wants: { event in
                 switch event {
-                case .connected, .notification(.resync):
-                    coalescer.request()
-                case .notification(.repoChanged(let c)) where c.repoId == repoId:
-                    coalescer.request()
-                case .notification(.worktreeChanged(let c)) where c.repoId == repoId:
-                    coalescer.request()
-                default:
-                    break
+                case .connected, .notification(.resync): true
+                case .notification(.repoChanged(let c)): c.repoId == repoId
+                case .notification(.worktreeChanged(let c)): c.repoId == repoId
+                default: false
                 }
-            }
-        }
+            },
+            refresh: { [weak self] in await self?.refresh() })
     }
 
-    public func stop() {
-        newest.stop()
-        task?.cancel()
-        task = nil
-        coalescer?.cancel()
-        coalescer = nil
-        pollTask?.cancel()
-        pollTask = nil
-        noticeTask?.cancel()
-        noticeTask = nil
+    public func stop() { feed.stop() }
+
+    /// The window is hidden: no reads until `observe` is called again. A running scan is not a read of the service; it
+    /// goes on (owner decision, swift-arch Q6).
+    public func pause() { feed.pause() }
+
+    /// The screen is discarded: no more reads, and no scan goes on walking the disk (swift-audit B1).
+    public func dispose() {
+        stopScans()
+        feed.stop()
     }
 }

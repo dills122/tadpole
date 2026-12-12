@@ -38,16 +38,21 @@ public enum SettingsField: Equatable, Sendable {
 /// shows what the service answered.
 @MainActor
 @Observable
-public final class SettingsModel {
+public final class SettingsModel: SectionHost {
     public private(set) var presentation: SettingsPresentation = .empty
+    /// The service's last status, how far to trust it, and the tasks that keep it fresh (ADR-2, ADR-3).
+    @ObservationIgnored let feed = ScreenFeed<StatusResult>()
+    /// A read has finished, **also after a failed one**: the form draws from `hasLoaded` and `loadError` together
+    /// (`SettingsView`). This is not `feed.state.hasValue`, which a failure never sets (ADR-2.3). Making the two agree
+    /// changes what the page draws after a failed first load, so it waits for the held visible batch (B4).
     public private(set) var hasLoaded = false
     /// The last successful read; a failed refresh keeps this time and the previous data.
-    public private(set) var lastUpdated: Date?
+    public var lastUpdated: Date? { feed.state.lastSuccess }
     @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
     /// Set when the last load failed for a reason other than the service being down.
-    public private(set) var loadError: String?
+    public var loadError: String? { feed.state.lastFailure?.words }
     /// Technical text behind `loadError`, shown only behind a Details control.
-    public private(set) var loadErrorDetails: String?
+    public var loadErrorDetails: String? { feed.state.lastFailure?.details }
     /// Set when the last change was refused or failed. The shown values stay the service's.
     public private(set) var changeError: String?
     public private(set) var isSaving = false
@@ -61,11 +66,9 @@ public final class SettingsModel {
     @ObservationIgnored private let login: LoginItemControl
     @ObservationIgnored private var app: AppSettings?
     @ObservationIgnored private var overrides: [RepoOverride] = []
-    @ObservationIgnored private var status: StatusResult?
+    private var status: StatusResult? { feed.state.value }
     @ObservationIgnored private var repos: [Repo] = []
     @ObservationIgnored private var serviceDown = false
-    /// Only the newest refresh may apply its answer (parallel Refresh clicks, issue #677 F7).
-    @ObservationIgnored private var newest = NewestAnswer()
     /// Counts the saves the service has accepted. A refresh whose settings were read before a save landed must not put
     /// them back, or the next edit would send the whole low-space value built from them and erase the save (issue #721).
     @ObservationIgnored private var savesAccepted = 0
@@ -82,43 +85,40 @@ public final class SettingsModel {
     }
 
     /// How a burst of events is waited out. Tests replace it, so that no clock is involved.
-    @ObservationIgnored var refreshSleeper: RefreshCoalescer.Sleeper = { try? await Task.sleep(for: $0) }
-    @ObservationIgnored private var eventTask: Task<Void, Never>?
-    @ObservationIgnored private var eventRefresh: RefreshCoalescer?
+    var refreshSleeper: RefreshCoalescer.Sleeper {
+        get { feed.coalesceSleeper }
+        set { feed.coalesceSleeper = newValue }
+    }
 
     /// Reads again (after `refreshNow`'s first read) whenever the service connects, says its attention, settings or
     /// repositories changed, or asks for a resync. Events are hints: a burst becomes one read and at most one more.
     /// Without this the page keeps "The Tadpole service is not running" after the service is back (audit item J, #722).
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
-        eventTask?.cancel()
-        eventRefresh?.cancel()
-        let coalescer = RefreshCoalescer(sleeper: refreshSleeper) { [weak self] in await self?.refresh() }
-        eventRefresh = coalescer
-        eventTask = Task { [weak self] in
-            if refreshNow { await self?.refresh() }
-            for await event in events {
-                guard !Task.isCancelled else { return }
+        feed.observe(
+            events, refreshNow: refreshNow,
+            wants: { event in
                 switch event {
                 case .connected, .notification(.resync), .notification(.attentionChanged), .notification(.settingsChanged),
                     .notification(.repoChanged):
-                    coalescer.request()
+                    true
                 case .notification(.worktreeChanged):
-                    break
+                    false
                 }
-            }
-        }
+            },
+            refresh: { [weak self] in await self?.refresh() })
     }
 
     /// Ends the observation: no more reads from events.
-    public func stop() {
-        eventTask?.cancel()
-        eventTask = nil
-        eventRefresh?.cancel()
-        eventRefresh = nil
-    }
+    public func stop() { feed.endObservation() }
+
+    /// The page is not on screen, or the window is hidden: no reads until `observe` is called again.
+    public func pause() { feed.endObservation() }
+
+    /// The model is discarded.
+    public func dispose() { feed.endObservation() }
 
     public func refresh() async {
-        let ticket = newest.begin()
+        let ticket = feed.begin()
         let savesBefore = savesAccepted
         do {
             // The three reads are independent: ask for them together.
@@ -126,33 +126,28 @@ public final class SettingsModel {
             async let settingsCall = performer.settings()
             async let reposCall = performer.repos()
             let (s, got, listed) = try await (statusCall, settingsCall, reposCall)
-            guard newest.accepts(ticket) else { return }
+            guard feed.accepts(ticket) else { return }
             // A save landed while the settings were on their way: what the service answered to the save is newer.
             if savesBefore == savesAccepted {
                 app = got.app
                 overrides = got.repoOverrides
             }
             repos = listed
-            status = s
             serviceDown = false
-            lastUpdated = refreshDate()
-            loadError = nil
-            loadErrorDetails = nil
+            feed.succeeded(s, at: refreshDate())
         } catch ClientError.notConnected, ClientError.connectionLost, ClientError.timeout {
-            guard newest.accepts(ticket) else { return }
+            guard feed.accepts(ticket) else { return }
             // Keep the last values on screen; the attention list says the service is down.
             serviceDown = true
-            loadError = nil
-            loadErrorDetails = nil
+            feed.clearFailure()
         } catch {
-            guard newest.accepts(ticket) else { return }
-            loadError = RepoActionWording.failure(error)
-            loadErrorDetails = RepoActionWording.developerDetails(error)
+            guard feed.accepts(ticket) else { return }
+            feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
         }
         let probe = shimProbe
         let checked = await BlockingWork.run(qos: .userInitiated) { probe.check() }
         // A newer refresh may have started and finished while the check ran: its answer stands.
-        guard newest.accepts(ticket) else { return }
+        guard feed.accepts(ticket) else { return }
         shim = checked
         hasLoaded = true
         rebuild()

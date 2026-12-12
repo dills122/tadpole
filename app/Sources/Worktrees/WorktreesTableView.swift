@@ -73,22 +73,16 @@ public struct WorktreesTable: View {
         self.isCurrent = isCurrent
     }
 
-    /// What the body shows. A failed first load is `failed`, never `loading`: nothing is loading then,
-    /// the next try waits for Retry or a change from the service (issue #526 F8).
-    enum Content: Equatable {
-        case loading
-        case failed(String)
-        case empty
-        case rows
-    }
+    /// What the body shows: the one rule is `ListContent` in the shared kernel (issue #669, #526 F8).
+    typealias Content = ListContent
 
     static func content(hasLoaded: Bool, loadError: String?, isEmpty: Bool) -> Content {
-        if !hasLoaded { return loadError.map { .failed($0) } ?? .loading }
-        return isEmpty ? .empty : .rows
+        ListContent.classify(hasLoaded: hasLoaded, loadError: loadError, isEmpty: isEmpty)
     }
 
-    /// The "Could not refresh" banner is for a list already on screen; a failed first load says it itself.
-    static func showsRefreshBanner(hasLoaded: Bool, loadError: String?) -> Bool { hasLoaded && loadError != nil }
+    static func showsRefreshBanner(hasLoaded: Bool, loadError: String?) -> Bool {
+        ListContent.showsRefreshBanner(hasLoaded: hasLoaded, loadError: loadError)
+    }
 
     static func failedMessage(_ reason: String) -> String { "Could not load the worktrees: \(reason)" }
 

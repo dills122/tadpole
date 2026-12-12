@@ -18,4 +18,17 @@ final class CleanupLifetimeTests: XCTestCase {
             },
             use: { $0.stop() })
     }
+
+    /// ADR-3.2: nobody calls `stop()`; dropping the model still ends its subscription.
+    func testAModelDroppedWithoutStopLetsGoOfItsEventStream() async throws {
+        let performer = try FakePerformer()
+        let events = TrackedStream()
+        await assertFreed(
+            "CleanupModel (no stop)", streams: [events],
+            build: {
+                let model = CleanupModel(repoId: nil, performer: performer)
+                model.observe(events.stream, refreshNow: false)
+                return model
+            })
+    }
 }

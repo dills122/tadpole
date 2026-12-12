@@ -143,7 +143,7 @@ enum CleanupWording {
 /// confirm. The confirm sends exactly the ids the preview said it would remove.
 @MainActor
 @Observable
-public final class CleanupModel: MutatingFlow {
+public final class CleanupModel: MutatingFlow, SectionHost {
     public enum Phase: Equatable, Sendable {
         case list
         case previewing
@@ -159,14 +159,17 @@ public final class CleanupModel: MutatingFlow {
     /// `MutatingFlow`: the preview, review, removal or result sheet is up over the list.
     public var outcomeNeedsAcknowledgement: Bool { phase != .list }
     public private(set) var selection: Set<String> = []
-    public private(set) var hasLoaded = false
+    /// The candidates, how far to trust them, and the tasks that keep them fresh (ADR-2, ADR-3).
+    @ObservationIgnored let feed: ScreenFeed<CandidatesResult>
+    /// There is a list to show: from the service, or painted from the last time.
+    public var hasLoaded: Bool { feed.state.hasValue }
     /// The last successful read; a failed refresh keeps this time and the previous data.
-    public private(set) var lastUpdated: Date?
+    public var lastUpdated: Date? { feed.state.lastSuccess }
     @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
     /// Set when the last load failed. The previous list stays on screen.
-    public private(set) var loadError: String?
+    public var loadError: String? { feed.state.lastFailure?.words }
     /// Technical text behind `loadError`, shown only behind a Details control.
-    public private(set) var loadErrorDetails: String?
+    public var loadErrorDetails: String? { feed.state.lastFailure?.details }
     public private(set) var presentation: CleanupPresentation
     /// Current worktrees are listed only when asked for (docs/design/app-ui.md 4.6.5).
     public private(set) var showCurrent = false
@@ -179,23 +182,17 @@ public final class CleanupModel: MutatingFlow {
     public private(set) var resultLists: CleanupResultLists?
     /// The time the Last active words are worked out at; moved on each minute once the list is loaded (issue #526 F7).
     public let clock: MinuteClock
-    @ObservationIgnored private var candidates: CandidatesResult?
+    private var candidates: CandidatesResult? { feed.state.value }
     @ObservationIgnored private let performer: CleanupPerformer
     /// Bumped on every phase change away from the list; a stale answer is dropped.
     @ObservationIgnored private var session = 0
-    @ObservationIgnored private var pollTask: Task<Void, Never>?
-    @ObservationIgnored private let pollInterval: Duration
-    @ObservationIgnored private let maxPolls: Int
     /// How the poll waits between two asks. Tests replace it, so that no clock is involved.
     typealias PollSleeper = @MainActor (Duration) async -> Void
-    @ObservationIgnored var pollSleeper: PollSleeper = { try? await Task.sleep(for: $0) }
-    @ObservationIgnored private var polls = 0
+    var pollSleeper: PollSleeper {
+        get { feed.pollSleeper }
+        set { feed.pollSleeper = newValue }
+    }
     @ObservationIgnored private let fromLastTimeNotice: FromLastTimeNotice
-    @ObservationIgnored private var noticeTask: Task<Void, Never>?
-    @ObservationIgnored private var eventTask: Task<Void, Never>?
-    @ObservationIgnored private var eventRefresh: RefreshCoalescer?
-    /// Bumped by every refresh; an answer or a build for an older refresh is dropped.
-    @ObservationIgnored private var refreshGeneration = 0
     /// Bumped by every build of the rows; a build that finished after a newer one started is dropped (issue #698).
     @ObservationIgnored private var buildGeneration = 0
     /// The inputs of the rows on screen, so an unchanged answer is not worded again.
@@ -213,14 +210,13 @@ public final class CleanupModel: MutatingFlow {
         self.clock = clock
         self.repoId = repoId
         self.performer = performer
-        self.pollInterval = pollInterval
-        self.maxPolls = maxPolls
+        self.feed = ScreenFeed(pollInterval: pollInterval, maxPolls: maxPolls)
         self.presentation = .empty
     }
 
     /// The list on screen is the one from the last time, painted before the service has answered (or the refresh
     /// failed). It is marked as such, and nothing can be selected or reviewed from it.
-    public private(set) var isFromLastTime = false
+    public var isFromLastTime: Bool { feed.state.origin == .cached }
     /// The screen says the list is from the last time: only once the service has not answered for a short while
     /// (`FromLastTimeNotice`), or at once when the refresh failed, so a quick answer shows no note that comes and goes
     /// (FIX-SECTION-SWAP). Selection stays off for the whole of `isFromLastTime` either way.
@@ -240,51 +236,38 @@ public final class CleanupModel: MutatingFlow {
     /// First paint from an earlier result; `refresh()` then replaces it. Marked as from the last time, with
     /// selection and review off until the first refresh lands.
     public func seed(_ result: CandidatesResult) {
-        guard !hasLoaded else { return }  // never over a list the service has already answered
-        candidates = result
-        hasLoaded = true
-        isFromLastTime = true
+        guard feed.seeded(result) else { return }  // never over a list the service has already answered
         listIsCurrent = false
         rebuild()
-        let wait = fromLastTimeNotice.wait
-        noticeTask?.cancel()
-        noticeTask = Task { [weak self] in
-            await wait()
-            guard !Task.isCancelled, let self, self.isFromLastTime else { return }
+        feed.startNotice(after: fromLastTimeNotice.wait) { [weak self] in
+            guard let self, self.isFromLastTime else { return }
             self.showsFromLastTimeNotice = true
         }
     }
 
     private func endNoticeWait(show: Bool) {
-        noticeTask?.cancel()
-        noticeTask = nil
+        feed.cancelNotice()
         showsFromLastTimeNotice = show
     }
 
     public func refresh() async {
         clock.start()
-        refreshGeneration += 1
-        let mine = refreshGeneration
+        let mine = feed.begin()
         let lossesAtStart = connectionLosses
         do {
             let answer = try await performer.candidates(repoId: repoId)
             // A later refresh owns the outcome; this answer is older than the one it will apply.
-            guard mine == refreshGeneration else { return }
+            guard feed.accepts(mine) else { return }
             // The rows are worded off the main actor (issue #698): a poll every 3 s while sizes are measured rebuilt
             // every row on it (50 ms at 200 rows, 150 ms at 2,000 [measured, release]). An answer equal to the one
             // on screen is not worded again, and the view is not told anything changed.
             guard let built = await presentationFor(answer, losses: lossesAtStart, refresh: mine) else { return }
-            candidates = answer
+            feed.succeeded(answer, at: refreshDate())
             let selectable = Set(answer.candidates.filter(\.selectable).map(\.worktree.id))
             // Observed values are set only when they change: an unchanged poll then redraws nothing.
             let kept = selection.intersection(selectable)
             if kept != selection { selection = kept }
-            if !hasLoaded { hasLoaded = true }
-            lastUpdated = refreshDate()
-            if loadError != nil { loadError = nil }
-            if loadErrorDetails != nil { loadErrorDetails = nil }
-            if isFromLastTime { isFromLastTime = false }
-            if noticeTask != nil || showsFromLastTimeNotice { endNoticeWait(show: false) }
+            if feed.isWaitingForNotice || showsFromLastTimeNotice { endNoticeWait(show: false) }
             // An answer read before a loss that landed after it is the list from before the outage.
             let stillLive = lossesAtStart == connectionLosses
             if stillLive { connectionLost = false }
@@ -297,9 +280,8 @@ public final class CleanupModel: MutatingFlow {
             }
             scheduleMeasuringPoll()
         } catch {
-            guard mine == refreshGeneration else { return }
-            loadError = RepoActionWording.failure(error)
-            loadErrorDetails = RepoActionWording.developerDetails(error)
+            guard feed.accepts(mine) else { return }
+            feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
             // What is on screen may be old now; it is not kept for next time.
             listIsCurrent = false
             // A list from the last time that could not be refreshed: the screen says so now.
@@ -317,13 +299,13 @@ public final class CleanupModel: MutatingFlow {
     ) async -> (presentation: CleanupPresentation?, inputs: CleanupBuildInputs)? {
         while true {
             let inputs = CleanupBuildInputs(
-                candidates: answer, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls,
+                candidates: answer, showCurrent: showCurrent, sort: sort, measuring: !feed.pollsExhausted,
                 selectionOff: false, current: losses == connectionLosses)
             if inputs == builtInputs { return (nil, inputs) }
             buildGeneration += 1
             let build = buildGeneration
             let made = await Self.build(inputs, with: presentationBuilder)
-            guard refresh == refreshGeneration else { return nil }
+            guard feed.accepts(refresh) else { return nil }
             if build == buildGeneration { return (made, inputs) }
         }
     }
@@ -343,38 +325,22 @@ public final class CleanupModel: MutatingFlow {
     /// While a size is not measured yet, asks again after a short wait, a bounded number of times. The list on
     /// screen is replaced only by an answer, never cleared.
     private func scheduleMeasuringPoll() {
-        pollTask?.cancel()
-        guard hasRowsMeasuring else { polls = 0; return }
-        guard polls < maxPolls else { return }
-        polls += 1
-        let wait = pollInterval
-        let sleeper = pollSleeper
-        pollTask = Task { [weak self] in
-            await sleeper(wait)
-            guard !Task.isCancelled else { return }
-            await self?.refresh()
-        }
+        feed.schedulePoll(awaiting: hasRowsMeasuring) { [weak self] in await self?.refresh() }
     }
 
     /// Events are hints; a burst becomes one refresh and, at most, one trailing refresh.
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
-        eventTask?.cancel()
-        eventRefresh?.cancel()
-        let refresh = RefreshCoalescer { [weak self] in await self?.refresh() }
-        eventRefresh = refresh
         let repoId = self.repoId
-        eventTask = Task { [weak self] in
-            if refreshNow { await self?.refresh() }
-            for await event in events {
-                guard !Task.isCancelled else { return }
+        feed.observe(
+            events, refreshNow: refreshNow,
+            wants: { event in
                 switch event {
-                case .connected, .notification(.resync): refresh.request()
-                case .notification(.worktreeChanged(let change)) where repoId == nil || change.repoId == repoId:
-                    refresh.request()
-                default: break
+                case .connected, .notification(.resync): true
+                case .notification(.worktreeChanged(let change)): repoId == nil || change.repoId == repoId
+                default: false
                 }
-            }
-        }
+            },
+            refresh: { [weak self] in await self?.refresh() })
     }
 
     /// The window's word on the connection to the service. A loss makes every row stop saying "Active now" at once, with
@@ -391,17 +357,20 @@ public final class CleanupModel: MutatingFlow {
 
     public func stop() {
         // A closed screen must not publish a late answer or restart its measuring poll.
-        refreshGeneration += 1
         buildGeneration += 1
-        eventTask?.cancel()
-        eventTask = nil
-        eventRefresh?.cancel()
-        eventRefresh = nil
-        pollTask?.cancel()
-        pollTask = nil
-        noticeTask?.cancel()
-        noticeTask = nil
+        // Answers on the way are dropped; a read started later without `observe` still applies (`refresh()` after a stop).
+        feed.stop(refusingLaterReads: false)
         clock.stop()
+    }
+
+    /// The window is hidden or the section is not on screen: no reads until `observe` is called again.
+    public func pause() { stop() }
+
+    /// The screen is discarded: a preview that waits for the service is dropped (it deletes nothing), then it stops.
+    /// A running removal is not touched (`cancel()` refuses it): its result stays reachable.
+    public func dispose() {
+        cancel()
+        stop()
     }
 
     /// A header was clicked: that column leads. Clicking it again reverses it. A first click on Size shows the
@@ -421,10 +390,10 @@ public final class CleanupModel: MutatingFlow {
         do {
             let days = try await performer.idleDays(repoId: repoId)
             // A newer refresh (or `stop()`) came while this was read: its answer is the one that counts.
-            guard refresh == refreshGeneration else { return }
+            guard feed.accepts(refresh) else { return }
             idleDays = days
         } catch {
-            guard refresh == refreshGeneration else { return }
+            guard feed.accepts(refresh) else { return }
             idleDays = nil
             AppLog.cleanup.error("Could not read the idle days: \(AppLog.kind(error), privacy: .public)")
         }
@@ -552,7 +521,7 @@ public final class CleanupModel: MutatingFlow {
             return
         }
         let inputs = CleanupBuildInputs(
-            candidates: candidates, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls,
+            candidates: candidates, showCurrent: showCurrent, sort: sort, measuring: !feed.pollsExhausted,
             selectionOff: isFromLastTime, current: !isFromLastTime && loadError == nil && !connectionLost)
         presentation = presentationBuilder(inputs).with(selection: selection)
         builtInputs = inputs
