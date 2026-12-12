@@ -65,6 +65,8 @@ public struct SettingsPresentation: Equatable, Sendable {
         public let minimumGB: Int?
         public let minimumText: String
         public let isBelowMinimum: Bool
+        public var setMinimumLabel: String { "Set minimum free space for \(name)" }
+        public var clearMinimumLabel: String { "Clear minimum for \(name)" }
     }
 
     /// Nil until the service has answered: no number of our own is shown in its place.

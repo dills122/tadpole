@@ -557,6 +557,7 @@ final class ManualTimer: @unchecked Sendable {
                 return ready
             }
             for wake in ready { wake.resume() }
+            return Task {}
         }
     }
 

@@ -156,6 +156,9 @@ public final class CleanupModel {
     public private(set) var phase: Phase = .list
     public private(set) var selection: Set<String> = []
     public private(set) var hasLoaded = false
+    /// The last successful read; a failed refresh keeps this time and the previous data.
+    public private(set) var lastUpdated: Date?
+    @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
     /// Set when the last load failed. The previous list stays on screen.
     public private(set) var loadError: String?
     /// Technical text behind `loadError`, shown only behind a Details control.
@@ -185,6 +188,8 @@ public final class CleanupModel {
     @ObservationIgnored private var polls = 0
     @ObservationIgnored private let fromLastTimeNotice: FromLastTimeNotice
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    @ObservationIgnored private var eventTask: Task<Void, Never>?
+    @ObservationIgnored private var eventRefresh: RefreshCoalescer?
     /// Bumped by every refresh; an answer or a build for an older refresh is dropped.
     @ObservationIgnored private var refreshGeneration = 0
     /// Bumped by every build of the rows; a build that finished after a newer one started is dropped (issue #698).
@@ -265,6 +270,7 @@ public final class CleanupModel {
             let kept = selection.intersection(selectable)
             if kept != selection { selection = kept }
             if !hasLoaded { hasLoaded = true }
+            lastUpdated = refreshDate()
             if loadError != nil { loadError = nil }
             if loadErrorDetails != nil { loadErrorDetails = nil }
             if isFromLastTime { isFromLastTime = false }
@@ -337,7 +343,35 @@ public final class CleanupModel {
         }
     }
 
+    /// Events are hints; a burst becomes one refresh and, at most, one trailing refresh.
+    public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
+        eventTask?.cancel()
+        eventRefresh?.cancel()
+        let refresh = RefreshCoalescer { [weak self] in await self?.refresh() }
+        eventRefresh = refresh
+        let repoId = self.repoId
+        eventTask = Task { [weak self] in
+            if refreshNow { await self?.refresh() }
+            for await event in events {
+                guard !Task.isCancelled else { return }
+                switch event {
+                case .connected, .notification(.resync): refresh.request()
+                case .notification(.worktreeChanged(let change)) where repoId == nil || change.repoId == repoId:
+                    refresh.request()
+                default: break
+                }
+            }
+        }
+    }
+
     public func stop() {
+        // A closed screen must not publish a late answer or restart its measuring poll.
+        refreshGeneration += 1
+        buildGeneration += 1
+        eventTask?.cancel()
+        eventTask = nil
+        eventRefresh?.cancel()
+        eventRefresh = nil
         pollTask?.cancel()
         pollTask = nil
         noticeTask?.cancel()

@@ -245,9 +245,21 @@ public final class AppModel {
     public var attentionGroupCount: Int { AttentionGroups.count(status?.attention ?? []) }
 
     /// The toolbar's Refresh and the menu's Cmd-R: read every open list again.
+    public private(set) var isRefreshing = false
+    @ObservationIgnored private var manualRefresh: Task<Void, Never>?
+
     public func refreshAll() async {
         personAsked()
-        await dialogClosed()
+        if let manualRefresh { await manualRefresh.value; return }
+        isRefreshing = true
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.dialogClosed()
+        }
+        manualRefresh = task
+        await task.value
+        manualRefresh = nil
+        isRefreshing = false
     }
 
     // MARK: First launch (owner decision 2026-12-08: open the window only when no repository is enrolled)
@@ -383,9 +395,10 @@ public final class AppModel {
     public func dialogClosed() async {
         // A removal, pause or unenroll may have changed what a kept list says.
         workspace.dropSnapshots()
-        await repos.refresh()
-        await workspace.refresh()
-        await refreshStatus()
+        async let lists: Void = repos.refresh()
+        async let screens: Void = workspace.refresh()
+        async let status: Void = refreshStatus()
+        _ = await (lists, screens, status)
     }
 
     /// User clicked "Start service". The only path that registers the launchd agent.
@@ -403,9 +416,21 @@ public final class AppModel {
         launchAgent = registrar.status()
     }
 
+    private func registrationPhase(_ state: ConnectionState) -> Int {
+        switch state {
+        case .idle: 0
+        case .connecting: 1
+        case .connected: 2
+        case .registryUnavailable: 3
+        case .daemonDown: 4
+        case .incompatible: 5
+        }
+    }
+
     private func apply(_ state: ConnectionState) {
+        if registrationPhase(connection) != registrationPhase(state) { launchAgent = registrar.status() }
         connection = state
-        launchAgent = registrar.status()
+        workspace.setConnected(state.isConnected)
         if case .connected(let s) = state { status = s }
         if !state.isConnected { status = nil }
     }

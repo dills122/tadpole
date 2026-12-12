@@ -12,6 +12,9 @@ public final class SpaceModel {
     public let repoId: String
     public private(set) var presentation: SpacePresentation = .make(worktrees: [], scans: [:])
     public private(set) var hasLoaded = false
+    /// The last successful read; a failed refresh keeps this time and the previous data.
+    public private(set) var lastUpdated: Date?
+    @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
     /// Set when the last refresh failed. The previous list stays on screen.
     public private(set) var loadError: String?
     /// Technical text behind `loadError`, shown only behind a Details control.
@@ -107,6 +110,7 @@ public final class SpaceModel {
             let live = Set(worktrees.map(\.id))
             scans = scans.filter { live.contains($0.key) }
             hasLoaded = true
+            lastUpdated = refreshDate()
             isFromLastTime = false
             endNoticeWait(show: false)
             loadError = nil

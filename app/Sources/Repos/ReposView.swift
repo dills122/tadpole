@@ -60,6 +60,7 @@ public struct ReposView: View {
                     ? (onRowRequest ?? { kind, id in model.request(kind, repoId: id) }) : nil)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .updatedAt(model.lastUpdated)
     }
 
     @ViewBuilder private var enrollControls: some View {

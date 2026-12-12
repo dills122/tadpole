@@ -40,6 +40,9 @@ public enum SettingsField: Equatable, Sendable {
 public final class SettingsModel {
     public private(set) var presentation: SettingsPresentation = .empty
     public private(set) var hasLoaded = false
+    /// The last successful read; a failed refresh keeps this time and the previous data.
+    public private(set) var lastUpdated: Date?
+    @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
     /// Set when the last load failed for a reason other than the service being down.
     public private(set) var loadError: String?
     /// Technical text behind `loadError`, shown only behind a Details control.
@@ -81,6 +84,7 @@ public final class SettingsModel {
             repos = listed
             status = s
             serviceDown = false
+            lastUpdated = refreshDate()
             loadError = nil
             loadErrorDetails = nil
         } catch ClientError.notConnected, ClientError.connectionLost, ClientError.timeout {

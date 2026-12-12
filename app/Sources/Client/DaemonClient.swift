@@ -28,18 +28,22 @@ public actor DaemonClient {
     private var runTask: Task<Void, Never>?
     private var connection: UnixSocketConnection?
     private var nextId = 1
-    private var pending: [RequestId: CheckedContinuation<Data, Error>] = [:]
+    private struct Pending {
+        let continuation: CheckedContinuation<Data, Error>
+        var timer: Task<Void, Never>?
+    }
+    private var pending: [RequestId: Pending] = [:]
 
     /// Arms a request's timeout: after the duration, call the closure. The real one sleeps on a task;
     /// tests pass one they fire by hand, so no test waits on the clock (checklist 3.4).
-    public typealias RequestTimer = @Sendable (Duration, @escaping @Sendable () async -> Void) -> Void
+    public typealias RequestTimer = @Sendable (Duration, @escaping @Sendable () async -> Void) -> Task<Void, Never>
 
     /// How a reconnect waits. Tests advance retries without waiting for wall-clock time.
     public typealias ReconnectSleeper = @Sendable (Duration) async -> Void
 
     public static let sleepingTimer: RequestTimer = { duration, fire in
         Task {
-            try? await Task.sleep(for: duration)
+            do { try await Task.sleep(for: duration) } catch { return }
             await fire()
         }
     }
@@ -261,7 +265,7 @@ public actor DaemonClient {
         let timeout = timeout ?? requestTimeout
         let timer = self.timer
         let data: Data = try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
+            pending[id] = Pending(continuation: continuation)
             do {
                 try conn.send(payload)
             } catch {
@@ -271,7 +275,7 @@ public actor DaemonClient {
                 continuation.resume(throwing: (error as? ClientError) ?? ClientError.connectionLost)
                 return
             }
-            timer(timeout) { [weak self] in await self?.expire(id) }
+            pending[id]?.timer = timer(timeout) { [weak self] in await self?.expire(id) }
         }
         do {
             return try decoder.decode(RPCResponse<R>.self, from: data).result
@@ -281,13 +285,18 @@ public actor DaemonClient {
     }
 
     private func expire(_ id: RequestId) {
-        pending.removeValue(forKey: id)?.resume(throwing: ClientError.timeout)
+        guard let request = pending.removeValue(forKey: id) else { return }
+        request.timer?.cancel()
+        request.continuation.resume(throwing: ClientError.timeout)
     }
 
     private func failPending(with error: ClientError) {
         let all = pending
         pending = [:]
-        for (_, c) in all { c.resume(throwing: error) }
+        for (_, request) in all {
+            request.timer?.cancel()
+            request.continuation.resume(throwing: error)
+        }
     }
 
     // MARK: Incoming
@@ -307,7 +316,9 @@ public actor DaemonClient {
             return
         }
         // An error with a null id (for example parse_error) matches no request.
-        guard let id = probe.id, let continuation = pending.removeValue(forKey: id) else { return }
+        guard let id = probe.id, let request = pending.removeValue(forKey: id) else { return }
+        request.timer?.cancel()
+        let continuation = request.continuation
         if let error = probe.error {
             continuation.resume(throwing: ClientError.rpc(error))
         } else {

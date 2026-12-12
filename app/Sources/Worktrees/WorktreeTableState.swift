@@ -44,9 +44,9 @@ public final class MemoryWorktreeSortStore: WorktreeSortStore {
 @Observable
 public final class WorktreeTableState {
     public private(set) var rows: [WorktreeTableRow] = []
-    public private(set) var sort: [WorktreeSort]
-    public var search = ""
-    public var chips: Set<WorktreeTableQuery.Chip> = []
+    public private(set) var sort: [WorktreeSort] { didSet { rebuildQuery() } }
+    public var search = "" { didSet { rebuildQuery() } }
+    public var chips: Set<WorktreeTableQuery.Chip> = [] { didSet { rebuildQuery() } }
     public var selection: String?
     /// The person wants the inspector open (the toggle, Command-Option-I). Whether the panel is
     /// drawn also depends on a selected row: see `inspectorVisible`.
@@ -64,13 +64,18 @@ public final class WorktreeTableState {
     }
 
     /// The rows in the order shown: filtered by the search and the chips, then sorted.
-    public var visible: [WorktreeTableRow] {
-        // Read rows even when using the prepared order, so Observation tracks list changes.
-        let rows = self.rows
+    public private(set) var visible: [WorktreeTableRow] = []
+    private var chipCounts: [WorktreeTableQuery.Chip: Int] = [:]
+
+    private func rebuildQuery() {
         if preparedSort == sort, let preparedRows {
-            return WorktreeTableQuery.filtered(preparedRows, search: search, chips: chips)
+            visible = WorktreeTableQuery.filtered(preparedRows, search: search, chips: chips)
+        } else {
+            visible = WorktreeTableQuery.sorted(WorktreeTableQuery.filtered(rows, search: search, chips: chips), by: sort)
         }
-        return WorktreeTableQuery.sorted(WorktreeTableQuery.filtered(rows, search: search, chips: chips), by: sort)
+        chipCounts = Dictionary(uniqueKeysWithValues: WorktreeTableQuery.Chip.allCases.map {
+            ($0, WorktreeTableQuery.count($0, in: rows, search: search, otherChips: chips))
+        })
     }
 
     public var footer: String { WorktreeTableQuery.footer(all: rows, shown: visible) }
@@ -79,7 +84,7 @@ public final class WorktreeTableState {
     public var isFiltering: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty || !chips.isEmpty }
 
     public func count(_ chip: WorktreeTableQuery.Chip) -> Int {
-        WorktreeTableQuery.count(chip, in: rows, search: search, otherChips: chips)
+        chipCounts[chip] ?? 0
     }
 
     /// New rows from the daemon. The selection stays on its worktree if it is still listed.
@@ -87,6 +92,7 @@ public final class WorktreeTableState {
         preparedRows = nil
         preparedSort = nil
         rows = new
+        rebuildQuery()
         if let selection, !new.contains(where: { $0.id == selection }) { self.selection = nil }
     }
 
@@ -96,6 +102,7 @@ public final class WorktreeTableState {
         preparedRows = ordered
         preparedSort = sort
         rows = new
+        rebuildQuery()
         if let selection, !new.contains(where: { $0.id == selection }) { self.selection = nil }
     }
 

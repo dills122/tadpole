@@ -61,6 +61,7 @@ public struct SettingsScreen: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .updatedAt(model.lastUpdated)
     }
 }
 
@@ -230,13 +231,17 @@ public struct SettingsContentView: View {
                             text: Binding(get: { minimum(v) }, set: { minimumText[v.id] = $0 }),
                             placeholder: "e.g. 20", unit: "GB", onSubmit: { setMinimum(v) })
                         Button("Set minimum") { setMinimum(v) }.disabled(!canSetMinimum(v))
+                            .accessibilityLabel(v.setMinimumLabel)
                         if v.minimumGB != nil {
                             Button("Clear") { onMinimum(v.id, nil); minimumText[v.id] = nil }
+                                .accessibilityLabel(v.clearMinimumLabel)
                         }
                         savedMark(.minimum(volumeId: v.id))
                         Spacer(minLength: 0)
                     }
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(v.name)
             }
         }
     }
