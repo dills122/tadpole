@@ -30,7 +30,10 @@ public actor DaemonClient {
     private var nextId = 1
     private struct Pending {
         let continuation: CheckedContinuation<Data, Error>
+        let connection: UnixSocketConnection
         var timer: Task<Void, Never>?
+        /// The queued write of this request; not done means part of it may still wait for the daemon to read.
+        var write: UnixSocketConnection.WriteTicket?
     }
     private var pending: [RequestId: Pending] = [:]
 
@@ -79,15 +82,27 @@ public actor DaemonClient {
 
     public func start() {
         guard runTask == nil else { return }
-        runTask = Task { [weak self] in await self?.runLoop() }
+        // A stop that is still waiting for the old run to end finishes first: two runs never overlap (swift-audit B3, N).
+        let ending = ending
+        runTask = Task { [weak self] in
+            await ending?.value
+            if Task.isCancelled { return }
+            await self?.runLoop()
+        }
     }
+
+    /// The run a `stop()` cancelled. A `start()` after it waits for it.
+    private var ending: Task<Void, Never>?
 
     public func stop() async {
         let task = runTask
         runTask = nil
         task?.cancel()
+        if let task { ending = task }
         connection?.close()
         await task?.value
+        // A `start()` made while this stop waited owns the connection and the requests now; touching them would undo it.
+        guard runTask == nil else { return }
         failPending(with: ClientError.connectionLost)
         states.yield(.idle)
     }
@@ -190,7 +205,7 @@ public actor DaemonClient {
     private func probeRegistry(_ conn: UnixSocketConnection) async {
         var attempt = 1
         while !Task.isCancelled {
-            try? await Task.sleep(for: policy.delay(forAttempt: attempt))
+            await reconnectSleeper(policy.delay(forAttempt: attempt))
             if Task.isCancelled || connection !== conn { return }
             attempt += 1
             do {
@@ -265,17 +280,15 @@ public actor DaemonClient {
         let timeout = timeout ?? requestTimeout
         let timer = self.timer
         let data: Data = try await withCheckedThrowingContinuation { continuation in
-            pending[id] = Pending(continuation: continuation)
-            do {
-                try conn.send(payload)
-            } catch {
-                // `send` says whether anything left: `notConnected` means never sent, so
-                // nothing can have changed; `connectionLost` means it may have been read.
-                pending[id] = nil
-                continuation.resume(throwing: (error as? ClientError) ?? ClientError.connectionLost)
-                return
+            // The timeout is armed before the write is queued, and the write never runs on this actor: a daemon that is
+            // not reading (an inline removal) can block it for as long as it likes (swift-audit B3, G).
+            var request = Pending(continuation: continuation, connection: conn)
+            request.timer = timer(timeout) { [weak self] in await self?.expire(id) }
+            request.write = conn.enqueue(payload) { [weak self] failure in
+                guard let failure else { return }
+                Task { await self?.writeFailed(id, failure) }
             }
-            pending[id]?.timer = timer(timeout) { [weak self] in await self?.expire(id) }
+            pending[id] = request
         }
         do {
             return try decoder.decode(RPCResponse<R>.self, from: data).result
@@ -288,6 +301,17 @@ public actor DaemonClient {
         guard let request = pending.removeValue(forKey: id) else { return }
         request.timer?.cancel()
         request.continuation.resume(throwing: ClientError.timeout)
+        // Half a request on the wire: nothing written after it could be read as a message. End this connection; the
+        // run loop reconnects.
+        if let write = request.write, !write.isDone { request.connection.close() }
+    }
+
+    /// The write of a request failed. `notConnected` means nothing left, so nothing can have changed; `connectionLost`
+    /// means part of it may have been read.
+    private func writeFailed(_ id: RequestId, _ error: ClientError) {
+        guard let request = pending.removeValue(forKey: id) else { return }
+        request.timer?.cancel()
+        request.continuation.resume(throwing: error)
     }
 
     private func failPending(with error: ClientError) {

@@ -33,6 +33,8 @@ final class TestDaemon: @unchecked Sendable {
     private var methods: [String] = []
     private var requestWaiters: [(method: String, wake: CheckedContinuation<Void, Never>)] = []
     private var rawRequests: [Data] = []
+    private var stallMethod: String?
+    private let stallGate = DispatchSemaphore(value: 0)
 
     init(handler: @escaping Handler = TestDaemon.defaultHandler) throws {
         var template = Array((NSTemporaryDirectory() + "tp-XXXXXX").utf8CString)
@@ -80,8 +82,14 @@ final class TestDaemon: @unchecked Sendable {
         Thread { [self] in acceptLoop(fd) }.start()
     }
 
+    /// After it has answered `method`, the daemon reads nothing more from that connection until `releaseStall()` or
+    /// `stop()`: its receive buffer fills and the client's writes back up, as with a daemon busy in an inline removal.
+    func stallReads(after method: String) { lock.withLock { stallMethod = method } }
+    func releaseStall() { stallGate.signal() }
+
     /// Stops listening and closes connections. `unlink: false` leaves a stale socket file.
     func stop(unlink: Bool = true) {
+        stallGate.signal()
         lock.lock()
         let fd = listenFd
         listenFd = -1
@@ -114,6 +122,9 @@ final class TestDaemon: @unchecked Sendable {
         while true {
             let fd = accept(listenFd, nil, nil)
             if fd < 0 { return }
+            // A client that went away must make a reply fail with an error, not kill the test process with SIGPIPE.
+            var on: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
             lock.lock(); conns.append(fd); lock.unlock()
             Thread { [self] in serve(fd) }.start()
         }
@@ -148,6 +159,7 @@ final class TestDaemon: @unchecked Sendable {
     private func handle(_ line: Data, on fd: Int32) {
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let method = obj["method"] as? String else { return }
+        defer { if lock.withLock({ stallMethod }) == method { stallGate.wait() } }
         lock.lock()
         methods.append(method)
         rawRequests.append(line)
