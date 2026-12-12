@@ -60,8 +60,10 @@ public final class AppModel {
     /// The Launchers section's Set Up and Undo (launcher setup slice 2). It runs the bundled `tadpole launchers` only
     /// after a sheet that showed the change is confirmed; listing and previews change nothing.
     @ObservationIgnored public let launchers: LaunchersModel
-    /// The About sheet (item #348): version, license, credit, links, and the button that opens the Releases page.
+    /// The About sheet (item #348; cut down to icon, name, version, credit and two links, owner 2026-12-11).
     @ObservationIgnored public let about: AboutModel
+    /// Settings' Updates section: the opt-in switch, Check now and what a check sends (moved from About, 2026-12-11).
+    @ObservationIgnored public let updates: UpdatesModel
     /// The main window's own screens and selected section (item UI-1, docs/design/app-ui.md 4.5).
     @ObservationIgnored public let workspace: WindowWorkspace
     /// Whether the main window's sidebar is shown (the View menu item and the window share it).
@@ -108,10 +110,12 @@ public final class AppModel {
         self.workGuard = workGuard
         self.setup = setup
         self.launchers = launchers
-        self.about = AboutModel(
-            info: { AboutInfo(appVersion: aboutSource.appVersion, installedVersion: nil, updatePending: setup.updatePending) },
-            installedVersion: aboutSource.installedVersion,
-            opener: aboutSource.opener, updater: aboutSource.updater)
+        let appInfo: @MainActor () -> AboutInfo = {
+            AboutInfo(appVersion: aboutSource.appVersion, build: aboutSource.build, installedVersion: nil, updatePending: setup.updatePending)
+        }
+        self.about = AboutModel(info: appInfo, opener: aboutSource.opener)
+        self.updates = UpdatesModel(
+            info: appInfo, installedVersion: aboutSource.installedVersion, opener: aboutSource.opener, updater: aboutSource.updater)
         self.client = client
         self.registrar = registrar
         self.firstLaunch = firstLaunch
@@ -131,6 +135,8 @@ public final class AppModel {
         self.launchAgent = registrar.status()
         // One sheet at a time: About closes before the update guide opens.
         about.onFinishUpdating = { [weak self] in self?.openFinishGuide() }
+        // Settings is a page, not a sheet: its Finish Updating asks the same request (refused while a sheet is up).
+        updates.onFinishUpdating = { [weak self] in self?.openFinishGuide() }
         // Quit and an update's relaunch ask this (audit F4); nothing else reads it.
         workGuard.isBusy = { [weak self] in self?.isBusyWithWork ?? false }
         // Only an update's relaunch asks this (#547): it also waits until the work's outcome sheet is closed.
@@ -291,7 +297,7 @@ public final class AppModel {
     /// The update guide is up.
     public var windowFinishGuideOpen: Bool { setup.finishGuideOpen }
 
-    /// "Finish Updating…" from the banner or from About: shows the guide. From About it is a handover: About closes
+    /// "Finish Updating…" from the banner, Settings' Updates section or About: shows the guide. From About it is a handover: About closes
     /// first. Refused while any other sheet is up.
     public func openFinishGuide() {
         guard mayOpen(.finishUpdating) else { return }

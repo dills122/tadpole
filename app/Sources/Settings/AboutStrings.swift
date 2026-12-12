@@ -1,12 +1,19 @@
 import Foundation
 
-/// Every sentence of the About screen except the credit line, which lives in `AboutLinks`. One list so the owner can
-/// review the wording; the raw value is the sentence and `{name}` marks a place that is filled in.
+/// Every sentence of the About sheet, and of the Updates and Help and information sections of Settings that took over
+/// About's longer text (owner, 2026-12-11: "cut it down a lot"), except the credit line, which lives in `AboutLinks`. One
+/// list so the owner can review the wording; the raw value is the sentence and `{name}` marks a place that is filled in.
 public enum AboutStrings: String, CaseIterable, Sendable {
     case title = "About Tadpole"
-    case tagline = "Tadpole lets new Git worktrees share disk space instead of each holding a full copy of your files. Making a worktree takes longer than with plain Git: about three times as long in a repository of many small files."
+    // About: the icon, the name, the version and build, the credit, two links and Close. No paragraphs.
+    case appName = "Tadpole"
     case versionLine = "Version {version}"
-    case versionUnknown = "Version not known. This copy of the app was not packaged as Tadpole.app."
+    case versionBuildLine = "Version {version} ({build})"
+    case versionUnknown = "Version not known: not packaged as Tadpole.app"
+    case linkWebsite = "Website"
+    // Settings, Help and information: what About said before 2026-12-11 and no longer shows.
+    case helpTitle = "Help and information"
+    case speedLine = "Making a worktree takes longer than with plain Git: about three times as long in a repository of many small files."
     case installedLine = "The programs Tadpole set up on this Mac are version {version}."
     case licenseLine = "Free and open source under the Apache License 2.0."
     case updateTitle = "Updates"
@@ -21,7 +28,6 @@ public enum AboutStrings: String, CaseIterable, Sendable {
     case openReleasesHelp = "Opens the Releases page in your browser. Tadpole itself makes no network call."
     case finishUpdatingNote = "This copy of the app is newer than the programs it set up. Finish the update to switch them over."
     case finishUpdating = "Finish Updating…"
-    case linksTitle = "Links"
     case linkRepository = "Project page on GitHub"
     case linkIssues = "Report a problem on GitHub"
     case linkLicense = "Read the license"

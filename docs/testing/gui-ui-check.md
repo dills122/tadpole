@@ -271,9 +271,9 @@ moved-project Attention item does not come back; that is expected).
 
 Operator: `scenario held-update` (the next Set Up stays on "working").
 
-1. Tadpole > **About Tadpole** > **Check now**. Sparkle offers
-   `9.0.0-guirun.2`: **Install Update**. Wait for **Install and Relaunch** but do
-   not click it yet. **Close** the About sheet.
+1. **Settings** (sidebar) > **Updates** > **Check now** (in About until
+   2026-12-11). Sparkle offers `9.0.0-guirun.2`: **Install Update**. Wait for
+   **Install and Relaunch** but do not click it yet.
 2. File > **Set Up Tadpole…**, **Continue** on each screen, then **Set Up**. It
    stays on "working".
 3. Click **Install and Relaunch** in Sparkle's window.

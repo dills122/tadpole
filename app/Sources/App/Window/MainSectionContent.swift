@@ -163,7 +163,7 @@ struct MainSectionContent: View {
             if let settings = model.workspace.settings {
                 SettingsScreen(
                     model: settings, onResume: { id in Task { await model.requestRepoAction(.resume, repoId: id) } },
-                    onAbout: { model.openAbout() })
+                    onAbout: { model.openAbout() }, updates: model.updates, info: model.about)
             } else {
                 CenteredLoading("Loading settings")
             }

@@ -256,7 +256,7 @@ In this order, all in the app, before the helper is started:
 
 ## 7. Interplay with Sparkle's relaunch and the quit path of #647
 
-1. The person presses Check now (About), then **Install Update**, then **Install and Relaunch** in Sparkle's window.
+1. The person presses Check now (Settings > Updates; it was in About until 2026-12-11), then **Install Update**, then **Install and Relaunch** in Sparkle's window.
 2. Sparkle's installer asks the app to quit with a quit Apple Event. With the #647 fix, every quit goes through one path: ask `WorkGuard` first; if refused, say why in front; if allowed, end the attached sheets, then terminate; a refused quit Apple Event is answered with -128 ("User canceled"), which `tadpole setup` already reads [read in code: `app/Sources/App/Window/QuitRequest.swift`, merged in #650; [measured] in scratch builds per #650; unverified on a real Mac end to end]. Before that fix, an open About sheet dropped the quit and the installer waited for ever (#647). **alpha.3 ships this fix**, so the first update a fixed updater delivers is alpha.3 to alpha.4 ([decision 5](#12-decisions-owner-2026-12-11)).
 3. Sparkle swaps the bundle and relaunches the new build (0.3 s with no sheet, [measured in #647]).
 4. The new app does the dry-run look and opens the offer ([section 3.1](#31-step-by-step)).

@@ -171,9 +171,12 @@ display.
 ### S1: Install and Relaunch with the About sheet open (the #647 bug)
 
 1. Click the Tadpole menu bar icon, then **Open Tadpole**.
-2. Menu bar: **Tadpole > About Tadpole**. Leave the About sheet open.
-3. Click **Check now**. Sparkle offers `9.0.0-guirun.2`. Click **Install Update**.
-4. When it is ready, click **Install and Relaunch**. Do not close the About sheet first.
+2. In the window's sidebar click **Settings**. Under **Updates** click **Check now**
+   (Check now moved from About to Settings on 2026-12-11). Sparkle offers
+   `9.0.0-guirun.2`. Click **Install Update**.
+3. When Sparkle shows **Install and Relaunch**, open **Tadpole > About Tadpole** and
+   leave the About sheet open.
+4. Click **Install and Relaunch**. Do not close the About sheet first.
 
 Expected: within about 10 seconds Tadpole quits and comes back by itself; **About
 Tadpole** shows `9.0.0-guirun.2`. A "Finish updating" offer may appear; that is
@@ -215,9 +218,9 @@ After the answers, `scenario S3 end` releases the held setup: click **Done** on 
 The operator's `scenario S4 begin` turns busy on.
 
 0. No setup screen is open (S3's result was closed with **Done**).
-1. **Tadpole > About Tadpole**, **Check now**, **Install Update**. Wait until
-   Sparkle shows **Install and Relaunch**; do not click it yet. Click **Close** on
-   the About sheet (the About sheet cannot show while the setup sheet is open).
+1. **Settings** (sidebar) > **Updates** > **Check now**, **Install Update**. Wait
+   until Sparkle shows **Install and Relaunch**; do not click it yet. No About
+   sheet is needed (Check now is in Settings since 2026-12-11).
 2. Close the popover (Esc) and click the Tadpole window's title bar, so the menu
    bar reads **Tadpole File Edit…**; another app in front shows its own menus.
    Then **File > Set Up Tadpole…**, **Continue** on each screen, **Set Up**. It

@@ -23,22 +23,25 @@ final class FakeUpdater: UpdateChecking {
     func checkNow() { checks += 1 }
 }
 
-private let info = AboutInfo(appVersion: "0.1.0-alpha.1", installedVersion: "0.1.0-alpha.1", updatePending: false)
+private let sameVersions = AboutInfo(appVersion: "0.1.0-alpha.1", installedVersion: "0.1.0-alpha.1", updatePending: false)
 
 @MainActor
 final class UpdateCheckingTests: XCTestCase {
-    func make(_ updater: UpdateChecking) -> (AboutModel, RecordingOpener) {
+    // Changed on purpose (FIX-ABOUT-SIMPLE, owner 2026-12-11): the update controls moved from the About sheet to the
+    // Updates section of Settings, so these tests drive `UpdatesModel`. Every assertion is the one they made of About.
+    func make(_ updater: UpdateChecking, info: AboutInfo = sameVersions, installed: (@MainActor () -> String?)? = nil) -> (UpdatesModel, RecordingOpener) {
         let opener = RecordingOpener()
-        return (AboutModel(info: { info }, opener: opener, updater: updater), opener)
+        return (UpdatesModel(info: { info }, installedVersion: installed, opener: opener, updater: updater), opener)
     }
 
     // MARK: opt-in: nothing happens until the person acts
 
-    func testBuildingAndShowingAboutChecksNothing() {
+    func testBuildingAndShowingTheUpdatesSectionChecksNothing() {
         let fake = FakeUpdater()
         let (model, opener) = make(fake)
         _ = model.presentation
-        model.open()
+        model.refresh()
+        _ = model.presentation
         XCTAssertEqual(fake.checks, 0)
         XCTAssertEqual(fake.dailyCalls, [])
         XCTAssertEqual(opener.opened, [])
@@ -48,6 +51,7 @@ final class UpdateCheckingTests: XCTestCase {
         let (model, _) = make(FakeUpdater())
         XCTAssertFalse(model.dailyCheckOn)
         XCTAssertFalse(model.presentation.dailyCheckOn)
+        XCTAssertTrue(model.presentation.updatesInApp, "the switch and Check now are shown")
     }
 
     func testAChoiceMadeInAnEarlierRunIsShown() {
@@ -89,6 +93,7 @@ final class UpdateCheckingTests: XCTestCase {
         XCTAssertTrue(p.updateNote.contains("never checks"))
         model.checkNow()
         XCTAssertEqual(opener.opened, [AboutLinks.releasesURL])
+        XCTAssertEqual(AboutLinks.releasesURL.absoluteString, AboutLinks.repositoryURL.absoluteString + "/releases")
     }
 
     /// #549 F7: "cannot update itself" is true for an unpackaged build AND for a packaged Tadpole.app with no real update
@@ -111,6 +116,49 @@ final class UpdateCheckingTests: XCTestCase {
         XCTAssertEqual(opener.opened, [AboutLinks.releasesURL])
     }
 
+    // MARK: Finish updating and the installed programs' version
+
+    func testFinishUpdatingIsOfferedOnlyWhenAnUpdateIsPendingAndCallsBack() {
+        XCTAssertFalse(make(FakeUpdater()).0.presentation.offersFinishUpdating)
+        var asked = 0
+        let pending = AboutInfo(appVersion: "2", installedVersion: nil, updatePending: true)
+        let (model, opener) = make(FakeUpdater(), info: pending)
+        model.onFinishUpdating = { asked += 1 }
+        XCTAssertTrue(model.presentation.offersFinishUpdating)
+        model.finishUpdating()
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(opener.opened, [])
+    }
+
+    /// #526 F11, kept from About: the recorded version is read from a file when the section is shown, never while it draws.
+    func testTheInstalledVersionIsReadWhenTheSectionIsShownAndNotWhileItDraws() {
+        var reads = 0
+        var installed: String? = "1.0.0"
+        let (model, _) = make(FakeUpdater(), info: AboutInfo(appVersion: "1.1.0", installedVersion: "never used", updatePending: false),
+                              installed: { reads += 1; return installed })
+        XCTAssertEqual(reads, 0, "building the model reads no file")
+        XCTAssertNil(model.presentation.installedLine, "nothing claimed before the record was read")
+        model.refresh()
+        XCTAssertEqual(reads, 1)
+        _ = model.presentation
+        _ = model.presentation
+        XCTAssertEqual(reads, 1, "drawing reads nothing")
+        XCTAssertEqual(model.presentation.installedLine, AboutStrings.installedLine.filled(["version": "1.0.0"]))
+        installed = "1.1.0"
+        model.refresh()
+        XCTAssertEqual(reads, 2)
+        XCTAssertNil(model.presentation.installedLine, "same version as the app: nothing to say")
+    }
+
+    func testTheInstalledProgramsLineShowsOnlyWhenItDiffersOrIsWorthKnowing() {
+        let on = UpdateState(isAvailable: true, dailyCheckOn: false)
+        XCTAssertNil(UpdatesPresentation.make(info: AboutInfo(appVersion: "1.0.0", installedVersion: "1.0.0", updatePending: false), updates: on).installedLine)
+        XCTAssertEqual(UpdatesPresentation.make(info: AboutInfo(appVersion: "1.1.0", installedVersion: "1.0.0", updatePending: true), updates: on).installedLine,
+                       AboutStrings.installedLine.filled(["version": "1.0.0"]))
+        XCTAssertNil(UpdatesPresentation.make(info: AboutInfo(appVersion: "1.1.0", installedVersion: nil, updatePending: false), updates: on).installedLine,
+                     "no record, nothing claimed")
+    }
+
     // MARK: words
 
     func testTheUpdateNoteSaysWhatIsAskedAndThatNothingInstallsByItself() {
@@ -119,6 +167,31 @@ final class UpdateCheckingTests: XCTestCase {
         XCTAssertTrue(p.updateNote.contains("never checks"))
         XCTAssertTrue(p.updateNote.contains("tadpole.shrimpworks.dev"))
         XCTAssertTrue(p.updateNote.contains("installs nothing until you choose Install Update"))
+    }
+
+    /// The disclosure docs/trust.md promises, fact by fact: what is asked, that the address is visible to the site, what
+    /// the request carries, what it does not carry, and where the download comes from.
+    func testTheDisclosureKeepsEveryFact() {
+        let note = AboutStrings.updateNote.text
+        for fact in ["never checks for updates by itself unless you turn the daily check on",
+                     "asks tadpole.shrimpworks.dev for the list of versions",
+                     "shows your internet address to that site",
+                     "the app's name and version and the ordinary headers any web request carries",
+                     "no system profile and nothing about your repositories",
+                     "installs nothing until you choose Install Update",
+                     "downloads from github.com"] {
+            XCTAssertTrue(note.contains(fact), "the Updates note lost: \(fact)")
+        }
+    }
+
+    /// #526 F12: the privacy sentence claims only what was read from Sparkle's source: its own name and version header
+    /// plus the ordinary headers any web request carries ([unverified] on a real Mac: no request was captured). It must not
+    /// slide back to a broader claim such as "nothing about your Mac".
+    func testTheUpdateNoteClaimsOnlyWhatWasCheckedAboutTheRequest() {
+        let note = AboutStrings.updateNote.text
+        XCTAssertTrue(note.contains("the ordinary headers any web request carries"), note)
+        XCTAssertTrue(note.contains("no system profile"), note)
+        XCTAssertFalse(note.contains("nothing about your Mac"), note)
     }
 
     /// #549 F8: after Install Update the image downloads from GitHub, which also sees the internet address. Say so.
@@ -145,6 +218,26 @@ final class UpdateCheckingTests: XCTestCase {
         for s in [AboutStrings.updateNote, .dailyCheckHelp, .checkNowHelp, .a11yCheckNow] {
             XCTAssertTrue(s.text.contains(host), "\(s) does not name \(host)")
         }
+    }
+
+    // MARK: the section in Settings
+
+    /// The Updates section draws the switch, Check now, the note and Finish Updating from this model. An offscreen view has
+    /// no accessibility tree, so the controls are read from the source; the render test draws every state.
+    func testTheUpdatesSectionWiresEachControlToTheModel() throws {
+        var dir = URL(fileURLWithPath: #filePath)
+        for _ in 0..<3 { dir.deleteLastPathComponent() }
+        let text = try String(contentsOf: dir.appendingPathComponent("Sources/Settings/SettingsInfoSections.swift"), encoding: .utf8)
+        for needed in ["AboutStrings.updateTitle.text", "Text(p.updateNote)", "AboutStrings.dailyCheck.text",
+                       "set: { model.setDailyCheck($0) }", "Button(AboutStrings.checkNow.text) { model.checkNow() }",
+                       ".accessibilityLabel(AboutStrings.a11yCheckNow.text)", "Button(AboutStrings.finishUpdating.text) { model.finishUpdating() }",
+                       "model.refresh()", "AboutStrings.helpTitle.text", "Text(presentation.speedLine)", "Text(presentation.licenseLine)",
+                       ".accessibilityLabel(link.accessibilityLabel)"] {
+            XCTAssertTrue(text.contains(needed), "the Settings sections lost \(needed)")
+        }
+        let settings = try String(contentsOf: dir.appendingPathComponent("Sources/Settings/SettingsScreen.swift"), encoding: .utf8)
+        XCTAssertTrue(settings.contains("UpdatesSectionView(model: updates)"), "Settings shows the Updates section")
+        XCTAssertTrue(settings.contains("HelpInfoSectionView("), "Settings shows Help and information")
     }
 
     // MARK: whether the client may start at all

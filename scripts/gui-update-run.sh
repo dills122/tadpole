@@ -243,9 +243,10 @@ scenario_steps() {
     S1) cat <<EOF
 S1  Install and Relaunch with the About sheet OPEN (the #647 bug)
   1. Click the Tadpole menu bar icon, then "Open Tadpole".
-  2. Menu bar: Tadpole > "About Tadpole". The About sheet opens over the window. Leave it OPEN.
-  3. In the About sheet click "Check now". Sparkle's window offers version $NEW_VERSION. Click "Install Update".
-  4. When it is ready, click "Install and Relaunch". Do NOT close the About sheet first.
+  2. In the window's sidebar click "Settings". Under "Updates" click "Check now". Sparkle's window offers
+     version $NEW_VERSION. Click "Install Update".
+  3. When Sparkle shows "Install and Relaunch", open Menu bar: Tadpole > "About Tadpole". Leave it OPEN.
+  4. Click "Install and Relaunch". Do NOT close the About sheet first.
   Expected: within about 10 seconds Tadpole quits and comes back by itself (the menu bar icon returns).
             About Tadpole now shows $NEW_VERSION. A "Finish updating" offer may appear: that is expected here.
   FAIL: only a beep and nothing else; Tadpole stays up; Force Quit needed; not back after 30 seconds.
@@ -279,8 +280,8 @@ EOF
     S4) cat <<EOF
 S4  Install and Relaunch while a setup is running. The operator has run 'busy on'.
   0. No setup screen may be open (S3's result closed with "Done").
-  1. Menu bar: Tadpole > "About Tadpole". Click "Check now", then "Install Update". Wait until Sparkle's
-     window shows "Install and Relaunch", but do NOT click it yet. Click "Close" on the About sheet.
+  1. In the window's sidebar click "Settings". Under "Updates" click "Check now", then "Install Update". Wait
+     until Sparkle's window shows "Install and Relaunch", but do NOT click it yet.
   2. Close the popover (Esc), click the Tadpole window's title bar (menu bar reads "Tadpole File Edit"), then
      File > "Set Up Tadpole…". "Continue" on each screen, then "Set Up". It stays on "working".
      Do NOT click "Install and Relaunch" before this: an early click installs at once (that is S1, not S4).

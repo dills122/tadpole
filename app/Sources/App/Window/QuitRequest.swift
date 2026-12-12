@@ -6,9 +6,10 @@ import TadpoleSettings
 /// installer after Install and Relaunch, a Terminal `tadpole setup` or `--rollback`, the Dock, logging out).
 ///
 /// Why it exists (FIX-UPDATE-RELAUNCH, 2026-12-10): AppKit drops `NSApplication.terminate` WITHOUT asking the app delegate
-/// while a sheet is attached to a window [measured: a scratch build of the app and a plain AppKit program]. The About sheet
-/// is open whenever the person presses Check now, so Sparkle's quit for Install and Relaunch was dropped, its installer
-/// waited, and the app had to be force quit. So the quit guard is asked HERE, before AppKit sees the quit:
+/// while a sheet is attached to a window [measured: a scratch build of the app and a plain AppKit program]. Check now was
+/// in the About sheet then, so the sheet was open whenever the person pressed it, Sparkle's quit for Install and Relaunch
+/// was dropped, its installer waited, and the app had to be force quit. (Check now moved to Settings, a page, on
+/// 2026-12-11; any sheet can still be open when Sparkle quits.) So the quit guard is asked HERE, before AppKit sees the quit:
 /// - refused (work runs, or an update waits for an answer or for a result, `WorkGuard.answerQuit`): the sentence is shown
 ///   and nothing is closed;
 /// - allowed: the attached sheets are ended, then the app terminates. `applicationShouldTerminate` still answers last, from
