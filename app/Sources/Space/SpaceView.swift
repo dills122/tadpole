@@ -40,7 +40,6 @@ public struct SpaceContentView: View {
     /// The failed first load's button: reads the list again (issue #669).
     let onRetry: (() -> Void)?
     @State private var showsNotice = false
-    @State private var expanded: Set<String> = []
 
     public init(
         presentation: SpacePresentation, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil, isFromLastTime: Bool = false,
@@ -97,17 +96,20 @@ public struct SpaceContentView: View {
             case .empty:
                 EmptyStateView(symbol: "tray", title: "No worktrees", message: "This repository has no worktrees yet.")
             case .rows:
-                // Lazy: only the rows on screen are built and laid out (issue #680).
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    header
-                    Divider()
-                    ForEach(presentation.sections) { section in
-                        SpaceRowView(
-                            section: section, isExpanded: expanded.contains(section.id),
-                            onToggle: { if !expanded.insert(section.id).inserted { expanded.remove(section.id) } },
-                            onScan: onScan)
+                // The standard long list (issue #700): lazy, lean rows (drawn disclosure and Scan, no AppKit view per
+                // row), one keyboard stop; the list keeps which rows are open.
+                UILongList(
+                    "Worktrees by disk space",
+                    sections: [UIListSection(id: "worktrees", rows: presentation.sections)],
+                    rowHeight: .selfSizing(minimum: SpaceRowView.minimumHeight)
+                ) { _ in
+                    VStack(spacing: 0) {
+                        header
                         Divider()
                     }
+                } row: { section, context in
+                    SpaceRowView(
+                        section: section, isExpanded: context.isExpanded, onToggle: { context.toggleExpansion() }, onScan: onScan)
                 }
                 Text(SpacePresentation.snapshotCaveat).uiExplanation()
             }
@@ -158,28 +160,31 @@ public struct SpaceContentView: View {
 }
 
 /// One worktree: name and bar and numbers on a line, the ignored-folders summary under it, and the details
-/// (the full sentences and the folder list) when the row is opened.
-struct SpaceRowView: View {
+/// (the full sentences and the folder list) when the row is opened. A lean row of the standard long list (issue #700):
+/// the disclosure and Scan are drawn controls, so a row scrolling in builds no AppKit view.
+struct SpaceRowView: View, Equatable {
     let section: SpacePresentation.Section
     let isExpanded: Bool
     let onToggle: () -> Void
     let onScan: (String) -> Void
 
+    /// The shortest a row is (the name line, the folders line and the padding), the list's first estimate.
+    static let minimumHeight: CGFloat = 40
+
+    nonisolated static func == (a: SpaceRowView, b: SpaceRowView) -> Bool {
+        a.section == b.section && a.isExpanded == b.isExpanded
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-                Button(action: onToggle) {
-                    HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(UIType.font(.subheadline)).foregroundStyle(.tertiary)
-                            .frame(width: UIShape.iconColumn).accessibilityHidden(true)
-                        Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .contentShape(Rectangle())
+                UIListDisclosure(
+                    isExpanded: isExpanded, accessibilityLabel: "\(section.title), \(isExpanded ? "hide" : "show") details",
+                    toggle: onToggle
+                ) {
+                    Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine()
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(section.title), \(isExpanded ? "hide" : "show") details")
                 if section.isMeasured {
                     SpaceBar(fraction: section.barFraction).frame(width: SpaceColumns.bar, height: 8)
                         .accessibilityHidden(true)
@@ -196,11 +201,10 @@ struct SpaceRowView: View {
                         .frame(width: SpaceColumns.bar + SpaceColumns.number * 2 + SpaceColumns.reclaimable
                             + UISpacing.betweenRows * 3, alignment: .trailing)
                 }
-                Button("Scan") { onScan(section.id) }
-                    .buttonStyle(.bordered).controlSize(.small)
-                    .disabled(!section.canScan)
+                UIListRowButton(
+                    "Scan", style: .bordered, isEnabled: section.canScan,
+                    accessibilityLabel: "Scan ignored folders of \(section.title)", action: { onScan(section.id) })
                     .frame(width: SpaceColumns.scan, alignment: .trailing)
-                    .accessibilityLabel("Scan ignored folders of \(section.title)")
             }
             Text(section.foldersText).font(UIType.font(.callout)).foregroundStyle(UITextColor.content).uiWrapping()
                 .padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
@@ -210,6 +214,7 @@ struct SpaceRowView: View {
             }
         }
         .padding(.vertical, UISpacing.scale[1])
+        .overlay(alignment: .bottom) { Divider() }
         .accessibilityElement(children: .contain)
     }
 }
