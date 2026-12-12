@@ -40,6 +40,26 @@ final class UILongListTests: XCTestCase {
         XCTAssertEqual(UIListCursor.moved(ids, from: "gone", by: 1), "a", "a ring on a row that left starts again")
     }
 
+    /// A key the list has no use for goes on to the window: a list of lines with nothing to check, open or show
+    /// (a Cleanup sheet's) lets Space and Return reach the sheet's own buttons (review of #707).
+    func testAListLetsGoOfKeysItHasNoUseFor() {
+        let lines = UIListCursor.Abilities(selects: false, opens: false, expands: false, hasMenu: false)
+        for command in [UIListCursor.Command.toggleSelection, .activate, .expand, .collapse, .showMenu] {
+            XCTAssertFalse(UIListCursor.handles(command, lines), "\(command) goes on to the sheet")
+        }
+        XCTAssertTrue(UIListCursor.handles(.move(1), lines), "arrows still move the ring")
+        let cleanup = UIListCursor.Abilities(selects: true, opens: false, expands: true, hasMenu: false)
+        XCTAssertTrue(UIListCursor.handles(.toggleSelection, cleanup))
+        XCTAssertTrue(UIListCursor.handles(.activate, cleanup), "Return shows the details")
+        XCTAssertTrue(UIListCursor.handles(.expand, cleanup))
+        XCTAssertFalse(UIListCursor.handles(.showMenu, cleanup))
+        let overview = UIListCursor.Abilities(selects: false, opens: true, expands: false, hasMenu: true)
+        XCTAssertFalse(UIListCursor.handles(.toggleSelection, overview), "Space goes on")
+        XCTAssertTrue(UIListCursor.handles(.activate, overview))
+        XCTAssertTrue(UIListCursor.handles(.showMenu, overview))
+        XCTAssertFalse(UIListCursor.handles(.expand, overview))
+    }
+
     /// The actions are not part of a row's value: a new closure for the same row does not redraw it.
     func testARowContextComparesItsFlagsOnly() {
         let a = UIListRowContext(isSelected: true, toggleSelection: {}, toggleExpansion: {})
