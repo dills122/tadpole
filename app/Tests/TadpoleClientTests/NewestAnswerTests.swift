@@ -19,6 +19,7 @@ final class NewestAnswerTests: XCTestCase {
         XCTAssertTrue(newest.isStopped)
         newest.resume()
         XCTAssertFalse(newest.accepts(ticket), "a read from before the stop stays dropped")
-        XCTAssertTrue(newest.accepts(newest.begin()))
+        let fresh = newest.begin()
+        XCTAssertTrue(newest.accepts(fresh))
     }
 }
