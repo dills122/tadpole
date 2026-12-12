@@ -58,7 +58,9 @@ public struct ReposPresentation: Equatable, Sendable {
 
     public static let empty = ReposPresentation(groups: [], attentionCount: 0)
 
-    public static func make(list: ReposListResult, attention: [AttentionItem]) -> ReposPresentation {
+    public static func make(list: ReposListResult, attention allAttention: [AttentionItem]) -> ReposPresentation {
+        // A kind this app has not heard of has no line on the Attention page, so it marks no row (ADR-1.2).
+        let attention = allAttention.filter { !$0.kind.isUnrecognized }
         let attentionRepos = Set(attention.compactMap(\.repoId))
         let attentionVolumes = Set(attention.compactMap(\.volumeId))
         let rows = list.repos.map { row($0, hasAttention: attentionRepos.contains($0.id)) }

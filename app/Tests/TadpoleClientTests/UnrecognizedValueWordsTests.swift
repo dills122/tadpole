@@ -47,6 +47,18 @@ final class UnrecognizedValueWordsTests: XCTestCase {
             PopoverSummary.attentionCard([lowSpace], repos: repos, volumes: []))
     }
 
+    func testAnUnrecognizedKindMarksNoRepositoryRowAndIsNotCounted() throws {
+        let data = try Data(contentsOf: TestDaemon.goldenDir.appendingPathComponent("repos.list.response.json"))
+        let list = try TadpoleCoding.makeDecoder().decode(RPCResponse<ReposListResult>.self, from: data).result
+        let repo = list.repos[0]
+        let item = AttentionItem(kind: .unrecognized("update_available"), repoId: repo.id, worktreeId: nil, volumeId: list.volumes[0].id)
+        let presentation = ReposPresentation.make(list: list, attention: [item])
+        XCTAssertEqual(presentation.attentionCount, 0)
+        XCTAssertFalse(presentation.groups.flatMap(\.rows).contains { $0.hasAttention })
+        XCTAssertFalse(presentation.groups.contains { $0.hasAttention })
+        XCTAssertEqual(presentation, ReposPresentation.make(list: list, attention: []))
+    }
+
     func testAnUnrecognizedKindOpensTheAttentionPage() {
         XCTAssertEqual(MainSection.forAttention(.unrecognized("update_available")), .attention)
     }
