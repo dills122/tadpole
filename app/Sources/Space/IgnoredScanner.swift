@@ -125,11 +125,17 @@ public struct GitIgnoredPathLister: IgnoredPathLister {
     /// How much of Git's answer is read (ADR-4). About 100,000 paths at 80 bytes; the scan's own budget stops sooner.
     /// More than that is a worktree whose ignored files are mostly loose, and the scan then says it is partial.
     let maxListingBytes: Int
+    /// Tests give it a runner whose timer they fire by hand.
+    let runner: ProgramRunner
     public init(timeoutSeconds: Double = 30) { self.init(timeoutSeconds: timeoutSeconds, launch: ["/usr/bin/env", "git"]) }
-    init(timeoutSeconds: Double, launch: [String], maxListingBytes: Int = 8 * 1024 * 1024) {
+    init(
+        timeoutSeconds: Double, launch: [String], maxListingBytes: Int = 8 * 1024 * 1024,
+        runner: ProgramRunner = ProgramRunner()
+    ) {
         self.timeoutSeconds = timeoutSeconds
         self.launch = launch
         self.maxListingBytes = maxListingBytes
+        self.runner = runner
     }
 
     public func ignoredPaths(worktreePath: String) throws -> [String] {
@@ -148,7 +154,7 @@ public struct GitIgnoredPathLister: IgnoredPathLister {
             ],
             environment: env, timeout: .seconds(timeoutSeconds), stdoutLimit: maxListingBytes, stderrLimit: 64 * 1024)
         let output: ProgramRunner.Output
-        do { output = try ProgramRunner().runBlocking(request) } catch let failure as ProgramRunner.StartFailure {
+        do { output = try runner.runBlocking(request) } catch let failure as ProgramRunner.StartFailure {
             throw Failure(description: "Git could not be started: \(failure.reason)")
         }
         guard output.outcome == .exited, output.status == 0 else {
