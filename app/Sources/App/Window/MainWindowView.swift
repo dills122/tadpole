@@ -32,6 +32,8 @@ public struct MainWindowView: View {
             }
             .navigationSplitViewColumnWidth(
                 min: MainWindowMetrics.sidebarMin, ideal: MainWindowMetrics.sidebarIdeal, max: MainWindowMetrics.sidebarMax)
+            // Showing the sidebar again must not widen the split view past the window (FIX-SIDEBAR-ANIM).
+            .background(SidebarCollapseBehavior())
             // A cleanup removal keeps its screen until the result is dismissed.
             .disabled(model.workspace.navigationLocked)
         } detail: {
