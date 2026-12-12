@@ -7,42 +7,45 @@ import TadpoleCore
 /// triggers a refetch.
 @MainActor
 @Observable
-public final class WorktreesModel {
+public final class WorktreesModel: SectionHost {
     public let repoId: String
     public private(set) var presentation: WorktreesPresentation = .empty
     /// What the window's table shows and what the person has done to it.
     public let table: WorktreeTableState
-    public private(set) var hasLoaded = false
+    /// The last prepared answer, how far to trust it, and the tasks that keep it fresh (ADR-2, ADR-3).
+    @ObservationIgnored let feed: ScreenFeed<WorktreesRefreshSnapshot>
+    /// The service has answered once. A failed read never makes this true.
+    public var hasLoaded: Bool { feed.state.hasValue }
     /// The last successful read; a failed refresh keeps this time and the previous data.
-    public private(set) var lastUpdated: Date?
+    public var lastUpdated: Date? { feed.state.lastSuccess }
     @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
-    public private(set) var hasLiveConnection = true { didSet { table.setActivityCurrent(activityIsCurrent) } }
+    public private(set) var hasLiveConnection = true {
+        didSet {
+            feed.setLinkDown(!hasLiveConnection)
+            table.setActivityCurrent(activityIsCurrent)
+        }
+    }
     public var activityIsCurrent: Bool { hasLiveConnection && loadError == nil }
     public func setConnected(_ connected: Bool) { hasLiveConnection = connected }
     /// Set when the last refresh failed. The previous list stays on screen.
-    public private(set) var loadError: String? { didSet { table.setActivityCurrent(activityIsCurrent) } }
+    public var loadError: String? { feed.state.lastFailure?.words }
     /// Technical text behind `loadError`, shown only behind a Details control.
-    public private(set) var loadErrorDetails: String?
+    public var loadErrorDetails: String? { feed.state.lastFailure?.details }
     /// The time the Last active cells are worded at; moved on each minute while the model observes (issue #526 F7).
     public let clock: MinuteClock
 
     @ObservationIgnored private let source: WorktreesSource
-    @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var coalescer: RefreshCoalescer?
-    @ObservationIgnored private var pollTask: Task<Void, Never>?
-    @ObservationIgnored private let pollInterval: Duration
-    @ObservationIgnored private let maxPolls: Int
     /// How the poll waits between two asks. Tests replace it, so that no clock is involved.
     typealias PollSleeper = @MainActor (Duration) async -> Void
-    @ObservationIgnored var pollSleeper: PollSleeper = { try? await Task.sleep(for: $0) }
-    @ObservationIgnored private var polls = 0
+    var pollSleeper: PollSleeper {
+        get { feed.pollSleeper }
+        set { feed.pollSleeper = newValue }
+    }
     /// Some worktree has no size yet and the service has not said it cannot measure it. Decided from the
     /// service's numbers, not from what the table shows, so giving up does not undo itself.
     @ObservationIgnored private var anyAwaitingSize = false
-    @ObservationIgnored private var snapshot: WorktreesRefreshSnapshot?
+    private var snapshot: WorktreesRefreshSnapshot? { feed.state.value }
     @ObservationIgnored private var refreshTask: Task<WorktreesRefreshSnapshot, Error>?
-    @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var isActive = true
 
     /// `pollInterval` and `maxPolls` bound how long the model keeps asking for space that the
     /// daemon's one-second first look has not measured yet (issue #260); a change event ends the
@@ -55,17 +58,15 @@ public final class WorktreesModel {
         self.repoId = repoId
         self.source = source
         self.table = WorktreeTableState(store: sortStore)
-        self.pollInterval = pollInterval
-        self.maxPolls = maxPolls
+        self.feed = ScreenFeed(pollInterval: pollInterval, maxPolls: maxPolls)
     }
 
     public func refresh() async {
-        guard isActive, !Task.isCancelled else { return }
-        generation += 1
-        let mine = generation
+        guard !feed.isStopped, !Task.isCancelled else { return }
+        let mine = feed.begin()
         refreshTask?.cancel()
         let source = self.source, repoId = self.repoId
-        let previous = snapshot, sort = table.sort, givenUp = polls >= maxPolls
+        let previous = snapshot, sort = table.sort, givenUp = feed.pollsExhausted
         let worker = Task.detached {
             try Task.checkCancellation()
             let worktrees = try await source.load(repoId: repoId)
@@ -73,31 +74,28 @@ public final class WorktreesModel {
                 worktrees: worktrees, previous: previous, sort: sort, measuringGivenUp: givenUp)
         }
         refreshTask = worker
-        defer { if generation == mine { refreshTask = nil } }
+        defer { if feed.accepts(mine) { refreshTask = nil } }
         do {
             var answer = try await result(of: worker)
-            while isActive, generation == mine, !Task.isCancelled, answer.sort != table.sort {
+            while feed.accepts(mine), !Task.isCancelled, answer.sort != table.sort {
                 let value = answer, sort = table.sort
                 let reorder = Task.detached { try value.sorted(by: sort) }
                 refreshTask = reorder
                 answer = try await result(of: reorder)
             }
-            guard isActive, generation == mine, !Task.isCancelled else { return }
+            guard feed.accepts(mine), !Task.isCancelled else { return }
             anyAwaitingSize = answer.anyAwaitingSize
             if answer.presentationChanged { presentation = answer.presentation }
             if answer.rowsChanged || snapshot?.sort != answer.sort {
                 table.setPreparedRows(answer.rows, ordered: answer.orderedRows, sort: answer.sort)
             }
-            snapshot = answer
-            hasLoaded = true
-            lastUpdated = refreshDate()
-            loadError = nil
-            loadErrorDetails = nil
+            feed.succeeded(answer, at: refreshDate())
+            table.setActivityCurrent(activityIsCurrent)
             scheduleMeasuringPoll()
         } catch {
-            guard isActive, generation == mine, !Task.isCancelled, !(error is CancellationError) else { return }
-            loadError = RepoActionWording.failure(error)
-            loadErrorDetails = RepoActionWording.developerDetails(error)
+            guard feed.accepts(mine), !Task.isCancelled, !(error is CancellationError) else { return }
+            feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
+            table.setActivityCurrent(activityIsCurrent)
         }
     }
 
@@ -113,58 +111,37 @@ public final class WorktreesModel {
     /// times, so the numbers appear without the person doing anything and a daemon that never
     /// measures is not asked forever.
     private func scheduleMeasuringPoll() {
-        pollTask?.cancel()
-        guard anyAwaitingSize else { polls = 0; return }
-        guard polls < maxPolls else { return }
-        polls += 1
-        let wait = pollInterval
-        let sleeper = pollSleeper
-        pollTask = Task { [weak self] in
-            await sleeper(wait)
-            guard !Task.isCancelled else { return }
-            await self?.refresh()
-        }
+        feed.schedulePoll(awaiting: anyAwaitingSize) { [weak self] in await self?.refresh() }
     }
 
     /// Refreshes now (unless `refreshNow` is false), then on every event that can change
     /// this repository's list.
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
-        isActive = true
-        task?.cancel()
-        coalescer?.cancel()
         clock.start()
         let repoId = self.repoId
-        let coalescer = RefreshCoalescer { [weak self] in await self?.refresh() }
-        self.coalescer = coalescer
-        task = Task { [weak self] in
-            if refreshNow { await self?.refresh() }
-            for await event in events {
-                guard !Task.isCancelled else { return }
+        feed.observe(
+            events, refreshNow: refreshNow,
+            wants: { event in
                 switch event {
-                case .connected, .notification(.resync):
-                    coalescer.request()
-                case .notification(.repoChanged(let c)) where c.repoId == repoId:
-                    coalescer.request()
-                case .notification(.worktreeChanged(let c)) where c.repoId == repoId:
-                    coalescer.request()
-                default:
-                    break
+                case .connected, .notification(.resync): true
+                case .notification(.repoChanged(let c)): c.repoId == repoId
+                case .notification(.worktreeChanged(let c)): c.repoId == repoId
+                default: false
                 }
-            }
-        }
+            },
+            refresh: { [weak self] in await self?.refresh() })
     }
 
     public func stop() {
-        isActive = false
-        generation += 1
+        feed.stop()
         refreshTask?.cancel()
         refreshTask = nil
-        task?.cancel()
-        task = nil
-        coalescer?.cancel()
-        coalescer = nil
-        pollTask?.cancel()
-        pollTask = nil
         clock.stop()
     }
+
+    /// The window is hidden or the section is not on screen: no reads and no clock until `observe` is called again.
+    public func pause() { stop() }
+
+    /// The screen is discarded. The table's own choices go with the model.
+    public func dispose() { stop() }
 }
