@@ -64,6 +64,7 @@ public struct CleanupView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .presenceMark("cleanup")
+        .updatedAt(model.lastUpdated)
     }
 
     private func progress(_ words: String) -> some View {
@@ -297,7 +298,7 @@ struct CleanupHeaderRow: View {
             header("State", .state).frame(width: CleanupColumns.state, alignment: .leading).reportColumn("header.state")
         }
         .font(UIType.font(.subheadline).weight(.medium))
-        .foregroundStyle(UITextColor.hint)
+        .foregroundStyle(.primary)
         .padding(.vertical, UISpacing.scale[0])
         .overlay(alignment: .bottom) { Divider() }
     }
@@ -314,6 +315,7 @@ struct CleanupHeaderRow: View {
         .buttonStyle(.plain)
         .uiPointer()
         .accessibilityLabel("Sort by \(title)")
+        .accessibilityValue(AccessibilityWords.sortDirection(selected: sort.column == column, ascending: sort.ascending))
         .accessibilityAddTraits(sort.column == column ? .isSelected : [])
     }
 }
@@ -364,8 +366,9 @@ struct CleanupRowView: View, Equatable {
                     // At least a gap between the sentence and its button, so Details never touches the text.
                     Spacer(minLength: CleanupColumns.gap)
                     UIListRowButton(
-                        showsDetails ? "Hide details" : "Details", style: .plain,
+                        showsDetails ? "Hide details" : "Details", style: .bordered,
                         accessibilityLabel: "Details for \(row.folder)", action: onDetails)
+                    .accessibilityValue(AccessibilityWords.disclosure(showsDetails))
                 }
                 if showsDetails {
                     if row.selectionNote != nil { Text(row.why).uiExplanation() }
@@ -537,7 +540,7 @@ public enum CleanupSheet {
                 SheetButtonSpec("cancel", "Cancel", .cancel, enabled: false, help: "Removal has started and cannot be cancelled."),
             ])
         case .finished:
-            return SheetSpec(title: "Result", buttons: [SheetButtonSpec("done", "Done", .primary, returnKey: true)])
+            return SheetSpec(title: "Result", buttons: [SheetButtonSpec("done", "Done", .primary, returnKey: true, escapeKey: true)])
         }
     }
 }

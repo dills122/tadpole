@@ -27,6 +27,7 @@ public final class WindowWorkspace {
     @ObservationIgnored private let spaceSource: WorktreesSource?
     @ObservationIgnored private let worktreesSource: WorktreesSource?
     @ObservationIgnored private var isVisible = true
+    @ObservationIgnored private var hasLiveConnection = true
     @ObservationIgnored private var observingWorktrees: WorktreesModel?
     @ObservationIgnored private let loginItem: LoginItemControl
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
@@ -93,6 +94,7 @@ public final class WindowWorkspace {
                     fromLastTimeNotice: fromLastTimeNotice)
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
+                if isVisible { model.observe(client.eventUpdates(), refreshNow: false) }
                 pendingLoad = Task { await model.refresh() }
             }
         case .attention, .settings:
@@ -121,6 +123,7 @@ public final class WindowWorkspace {
         closeRepoScreens()
         let detail = WorktreesModel(repoId: repoId, source: worktreesSource ?? DaemonWorktreesSource(client: client))
         detail.stop()
+        detail.setConnected(hasLiveConnection)
         worktrees = detail
         return navigate(to: target.needsRepository ? target : .worktrees)
     }
@@ -135,10 +138,12 @@ public final class WindowWorkspace {
     /// Reads every open list again.
     func refresh() async {
         guard isVisible else { return }
-        if section == .worktrees { await worktrees?.refresh() }
-        await space?.refresh()
-        await cleanup?.refresh()
-        await settings?.refresh()
+        let table = section == .worktrees ? worktrees : nil
+        async let worktreeRead: Void? = table?.refresh()
+        async let spaceRead: Void? = space?.refresh()
+        async let cleanupRead: Void? = cleanup?.refresh()
+        async let settingsRead: Void? = settings?.refresh()
+        _ = await (worktreeRead, spaceRead, cleanupRead, settingsRead)
     }
 
     /// A closed window retains table choices but does no worktree reads or measuring polls.
@@ -147,6 +152,18 @@ public final class WindowWorkspace {
         guard isVisible != visible else { return }
         isVisible = visible
         updateWorktreesObservation()
+        if visible {
+            space?.observe(client.eventUpdates())
+            cleanup?.observe(client.eventUpdates())
+        } else {
+            space?.stop()
+            cleanup?.stop()
+        }
+    }
+
+    func setConnected(_ connected: Bool) {
+        hasLiveConnection = connected
+        worktrees?.setConnected(connected)
     }
 
     private func updateWorktreesObservation() {

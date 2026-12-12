@@ -55,6 +55,9 @@ public struct SpacePresentation: Equatable, Sendable {
         public let sharedText: String
         public let reclaimableText: String
         /// The ignored-folders column: not scanned, scanning, or the largest folder named.
+        public var privateLabel: String { "\(title), Private: \(privateText)" }
+        public var sharedLabel: String { "\(title), Shared: \(sharedText)" }
+        public var reclaimableLabel: String { "\(title), Reclaimable: \(reclaimableText)" }
         public let foldersText: String
         /// 0 to 1, scaled to the largest row (`barFraction(bytes:largest:)`). A picture only.
         public internal(set) var barFraction: Double

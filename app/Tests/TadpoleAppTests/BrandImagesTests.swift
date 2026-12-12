@@ -4,6 +4,7 @@ import XCTest
 
 /// The brand PNGs ship as plain resources (an asset catalog is not compiled by
 /// `swift build`). A missing file would silently fall back to a symbol, so check them here.
+@MainActor
 final class BrandImagesTests: XCTestCase {
     func testMenuBarTemplateLoadsAsTemplate() throws {
         let image = try XCTUnwrap(BrandImages.menuBarTemplate())

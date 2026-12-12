@@ -39,7 +39,8 @@ public struct WorktreesTableView: View {
         WorktreesTable(
             table: model.table, hasLoaded: model.hasLoaded, loadError: model.loadError, loadErrorDetails: model.loadErrorDetails,
             onRemove: onRemove, onForceRemove: onForceRemove, onRetry: { Task { await model.refresh() } },
-            now: model.clock.now)
+            now: model.clock.now, isCurrent: model.activityIsCurrent)
+        .updatedAt(model.lastUpdated)
     }
 }
 
@@ -54,11 +55,12 @@ public struct WorktreesTable: View {
     let onRetry: (() -> Void)?
     /// The time the Last active cells are worded at: the model's minute clock (issue #526 F7).
     let now: Date
+    let isCurrent: Bool
 
     public init(
         table: WorktreeTableState, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil,
         onRemove: ((String) -> Void)? = nil, onForceRemove: ((String) -> Void)? = nil, onRetry: (() -> Void)? = nil,
-        now: Date = Date()
+        now: Date = Date(), isCurrent: Bool = true
     ) {
         self.table = table
         self.hasLoaded = hasLoaded
@@ -68,6 +70,7 @@ public struct WorktreesTable: View {
         self.onForceRemove = onForceRemove
         self.onRetry = onRetry
         self.now = now
+        self.isCurrent = isCurrent
     }
 
     /// What the body shows. A failed first load is `failed`, never `loading`: nothing is loading then,
@@ -203,15 +206,34 @@ public struct WorktreesTable: View {
     /// Without it the columns' minimums, spacing and the table's inset come to 578 pt, so they also fit beside a
     /// legacy scroller (a Mac with only a mouse, or the Always scroll bar setting), which leaves 583 of the 600 pt.
     /// Size fits "Measuring…", Coverage "Outside Tadpole"; Last active wraps its longest words.
-    static let fullColumnsMinWidth: CGFloat = 720
+    nonisolated static let fullColumnsMinWidth: CGFloat = 720
 
     static func showsBranchColumn(paneWidth: CGFloat) -> Bool { paneWidth >= fullColumnsMinWidth }
 
+    /// Geometry transforms are Sendable. Classify width without capturing the view's actor-isolated state;
+    /// nil keeps the previous visibility within the hysteresis band.
+    nonisolated static func branchVisibilityChange(paneWidth: CGFloat) -> Bool? {
+        if paneWidth >= fullColumnsMinWidth + 16 { return true }
+        if paneWidth < fullColumnsMinWidth - 16 { return false }
+        return nil
+    }
+
+    nonisolated static func branchVisibility(paneWidth: CGFloat, wasVisible: Bool) -> Bool {
+        branchVisibilityChange(paneWidth: paneWidth) ?? wasVisible
+    }
+
+    @State private var branchIsVisible = false
+
     private var tableView: some View {
-        GeometryReader { proxy in
-            tableContent(showsBranch: Self.showsBranchColumn(paneWidth: proxy.size.width))
-                .frame(width: proxy.size.width, height: proxy.size.height)
+        GeometryReader { viewport in
+            tableContent(showsBranch: Self.branchVisibility(paneWidth: viewport.size.width, wasVisible: branchIsVisible))
+                .frame(width: viewport.size.width, height: viewport.size.height)
         }
+            .onGeometryChange(for: Bool?.self) { proxy in
+                Self.branchVisibilityChange(paneWidth: proxy.size.width)
+            } action: { next in
+                if let next, next != branchIsVisible { branchIsVisible = next }
+            }
     }
 
     private func tableContent(showsBranch: Bool) -> some View {
@@ -278,7 +300,7 @@ public struct WorktreesTable: View {
 
     private func lastActiveColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
         TableColumn("Last active", sortUsing: WorktreeComparator(column: .lastActive)) { row in
-            Self.lastActiveCell(row, now: now, current: loadError == nil)
+            Self.lastActiveCell(row, now: now, current: isCurrent && loadError == nil)
         }
         .width(min: 86, ideal: compact ? 86 : 96)
     }

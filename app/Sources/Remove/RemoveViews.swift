@@ -31,7 +31,7 @@ public enum ForceRemoveSheet {
                 SheetButtonSpec("cancel", "Cancel", .cancel, enabled: false, help: "Removal has started and cannot be cancelled."),
             ])
         case .finished:
-            return SheetSpec(title: "Result", buttons: [SheetButtonSpec("done", "Done", .primary, returnKey: true)])
+            return SheetSpec(title: "Result", buttons: [SheetButtonSpec("done", "Done", .primary, returnKey: true, escapeKey: true)])
         }
     }
 }

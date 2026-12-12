@@ -16,6 +16,7 @@ public struct SpaceView: View {
             onScanAll: { Task { await model.scanAll() } },
             onStop: { model.stopScans() },
             onRetry: { Task { await model.refresh() } })
+        .updatedAt(model.lastUpdated)
     }
 }
 
@@ -154,7 +155,7 @@ public struct SpaceContentView: View {
             Color.clear.frame(width: SpaceColumns.scan, height: 1)
         }
         .font(UIType.font(.subheadline).weight(.medium))
-        .foregroundStyle(UITextColor.hint)
+        .foregroundStyle(.primary)
         .padding(.vertical, UISpacing.scale[0])
     }
 }
@@ -182,17 +183,18 @@ struct SpaceRowView: View, Equatable {
                     isExpanded: isExpanded, accessibilityLabel: "\(section.title), \(isExpanded ? "hide" : "show") details",
                     toggle: onToggle
                 ) {
-                    Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine()
+                    Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine().help(section.title)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .accessibilityValue(AccessibilityWords.disclosure(isExpanded))
                 if section.isMeasured {
                     SpaceBar(fraction: section.barFraction).frame(width: SpaceColumns.bar, height: 8)
                         .accessibilityHidden(true)
-                    Text(section.privateText).font(UIType.font(.body)).monospacedDigit()
+                    Text(section.privateText).font(UIType.font(.body)).monospacedDigit().accessibilityLabel(section.privateLabel)
                         .frame(width: SpaceColumns.number, alignment: .trailing)
-                    Text(section.sharedText).font(UIType.font(.body)).monospacedDigit().foregroundStyle(UITextColor.content)
+                    Text(section.sharedText).font(UIType.font(.body)).monospacedDigit().accessibilityLabel(section.sharedLabel).foregroundStyle(UITextColor.content)
                         .frame(width: SpaceColumns.number, alignment: .trailing)
-                    Text(section.reclaimableText).font(UIType.font(.body)).monospacedDigit()
+                    Text(section.reclaimableText).font(UIType.font(.body)).monospacedDigit().accessibilityLabel(section.reclaimableLabel)
                         .frame(width: SpaceColumns.reclaimable, alignment: .trailing)
                         .help(section.reclaimableText == SpacePresentation.notRemovableWords
                             ? "This is the main checkout. Tadpole never removes it." : "")
@@ -240,8 +242,9 @@ struct SpaceSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-            if showsHeader { Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine() }
-            Text(section.path).font(UIType.font(.path)).foregroundStyle(UITextColor.content).uiPathLine()
+            if showsHeader { Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine().help(section.title) }
+            Text(section.path).font(UIType.font(.path)).foregroundStyle(UITextColor.content).uiWrapping()
+                .textSelection(.enabled).help(section.path)
             Text(section.physicalText).font(UIType.font(.callout)).uiWrapping()
             Text(section.scanText).uiExplanation()
             if let total = section.logicalTotalText { Text(total).font(UIType.font(.callout)).uiWrapping() }

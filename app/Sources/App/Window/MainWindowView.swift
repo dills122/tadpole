@@ -45,8 +45,8 @@ public struct MainWindowView: View {
                 Button { Task { await model.refreshAll() } } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
-                .help("Refresh")
-                .disabled(model.workspace.navigationLocked)
+                .help(model.isRefreshing ? "Refreshing lists…" : "Refresh")
+                .disabled(model.workspace.navigationLocked || model.isRefreshing)
                 Button { model.startEnroll() } label: {
                     Label("Enroll Repository…", systemImage: "plus")
                 }

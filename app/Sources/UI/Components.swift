@@ -248,12 +248,16 @@ public struct UIFlowLayout: Layout {
         self.lineSpacing = lineSpacing
     }
 
-    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+    public func makeCache(subviews: Subviews) -> [CGSize] { subviews.map { $0.sizeThatFits(.unspecified) } }
+
+    public func updateCache(_ cache: inout [CGSize], subviews: Subviews) { cache = makeCache(subviews: subviews) }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, sizes: cache).size
     }
 
-    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let placed = arrange(width: bounds.width, subviews: subviews)
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) {
+        let placed = arrange(width: bounds.width, sizes: cache)
         for (index, origin) in placed.origins.enumerated() {
             // Centred in its line, so a chip and a plain word sit on the same middle.
             let slack = (placed.lineHeights[placed.lines[index]] - placed.heights[index]) / 2
@@ -262,7 +266,7 @@ public struct UIFlowLayout: Layout {
         }
     }
 
-    private func arrange(width: CGFloat, subviews: Subviews)
+    private func arrange(width: CGFloat, sizes: [CGSize])
         -> (size: CGSize, origins: [CGPoint], lines: [Int], lineHeights: [CGFloat], heights: [CGFloat]) {
         var origins: [CGPoint] = []
         var lines: [Int] = []
@@ -273,8 +277,7 @@ public struct UIFlowLayout: Layout {
         var lineHeight: CGFloat = 0
         var maxX: CGFloat = 0
         var line = 0
-        for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+        for size in sizes {
             if x > 0, x + size.width > width {
                 lineHeights.append(lineHeight)
                 x = 0

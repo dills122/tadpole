@@ -130,9 +130,7 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     }
 
     /// Lower-cased text the search box matches: branch, folder name, path and short sha.
-    public var searchText: String {
-        [branch, title, path, shortHead].compactMap { $0 }.joined(separator: "\n").lowercased()
-    }
+    public let searchText: String
 
     /// `measuringGivenUp`: the app has stopped asking for sizes, so an unmeasured one is "Unknown".
     public static func make(
@@ -152,7 +150,9 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
             coverage: w.coverage, changes: w.localChanges.state, cleanup: w.cleanup.group, merge: w.merge,
             activity: w.activity, lastActive: Self.date(w.activity.lastObserved), space: .make(w.space, gaveUp: measuringGivenUp),
             details: presentation.details,
-            inspectorLines: InspectorWords.lines(w, raw: presentation.details))
+            inspectorLines: InspectorWords.lines(w, raw: presentation.details),
+            searchText: [w.branch, w.branch ?? (folder.isEmpty ? w.path : folder), w.path, short]
+                .compactMap { $0 }.joined(separator: "\n").lowercased())
     }
 
     /// `/Users/me/repos/x` as `~/repos/x`.

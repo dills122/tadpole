@@ -32,6 +32,7 @@ struct TadpoleCommands: Commands {
     let model: AppModel
     let lifecycle: WindowLifecycle
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private func show(_ section: MainSection) {
         let open = openWindow
@@ -59,7 +60,9 @@ struct TadpoleCommands: Commands {
         }
         // The View menu's sidebar item, with the title that says what it will do.
         CommandGroup(replacing: .sidebar) {
-            Button(model.sidebar.menuTitle) { model.sidebar.toggle() }
+            Button(model.sidebar.menuTitle) {
+                withAnimation(SidebarState.animation(reduceMotion: reduceMotion)) { model.sidebar.toggle() }
+            }
                 .keyboardShortcut(AppShortcuts.sidebar.key, modifiers: AppShortcuts.sidebar.modifiers)
         }
         CommandGroup(after: .newItem) {
@@ -71,7 +74,7 @@ struct TadpoleCommands: Commands {
                 .disabled(!model.mayOpen(.setup))
             Button(AppShortcuts.refresh.title) { Task { await model.refreshAll() } }
                 .keyboardShortcut(AppShortcuts.refresh.key, modifiers: AppShortcuts.refresh.modifiers)
-                .disabled(model.workspace.navigationLocked)
+                .disabled(model.workspace.navigationLocked || model.isRefreshing)
         }
         // The worktrees screen's own commands: they act on the open repository's table and are off elsewhere.
         CommandMenu("Worktrees") {

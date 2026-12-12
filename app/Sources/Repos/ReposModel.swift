@@ -27,6 +27,9 @@ public enum RepoActionKind: Equatable, Sendable { case pause, resume, remove }
 public final class ReposModel {
     public private(set) var presentation: ReposPresentation = .empty
     public private(set) var hasLoaded = false
+    /// The last successful read; a failed refresh keeps this time and the previous data.
+    public private(set) var lastUpdated: Date?
+    @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
     /// Set when the last refresh failed. The previous presentation stays on screen.
     public private(set) var loadError: String?
     /// Technical text behind `loadError`, shown only behind a Details control.
@@ -110,6 +113,7 @@ public final class ReposModel {
             let loaded = try await source.load()
             presentation = ReposPresentation.make(list: loaded.list, attention: loaded.attention)
             hasLoaded = true
+            lastUpdated = refreshDate()
             loadError = nil
             loadErrorDetails = nil
         } catch {
