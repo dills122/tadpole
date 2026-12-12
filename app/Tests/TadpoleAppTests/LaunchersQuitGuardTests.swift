@@ -34,7 +34,7 @@ final class LaunchersQuitGuardTests: XCTestCase {
 
 /// Answers the dry run at once with a change that would be made, holds the real run until `release()`, then answers
 /// every later call with nothing.
-private final class HeldRunner: SetupRunner, @unchecked Sendable {
+final class HeldRunner: SetupRunner, @unchecked Sendable {
     // Guarded by `lock`.
     private let lock = NSLock()
     private var calls = 0

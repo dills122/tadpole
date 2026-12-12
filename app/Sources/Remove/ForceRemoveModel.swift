@@ -55,7 +55,7 @@ public struct ForceWarning: Equatable, Sendable {
 /// Never started by anything but an explicit call, never bulk.
 @MainActor
 @Observable
-public final class ForceRemoveModel {
+public final class ForceRemoveModel: MutatingFlow {
     public enum Phase: Equatable, Sendable {
         case closed
         case previewing
@@ -73,6 +73,10 @@ public final class ForceRemoveModel {
     public init(performer: ForceRemovalPerformer) { self.performer = performer }
 
     public var isOpen: Bool { phase != .closed }
+    /// `MutatingFlow`: the confirmed force removal is running (the preview deletes nothing).
+    public var mutationInProgress: Bool { phase == .removing }
+    /// `MutatingFlow`: the dialog is up, so the result stays reachable until it is closed.
+    public var outcomeNeedsAcknowledgement: Bool { isOpen }
 
     /// True only in a review with no blockers and the exact reviewed path typed.
     public var canConfirm: Bool {

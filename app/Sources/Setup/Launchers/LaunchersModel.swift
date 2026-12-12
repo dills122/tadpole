@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TadpoleClient
+import TadpoleCore
 
 /// The Launchers section's state and rules (docs/design/launcher-setup.md 7). It never edits a file itself: it runs the
 /// bundled `tadpole launchers` program, first `list` and dry runs (which change nothing), and a real `setup` or `undo`
@@ -8,7 +9,7 @@ import TadpoleClient
 /// starts or signals another program; the sheet says what to do.
 @MainActor
 @Observable
-public final class LaunchersModel {
+public final class LaunchersModel: MutatingFlow {
     /// The last list the program gave. Kept on screen when a later read fails (review checklist 6.5).
     public private(set) var list: LauncherList?
     /// Plain words about the last read that failed.
@@ -37,6 +38,10 @@ public final class LaunchersModel {
     public var isOpen: Bool { sheet != nil }
     /// The real run is changing a file: the sheet cannot be closed and the app should not quit under it.
     public var isWorking: Bool { sheet?.phase == .working }
+    /// `MutatingFlow`: a launcher set up or undo edits a shell file, so it counts as work in flight while it runs.
+    public var mutationInProgress: Bool { isWorking }
+    /// `MutatingFlow`: its sheet is up.
+    public var outcomeNeedsAcknowledgement: Bool { isOpen }
 
     // MARK: The list
 

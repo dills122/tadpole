@@ -118,7 +118,7 @@ public struct RemovalReview: Equatable, Sendable {
 /// This is the only dialog here whose confirmation deletes files; it says so.
 @MainActor
 @Observable
-public final class RemoveWorktreeModel {
+public final class RemoveWorktreeModel: MutatingFlow {
     public enum Phase: Equatable, Sendable {
         case closed
         case previewing
@@ -149,6 +149,10 @@ public final class RemoveWorktreeModel {
     }
 
     public var isOpen: Bool { phase != .closed }
+    /// `MutatingFlow`: the confirmed removal is running (the preview deletes nothing).
+    public var mutationInProgress: Bool { phase == .removing }
+    /// `MutatingFlow`: the dialog is up, so the result stays reachable until it is closed.
+    public var outcomeNeedsAcknowledgement: Bool { isOpen }
 
     /// Asks the daemon for a dry-run preview. Deletes nothing.
     public func open(worktreeId: String) async {

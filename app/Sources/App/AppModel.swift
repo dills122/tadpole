@@ -132,21 +132,44 @@ public final class AppModel {
     /// The quit guard and the update client's shared state (audit F4, #546, #547).
     @ObservationIgnored private let workGuard: WorkGuard
 
-    /// A setup, removal or cleanup sheet is open: work may be running, or its outcome is on screen and not closed yet.
-    var workSheetOpen: Bool { setup.isOpen || removeFlow.isOpen || cleanupSheetOpen || launchers.isOpen }
+    /// The flows that change the person's Mac or repositories (ADR-7, swift-arch WP4). The app does not read their phases:
+    /// each flow's model answers `mutationInProgress` and `outcomeNeedsAcknowledgement`, and the guard combines them. A new
+    /// mutating flow adds a case here (the switch below stops compiling until it names the model) and a row in the contract
+    /// table of `UpdateSafetyTests`, which fails for a case without one. Read-only flows are not listed.
+    enum MutatingFlowName: String, CaseIterable {
+        case setup, launchers, normalRemoval, forceRemoval, cleanup
+    }
+
+    /// The model behind `name`, or nil while it does not exist (the cleanup screen is built when the person opens it).
+    func mutatingFlow(_ name: MutatingFlowName) -> (any MutatingFlow)? {
+        switch name {
+        case .setup: setup
+        case .launchers: launchers
+        case .normalRemoval: removeFlow.normal
+        case .forceRemoval: removeFlow.force
+        case .cleanup: workspace.cleanup
+        }
+    }
+
+    private var mutatingFlows: [any MutatingFlow] { MutatingFlowName.allCases.compactMap { mutatingFlow($0) } }
+
+    /// A setup, removal, launcher or cleanup sheet is open: work may be running, or its outcome is on screen and not closed yet.
+    var workSheetOpen: Bool { mutatingFlows.contains { $0.outcomeNeedsAcknowledgement } }
 
     /// One plain line while an update the person chose waits for the work and its outcome (#547). Nil otherwise.
     public var updateHeldNotice: String? { workGuard.update == .heldForWork ? WorkGuard.updateHeldNotice : nil }
 
     /// Setup the app is still waiting for, a launcher change, or a removal that must not be cut off.
     /// Confirmed Stop waiting releases setup's app-side quit hold; its helper can remain active (#662).
-    public var isBusyWithWork: Bool { workInFlight.isBusy }
+    public var isBusyWithWork: Bool { mutatingFlows.contains { $0.mutationInProgress } }
 
+    /// The same facts by kind, for the tests and for a message that names what runs.
     var workInFlight: WorkInFlight {
-        WorkInFlight(
+        func running(_ name: MutatingFlowName) -> Bool { mutatingFlow(name)?.mutationInProgress ?? false }
+        return WorkInFlight(
             // A launcher set up or undo edits a shell file: it is setup work, and the app must not quit under it.
-            setupRunning: setup.isWaitingForSetup || launchers.isWorking, normalRemoval: removeFlow.normal.phase == .removing,
-            forceRemoval: removeFlow.force.phase == .removing, cleanupRemoval: workspace.cleanup?.phase == .removing)
+            setupRunning: running(.setup) || running(.launchers), normalRemoval: running(.normalRemoval),
+            forceRemoval: running(.forceRemoval), cleanupRemoval: running(.cleanup))
     }
 
     /// Starts the connection. Never registers anything with launchd.
