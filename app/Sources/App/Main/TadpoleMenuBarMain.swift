@@ -51,7 +51,9 @@ struct TadpoleMenuBarMain: App {
         )
         model.start()
         _model = State(initialValue: model)
-        model.workspace.setVisible(false)
+        // The window's reads start unpaused (nothing is open yet, so nothing is read) and pause only when a counted
+        // window closes: a window AppKit reopens without telling the lifecycle never shows a list that never loads
+        // (FIX-WINDOW-REOPEN).
         _lifecycle = State(initialValue: WindowLifecycle(
             activation: NSAppActivation(), visibilityChanged: { model.workspace.setVisible($0) }))
     }

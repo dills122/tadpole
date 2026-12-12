@@ -96,13 +96,14 @@ public final class AppModel {
             aboutSource: aboutSource, launchers: launchers)
     }
 
-    /// `repos`, `cleanupPerformer` and `removeFlow` replace the daemon-backed ones in tests.
+    /// `repos`, `cleanupPerformer`, `removeFlow` and `worktreesSource` replace the daemon-backed ones in tests.
     init(
         client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore,
         repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil,
         loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: WorktreesSource? = nil,
         setup: SetupModel = .unavailable, aboutSource: AboutSource = .none, removeFlow: RemoveFlowModel? = nil,
-        workGuard: WorkGuard = .shared, launchers: LaunchersModel = .unavailable
+        workGuard: WorkGuard = .shared, launchers: LaunchersModel = .unavailable,
+        worktreesSource: WorktreesSource? = nil
     ) {
         self.workGuard = workGuard
         self.setup = setup
@@ -116,7 +117,9 @@ public final class AppModel {
         self.firstLaunch = firstLaunch
         self.firstLaunchDecided = firstLaunch.hasDecided
         self.cleanupPerformer = cleanupPerformer
-        self.workspace = WindowWorkspace(client: client, cleanupPerformer: cleanupPerformer, spaceSource: spaceSource, loginItem: loginItem)
+        self.workspace = WindowWorkspace(
+            client: client, cleanupPerformer: cleanupPerformer, spaceSource: spaceSource, loginItem: loginItem,
+            worktreesSource: worktreesSource)
         self.repos = repos ?? ReposModel(
             source: DaemonReposSource(client: client), actions: DaemonRepoActions(client: client))
         self.repoDialog = RepoDialogModel(
@@ -194,23 +197,37 @@ public final class AppModel {
     public var section: MainSection { workspace.section }
 
     @discardableResult
-    public func navigate(to target: MainSection) -> Bool { workspace.navigate(to: target) }
+    public func navigate(to target: MainSection) -> Bool {
+        personAsked()
+        return workspace.navigate(to: target)
+    }
 
     /// `navigate(to:)`, then waits for the section's first load.
     @discardableResult
-    public func open(section target: MainSection) async -> Bool { await workspace.open(section: target) }
+    public func open(section target: MainSection) async -> Bool {
+        personAsked()
+        return await workspace.open(section: target)
+    }
 
     /// A repository row's deep link: opens that repository in the window, on its worktrees unless
     /// `section` is another repository section. Refused while the window's navigation is locked.
     @discardableResult
     public func navigateToRepository(_ repoId: String, section target: MainSection = .worktrees) -> Bool {
-        workspace.navigateToRepository(repoId, section: target)
+        personAsked()
+        return workspace.navigateToRepository(repoId, section: target)
     }
 
     @discardableResult
     public func openRepository(_ repoId: String, section target: MainSection = .worktrees) async -> Bool {
-        await workspace.openRepository(repoId, section: target)
+        personAsked()
+        return await workspace.openRepository(repoId, section: target)
     }
+
+    /// A person asked for something the window shows (a section, a repository, Refresh), from the window or from the
+    /// popover just before it opens the window: a window is showing or about to be, whatever `WindowLifecycle` saw. So
+    /// the window's reads run; they never stay paused under a person's click (fails open, FIX-WINDOW-REOPEN). Closing
+    /// the last counted window pauses them again.
+    private func personAsked() { workspace.setVisible(true) }
 
     /// An attention item's deep link: the section that explains it.
     public func openAttention(_ kind: AttentionKind) async {
@@ -222,7 +239,10 @@ public final class AppModel {
     public var attentionGroupCount: Int { AttentionGroups.count(status?.attention ?? []) }
 
     /// The toolbar's Refresh and the menu's Cmd-R: read every open list again.
-    public func refreshAll() async { await dialogClosed() }
+    public func refreshAll() async {
+        personAsked()
+        await dialogClosed()
+    }
 
     // MARK: First launch (owner decision 2026-12-08: open the window only when no repository is enrolled)
 
