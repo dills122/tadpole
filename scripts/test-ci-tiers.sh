@@ -145,6 +145,37 @@ tiers_gate "an unlisted library" fail "pkg-b lib" \
     "pkg-a lib /x /x/lib" "pkg-a bin:tool /x /x/tool" "pkg-b lib /y /y/lib"
 tiers_gate "no targets at all (cargo gave nothing)" fail "" ""
 
+# The Swift warnings ratchet (scripts/lib-swift-warnings.sh, swift-arch WP6). It lives in this script because
+# this one already runs in the `changes` CI job; a separate script would run nowhere.
+# shellcheck source=lib-swift-warnings.sh
+. "$ROOT/scripts/lib-swift-warnings.sh"
+ratchet_case() { # ratchet_case <name> <pass|fail> <baseline> <log lines...>
+    local name="$1" want="$2" baseline="$3" log out got=pass
+    shift 3
+    log="$SCRATCH/build-$FAILS-$RANDOM.log"
+    printf '%s\n' "$@" >"$log"
+    out="$(swift_warning_ratchet "$log" "$baseline" 2>&1)" || got=fail
+    if [ "$got" = "$want" ]; then
+        echo "ok   ratchet: $name => $got"
+    else
+        echo "FAIL ratchet: $name => $got (want $want): $out"
+        FAILS=$((FAILS + 1))
+    fi
+}
+W="/w/app/Sources"
+echo "-- the Swift warnings ratchet"
+ratchet_case "no warnings" pass 2 "Build complete!"
+ratchet_case "at the baseline" pass 2 "$W/A.swift:1:2: warning: x" "$W/B.swift:3:4: warning: y"
+ratchet_case "the compiler repeats one site (counted once)" pass 1 "$W/A.swift:1:2: warning: x" "$W/A.swift:1:2: warning: x" "    |  \`- warning: x"
+ratchet_case "one more site than the baseline" fail 1 "$W/A.swift:1:2: warning: x" "$W/B.swift:3:4: warning: y"
+ratchet_case "a second warning on the same line, other column" fail 1 "$W/A.swift:1:2: warning: x" "$W/A.swift:1:9: warning: y"
+ratchet_case "a warning in a dependency does not count" pass 0 "/w/app/.build/checkouts/Sparkle/Sources/S.swift:1:2: warning: x"
+ratchet_case "a warning in a test target does not count" pass 0 "/w/app/Tests/TadpoleUITests/T.swift:1:2: warning: x"
+ratchet_case "an error line is not a warning" pass 0 "$W/A.swift:1:2: error: x"
+ratchet_case "below the baseline passes (and says to lower it)" pass 3 "$W/A.swift:1:2: warning: x"
+ratchet_case "the committed baseline fails on one more site than it" fail "$SWIFT_WARNING_BASELINE" \
+    "$(i=0; while [ "$i" -le "$SWIFT_WARNING_BASELINE" ]; do echo "$W/A.swift:$i:1: warning: x"; i=$((i + 1)); done)"
+
 if [ "$FAILS" -ne 0 ]; then
     echo "$FAILS case(s) failed" >&2
     exit 1

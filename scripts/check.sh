@@ -12,7 +12,7 @@
 #                                 Tiers: fast, clone, extended, measure; `slow` is clone + extended,
 #                                 `all` is every tier (measure included). Clippy runs when `fast`
 #                                 is among them.
-#   scripts/check.sh swift        swift build, then swift test (app/)
+#   scripts/check.sh swift        swift build (with the warnings ratchet), then swift test (app/)
 #   scripts/check.sh tiers        check that every test runs in exactly one tier, and that every
 #                                 library and binary is in the table (a missing one fails)
 #   scripts/check.sh pick-tiers <base> <head>
@@ -39,6 +39,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TIERS_FILE="${CHECK_TIERS_FILE:-$ROOT/scripts/ci-tiers.txt}"
 # shellcheck source=lib-safe-tmp.sh
 . "$ROOT/scripts/lib-safe-tmp.sh"
+# shellcheck source=lib-swift-warnings.sh
+. "$ROOT/scripts/lib-swift-warnings.sh"
 CURRENT="(setup)"
 
 on_exit() {
@@ -361,8 +363,23 @@ step_rust() {
     if [ "$want_measure" = 1 ]; then run_tier measure; fi
 }
 
+# A warning ratchet rides on the build (swift-arch WP6): the app's own sources are touched first
+# so the compiler prints every warning again (an up-to-date build prints none), and the number of
+# warning sites in app/Sources may not go above SWIFT_WARNING_BASELINE (scripts/lib-swift-warnings.sh).
+swift_build_with_ratchet() {
+    local log status=0
+    log="$(safe_tmp_dir swift-build-log)" || return 1
+    find "$ROOT/app/Sources" -name '*.swift' -exec touch {} +
+    (cd "$ROOT/app" && swift build 2>&1 | tee "$log/build.log"; exit "${PIPESTATUS[0]}") || status=$?
+    if [ "$status" -eq 0 ]; then
+        swift_warning_ratchet "$log/build.log" || status=$?
+    fi
+    safe_rm_rf "$log"
+    return "$status"
+}
+
 step_swift() {
-    run_step "swift build (app/)" bash -c 'cd "$1/app" && swift build' _ "$ROOT"
+    run_step "swift build (app/) and the warnings ratchet" swift_build_with_ratchet
     run_step "swift test (app/)" bash -c 'cd "$1/app" && swift test' _ "$ROOT"
 }
 
