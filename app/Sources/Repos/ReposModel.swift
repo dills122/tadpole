@@ -5,18 +5,14 @@ import TadpoleCore
 
 /// Where the model reads from. The live one wraps `DaemonClient`; tests use a fake.
 public protocol ReposSource: Sendable {
-    func load() async throws -> (list: ReposListResult, attention: [AttentionItem])
+    func load() async throws -> ReposListResult
 }
 
 public struct DaemonReposSource: ReposSource {
     let client: DaemonClient
     public init(client: DaemonClient) { self.client = client }
 
-    public func load() async throws -> (list: ReposListResult, attention: [AttentionItem]) {
-        async let list = client.reposList()
-        async let status = client.status()
-        return try await (list, status.attention)
-    }
+    public func load() async throws -> ReposListResult { try await client.reposList() }
 }
 
 public enum RepoActionKind: Equatable, Sendable { case pause, resume, remove }
@@ -27,9 +23,18 @@ public enum RepoActionKind: Equatable, Sendable { case pause, resume, remove }
 @Observable
 public final class ReposModel {
     /// The list, how far to trust it, and the tasks that keep it fresh (ADR-2, ADR-3).
-    @ObservationIgnored let feed = ScreenFeed<ReposPresentation>()
-    /// The last answer; empty until the service has answered once.
-    public var presentation: ReposPresentation { feed.state.value ?? .empty }
+    @ObservationIgnored let feed = ScreenFeed<ReposListResult>()
+    /// The last list, worded together with the attention items of the one status store (ADR-5.1). Empty until the
+    /// service has answered once. It follows the store: a new status redraws it without a read of the list.
+    public var presentation: ReposPresentation {
+        guard let list = feed.state.value else { return .empty }
+        let attention = status.lastKnown?.attention ?? []
+        let revision = status.revision
+        if let memo = presentationMemo, memo.list == listVersion, memo.status == revision { return memo.value }
+        let made = ReposPresentation.make(list: list, attention: attention)
+        presentationMemo = (listVersion, revision, made)
+        return made
+    }
     public var hasLoaded: Bool { feed.state.hasValue }
     /// The last successful read; a failed refresh keeps this time and the previous data.
     public var lastUpdated: Date? { feed.state.lastSuccess }
@@ -48,6 +53,10 @@ public final class ReposModel {
 
     @ObservationIgnored private let source: ReposSource
     @ObservationIgnored private let actions: RepoActionsPerformer?
+    @ObservationIgnored private let status: StatusStore
+    /// Which list and which status the last `presentation` was made from, so a redraw does not make it again.
+    @ObservationIgnored private var presentationMemo: (list: Int, status: Int, value: ReposPresentation)?
+    @ObservationIgnored private var listVersion = 0
     /// How the window after a read is waited out; tests replace it.
     var refreshSleeper: RefreshCoalescer.Sleeper {
         get { feed.coalesceSleeper }
@@ -55,9 +64,10 @@ public final class ReposModel {
     }
 
     /// `actions` nil means this model is read only (previews, older tests).
-    public init(source: ReposSource, actions: RepoActionsPerformer? = nil) {
+    public init(source: ReposSource, actions: RepoActionsPerformer? = nil, status: StatusStore) {
         self.source = source
         self.actions = actions
+        self.status = status
     }
 
     // MARK: Actions
@@ -118,7 +128,8 @@ public final class ReposModel {
         do {
             let loaded = try await source.load()
             guard feed.accepts(ticket) else { return }
-            feed.succeeded(ReposPresentation.make(list: loaded.list, attention: loaded.attention), at: refreshDate())
+            listVersion += 1
+            feed.succeeded(loaded, at: refreshDate())
         } catch {
             guard feed.accepts(ticket) else { return }
             feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
@@ -130,15 +141,7 @@ public final class ReposModel {
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
         feed.observe(
             events, refreshNow: refreshNow,
-            wants: { event in
-                switch event {
-                case .connected, .notification(.repoChanged), .notification(.worktreeChanged),
-                    .notification(.attentionChanged), .notification(.resync):
-                    true
-                case .notification(.settingsChanged):
-                    false
-                }
-            },
+            wants: { $0.affects(.repoList) },
             refresh: { [weak self] in await self?.refresh() })
     }
 

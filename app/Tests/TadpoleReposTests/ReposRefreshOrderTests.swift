@@ -19,13 +19,13 @@ final class ScriptedReposSource: ReposSource, @unchecked Sendable {
     init(_ steps: [Step]) { self.steps = steps }
     var calls: Int { lock.withLock { _calls } }
 
-    func load() async throws -> Answer {
+    func load() async throws -> ReposListResult {
         let step = lock.withLock { () -> Step in
             _calls += 1
             return steps[min(_calls, steps.count) - 1]
         }
         await step.gate?.pass()
-        return try step.result.get()
+        return try step.result.get().list
     }
 }
 
@@ -49,7 +49,7 @@ final class ReposRefreshOrderTests: XCTestCase {
         let source = ScriptedReposSource([
             .init(gate: gate, result: .success(try answer(repos: 3))), .init(result: .success(try answer(repos: 1))),
         ])
-        let m = ReposModel(source: source)
+        let m = ReposModel(source: source, status: try .seededFromGolden())
         let older = Task { await m.refresh() }
         await gate.reached()
         await m.refresh()
@@ -65,7 +65,7 @@ final class ReposRefreshOrderTests: XCTestCase {
         let source = ScriptedReposSource([
             .init(gate: gate, result: .failure(ClientError.timeout)), .init(result: .success(try answer(repos: 2))),
         ])
-        let m = ReposModel(source: source)
+        let m = ReposModel(source: source, status: try .seededFromGolden())
         let older = Task { await m.refresh() }
         await gate.reached()
         await m.refresh()
@@ -81,7 +81,7 @@ final class ReposRefreshOrderTests: XCTestCase {
     func testAnAnswerAfterStopIsDropped() async throws {
         let gate = Gate()
         let source = ScriptedReposSource([.init(gate: gate, result: .success(try answer(repos: 3)))])
-        let m = ReposModel(source: source)
+        let m = ReposModel(source: source, status: try .seededFromGolden())
         let read = Task { await m.refresh() }
         await gate.reached()
         m.stop()
@@ -94,7 +94,7 @@ final class ReposRefreshOrderTests: XCTestCase {
     /// Observing again after a stop works: the stop is not for ever.
     func testObservingAgainAfterStopAppliesAnswersAgain() async throws {
         let source = ScriptedReposSource([.init(result: .success(try answer(repos: 2)))])
-        let m = ReposModel(source: source)
+        let m = ReposModel(source: source, status: try .seededFromGolden())
         m.stop()
         let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
         m.observe(events)

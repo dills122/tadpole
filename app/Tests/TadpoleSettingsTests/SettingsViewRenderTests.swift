@@ -14,16 +14,20 @@ final class SettingsViewRenderTests: XCTestCase {
     }
 
     func testEveryStateDraws() async throws {
-        let m = SettingsModel(performer: try FakePerformer(), shim: FixedShim(state: .notFirst(shimDir: "/s", firstGit: "/usr/bin/git")))
+        let m = SettingsModel(
+            performer: try FakePerformer(), status: try .seededFromGolden(),
+            shim: FixedShim(state: .notFirst(shimDir: "/s", firstGit: "/usr/bin/git")))
         renders(SettingsScreen(model: m), "loading")
         await m.refresh()
         renders(SettingsScreen(model: m), "loaded with attention")
         await m.setInactivityDays(0)
         renders(SettingsScreen(model: m), "change error")
-        let down = SettingsModel(performer: try FakePerformer(status: .failure(ClientError.notConnected)), shim: shimOK)
+        let down = SettingsModel(
+            performer: try FakePerformer(settings: .failure(ClientError.notConnected)), status: .unanswered(), shim: shimOK)
         await down.refresh()
         renders(SettingsScreen(model: down), "service down")
-        let failing = SettingsModel(performer: try FakePerformer(settings: .failure(ClientError.decoding("x"))), shim: shimOK)
+        let failing = SettingsModel(
+            performer: try FakePerformer(settings: .failure(ClientError.decoding("x"))), status: try .seededFromGolden(), shim: shimOK)
         await failing.refresh()
         renders(SettingsScreen(model: failing), "load error")
     }
@@ -33,7 +37,7 @@ final class SettingsViewRenderTests: XCTestCase {
 @MainActor
 final class SettingsStepperWhileSavingTests: XCTestCase {
     func testTheFormDrawsWhileASaveIsPendingAndAfterIt() async throws {
-        let m = SettingsModel(performer: try FakePerformer(), shim: shimOK)
+        let m = SettingsModel(performer: try FakePerformer(), status: try .seededFromGolden(), shim: shimOK)
         await m.refresh()
         for saving in [true, false] {
             let view = SettingsContentView(presentation: m.presentation, saved: nil, isSaving: saving).frame(width: 600)

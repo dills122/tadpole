@@ -76,7 +76,7 @@ let package = Package(
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         // Test-only helpers shared by the test targets (golden files, call log, fixtures). Not a product.
-        .target(name: "TadpoleTestSupport", dependencies: ["TadpoleClient"], path: "Tests/TadpoleTestSupport"),
+        .target(name: "TadpoleTestSupport", dependencies: ["TadpoleClient", "TadpoleCore"], path: "Tests/TadpoleTestSupport"),
         // Item 0.3, reworked by 3.1: decodes the shared golden files in ../api/golden
         // with the real client models.
         .testTarget(
@@ -133,7 +133,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TadpoleSettingsTests",
-            dependencies: ["TadpoleSettings", "TadpoleClient", "TadpoleUI", "TadpoleTestSupport"],
+            dependencies: ["TadpoleSettings", "TadpoleClient", "TadpoleCore", "TadpoleUI", "TadpoleTestSupport"],
             path: "Tests/TadpoleSettingsTests"
         ),
         .testTarget(

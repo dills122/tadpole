@@ -9,10 +9,10 @@ import TadpoleTestSupport
 private final class HeldPolishRepos: ReposSource {
     var calls = 0
     var waits: [CheckedContinuation<Void, Never>] = []
-    func load() async throws -> (list: ReposListResult, attention: [AttentionItem]) {
+    func load() async throws -> ReposListResult {
         calls += 1
         await withCheckedContinuation { waits.append($0) }
-        return (try goldenResult("repos.list"), [])
+        return try goldenResult("repos.list")
     }
     func release() { let all = waits; waits = []; for c in all { c.resume() } }
 }

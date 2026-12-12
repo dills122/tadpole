@@ -333,13 +333,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         let repoId = self.repoId
         feed.observe(
             events, refreshNow: refreshNow,
-            wants: { event in
-                switch event {
-                case .connected, .notification(.resync): true
-                case .notification(.worktreeChanged(let change)): repoId == nil || change.repoId == repoId
-                default: false
-                }
-            },
+            wants: { $0.affects(.cleanup(repoId: repoId)) },
             refresh: { [weak self] in await self?.refresh() })
     }
 

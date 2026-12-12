@@ -1,25 +1,28 @@
 import XCTest
 import TadpoleTestSupport
 import TadpoleClient
+import TadpoleCore
 @testable import TadpoleSettings
 
 @MainActor
 final class SettingsModelTests: XCTestCase {
-    func make(_ p: FakePerformer, shim: ShimProbe = shimOK) -> SettingsModel { SettingsModel(performer: p, shim: shim) }
+    func make(_ p: FakePerformer, status: StatusStore? = nil, shim: ShimProbe = shimOK) throws -> SettingsModel {
+        SettingsModel(performer: p, status: try status ?? .seededFromGolden(), shim: shim)
+    }
 
     func testRefreshLoadsEverythingOnce() async throws {
         let p = try FakePerformer()
-        let m = make(p)
+        let m = try make(p)
         await m.refresh()
         XCTAssertTrue(m.hasLoaded)
         XCTAssertNil(m.loadError)
-        XCTAssertEqual(Set(p.calls), ["diagnostics.status", "settings.get", "repos.list"])
+        XCTAssertEqual(Set(p.calls), ["settings.get", "repos.list"], "the status is not read here: the store owns it")
         XCTAssertEqual(m.presentation.inactivityDays, 30)
         XCTAssertEqual(m.presentation.pausedRepos, ["renderer"])
     }
 
     func testServiceDownIsAttentionWithServiceStartGuidance() async throws {
-        let m = make(try FakePerformer(status: .failure(ClientError.notConnected)))
+        let m = try make(try FakePerformer(settings: .failure(ClientError.notConnected)), status: .unanswered())
         await m.refresh()
         XCTAssertTrue(m.hasLoaded)
         XCTAssertNil(m.loadError, "down is shown as attention, not as a load error")
@@ -30,16 +33,18 @@ final class SettingsModelTests: XCTestCase {
     }
 
     func testServiceComingBackClearsTheAttention() async throws {
-        let p = try FakePerformer(status: .failure(ClientError.notConnected))
-        let m = make(p)
+        let p = try FakePerformer(settings: .failure(ClientError.notConnected))
+        let store = StatusStore.unanswered()
+        let m = try make(p, status: store)
         await m.refresh()
-        p.statusResult = .success(try golden("diagnostics.status"))
+        p.settingsResult = .success(try golden("settings.get"))
+        store.connectionChanged(.connected(try golden("diagnostics.status")))
         await m.refresh()
         XCTAssertFalse(m.presentation.isServiceDown)
     }
 
     func testOtherLoadFailureIsALoadErrorWithTheDaemonMessage() async throws {
-        let m = make(try FakePerformer(settings: .failure(ClientError.decoding("x"))))
+        let m = try make(try FakePerformer(settings: .failure(ClientError.decoding("x"))))
         await m.refresh()
         XCTAssertNotNil(m.loadError)
         XCTAssertFalse(m.presentation.isServiceDown)
@@ -47,7 +52,7 @@ final class SettingsModelTests: XCTestCase {
 
     func testSetInactivityDaysSendsOnlyThatField() async throws {
         let p = try FakePerformer()
-        let m = make(p)
+        let m = try make(p)
         await m.refresh()
         await m.setInactivityDays(45)
         let patch = try XCTUnwrap(p.patches.first)
@@ -61,7 +66,7 @@ final class SettingsModelTests: XCTestCase {
 
     func testInactivityBelowOneIsRefusedWithoutAskingTheService() async throws {
         let p = try FakePerformer()
-        let m = make(p)
+        let m = try make(p)
         await m.refresh()
         for bad in [0, -3] { await m.setInactivityDays(bad) }
         XCTAssertTrue(p.patches.isEmpty)
@@ -71,7 +76,7 @@ final class SettingsModelTests: XCTestCase {
 
     func testServiceRefusalKeepsTheOldValueAndSaysWhy() async throws {
         let p = try FakePerformer(set: .failure(ClientError.notConnected))
-        let m = make(p)
+        let m = try make(p)
         await m.refresh()
         await m.setInactivityDays(45)
         XCTAssertEqual(m.presentation.inactivityDays, 30)
@@ -80,7 +85,7 @@ final class SettingsModelTests: XCTestCase {
 
     func testSetMinimumKeepsTheModeAndOtherVolumes() async throws {
         let p = try FakePerformer()
-        let m = make(p)
+        let m = try make(p)
         await m.refresh()
         await m.setMinimum(volumeId: "vol_internal", gigabytes: 50)
         let low = try XCTUnwrap(p.patches.first?.lowSpace)
@@ -92,7 +97,7 @@ final class SettingsModelTests: XCTestCase {
 
     func testClearingAMinimumRemovesOnlyThatVolume() async throws {
         let p = try FakePerformer()
-        let m = make(p)
+        let m = try make(p)
         await m.refresh()
         await m.setMinimum(volumeId: "vol_internal", gigabytes: nil)
         XCTAssertEqual(p.patches.first?.lowSpace?.volumeMinimums.count, 0)
@@ -100,7 +105,7 @@ final class SettingsModelTests: XCTestCase {
 
     func testMinimumForAnUnknownVolumeOrBelowOneGBIsNotSent() async throws {
         let p = try FakePerformer()
-        let m = make(p)
+        let m = try make(p)
         await m.refresh()
         await m.setMinimum(volumeId: "vol_nope", gigabytes: 10)
         await m.setMinimum(volumeId: "vol_internal", gigabytes: 0)
@@ -110,7 +115,7 @@ final class SettingsModelTests: XCTestCase {
 
     func testAHugeMinimumIsRefusedInsteadOfOverflowing() async throws {
         let p = try FakePerformer()
-        let m = make(p)
+        let m = try make(p)
         await m.refresh()
         await m.setMinimum(volumeId: "vol_internal", gigabytes: 99_999_999_999)
         await m.setMinimum(volumeId: "vol_internal", gigabytes: Int.max)
@@ -120,7 +125,7 @@ final class SettingsModelTests: XCTestCase {
 
     func testModeChangeKeepsTheMinimumsAndSkipsANoOp() async throws {
         let p = try FakePerformer()
-        let m = make(p)
+        let m = try make(p)
         await m.refresh()
         await m.setLowSpaceMode(.warn)
         XCTAssertTrue(p.patches.isEmpty, "already warn")
@@ -132,7 +137,7 @@ final class SettingsModelTests: XCTestCase {
 
     func testNothingIsSentBeforeTheFirstLoad() async throws {
         let p = try FakePerformer()
-        let m = make(p)
+        let m = try make(p)
         await m.setLowSpaceMode(.decline)
         await m.setMinimum(volumeId: "vol_internal", gigabytes: 5)
         XCTAssertTrue(p.patches.isEmpty)
@@ -143,15 +148,15 @@ final class SettingsModelTests: XCTestCase {
     /// An older refresh whose shim check is still running must not publish its answer over a newer refresh's.
     func testAnOlderRefreshesSlowShimCheckDoesNotOverwriteANewerOne() async throws {
         let probe = GatedShim(first: .installed(dir: "/slow/shimbin"), then: .notFound(firstGit: nil))
-        let m = make(try FakePerformer(), shim: probe)
+        let m = try make(try FakePerformer(), shim: probe)
         let older = Task { await m.refresh() }
         for await _ in probe.firstEntered { break }  // the older refresh is inside its shim check
         await m.refresh()  // the newer refresh finishes completely, with the later answer
         probe.releaseFirst()
         await older.value
-        let newer = make(try FakePerformer(), shim: FixedShim(state: .notFound(firstGit: nil)))
+        let newer = try make(try FakePerformer(), shim: FixedShim(state: .notFound(firstGit: nil)))
         await newer.refresh()
-        let stale = make(try FakePerformer(), shim: FixedShim(state: .installed(dir: "/slow/shimbin")))
+        let stale = try make(try FakePerformer(), shim: FixedShim(state: .installed(dir: "/slow/shimbin")))
         await stale.refresh()
         XCTAssertNotEqual(newer.presentation.shimText, stale.presentation.shimText, "the two answers must read differently")
         XCTAssertEqual(m.presentation.shimText, newer.presentation.shimText)
@@ -159,10 +164,10 @@ final class SettingsModelTests: XCTestCase {
 
     func testTheShimProbeRunsOffTheMainThread() async throws {
         let probe = ThreadRecordingShim()
-        let m = make(try FakePerformer(), shim: probe)
+        let m = try make(try FakePerformer(), shim: probe)
         await m.refresh()
         XCTAssertEqual(probe.threads, [false], "one probe per refresh, and never on the main thread")
-        let reference = make(try FakePerformer())
+        let reference = try make(try FakePerformer())
         await reference.refresh()
         XCTAssertEqual(m.presentation.shimText, reference.presentation.shimText, "the same words as an in-line probe gave")
     }

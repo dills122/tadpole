@@ -24,7 +24,7 @@ final class FakeLoginItem: LoginItemControl, @unchecked Sendable {
 final class SettingsFormTests: XCTestCase {
     func make(_ p: FakePerformer? = nil, login: FakeLoginItem = FakeLoginItem(.off)) throws -> (SettingsModel, FakePerformer, FakeLoginItem) {
         let perf = try p ?? FakePerformer()
-        return (SettingsModel(performer: perf, shim: shimOK, login: login), perf, login)
+        return (SettingsModel(performer: perf, status: try .seededFromGolden(), shim: shimOK, login: login), perf, login)
     }
 
     // MARK: No number of our own

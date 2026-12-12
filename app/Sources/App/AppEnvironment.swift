@@ -24,6 +24,9 @@ public struct AppEnvironment {
     public var setup: SetupModel
     public var aboutSource: AboutSource
     public var launchers: LaunchersModel
+    /// The one owner of `diagnostics.status` (ADR-5): the badge, the Attention page, the repositories list and the
+    /// repository dialog read it, and none of them asks the service for the status.
+    public var status: StatusStore
 
     public var reposSource: ReposSource
     public var repoActions: RepoActionsPerformer
@@ -45,11 +48,12 @@ public struct AppEnvironment {
         loginItem: LoginItemControl = UnavailableLoginItem(), setup: SetupModel = .unavailable,
         aboutSource: AboutSource = .none, launchers: LaunchersModel = .unavailable
     ) -> AppEnvironment {
-        AppEnvironment(
+        let status = StatusStore(client: client)
+        return AppEnvironment(
             client: client, registrar: registrar, firstLaunch: firstLaunch, workGuard: workGuard, loginItem: loginItem,
-            setup: setup, aboutSource: aboutSource, launchers: launchers,
+            setup: setup, aboutSource: aboutSource, launchers: launchers, status: status,
             reposSource: DaemonReposSource(client: client), repoActions: DaemonRepoActions(client: client),
-            coverage: DaemonCoverageSource(client: client), worktreeRemoval: DaemonWorktreeRemoval(client: client),
+            coverage: DaemonCoverageSource(client: client, status: status), worktreeRemoval: DaemonWorktreeRemoval(client: client),
             forceRemoval: DaemonForceRemoval(client: client), worktreesSource: DaemonWorktreesSource(client: client),
             spaceSource: DaemonWorktreesSource(client: client), cleanup: DaemonCleanupPerformer(client: client),
             settings: DaemonSettingsPerformer(client: client))

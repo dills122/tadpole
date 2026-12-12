@@ -49,7 +49,6 @@ final class StoredSettingsPerformer: SettingsPerformer, @unchecked Sendable {
         return try golden("settings.get") { $0["app"] = app }
     }
 
-    func status() async throws -> StatusResult { try golden("diagnostics.status") }
 
     func repos() async throws -> [Repo] {
         let gate = lock.withLock { () -> Gate? in
@@ -100,7 +99,7 @@ final class SettingsRefreshOrderTests: XCTestCase {
     /// next edit, because the refresh brought the old settings back and the edit sent the whole list from them.
     func testASavedMinimumSurvivesARefreshThatStartedBeforeItAndALaterEdit() async throws {
         let p = StoredSettingsPerformer()
-        let m = SettingsModel(performer: p, shim: shimOK)
+        let m = SettingsModel(performer: p, status: try .seededFromGolden(), shim: shimOK)
         await m.refresh()
 
         await whileARefreshIsOnItsWay(m, p) {
@@ -118,7 +117,7 @@ final class SettingsRefreshOrderTests: XCTestCase {
     /// The same loss through the mode switch (the verifier's extra case): it also sends the whole low-space value.
     func testAModeChangeAfterTheOverlapDoesNotEraseTheSavedMinimum() async throws {
         let p = StoredSettingsPerformer()
-        let m = SettingsModel(performer: p, shim: shimOK)
+        let m = SettingsModel(performer: p, status: try .seededFromGolden(), shim: shimOK)
         await m.refresh()
         await whileARefreshIsOnItsWay(m, p) {
             await m.setMinimum(volumeId: "vol_external", gigabytes: 70)
@@ -132,7 +131,7 @@ final class SettingsRefreshOrderTests: XCTestCase {
     /// service holds now (a change made by another program).
     func testARefreshAfterTheSaveStillShowsTheServicesNewValues() async throws {
         let p = StoredSettingsPerformer()
-        let m = SettingsModel(performer: p, shim: shimOK)
+        let m = SettingsModel(performer: p, status: try .seededFromGolden(), shim: shimOK)
         await m.refresh()
         await m.setMinimum(volumeId: "vol_external", gigabytes: 70)
         p.changeOutsideTheApp(minimums: ["vol_internal": 40_000_000_000, "vol_external": 70_000_000_000])
@@ -145,7 +144,7 @@ final class SettingsRefreshOrderTests: XCTestCase {
     /// The inactivity days take the same path: an old read does not put the days back.
     func testAnOldRefreshDoesNotPutTheInactivityDaysBack() async throws {
         let p = StoredSettingsPerformer()
-        let m = SettingsModel(performer: p, shim: shimOK)
+        let m = SettingsModel(performer: p, status: try .seededFromGolden(), shim: shimOK)
         await m.refresh()
         await whileARefreshIsOnItsWay(m, p) {
             await m.setInactivityDays(45)
@@ -157,7 +156,7 @@ final class SettingsRefreshOrderTests: XCTestCase {
     /// #677 F7 (parallel Refresh clicks) is the trigger: two refreshes in flight, the older one answers last.
     func testTheOlderOfTwoRefreshesDoesNotReplaceTheNewerOne() async throws {
         let p = StoredSettingsPerformer()
-        let m = SettingsModel(performer: p, shim: shimOK)
+        let m = SettingsModel(performer: p, status: try .seededFromGolden(), shim: shimOK)
         await m.refresh()
         let gate = Gate()
         p.hold(nextRepos: gate)

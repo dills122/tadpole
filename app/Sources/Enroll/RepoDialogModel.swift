@@ -8,14 +8,21 @@ public protocol CoverageSource: Sendable {
     func load() async throws -> (status: StatusResult, repos: [Repo])
 }
 
+/// Coverage is worded from the status, and the status has one owner (ADR-5.1). The dialog wants the service's word at the
+/// moment it opens, so the store reads once for it: the read goes through the store, which applies the answer, so the
+/// badge and the pages show it too.
 public struct DaemonCoverageSource: CoverageSource {
     let client: DaemonClient
-    public init(client: DaemonClient) { self.client = client }
+    let status: StatusStore
+    public init(client: DaemonClient, status: StatusStore) {
+        self.client = client
+        self.status = status
+    }
 
     public func load() async throws -> (status: StatusResult, repos: [Repo]) {
-        async let status = client.status()
+        async let answer = status.read()
         async let list = client.reposList()
-        return try await (status, list.repos)
+        return try await (answer, list.repos)
     }
 }
 

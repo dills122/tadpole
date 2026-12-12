@@ -68,6 +68,8 @@ public final class WindowWorkspace {
     /// The models that are listening to the service now. A model that is not here is paused.
     @ObservationIgnored private var observing: [SectionHostKey: any SectionHost] = [:]
     @ObservationIgnored private let settingsPerformer: SettingsPerformer
+    /// The one owner of the service's status, shared with the app (ADR-5.1).
+    @ObservationIgnored private let status: StatusStore
     @ObservationIgnored private let loginItem: LoginItemControl
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
@@ -83,6 +85,7 @@ public final class WindowWorkspace {
     init(environment: AppEnvironment) {
         self.client = environment.client
         self.settingsPerformer = environment.settings
+        self.status = environment.status
         self.cleanupPerformer = environment.cleanup
         self.spaceSource = environment.spaceSource
         self.worktreesSource = environment.worktreesSource
@@ -164,7 +167,7 @@ public final class WindowWorkspace {
             }
         case .attention, .settings:
             if settings == nil {
-                let model = SettingsModel(performer: settingsPerformer, login: loginItem)
+                let model = SettingsModel(performer: settingsPerformer, status: status, login: loginItem)
                 settings = model
                 // Subscribe before the first fetch so no event between the two is missed; that fetch is the first read.
                 if isVisible { startObserving(.settings, model, refreshNow: false) }

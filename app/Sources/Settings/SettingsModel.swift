@@ -4,11 +4,10 @@ import TadpoleClient
 import TadpoleCore
 import TadpoleUI
 
-/// `settings.get`, `settings.set`, `diagnostics.status` and `repos.list`. The live one
-/// wraps `DaemonClient`; tests use a fake.
+/// `settings.get`, `settings.set` and `repos.list`. The live one wraps `DaemonClient`; tests use a fake. The status is
+/// not here: it has one owner, `StatusStore` (ADR-5.1), and this page reads it from there.
 public protocol SettingsPerformer: Sendable {
     func settings() async throws -> SettingsGetResult
-    func status() async throws -> StatusResult
     func repos() async throws -> [Repo]
     func set(_ app: AppSettingsPatch) async throws -> SettingsView
 }
@@ -18,7 +17,6 @@ public struct DaemonSettingsPerformer: SettingsPerformer {
     public init(client: DaemonClient) { self.client = client }
 
     public func settings() async throws -> SettingsGetResult { try await client.settingsGet() }
-    public func status() async throws -> StatusResult { try await client.status() }
     public func repos() async throws -> [Repo] { try await client.reposList().repos }
     public func set(_ app: AppSettingsPatch) async throws -> SettingsView {
         try await client.settingsSet(SettingsSetParams(app: app))
@@ -39,9 +37,21 @@ public enum SettingsField: Equatable, Sendable {
 @MainActor
 @Observable
 public final class SettingsModel: SectionHost {
-    public private(set) var presentation: SettingsPresentation = .empty
-    /// The service's last status, how far to trust it, and the tasks that keep it fresh (ADR-2, ADR-3).
-    @ObservationIgnored let feed = ScreenFeed<StatusResult>()
+    /// What the page shows. Built from what the page read and from the status store, so a new status redraws it without
+    /// a read of the settings (ADR-5.1). `.empty` until the first read has finished.
+    public var presentation: SettingsPresentation {
+        guard hasLoaded else { return .empty }
+        let revision = status.revision
+        if let memo = presentationMemo, memo.inputs == inputsVersion, memo.status == revision { return memo.value }
+        let made = SettingsPresentation.make(
+            app: app, overrides: overrides, status: status.lastKnown, repos: feed.state.value ?? [], shim: shim, serviceDown: serviceDown,
+            login: login.state())
+        presentationMemo = (inputsVersion, revision, made)
+        return made
+    }
+    /// The repository list the page read, how far to trust it, and the tasks that keep it fresh (ADR-2, ADR-3). The
+    /// status is not part of it: the page reads the one status store (ADR-5.1).
+    @ObservationIgnored let feed = ScreenFeed<[Repo]>()
     /// A read has finished, **also after a failed one**: the form draws from `hasLoaded` and `loadError` together
     /// (`SettingsView`). This is not `feed.state.hasValue`, which a failure never sets (ADR-2.3). Making the two agree
     /// changes what the page draws after a failed first load, so it waits for the held visible batch (B4).
@@ -62,12 +72,15 @@ public final class SettingsModel: SectionHost {
     public private(set) var loginError: String?
 
     @ObservationIgnored private let performer: SettingsPerformer
+    @ObservationIgnored private let status: StatusStore
+    /// Which inputs and which status the last `presentation` was made from, so a redraw does not make it again.
+    @ObservationIgnored private var presentationMemo: (inputs: Int, status: Int, value: SettingsPresentation)?
+    /// Counts the changes of what the page was read from, so a view that shows `presentation` redraws (observed).
+    private var inputsVersion = 0
     @ObservationIgnored private let shimProbe: ShimProbe
     @ObservationIgnored private let login: LoginItemControl
     @ObservationIgnored private var app: AppSettings?
     @ObservationIgnored private var overrides: [RepoOverride] = []
-    private var status: StatusResult? { feed.state.value }
-    @ObservationIgnored private var repos: [Repo] = []
     @ObservationIgnored private var serviceDown = false
     /// Counts the saves the service has accepted. A refresh whose settings were read before a save landed must not put
     /// them back, or the next edit would send the whole low-space value built from them and erase the save (issue #721).
@@ -77,9 +90,11 @@ public final class SettingsModel: SectionHost {
     @ObservationIgnored private var shim: ShimState = .notFound(firstGit: nil)
 
     public init(
-        performer: SettingsPerformer, shim: ShimProbe = PathShimProbe(), login: LoginItemControl = UnavailableLoginItem()
+        performer: SettingsPerformer, status: StatusStore, shim: ShimProbe = PathShimProbe(),
+        login: LoginItemControl = UnavailableLoginItem()
     ) {
         self.performer = performer
+        self.status = status
         self.shimProbe = shim
         self.login = login
     }
@@ -96,15 +111,7 @@ public final class SettingsModel: SectionHost {
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
         feed.observe(
             events, refreshNow: refreshNow,
-            wants: { event in
-                switch event {
-                case .connected, .notification(.resync), .notification(.attentionChanged), .notification(.settingsChanged),
-                    .notification(.repoChanged):
-                    true
-                case .notification(.worktreeChanged):
-                    false
-                }
-            },
+            wants: { $0.affects(.settings) },
             refresh: { [weak self] in await self?.refresh() })
     }
 
@@ -121,20 +128,18 @@ public final class SettingsModel: SectionHost {
         let ticket = feed.begin()
         let savesBefore = savesAccepted
         do {
-            // The three reads are independent: ask for them together.
-            async let statusCall = performer.status()
+            // The two reads are independent: ask for them together. The status is not asked for here (ADR-5.1).
             async let settingsCall = performer.settings()
             async let reposCall = performer.repos()
-            let (s, got, listed) = try await (statusCall, settingsCall, reposCall)
+            let (got, listed) = try await (settingsCall, reposCall)
             guard feed.accepts(ticket) else { return }
             // A save landed while the settings were on their way: what the service answered to the save is newer.
             if savesBefore == savesAccepted {
                 app = got.app
                 overrides = got.repoOverrides
             }
-            repos = listed
             serviceDown = false
-            feed.succeeded(s, at: refreshDate())
+            feed.succeeded(listed, at: refreshDate())
         } catch ClientError.notConnected, ClientError.connectionLost, ClientError.timeout {
             guard feed.accepts(ticket) else { return }
             // Keep the last values on screen; the attention list says the service is down.
@@ -170,7 +175,7 @@ public final class SettingsModel: SectionHost {
 
     /// Sets or, with nil, clears the minimum free space of one known volume, in decimal GB.
     public func setMinimum(volumeId: String, gigabytes: Int?) async {
-        guard let low = app?.lowSpace, status?.volumes.contains(where: { $0.id == volumeId }) == true else { return }
+        guard let low = app?.lowSpace, status.lastKnown?.volumes.contains(where: { $0.id == volumeId }) == true else { return }
         if let g = gigabytes, g < 1 {
             saved = nil
             changeError = "Enter a whole number of GB, 1 or more, or clear the minimum."
@@ -226,11 +231,8 @@ public final class SettingsModel: SectionHost {
         }
     }
 
-    private func rebuild() {
-        presentation = .make(
-            app: app, overrides: overrides, status: status, repos: repos, shim: shim, serviceDown: serviceDown,
-            login: login.state())
-    }
+    /// The inputs changed: the next read of `presentation` makes it again.
+    private func rebuild() { inputsVersion += 1 }
 }
 
 /// The client models have no public initialisers, so a low-space value is built the way the
