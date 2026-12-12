@@ -16,11 +16,11 @@ public final class WorktreesModel {
     /// The last successful read; a failed refresh keeps this time and the previous data.
     public private(set) var lastUpdated: Date?
     @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
-    public private(set) var hasLiveConnection = true
+    public private(set) var hasLiveConnection = true { didSet { table.setActivityCurrent(activityIsCurrent) } }
     public var activityIsCurrent: Bool { hasLiveConnection && loadError == nil }
     public func setConnected(_ connected: Bool) { hasLiveConnection = connected }
     /// Set when the last refresh failed. The previous list stays on screen.
-    public private(set) var loadError: String?
+    public private(set) var loadError: String? { didSet { table.setActivityCurrent(activityIsCurrent) } }
     /// Technical text behind `loadError`, shown only behind a Details control.
     public private(set) var loadErrorDetails: String?
     /// The time the Last active cells are worded at; moved on each minute while the model observes (issue #526 F7).

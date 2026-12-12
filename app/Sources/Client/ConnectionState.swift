@@ -72,10 +72,14 @@ final class Broadcaster<Element: Sendable>: @unchecked Sendable {
     private var continuations: [UUID: AsyncStream<Element>.Continuation] = [:]
     private var latest: Element?
     private let replayLatest: Bool
+    /// What a consumer is handed right after its buffer overflowed and dropped something older, so it can read
+    /// everything again instead of missing a hint. Nil: a drop is silent (a state stream keeps the newest value).
+    private let overflowMarker: Element?
 
-    init(initial: Element? = nil, replayLatest: Bool) {
+    init(initial: Element? = nil, replayLatest: Bool, overflowMarker: Element? = nil) {
         self.latest = initial
         self.replayLatest = replayLatest
+        self.overflowMarker = overflowMarker
     }
 
     var current: Element? {
@@ -105,6 +109,22 @@ final class Broadcaster<Element: Sendable>: @unchecked Sendable {
         latest = value
         let targets = Array(continuations.values)
         lock.unlock()
-        for c in targets { c.yield(value) }
+        for c in targets {
+            // `bufferingNewest` drops the oldest element when full. The marker is newer than whatever was dropped,
+            // so it is still there when the consumer gets to it; marking after a drop of its own is fine, a
+            // resync hint is cheap and a burst of them is one more read (`RefreshCoalescer`).
+            if case .dropped = c.yield(value), let overflowMarker { c.yield(overflowMarker) }
+        }
+    }
+}
+
+extension Broadcaster where Element == ClientEvent {
+    /// The fan-out for daemon events. Each stream keeps the newest 256 events; one that overflowed ends with a
+    /// resync hint (the same one the daemon sends when it drops events), because events are only hints and a
+    /// dropped one may have been the only word of a change.
+    static func events() -> Broadcaster<ClientEvent> {
+        Broadcaster(
+            replayLatest: false,
+            overflowMarker: .notification(.resync(Resync(subscriptionId: "app", seq: 0, reason: .eventsDropped))))
     }
 }

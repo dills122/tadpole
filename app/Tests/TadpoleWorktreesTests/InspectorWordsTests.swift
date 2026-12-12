@@ -1,5 +1,6 @@
 import XCTest
 import TadpoleClient
+import TadpoleRepos
 @testable import TadpoleWorktrees
 
 /// Issue #598: the inspector's values use the words of the table and its chips (docs/design/app-ui.md 4.4), and the
@@ -27,6 +28,23 @@ final class InspectorWordsTests: XCTestCase {
         XCTAssertEqual(l["activity"], "Active now")
         XCTAssertEqual(l["protection"], "Main checkout")
         XCTAssertEqual(l["cleanup"], "Current: main checkout or locked, used recently")
+    }
+
+    // Audit item IN (L3 in #726): "Active now" is a present-tense claim; a list that may be out of date says what
+    // Tadpole saw, in the table's own words ("Active at last look").
+    func testAnActiveWorktreeFromAListThatMayBeOldIsWordedLikeTheTable() throws {
+        let w = try golden()[0]
+        let stale = Dictionary(uniqueKeysWithValues: InspectorWords.lines(w, raw: [], current: false).map { ($0.label, $0.value) })
+        XCTAssertEqual(stale["activity"], "Active at last look")
+        XCTAssertEqual(stale["activity"], PlainWords.lastActive(w.activity, current: false).text)
+        let live = Dictionary(uniqueKeysWithValues: InspectorWords.lines(w, raw: [], current: true).map { ($0.label, $0.value) })
+        XCTAssertEqual(live["activity"], "Active now")
+    }
+
+    func testAnIdleWorktreeIsWordedTheSameWhetherOrNotTheListIsCurrent() throws {
+        let w = try golden()[1]
+        XCTAssertEqual(
+            InspectorWords.lines(w, raw: [], current: false).map(\.value), InspectorWords.lines(w, raw: [], current: true).map(\.value))
     }
 
     func testACoveredReadyWorktree() throws {

@@ -29,6 +29,9 @@ public final class WindowWorkspace {
     @ObservationIgnored private var isVisible = true
     @ObservationIgnored private var hasLiveConnection = true
     @ObservationIgnored private var observingWorktrees: WorktreesModel?
+    @ObservationIgnored private var observingSettings: SettingsModel?
+    /// Overrides the real settings performer. Tests only.
+    @ObservationIgnored private let settingsPerformer: SettingsPerformer?
     @ObservationIgnored private let loginItem: LoginItemControl
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
@@ -42,9 +45,11 @@ public final class WindowWorkspace {
 
     init(
         client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil, spaceSource: WorktreesSource? = nil,
-        loginItem: LoginItemControl = UnavailableLoginItem(), worktreesSource: WorktreesSource? = nil
+        loginItem: LoginItemControl = UnavailableLoginItem(), worktreesSource: WorktreesSource? = nil,
+        settingsPerformer: SettingsPerformer? = nil
     ) {
         self.client = client
+        self.settingsPerformer = settingsPerformer
         self.cleanupPerformer = cleanupPerformer
         self.spaceSource = spaceSource
         self.worktreesSource = worktreesSource
@@ -106,11 +111,17 @@ public final class WindowWorkspace {
             }
         case .attention, .settings:
             if settings == nil {
-                let model = SettingsModel(performer: DaemonSettingsPerformer(client: client), login: loginItem)
+                let model = SettingsModel(performer: settingsPerformer ?? DaemonSettingsPerformer(client: client), login: loginItem)
                 settings = model
+                // Subscribe before the first fetch so no event between the two is missed; that fetch is the first read.
+                if isVisible {
+                    model.observe(client.eventUpdates(), refreshNow: false)
+                    observingSettings = model
+                }
                 pendingLoad = Task { await model.refresh() }
             }
         }
+        updateSettingsObservation()
         return true
     }
 
@@ -159,6 +170,7 @@ public final class WindowWorkspace {
         guard isVisible != visible else { return }
         isVisible = visible
         updateWorktreesObservation()
+        updateSettingsObservation()
         if visible {
             space?.observe(client.eventUpdates())
             cleanup?.observe(client.eventUpdates())
@@ -171,6 +183,18 @@ public final class WindowWorkspace {
     func setConnected(_ connected: Bool) {
         hasLiveConnection = connected
         worktrees?.setConnected(connected)
+        cleanup?.setConnected(connected)
+    }
+
+    /// The Attention and Settings page follows the service (connects, attention, settings and repository changes) only
+    /// while it is on screen: a page nobody looks at reads nothing. Coming back to it, or reopening the window, reads at
+    /// once, since events were not heard meanwhile (audit item J, #722).
+    private func updateSettingsObservation() {
+        let wanted = isVisible && (section == .attention || section == .settings) ? settings : nil
+        guard observingSettings !== wanted else { return }
+        observingSettings?.stop()
+        observingSettings = wanted
+        wanted?.observe(client.eventUpdates())
     }
 
     private func updateWorktreesObservation() {
@@ -191,6 +215,8 @@ public final class WindowWorkspace {
         observingWorktrees = nil
         worktrees?.stop()
         worktrees = nil
+        observingSettings = nil
+        settings?.stop()
         closeRepoScreens()  // saves the open screen's list...
         dropSnapshots()     // ...so forget everything after it: nothing is held once the window is stopped
         settings = nil

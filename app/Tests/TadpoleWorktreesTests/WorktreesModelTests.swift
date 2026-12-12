@@ -87,6 +87,32 @@ final class WorktreesModelTests: XCTestCase {
         XCTAssertEqual(model.presentation.rows.count, 5, "the previous list stays on screen")
     }
 
+    // Audit item IN (L3 in #726): the inspector's activity line follows the same connectivity as the table's Last active.
+    func testTheInspectorSaysActiveAtLastLookWhileTheListMayBeOld() async throws {
+        let model = WorktreesModel(repoId: "repo_a1b2c3", source: FakeWorktreesSource([.success(try goldenWorktrees())]))
+        await model.refresh()
+        let active = try XCTUnwrap(model.table.rows.first { $0.activity.state == .active })
+        model.table.selection = active.id
+        func activityLine() throws -> String? {
+            try XCTUnwrap(model.table.selectedRow).inspectorLines.first { $0.label == "activity" }?.value
+        }
+        XCTAssertEqual(try activityLine(), "Active now")
+        model.setConnected(false)
+        XCTAssertEqual(try activityLine(), "Active at last look")
+        model.setConnected(true)
+        XCTAssertEqual(try activityLine(), "Active now")
+    }
+
+    func testTheInspectorSaysActiveAtLastLookAfterAFailedRefreshToo() async throws {
+        let model = WorktreesModel(
+            repoId: "r", source: FakeWorktreesSource([.success(try goldenWorktrees()), .failure(ClientError.timeout)]))
+        await model.refresh()
+        let active = try XCTUnwrap(model.table.rows.first { $0.activity.state == .active })
+        model.table.selection = active.id
+        await model.refresh()
+        XCTAssertEqual(try XCTUnwrap(model.table.selectedRow).inspectorLines.first { $0.label == "activity" }?.value, "Active at last look")
+    }
+
     // Issue #526 F7: the Last active clock runs while the model observes and stops with it.
     func testTheMinuteClockRunsWhileObservingAndStopsWithTheModel() async throws {
         let source = FakeWorktreesSource([.success(try goldenWorktrees())])

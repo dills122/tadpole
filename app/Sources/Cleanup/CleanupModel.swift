@@ -223,6 +223,11 @@ public final class CleanupModel {
     public private(set) var showsFromLastTimeNotice = false
     /// The list in hand is the service's latest answer and no removal has happened since.
     @ObservationIgnored private var listIsCurrent = false
+    /// The connection to the service was lost after the list in hand was read. Cleared by the next answer, not by the
+    /// connection coming back: until then the list is still the one from before the outage.
+    @ObservationIgnored private var connectionLost = false
+    /// Counts the losses, so an answer read before one is not taken for fresh when it lands after.
+    @ObservationIgnored private var connectionLosses = 0
 
     /// The last list for the window to keep for the next open, only when the service has just answered and no
     /// removal has happened since. A list from the cache, from a failed refresh, or from before a removal is not kept.
@@ -256,6 +261,7 @@ public final class CleanupModel {
         clock.start()
         refreshGeneration += 1
         let mine = refreshGeneration
+        let lossesAtStart = connectionLosses
         do {
             let answer = try await performer.candidates(repoId: repoId)
             // A later refresh owns the outcome; this answer is older than the one it will apply.
@@ -263,7 +269,7 @@ public final class CleanupModel {
             // The rows are worded off the main actor (issue #698): a poll every 3 s while sizes are measured rebuilt
             // every row on it (50 ms at 200 rows, 150 ms at 2,000 [measured, release]). An answer equal to the one
             // on screen is not worded again, and the view is not told anything changed.
-            guard let built = await presentationFor(answer, current: true, refresh: mine) else { return }
+            guard let built = await presentationFor(answer, losses: lossesAtStart, refresh: mine) else { return }
             candidates = answer
             let selectable = Set(answer.candidates.filter(\.selectable).map(\.worktree.id))
             // Observed values are set only when they change: an unchanged poll then redraws nothing.
@@ -275,7 +281,10 @@ public final class CleanupModel {
             if loadErrorDetails != nil { loadErrorDetails = nil }
             if isFromLastTime { isFromLastTime = false }
             if noticeTask != nil || showsFromLastTimeNotice { endNoticeWait(show: false) }
-            listIsCurrent = true
+            // An answer read before a loss that landed after it is the list from before the outage.
+            let stillLive = lossesAtStart == connectionLosses
+            if stillLive { connectionLost = false }
+            listIsCurrent = stillLive
             if let fresh = built.presentation {
                 presentation = fresh.with(selection: selection)
                 builtInputs = built.inputs
@@ -300,12 +309,12 @@ public final class CleanupModel {
     /// screen (nothing to do). Nil altogether when a newer refresh started meanwhile. When the person sorted or showed
     /// the current worktrees while it was being built, it is built again with their choice (generation token).
     private func presentationFor(
-        _ answer: CandidatesResult, current: Bool, refresh: Int
+        _ answer: CandidatesResult, losses: Int, refresh: Int
     ) async -> (presentation: CleanupPresentation?, inputs: CleanupBuildInputs)? {
         while true {
             let inputs = CleanupBuildInputs(
                 candidates: answer, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls,
-                selectionOff: false, current: current)
+                selectionOff: false, current: losses == connectionLosses)
             if inputs == builtInputs { return (nil, inputs) }
             buildGeneration += 1
             let build = buildGeneration
@@ -362,6 +371,18 @@ public final class CleanupModel {
                 }
             }
         }
+    }
+
+    /// The window's word on the connection to the service. A loss makes every row stop saying "Active now" at once, with
+    /// no read running (issue #526 F7 did this for a failed read). Coming back changes nothing here: the list is
+    /// current again when the next read is answered, which the reconnect's own event asks for.
+    public func setConnected(_ connected: Bool) {
+        guard !connected else { return }
+        connectionLosses += 1
+        guard !connectionLost else { return }
+        connectionLost = true
+        listIsCurrent = false
+        rebuild()
     }
 
     public func stop() {
@@ -528,7 +549,7 @@ public final class CleanupModel {
         }
         let inputs = CleanupBuildInputs(
             candidates: candidates, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls,
-            selectionOff: isFromLastTime, current: !isFromLastTime && loadError == nil)
+            selectionOff: isFromLastTime, current: !isFromLastTime && loadError == nil && !connectionLost)
         presentation = presentationBuilder(inputs).with(selection: selection)
         builtInputs = inputs
     }

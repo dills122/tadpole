@@ -39,6 +39,8 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
     var setIdleError: Error?
     /// When set, the real removal waits here until the test opens it.
     var realGate: Gate?
+    /// When set, the candidates read waits here until the test opens it.
+    var candidatesGate: Gate?
 
     init(
         candidates: Result<CandidatesResult, Error>? = nil,
@@ -55,6 +57,7 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
 
     func candidates(repoId: String?) async throws -> CandidatesResult {
         lock.withLock { _calls.append("candidates \(repoId ?? "all")") }
+        if let candidatesGate { await candidatesGate.pass() }
         return try candidatesResult.get()
     }
 

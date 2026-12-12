@@ -10,12 +10,13 @@ import TadpoleUI
 enum InspectorWords {
     /// The same labels, in the same order, as `WorktreesPresentation.details`, with "local changes" shortened to
     /// "changes" and "protected" worded "protection". Path, branch and head are the service's values verbatim.
-    static func lines(_ w: Worktree, raw: [WorktreesPresentation.Detail]) -> [WorktreesPresentation.Detail] {
+    /// `current` is false for a list that may be out of date: then an active worktree is what Tadpole saw at its last look.
+    static func lines(_ w: Worktree, raw: [WorktreesPresentation.Detail], current: Bool = true) -> [WorktreesPresentation.Detail] {
         var out = raw.filter { ["path", "branch", "head"].contains($0.label) }
         out.append(.init(label: "coverage", value: coverage(w)))
         out.append(.init(label: "changes", value: changes(w.localChanges)))
         out.append(.init(label: "merge", value: merge(w.merge)))
-        out.append(.init(label: "activity", value: activity(w.activity)))
+        out.append(.init(label: "activity", value: activity(w.activity, current: current)))
         if !w.protections.isEmpty {
             out.append(.init(label: "protection", value: w.protections.map { StatusMapping.protection($0).words }.joined(separator: ", ")))
         }
@@ -51,8 +52,10 @@ enum InspectorWords {
         return text
     }
 
-    static func activity(_ a: Activity) -> String {
-        StatusMapping.activity(a.state, idleDays: a.inactiveDays).words
+    static func activity(_ a: Activity, current: Bool = true) -> String {
+        // The table's own words for a present-tense claim that may be old (checklist 4.3): never "Active now" then.
+        if a.state == .active && !current { return PlainWords.lastActive(a, current: false).text }
+        return StatusMapping.activity(a.state, idleDays: a.inactiveDays).words
     }
 
     static func cleanup(_ w: Worktree) -> String {
