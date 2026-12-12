@@ -48,12 +48,12 @@ public struct SettingsScreen: View {
             // Updates and Help and information need no service: shown even while it is down and the form could not load.
             if let updates {
                 Divider()
-                UpdatesSectionView(model: updates).frame(maxWidth: SettingsContentView.maxWidth, alignment: .leading)
+                UpdatesSectionView(model: updates).frame(maxWidth: .infinity, alignment: .leading)
             }
             if let info {
                 Divider()
                 HelpInfoSectionView(presentation: info.helpInfo, open: { info.openLink(id: $0) })
-                    .frame(maxWidth: SettingsContentView.maxWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             // About is always reachable, even while the service is down and the form could not load.
             if let onAbout {
