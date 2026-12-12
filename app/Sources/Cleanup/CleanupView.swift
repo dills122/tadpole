@@ -455,15 +455,60 @@ struct CleanupReviewBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             Text(review.headline).font(UIType.font(.body).weight(.medium)).uiWrapping()
-            ForEach(review.willRemove) { Text($0.text).font(UIType.font(.path)).uiPathLine().textSelection(.enabled) }
+            CleanupSheetLines("Worktrees that would be removed", lines: review.willRemove) {
+                Text($0.text).font(UIType.font(.path)).uiPathLine().textSelection(.enabled)
+            }
             if let e = review.estimateText { Text(e).font(UIType.font(.callout)).uiWrapping() }
             if !review.wontRemove.isEmpty {
                 Text("Would not be removed:").font(UIType.font(.callout).weight(.medium))
-                ForEach(review.wontRemove) { UIToneLabel($0.text, symbol: "hand.raised", tone: .caution).uiWrapping() }
+                CleanupSheetLines("Worktrees that would not be removed", lines: review.wontRemove) {
+                    UIToneLabel($0.text, symbol: "hand.raised", tone: .caution).uiWrapping()
+                }
             }
             Text("Branches are kept. Removing a worktree deletes its folder and the files in it.").uiExplanation()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The worktree lines of a Cleanup sheet (issue #701). Up to `eagerLimit` lines are plain lines, as before. A longer
+/// list sits in a box of its own height that scrolls, drawn by the standard long list, so the sheet opens with the lines
+/// on screen built and not every line: at 2,000 lines the eager list took 3.6 s to open the review and 28 ms a scroll
+/// frame [measured, release]. The lines stay selectable.
+struct CleanupSheetLines<Line: Identifiable & Equatable, Row: View>: View where Line.ID: Sendable {
+    /// The most lines drawn as plain lines; more go in the box.
+    static var eagerLimit: Int { 12 }
+    /// The box's height: about eight path lines, so the sheet's other lines and buttons stay in its 500 pt.
+    static var boxHeight: CGFloat { 168 }
+
+    let label: String
+    let lines: [Line]
+    let row: (Line) -> Row
+
+    init(_ label: String, lines: [Line], @ViewBuilder row: @escaping (Line) -> Row) {
+        self.label = label
+        self.lines = lines
+        self.row = row
+    }
+
+    var body: some View {
+        if lines.count <= Self.eagerLimit {
+            ForEach(lines) { row($0) }
+        } else {
+            ScrollView(.vertical) {
+                UILongList(
+                    label, sections: [UIListSection(id: "lines", rows: lines)],
+                    rowHeight: .selfSizing(minimum: UIType.Role.path.documentedSize), rowSpacing: UISpacing.betweenRows
+                ) { _ in
+                    EmptyView()
+                } row: { line, _ in
+                    row(line)
+                }
+                .padding(UISpacing.scale[1])
+            }
+            .frame(height: Self.boxHeight)
+            .background(RoundedRectangle(cornerRadius: UIShape.rowRadius).strokeBorder(Color.primary.opacity(0.12)))
+        }
     }
 }
 
@@ -574,7 +619,7 @@ struct CleanupResultView: View {
                 } else {
                     UISectionHeading("\(title) (\(lines.count))")
                 }
-                ForEach(lines) { line in
+                CleanupSheetLines(title, lines: lines) { line in
                     Text(line.text).font(path ? UIType.font(.path) : UIType.font(.callout))
                         .uiWrapping().textSelection(.enabled)
                 }
