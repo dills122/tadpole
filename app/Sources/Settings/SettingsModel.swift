@@ -63,6 +63,11 @@ public final class SettingsModel {
     @ObservationIgnored private var status: StatusResult?
     @ObservationIgnored private var repos: [Repo] = []
     @ObservationIgnored private var serviceDown = false
+    /// Only the newest refresh may apply its answer (parallel Refresh clicks, issue #677 F7).
+    @ObservationIgnored private var newest = NewestAnswer()
+    /// Counts the saves the service has accepted. A refresh whose settings were read before a save landed must not put
+    /// them back, or the next edit would send the whole low-space value built from them and erase the save (issue #721).
+    @ObservationIgnored private var savesAccepted = 0
 
     public init(
         performer: SettingsPerformer, shim: ShimProbe = PathShimProbe(), login: LoginItemControl = UnavailableLoginItem()
@@ -73,14 +78,20 @@ public final class SettingsModel {
     }
 
     public func refresh() async {
+        let ticket = newest.begin()
+        let savesBefore = savesAccepted
         do {
             // The three reads are independent: ask for them together.
             async let statusCall = performer.status()
             async let settingsCall = performer.settings()
             async let reposCall = performer.repos()
             let (s, got, listed) = try await (statusCall, settingsCall, reposCall)
-            app = got.app
-            overrides = got.repoOverrides
+            guard newest.accepts(ticket) else { return }
+            // A save landed while the settings were on their way: what the service answered to the save is newer.
+            if savesBefore == savesAccepted {
+                app = got.app
+                overrides = got.repoOverrides
+            }
             repos = listed
             status = s
             serviceDown = false
@@ -88,11 +99,13 @@ public final class SettingsModel {
             loadError = nil
             loadErrorDetails = nil
         } catch ClientError.notConnected, ClientError.connectionLost, ClientError.timeout {
+            guard newest.accepts(ticket) else { return }
             // Keep the last values on screen; the attention list says the service is down.
             serviceDown = true
             loadError = nil
             loadErrorDetails = nil
         } catch {
+            guard newest.accepts(ticket) else { return }
             loadError = RepoActionWording.failure(error)
             loadErrorDetails = RepoActionWording.developerDetails(error)
         }
@@ -164,6 +177,7 @@ public final class SettingsModel {
             // Show what the service now says, not what was sent.
             app = view.app
             overrides = view.repoOverrides
+            savesAccepted += 1
             changeError = nil
             saved = field
             rebuild()
