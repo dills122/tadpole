@@ -4,11 +4,19 @@ import SwiftUI
 /// Unlike a max-height frame alone, the proposal reaches ViewThatFits before it chooses a child.
 struct HeightBudgetLayout: Layout {
     let maxHeight: CGFloat
-    init(maxHeight: CGFloat) { self.maxHeight = maxHeight }
+    /// A zero-height proposal is answered like a nil one: the ideal height, capped at `maxHeight`. AppKit takes a hosted
+    /// window's minimum content size from a zero proposal; answering 0 there opened the menu-bar popover as a blank
+    /// panel (#692) and left every sheet's minimum at 0 pt (#691). A scroll area that may shrink keeps `false`.
+    let zeroProposalIsIdeal: Bool
+    init(maxHeight: CGFloat, zeroProposalIsIdeal: Bool = false) {
+        self.maxHeight = maxHeight
+        self.zeroProposalIsIdeal = zeroProposalIsIdeal
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let child = subviews.first else { return .zero }
-        let height = max(0, min(maxHeight, proposal.height ?? maxHeight))
+        let proposed = zeroProposalIsIdeal && proposal.height == 0 ? nil : proposal.height
+        let height = max(0, min(maxHeight, proposed ?? maxHeight))
         let size = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: height))
         return CGSize(width: size.width, height: min(height, size.height))
     }
@@ -40,7 +48,8 @@ public struct BoundedColumn<Header: View, Content: View, Footer: View>: View {
     }
 
     public var body: some View {
-        HeightBudgetLayout(maxHeight: maxHeight) {
+        // Its minimum is its ideal: a column of title, body and buttons is never shown as insets only (#691).
+        HeightBudgetLayout(maxHeight: maxHeight, zeroProposalIsIdeal: true) {
             ViewThatFits(in: .vertical) {
                 ColumnLayout(maxHeight: maxHeight) {
                     header

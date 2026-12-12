@@ -110,6 +110,73 @@ public enum UITextColor {
     /// What names or decorates content rather than being it: field and column labels, step counters, shortcut hints,
     /// the Details toggle, and symbols beside words. These may stay secondary.
     public static let hint: HierarchicalShapeStyle = .secondary
+    /// Words in a row that is not available now (a missing folder, an offline disk; issue #667). Muted, but still at
+    /// least 4.5:1 on every row background: the window, the alternating row and an inactive selection, light and dark
+    /// (`MutedTextContrastTests`). Opacity is never used for this: 55% primary measured 3.54:1 in light. Increase
+    /// Contrast and a selected row in a key window get full primary. The reason the row is muted stays in words and a
+    /// symbol (the presence chip), so the muting is never the only cue.
+    public static let muted = UIMutedText()
+}
+
+/// The muted text colour as a style: primary on an emphasized selection (white on the accent colour) and with Increase
+/// Contrast, the muted grey (`UIMutedText.color`) everywhere else.
+public struct UIMutedText: ShapeStyle {
+    public init() {}
+
+    /// What the style draws for a context, as a value, so it is tested without drawing.
+    public enum Choice: Equatable { case primary, muted }
+
+    public static func choice(prominence: BackgroundProminence, contrast: ColorSchemeContrast) -> Choice {
+        prominence == .increased || contrast == .increased ? .primary : .muted
+    }
+
+    public func resolve(in environment: EnvironmentValues) -> AnyShapeStyle {
+        switch Self.choice(prominence: environment.backgroundProminence, contrast: environment.colorSchemeContrast) {
+        case .primary: return AnyShapeStyle(HierarchicalShapeStyle.primary)
+        case .muted: return AnyShapeStyle(Color(nsColor: Self.color))
+        }
+    }
+
+    /// Opaque greys chosen against the hardest row background of each appearance (an inactive selection: #DCDCDC in light,
+    /// #464646 in dark), so there is margin over 4.5:1 everywhere [measured: `MutedTextContrastTests`]. The high-contrast
+    /// appearances use the system label colour [unverified on a real Mac: offscreen, those appearance names resolve as
+    /// plain Aqua and Dark Aqua; SwiftUI's `colorSchemeContrast` gives primary there regardless].
+    public static let color = NSColor(name: "TadpoleMutedText") { appearance in
+        switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+        case .darkAqua?: return NSColor(srgbRed: 0.74, green: 0.74, blue: 0.74, alpha: 1)
+        case .accessibilityHighContrastAqua?, .accessibilityHighContrastDarkAqua?: return .labelColor
+        default: return NSColor(srgbRed: 0.34, green: 0.34, blue: 0.34, alpha: 1)
+        }
+    }
+}
+
+private struct UIRowUnavailableKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+public extension EnvironmentValues {
+    /// The row being drawn is not available now (folder missing, disk offline): its words take `UITextColor.muted`.
+    var uiRowUnavailable: Bool {
+        get { self[UIRowUnavailableKey.self] }
+        set { self[UIRowUnavailableKey.self] = newValue }
+    }
+}
+
+/// Words that read `uiRowUnavailable`: `base` normally, `UITextColor.muted` in an unavailable row.
+private struct UIRowWords: ViewModifier {
+    @Environment(\.uiRowUnavailable) private var unavailable
+    let base: HierarchicalShapeStyle
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(unavailable ? AnyShapeStyle(UITextColor.muted) : AnyShapeStyle(base))
+    }
+}
+
+public extension View {
+    /// The words of a table cell: `base` (content by default), muted when the row is not available now (#667).
+    func uiRowWords(_ base: HierarchicalShapeStyle = UITextColor.content) -> some View {
+        modifier(UIRowWords(base: base))
+    }
 }
 
 public extension View {
