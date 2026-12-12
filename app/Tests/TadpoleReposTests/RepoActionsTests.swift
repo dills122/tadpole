@@ -43,7 +43,7 @@ final class RepoActionsTests: XCTestCase {
         let list: ReposListResult = try golden("repos.list")
         let status: StatusResult = try golden("diagnostics.status")
         let model = ReposModel(
-            source: FakeReposSource([.success((list, status.attention))]), actions: performer)
+            source: FakeReposSource([.success((list, status.attention))]), actions: performer, status: .seeded(status))
         await model.refresh()
         return model
     }
@@ -65,7 +65,7 @@ final class RepoActionsTests: XCTestCase {
     func testConfirmSendsExactlyTheOneActionAndRefetches() async throws {
         let performer = FakePerformer()
         let source = FakeReposSource([.success(try stubList())])
-        let model = ReposModel(source: source, actions: performer)
+        let model = ReposModel(source: source, actions: performer, status: try .seededFromGolden())
         await model.refresh()
         model.request(.pause, repoId: "repo_a1b2c3")
         await model.confirmPending()
@@ -115,7 +115,7 @@ final class RepoActionsTests: XCTestCase {
         let performer = FakePerformer()
         performer.failure = ClientError.rpc(try goldenError("repos.resume.error.volume_unavailable"))
         let source = FakeReposSource([.success(try stubList())])
-        let model = ReposModel(source: source, actions: performer)
+        let model = ReposModel(source: source, actions: performer, status: try .seededFromGolden())
         await model.refresh()
         model.request(.resume, repoId: "repo_d4e5f6")
         await model.confirmPending()

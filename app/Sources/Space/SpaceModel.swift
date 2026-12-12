@@ -176,14 +176,7 @@ public final class SpaceModel: SectionHost {
         let repoId = self.repoId
         feed.observe(
             events, refreshNow: refreshNow,
-            wants: { event in
-                switch event {
-                case .connected, .notification(.resync): true
-                case .notification(.repoChanged(let c)): c.repoId == repoId
-                case .notification(.worktreeChanged(let c)): c.repoId == repoId
-                default: false
-                }
-            },
+            wants: { $0.affects(.repository(repoId)) },
             refresh: { [weak self] in await self?.refresh() })
     }
 

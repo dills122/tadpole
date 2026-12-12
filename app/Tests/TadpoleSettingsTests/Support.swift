@@ -17,17 +17,15 @@ final class FakePerformer: SettingsPerformer, @unchecked Sendable {
     var calls: [String] { lock.withLock { _calls } }
     var patches: [AppSettingsPatch] { lock.withLock { _patches } }
     var settingsResult: Result<SettingsGetResult, Error>
-    var statusResult: Result<StatusResult, Error>
     var reposResult: Result<[Repo], Error>
     /// What `settings.set` answers. Nil: the golden settings.set response.
     var setResult: Result<SettingsView, Error>
 
     init(
-        settings: Result<SettingsGetResult, Error>? = nil, status: Result<StatusResult, Error>? = nil,
+        settings: Result<SettingsGetResult, Error>? = nil,
         repos: Result<[Repo], Error>? = nil, set: Result<SettingsView, Error>? = nil
     ) throws {
         settingsResult = try settings ?? .success(golden("settings.get"))
-        statusResult = try status ?? .success(golden("diagnostics.status"))
         reposResult = try repos ?? .success((golden("repos.list") as ReposListResult).repos)
         setResult = try set ?? .success(golden("settings.set"))
     }
@@ -35,10 +33,6 @@ final class FakePerformer: SettingsPerformer, @unchecked Sendable {
     func settings() async throws -> SettingsGetResult {
         lock.withLock { _calls.append("settings.get") }
         return try settingsResult.get()
-    }
-    func status() async throws -> StatusResult {
-        lock.withLock { _calls.append("diagnostics.status") }
-        return try statusResult.get()
     }
     func repos() async throws -> [Repo] {
         lock.withLock { _calls.append("repos.list") }

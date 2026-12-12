@@ -34,7 +34,7 @@ final class EnrollDialogsWiringTests: XCTestCase {
     }
 
     func dialog(_ client: DaemonClient) -> RepoDialogModel {
-        RepoDialogModel(actions: DaemonRepoActions(client: client), coverage: DaemonCoverageSource(client: client))
+        RepoDialogModel(actions: DaemonRepoActions(client: client), coverage: DaemonCoverageSource(client: client, status: StatusStore(client: client)))
     }
 
     func testEnrollDialogReadsCoverageThenSendsTheAbsolutePathOnConfirm() async throws {
@@ -52,6 +52,23 @@ final class EnrollDialogsWiringTests: XCTestCase {
         XCTAssertEqual(try params(daemon, method: "repos.enroll").map { $0["path"] as? String }, ["/tmp/not-a-real-repo"])
         guard case .finished(let o, _) = m.phase else { return XCTFail("\(m.phase)") }
         XCTAssertFalse(o.isFailure)
+        await client.stop()
+        daemon.stop()
+    }
+
+    /// ADR-5.1: the dialog's coverage is read through the status store, one `diagnostics.status` for one opening, and the
+    /// answer lands in the store, so the badge and the pages show what the dialog showed.
+    func testTheDialogReadsItsCoverageThroughTheStatusStore() async throws {
+        let daemon = try TestDaemon()
+        let client = try await connect(daemon)
+        let store = StatusStore(client: client)
+        let m = RepoDialogModel(actions: DaemonRepoActions(client: client), coverage: DaemonCoverageSource(client: client, status: store))
+        let before = daemon.receivedMethods.filter { $0 == "diagnostics.status" }.count
+        XCTAssertEqual(store.revision, 0)
+        await m.open(.pause(repoRef()))
+        XCTAssertEqual(daemon.receivedMethods.filter { $0 == "diagnostics.status" }.count - before, 1)
+        XCTAssertEqual(store.revision, 1, "the coverage read is the store's read")
+        XCTAssertNotNil(m.coverage)
         await client.stop()
         daemon.stop()
     }

@@ -87,9 +87,9 @@ final class PopoverBudgetTests: XCTestCase {
         var failing = false
         init(_ list: ReposListResult) { self.list = list }
         func fail() { failing = true }
-        func load() throws -> (list: ReposListResult, attention: [AttentionItem]) {
+        func load() throws -> ReposListResult {
             if failing { throw ClientError.notConnected }
-            return (list, [])
+            return list
         }
     }
 

@@ -17,7 +17,6 @@ final class WindowLiveStateTests: XCTestCase {
             lock.withLock { _settings += 1 }
             return try goldenResult("settings.get")
         }
-        func status() async throws -> StatusResult { try goldenResult("diagnostics.status") }
         func repos() async throws -> [Repo] { (try goldenResult("repos.list") as ReposListResult).repos }
         func set(_ app: AppSettingsPatch) async throws -> SettingsView { try goldenResult("settings.set") }
     }

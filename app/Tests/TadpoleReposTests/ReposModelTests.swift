@@ -23,8 +23,8 @@ final class FakeReposSource: ReposSource, @unchecked Sendable {
         return results.count > 1 ? results.removeFirst() : results[0]
     }
 
-    func load() async throws -> (list: ReposListResult, attention: [AttentionItem]) {
-        try next().get()
+    func load() async throws -> ReposListResult {
+        try next().get().list
     }
 }
 
@@ -73,7 +73,7 @@ final class ReposModelTests: XCTestCase {
     }
 
     func testRefreshFillsThePresentation() async throws {
-        let model = ReposModel(source: FakeReposSource([.success(try stub())]))
+        let model = ReposModel(source: FakeReposSource([.success(try stub())]), status: try .seededFromGolden())
         XCTAssertFalse(model.hasLoaded)
         await model.refresh()
         XCTAssertTrue(model.hasLoaded)
@@ -82,7 +82,7 @@ final class ReposModelTests: XCTestCase {
     }
 
     func testAFailedRefreshKeepsWhatWasShownAndReportsTheError() async throws {
-        let model = ReposModel(source: FakeReposSource([.success(try stub()), .failure(SourceDown())]))
+        let model = ReposModel(source: FakeReposSource([.success(try stub()), .failure(SourceDown())]), status: try .seededFromGolden())
         await model.refresh()
         await model.refresh()
         XCTAssertEqual(model.presentation.groups.count, 2)
@@ -91,7 +91,7 @@ final class ReposModelTests: XCTestCase {
 
     /// #378: a failed read is said in plain words, never as the developer text of the error.
     func testAFailedRefreshSaysItInPlainWords() async throws {
-        let model = ReposModel(source: FakeReposSource([.success(try stub()), .failure(ClientError.notConnected)]))
+        let model = ReposModel(source: FakeReposSource([.success(try stub()), .failure(ClientError.notConnected)]), status: try .seededFromGolden())
         await model.refresh()
         await model.refresh()
         XCTAssertEqual(model.loadError, RepoActionWording.failure(ClientError.notConnected))
@@ -104,7 +104,7 @@ final class ReposModelTests: XCTestCase {
     func testADecodingFailureKeepsItsDeveloperTextOutOfTheMessageButInDetails() async throws {
         let model = ReposModel(source: FakeReposSource([
             .failure(ClientError.decoding("Repo at repos[0].id")), .success(try stub()),
-        ]))
+        ]), status: try .seededFromGolden())
         await model.refresh()
         let message = try XCTUnwrap(model.loadError)
         XCTAssertFalse(message.contains("repos[0]"))
@@ -116,7 +116,7 @@ final class ReposModelTests: XCTestCase {
 
     func testEventsTriggerARefetchButSettingsChangesDoNot() async throws {
         let source = FakeReposSource([.success(try stub())])
-        let model = ReposModel(source: source)
+        let model = ReposModel(source: source, status: try .seededFromGolden())
         let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
         model.observe(events)
         await waitUntil("initial load") { source.loads == 1 }
@@ -138,7 +138,7 @@ final class ReposModelTests: XCTestCase {
 
     func testABurstOfEventsIsOneRefetchPlusOneNotOnePerEvent() async throws {
         let source = FakeReposSource([.success(try stub())])
-        let model = ReposModel(source: source)
+        let model = ReposModel(source: source, status: try .seededFromGolden())
         // The window after a read is held open until the test releases it: no clock involved.
         let window = HeldWindow()
         model.refreshSleeper = window.sleeper

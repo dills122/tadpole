@@ -13,14 +13,14 @@ final class SettingsEventsTests: XCTestCase {
     }
 
     func testTheServiceComingBackClearsServiceNotRunning() async throws {
-        let performer = try FakePerformer(status: .failure(ClientError.notConnected))
-        let model = SettingsModel(performer: performer, shim: shimOK)
+        let performer = try FakePerformer(settings: .failure(ClientError.notConnected))
+        let model = SettingsModel(performer: performer, status: .unanswered(), shim: shimOK)
         let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
         model.observe(events, refreshNow: false)
         await model.refresh()
         XCTAssertTrue(model.presentation.isServiceDown)
 
-        performer.statusResult = .success(try golden("diagnostics.status"))
+        performer.settingsResult = .success(try golden("settings.get"))
         continuation.yield(.connected)
         await Wait.until("the connected event refreshes the page") { !model.presentation.isServiceDown }
         XCTAssertNil(model.loadError)
@@ -29,7 +29,7 @@ final class SettingsEventsTests: XCTestCase {
 
     func testSettingsAttentionAndRepoEventsAndResyncEachRefresh() async throws {
         let performer = try FakePerformer()
-        let model = SettingsModel(performer: performer, shim: shimOK)
+        let model = SettingsModel(performer: performer, status: try .seededFromGolden(), shim: shimOK)
         let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
         model.observe(events, refreshNow: false)
         func reads() -> Int { performer.calls.filter { $0 == "settings.get" }.count }
@@ -49,7 +49,7 @@ final class SettingsEventsTests: XCTestCase {
 
     func testAWorktreeEventDoesNotRefreshSettings() async throws {
         let performer = try FakePerformer()
-        let model = SettingsModel(performer: performer, shim: shimOK)
+        let model = SettingsModel(performer: performer, status: try .seededFromGolden(), shim: shimOK)
         let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
         model.observe(events, refreshNow: false)
         continuation.yield(.notification(.worktreeChanged(try notification(WorktreeChanged.self, "events.worktreeChanged.notification.json"))))
@@ -61,7 +61,7 @@ final class SettingsEventsTests: XCTestCase {
 
     func testRefreshNowReadsAtOnceAndStopEndsObservation() async throws {
         let performer = try FakePerformer()
-        let model = SettingsModel(performer: performer, shim: shimOK)
+        let model = SettingsModel(performer: performer, status: try .seededFromGolden(), shim: shimOK)
         let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
         model.observe(events)
         await Wait.until("the first read") { model.hasLoaded }
@@ -75,7 +75,7 @@ final class SettingsEventsTests: XCTestCase {
 
     func testABurstOfEventsIsFewReadsNotOnePerEvent() async throws {
         let performer = try FakePerformer()
-        let model = SettingsModel(performer: performer, shim: shimOK)
+        let model = SettingsModel(performer: performer, status: try .seededFromGolden(), shim: shimOK)
         let window = HeldSleeps()
         model.refreshSleeper = window.sleeper
         let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
@@ -94,8 +94,8 @@ final class SettingsEventsTests: XCTestCase {
 
     // MARK: Composition with the newest-answer guard (B1, #721)
 
-    /// Says "not connected" while `down`, and holds the first status read at a gate so a test can bring the service back
-    /// while that older read is still on its way.
+    /// Says "not connected" while `down`, and holds the first settings read at a gate so a test can bring the service
+    /// back while that older read is still on its way.
     private final class OutagePerformer: SettingsPerformer, @unchecked Sendable {
         // Protected by `lock`.
         private let lock = NSLock()
@@ -106,14 +106,9 @@ final class SettingsEventsTests: XCTestCase {
             get { lock.withLock { _down } }
             set { lock.withLock { _down = newValue } }
         }
-        func holdFirstStatus(at gate: Gate) { lock.withLock { heldFirst = gate } }
-        var statusCalls: Int { lock.withLock { asked } }
+        func holdFirstSettings(at gate: Gate) { lock.withLock { heldFirst = gate } }
 
         func settings() async throws -> SettingsGetResult {
-            if down { throw ClientError.notConnected }
-            return try golden("settings.get")
-        }
-        func status() async throws -> StatusResult {
             let (gate, wasDown): (Gate?, Bool) = lock.withLock {
                 asked += 1
                 defer { heldFirst = nil }
@@ -121,7 +116,7 @@ final class SettingsEventsTests: XCTestCase {
             }
             await gate?.pass()
             if wasDown { throw ClientError.notConnected }
-            return try golden("diagnostics.status")
+            return try golden("settings.get")
         }
         func repos() async throws -> [Repo] { down ? [] : (try golden("repos.list") as ReposListResult).repos }
         func set(_ app: AppSettingsPatch) async throws -> SettingsView { try golden("settings.set") }
@@ -131,11 +126,11 @@ final class SettingsEventsTests: XCTestCase {
     /// after it is dropped and cannot bring "service not running" back.
     func testTheReconnectRefreshIsNotDroppedAndAnOlderDownAnswerDoesNotUndoIt() async throws {
         let performer = OutagePerformer()
-        let model = SettingsModel(performer: performer, shim: shimOK)
+        let model = SettingsModel(performer: performer, status: try .seededFromGolden(), shim: shimOK)
         let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
         model.observe(events, refreshNow: false)
         let gate = Gate()
-        performer.holdFirstStatus(at: gate)
+        performer.holdFirstSettings(at: gate)
         let older = Task { await model.refresh() }  // read while the service was down; its answer is still on its way
         await gate.reached()
 
@@ -154,7 +149,7 @@ final class SettingsEventsTests: XCTestCase {
     /// (#721 through the new trigger).
     func testASaveStillWinsOverARefreshAskedByAnEvent() async throws {
         let performer = StoredSettingsPerformer()
-        let model = SettingsModel(performer: performer, shim: shimOK)
+        let model = SettingsModel(performer: performer, status: try .seededFromGolden(), shim: shimOK)
         await model.refresh()
         let window = HeldSleeps()
         model.refreshSleeper = window.sleeper
