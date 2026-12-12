@@ -32,7 +32,8 @@ public enum RepoDialogSheet {
                                 help: working ? "It has started and cannot be cancelled." : nil),
                 SheetButtonSpec("confirm", confirmation?.confirmLabel ?? "Confirm", isRemoval ? .destructive : .primary,
                                 enabled: !working, returnKey: !isRemoval,
-                                accessibilityLabel: removedRepository.map { "Remove repository \($0.name) from Tadpole" },
+                                // The visible words first (Voice Control: "click Remove from Tadpole"), then the repository.
+                                accessibilityLabel: removedRepository.map { "\(confirmation?.confirmLabel ?? "Remove from Tadpole"): \($0.name)" },
                                 symbol: isRemoval ? SheetSymbol.forgets : nil),
             ])
         case .finished:

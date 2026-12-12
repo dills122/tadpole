@@ -124,7 +124,8 @@ final class DialogSheetSpecTests: XCTestCase {
         let spec = RepoDialogSheet.spec(phase: m.phase, confirmation: m.confirmation, action: m.action, pathIsValid: false)
         let label = try XCTUnwrap(try button(spec, "confirm").accessibilityLabel)
         XCTAssertTrue(label.contains("acme-web"), label)
-        XCTAssertTrue(label.contains("Remove"), label)
+        // Label in name: the visible words lead, so "click Remove from Tadpole" (Voice Control) matches.
+        XCTAssertTrue(label.hasPrefix(try button(spec, "confirm").title), label)
         // Pause and Resume are not removals: their words already name the step.
         let pause = await opened(.pause(ref()))
         XCTAssertNil(try button(RepoDialogSheet.spec(phase: pause.phase, confirmation: pause.confirmation, action: pause.action, pathIsValid: false), "confirm").accessibilityLabel)
