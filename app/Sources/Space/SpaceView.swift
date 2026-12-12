@@ -84,6 +84,7 @@ public struct SpaceContentView: View {
             }
             if isFromLastTime, loadError == nil {
                 InlineBanner(tone: .neutral, message: "This is the list from the last time you looked. Refreshing…")
+                    .presenceMark("space.fromLastTime")
             }
             toolbarRow
             switch Self.content(hasLoaded: hasLoaded, loadError: loadError, isEmpty: presentation.sections.isEmpty) {
@@ -112,6 +113,7 @@ public struct SpaceContentView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .presenceMark("space")
     }
 
     /// "What these numbers are" behind an (i) button, and Scan all.

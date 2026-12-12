@@ -30,6 +30,7 @@ public struct CleanupView: View {
                     tone: .neutral,
                     message: model.loadError == nil
                         ? CleanupPresentation.fromLastTimeText : CleanupPresentation.fromLastTimeFailedText)
+                .presenceMark("cleanup.fromLastTime")
             }
             switch hostsSheet ? CleanupModel.Phase.list : model.phase {
             case .list:
@@ -61,6 +62,7 @@ public struct CleanupView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .presenceMark("cleanup")
     }
 
     private func progress(_ words: String) -> some View {
