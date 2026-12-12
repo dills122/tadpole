@@ -11,7 +11,6 @@ Use this when:
 Skip this file if:
 
 - The issue is a compiler diagnostic about isolation or Sendable. Use `actors.md` or `sendable.md`.
-- You mainly need to fix a memory leak. Use `memory-management.md`.
 
 
 ## Core Principles

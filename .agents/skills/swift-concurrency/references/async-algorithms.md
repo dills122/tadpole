@@ -12,7 +12,6 @@ Use this when:
 
 Skip this file if:
 
-- You need basic `AsyncStream` bridging for callbacks or delegates. Use `async-sequences.md`.
 - You are choosing between `Task`, `async let`, or task groups. Use `tasks.md`.
 
 
@@ -814,5 +813,4 @@ final class FormValidator {
 
 - [AsyncAlgorithms Documentation](https://github.com/apple/swift-async-algorithms)
 - [Combine Migration Guide](migration.md)
-- [Async Sequences](async-sequences.md)
 - [Tasks](tasks.md) - Task groups and structured concurrency

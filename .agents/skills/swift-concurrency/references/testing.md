@@ -10,7 +10,7 @@ Use this when:
 
 Skip this file if:
 
-- You mainly need production ownership guidance. Use `actors.md`, `tasks.md`, or `memory-management.md`.
+- You mainly need production ownership guidance. Use `actors.md` or `tasks.md`.
 
 
 ## XCTest Patterns

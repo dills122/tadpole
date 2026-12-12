@@ -11,7 +11,6 @@ Use this when:
 Skip this file if:
 
 - You need parallel execution with task groups or `async let`. Use `tasks.md`.
-- You need stream-based async iteration. Use `async-sequences.md`.
 
 
 ## Function Declaration

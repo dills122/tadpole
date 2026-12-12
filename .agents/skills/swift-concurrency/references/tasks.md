@@ -11,7 +11,6 @@ Use this when:
 Skip this file if:
 
 - The problem is mainly actor isolation or sendability. Use `actors.md` or `sendable.md`.
-- The work is stream-shaped. Use `async-sequences.md` or `async-algorithms.md`.
 
 
 ## What is a Task?

@@ -16,28 +16,29 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 
 | Upstream file | Imported file | Source SHA-256 | Imported SHA-256 |
 | --- | --- | --- | --- |
-| `skills/swift-concurrency/SKILL.md` | [SKILL.md](SKILL.md) | `8c667b2ff988251c7c291abe046b77d7b8fcfbe3b5ed36961e25e224b1ead491` | `cb6051877c2d6eae63197884d8f14b338a165b5e21f46b0999802da308f527b9` |
-| `skills/swift-concurrency/references/_index.md` | [references/_index.md](references/_index.md) | `7e9e076d885ef05402a67aa8a84b83e63a3c29b3d005816f6acb4c30b6d76531` | `20454029781e8637f5ac83a4b2c29fbcd8177882cb80a65a604402ec697327b0` |
+| `skills/swift-concurrency/SKILL.md` | [SKILL.md](SKILL.md) | `8c667b2ff988251c7c291abe046b77d7b8fcfbe3b5ed36961e25e224b1ead491` | `c9e7d797fae2c17c14ca788fddd58cf2f7e2d0d36430756318b9d4dfb8e16c29` |
+| `skills/swift-concurrency/references/_index.md` | [references/_index.md](references/_index.md) | `7e9e076d885ef05402a67aa8a84b83e63a3c29b3d005816f6acb4c30b6d76531` | `c4f22f24dbd6b6190245a553722f9df8b4e0b71dc2830ab34ad4faefa2481c9f` |
 | `skills/swift-concurrency/references/actors.md` | [references/actors.md](references/actors.md) | `2de7cebbdd1cbc2b7c9312c7b59a3f44ada0456b6e74579aae7fba3e02b0b5fe` | `739274987fe47fa2d0bd935fd7d2430583bb4517824f93017bb1f96ea95e3e44` |
-| `skills/swift-concurrency/references/async-algorithms.md` | [references/async-algorithms.md](references/async-algorithms.md) | `9e16790e9b81850a37b3de995220074491f3efd5accab1f5daa0a633625fed40` | `b69ac1eba8c22046f6b5007b9280e40c3c86d24f5ea48c63e98fedf5c2615c45` |
-| `skills/swift-concurrency/references/async-await-basics.md` | [references/async-await-basics.md](references/async-await-basics.md) | `e550aba692af77cf660ad6f754a65c52b01505cad234d159a6d47a919faaf536` | `29ab9c328d0c087dc0293176d44942e210208e135e7efb76b3fc2cacfff2abc7` |
-| `skills/swift-concurrency/references/async-sequences.md` | [references/async-sequences.md](references/async-sequences.md) | `33d853118e37c1ac380c253200571efa44fe7127b9b6512ba95b43e670a5f453` | `6a7c54314a3e8dd4029719508839c32ba9f0bff4d251956ae7472699c6e43558` |
+| `skills/swift-concurrency/references/async-algorithms.md` | [references/async-algorithms.md](references/async-algorithms.md) | `9e16790e9b81850a37b3de995220074491f3efd5accab1f5daa0a633625fed40` | `e8c14396f7d2624cbd127ae80d6850afb9014725b74e8c8c9c7befe4409e616f` |
+| `skills/swift-concurrency/references/async-await-basics.md` | [references/async-await-basics.md](references/async-await-basics.md) | `e550aba692af77cf660ad6f754a65c52b01505cad234d159a6d47a919faaf536` | `04121b50be151a2c16ef2faca7b12f69ad8d8761290dc14c6b489315399c5608` |
 | `skills/swift-concurrency/references/core-data.md` | [references/core-data.md](references/core-data.md) | `c89c4846fa64a2389abf807684ed373a6c0e6d16351dfa051e1fd71b85444d00` | `9800c9e366009c2a1c382cc10f8b52e134452a5cbbbec560a905950c0e107250` |
 | `skills/swift-concurrency/references/glossary.md` | [references/glossary.md](references/glossary.md) | `20dd1f05717810944af675db215d758efa5d1c7b487ee007faae1ec4e2a7c36f` | `9224c35de8a725f31fd193b8d795a93993a40ed91ce3f998118dc5639ec29553` |
 | `skills/swift-concurrency/references/linting.md` | [references/linting.md](references/linting.md) | `ead994f6e254208acf298a588ad9a49bbd9779530f31e01c74c4d32d06a7bd4a` | `6ba8eb70d473c0c055b13d2ca8d4cb2d805bee272b78eaa465bdf84bfd67e4c3` |
-| `skills/swift-concurrency/references/memory-management.md` | [references/memory-management.md](references/memory-management.md) | `28dcb8a7ff7411390ca0b7f1b0db16d6b00c3705bd6ed1f9b649c476bf0a7554` | `f9e799bd6851a27237f11d9eb2b497bfeb5ce334d718aee234c1de59a9b53773` |
 | `skills/swift-concurrency/references/migration.md` | [references/migration.md](references/migration.md) | `9115da8228d3a19426869627c28b7ed444f8d783723039293cceb46a1fc1c570` | `f6819b30d8ae497411b1f13a3e5c42b2070a0f6d195296ab4b7268057c662090` |
 | `skills/swift-concurrency/references/observation.md` | [references/observation.md](references/observation.md) | `5f08a877b7e29220acbbbec4cecdea5e3a0daa55b4fcdc390d0d46547ac33d8b` | `43cd62817ad570441a230fa4645dff534d6857b2e3b8027dedafb97c3a706098` |
-| `skills/swift-concurrency/references/performance.md` | [references/performance.md](references/performance.md) | `dfd74c1c592ce42c520b54a309ba2b50e228608efa055fd6b597067e9ad71668` | `df0796c39cb237838d6fc6052cd2c3867827b99bc1b0aae51e7cc19bc43f4b66` |
+| `skills/swift-concurrency/references/performance.md` | [references/performance.md](references/performance.md) | `dfd74c1c592ce42c520b54a309ba2b50e228608efa055fd6b597067e9ad71668` | `cb0b79dd0de3ab70a72d4f016b2e69dfcda7f774cca9f9a3c1f0c67b47b20f22` |
 | `skills/swift-concurrency/references/sendable.md` | [references/sendable.md](references/sendable.md) | `af8e026b3c205d3c3acb58bf9a59e456f063f564845f38020a91cac511a08ca8` | `7668b21795041ad42d3012c33f4d32cca7c3231e868630afab734523a7d96351` |
-| `skills/swift-concurrency/references/tasks.md` | [references/tasks.md](references/tasks.md) | `0401a762683454149d5ca532684901f4fb5597a6821acacc8d49d037db9a37e9` | `4c2e42a9db6dc76d6ccfd3859955aba64cb713e0ce72a41ddc09537158df9a9b` |
-| `skills/swift-concurrency/references/testing.md` | [references/testing.md](references/testing.md) | `3df9e839b3338dd473115d9ac8787a42d91b50a537fe40c55cf66d21034679db` | `5d224aedbddf99c8a8d275d03063c02f4250d519ffb8dbb2fca60af4dbd253b5` |
+| `skills/swift-concurrency/references/tasks.md` | [references/tasks.md](references/tasks.md) | `0401a762683454149d5ca532684901f4fb5597a6821acacc8d49d037db9a37e9` | `355aaeb06adb912934e5d2137c07006c9b382673ed57976169398bea6e253063` |
+| `skills/swift-concurrency/references/testing.md` | [references/testing.md](references/testing.md) | `3df9e839b3338dd473115d9ac8787a42d91b50a537fe40c55cf66d21034679db` | `6dc7285cc251d31b32666e6917c4ab9e95e6a70b395971a58f388952f004e9a1` |
 | `skills/swift-concurrency/references/threading.md` | [references/threading.md](references/threading.md) | `0a4e44bd27fdf852cf5f8f5aa64cfe15ba229fb7c885b3f69ed2afdbfac8752a` | `890dc14bc2fa65eccd373720b0addd75fa3b842456a37bd69a1470c768339c80` |
 | `LICENSE` | [LICENSE](LICENSE) | `8f5fd8e5cddb015b5627e45e68b256356586144288a4a0a3db87e38bcb0c9155` | `8f5fd8e5cddb015b5627e45e68b256356586144288a4a0a3db87e38bcb0c9155` |
 
 ## Excluded files
 
-`skills/swift-concurrency/agents/openai.yaml` is pure display metadata (names, descriptions, icon paths, color), but is omitted to keep the import Markdown plus license only. Root `agents/openai.yaml` is catalog/skill-registration metadata (`skills:`), not a pure display file, and is omitted. All plugin/marketplace manifests, assets, package.json, workflows, upstream sync-readme.js script under its .github/scripts directory, installation/README/contribution recipes, and upstream alias are omitted. No scripts, binaries, hooks, MCP configuration or command registration imported. The upstream tree has **15 topic references plus `_index.md`**; the index is retained for navigation, making 16 reference Markdown files.
+`skills/swift-concurrency/agents/openai.yaml` is pure display metadata (names, descriptions, icon paths, color), but is omitted to keep the import Markdown plus license only. Root `agents/openai.yaml` is catalog/skill-registration metadata (`skills:`), not a pure display file, and is omitted. All plugin/marketplace manifests, assets, package.json, workflows, upstream sync-readme.js script under its .github/scripts directory, installation/README/contribution recipes, and upstream alias are omitted. No scripts, binaries, hooks, MCP configuration or command registration imported. The upstream tree has **15 topic references plus `_index.md`**; 13 topic references and the index are retained, making 14 reference Markdown files; the two excluded topic files are listed below.
+
+- `references/async-sequences.md` — **not imported: contained recipes that contradict our cancellation/generation rules; the Swift guide covers these topics**.
+- `references/memory-management.md` — **not imported: contained recipes that contradict our cancellation/generation rules; the Swift guide covers these topics**.
 
 ## Removal and edit ledger
 
@@ -71,12 +72,6 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 - Removed 5 course promotion/cross-promotion line(s), including tracking URLs.
 - Added project authority and illustrative-only safety header.
 
-### references/async-sequences.md
-
-- Removed 4 course promotion/cross-promotion line(s), including tracking URLs.
-- Removed remaining settings/tool/dependency/blanket-entry directions: **Solution**: Create separate streams or use third-party libraries (AsyncExtensions).
-- Added project authority and illustrative-only safety header.
-
 ### references/core-data.md
 
 - Removed 5 course promotion/cross-promotion line(s), including tracking URLs.
@@ -92,13 +87,6 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 
 ### references/linting.md
 
-- Added project authority and illustrative-only safety header.
-
-### references/memory-management.md
-
-- Removed 3 course promotion/cross-promotion line(s), including tracking URLs.
-- Removed section “Detection Strategies”: run-app/Xcode/Instruments operations are outside worker display authority.
-- Removed section “Testing for Leaks”: sleep-based XCTest and invalid weak SwiftUI value example conflict with deterministic test policy.
 - Added project authority and illustrative-only safety header.
 
 ### references/migration.md
@@ -192,10 +180,8 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 - `SKILL.md`: Removed Swift Testing fix option; gated newer isolated-conformance suggestion at its use site.
 - `references/async-algorithms.md`: Retitled Overview after removal of the installation subsection.
 - `references/testing.md`: removed observation onChange/fulfillment example: onChange fires before the new value is committed, so the assertion needs an explicit post-change gate.
-- `references/memory-management.md`: Removed weak-self polling recipes that promote self across a suspension; substituted project-owned cancellation/generation/lifetime guidance.
 - `references/threading.md`: Replaced blanket no-mutation-after-await with project revalidation/generation rule.
 
-- Final safety pass: removed residual launch-argument/Memory Graph operation directions from `references/memory-management.md`.
 
 - All adapted Markdown: trimmed upstream trailing whitespace and normalized final newlines; unchanged LICENSE bytes retained.
 
@@ -203,8 +189,10 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 
 - `references/async-algorithms.md` and `references/observation.md`: added explicit no-AsyncAlgorithms dependency boundary, injected sleeper/clock and generation-token rules; rewrote the manual-debounce mistake, solution, Best Practices items 1/6/7 and observation example comments to preserve the project-compatible pattern.
 
-## Owner-authorized third review round (2026-12-11)
 
-- `references/memory-management.md`: removed the three remaining sections “Long-running task (weak self required)”, “Cancellable work with cleanup” and “Polling service”. Their weak-self loops promoted the owner across suspension and swallowed sleep cancellation; they lacked generation guards. This completes the weak-self polling removal stated in the final adaptation ledger above.
-- Aligned the long-running-task decision-tree branch and Best Practices items 1, 2, 3 and 8 with stored task ownership, explicit cancellation, narrow strong captures and generation guards on restartable replies and cleanup. No replacement polling recipe or executable helper was added.
-- Refreshed the imported memory-management.md SHA-256; the pinned source hash and every other source/imported hash remain unchanged.
+## Owner-directed reference exclusions (2026-12-11)
+
+- Removed the two excluded source files entirely, their imported inventory/hash rows and their former per-section adaptation entries. Their topics remain governed by the project Swift guide.
+- Removed their navigation entries from SKILL.md and _index.md, and all cross-links/routers to them in the retained references: async-await-basics.md, async-algorithms.md, tasks.md, performance.md and testing.md.
+- Ledger correction for the earlier import: `_index.md` changed its `testing.md` row from “Swift Testing first, XCTest fallback, leak checks” to “XCTest and deterministic async testing, leak checks”. That row edit was previously unlisted; it preserves the project’s XCTest rule. The same index now omits the excluded topic rows and leak/lifetime router.
+- Updated the central inventory to 13 topic references plus the index and refreshed all affected imported hashes. Pinned source hashes for retained files are unchanged.

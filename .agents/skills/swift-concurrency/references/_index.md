@@ -18,7 +18,6 @@ Quick navigation for the Swift Concurrency skill.
 
 | File | Use it for |
 |---|---|
-| `async-sequences.md` | deciding between `AsyncSequence`, `AsyncStream`, and one-shot async APIs |
 | `async-algorithms.md` | debounce, throttle, merge, `combineLatest`, channels, timers |
 
 ## Applied Topics
@@ -27,7 +26,6 @@ Quick navigation for the Swift Concurrency skill.
 |---|---|
 | `testing.md` | XCTest and deterministic async testing, leak checks |
 | `performance.md` | Instruments workflow, actor hops, suspension cost |
-| `memory-management.md` | retain cycles, long-lived tasks, cleanup |
 | `core-data.md` | `NSManagedObjectID`, `perform`, default isolation conflicts |
 | `observation.md` | `@Observable` with `@MainActor`, cross-isolation access, Sendable constraints |
 
@@ -47,7 +45,6 @@ Quick navigation for the Swift Concurrency skill.
 - "I need to pass data safely across boundaries" → `sendable.md`
 - "I need stream operators" → `async-algorithms.md`
 - "I need to understand why code runs where it runs" → `threading.md`
-- "I need to stop a leak or lifetime issue" → `memory-management.md`
 - "I need to migrate to Swift 6" → `migration.md`
 - "I need to test async code" → `testing.md`
 - "I need to optimize slow async code" → `performance.md`

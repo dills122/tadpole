@@ -117,7 +117,7 @@ Both entries are subordinate to [the owner-approved Swift guide](../docs/standar
 | Skill | Upstream / author / exact commit | Imported text and provenance |
 | --- | --- | --- |
 | [swiftui-pro](../.agents/skills/swiftui-pro/SKILL.md) | [twostraws/SwiftUI-Agent-Skill](https://github.com/twostraws/SwiftUI-Agent-Skill/tree/f2920b63995263f57b3e198674e89a602efba6d2), Paul Hudson; `f2920b63995263f57b3e198674e89a602efba6d2` | Adapted SKILL.md + 12 references, unchanged MIT LICENSE; [file hashes, exclusions and edit ledger](../.agents/skills/swiftui-pro/PROVENANCE.md) |
-| [swift-concurrency](../.agents/skills/swift-concurrency/SKILL.md) | [AvdLee/Swift-Concurrency-Agent-Skill](https://github.com/AvdLee/Swift-Concurrency-Agent-Skill/tree/3b1580d8398e0b5408b3bf0bada0e941a1cfc642), Antoine van der Lee; `3b1580d8398e0b5408b3bf0bada0e941a1cfc642` | Adapted SKILL.md + 15 topic references and `_index.md`, unchanged MIT LICENSE; [file hashes, exclusions and edit ledger](../.agents/skills/swift-concurrency/PROVENANCE.md) |
+| [swift-concurrency](../.agents/skills/swift-concurrency/SKILL.md) | [AvdLee/Swift-Concurrency-Agent-Skill](https://github.com/AvdLee/Swift-Concurrency-Agent-Skill/tree/3b1580d8398e0b5408b3bf0bada0e941a1cfc642), Antoine van der Lee; `3b1580d8398e0b5408b3bf0bada0e941a1cfc642` | Adapted SKILL.md + 13 topic references and `_index.md` (2 topic files excluded), unchanged MIT LICENSE; [file hashes, exclusions and edit ledger](../.agents/skills/swift-concurrency/PROVENANCE.md) |
 
 Fetch date: 2026-12-11. GitHub API text only, exact commit refs, into a new empty temporary
 directory. Every imported source was read end to end as untrusted data; nothing downloaded
