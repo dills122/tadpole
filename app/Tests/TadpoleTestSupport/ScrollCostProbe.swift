@@ -158,14 +158,54 @@ public final class ScrollCostProbe {
             documentHeight: listScrollView?.documentView?.frame.height ?? 0, scrolledPoints: y)
     }
 
-    /// A bitmap of the hosted content as drawn offscreen (L3 evidence). Nothing reaches the display.
-    public func image(appearance: NSAppearance.Name) -> NSBitmapImageRep? {
-        host.appearance = NSAppearance(named: appearance)
+    /// A bitmap of the hosted content as drawn offscreen (L3 evidence), over the window background of that appearance
+    /// (the hosting view itself is transparent, so dark text would otherwise sit on nothing). Nothing reaches the display.
+    public func image(appearance name: NSAppearance.Name) -> NSBitmapImageRep? {
+        let appearance = NSAppearance(named: name)
+        host.appearance = appearance
         settle()
         host.displayIfNeeded()
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
-        host.cacheDisplay(in: host.bounds, to: rep)
-        return rep
+        guard let content = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+        host.cacheDisplay(in: host.bounds, to: content)
+        guard let out = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: content.pixelsWide, pixelsHigh: content.pixelsHigh, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+            let context = NSGraphicsContext(bitmapImageRep: out)
+        else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        // The bitmap context works in pixels: the picture keeps the display's scale.
+        let rect = NSRect(x: 0, y: 0, width: content.pixelsWide, height: content.pixelsHigh)
+        (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
+            NSColor.windowBackgroundColor.setFill()
+            rect.fill()
+        }
+        content.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+        out.size = content.size
+        return out
+    }
+
+    /// The share of sampled pixels that differ from the picture's background (its corner) by more than a little, in the
+    /// whole picture and in its lower half. A blank or collapsed list has (almost) none in its lower half.
+    public static func contentShare(_ rep: NSBitmapImageRep) -> (whole: Double, lowerHalf: Double) {
+        guard let corner = rep.colorAt(x: 1, y: 1)?.usingColorSpace(.deviceRGB) else { return (0, 0) }
+        var differing = 0, lower = 0, total = 0, lowerTotal = 0
+        for y in stride(from: 0, to: rep.pixelsHigh, by: 2) {
+            for x in stride(from: 0, to: rep.pixelsWide, by: 2) {
+                let isLower = y >= rep.pixelsHigh / 2
+                total += 1
+                if isLower { lowerTotal += 1 }
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                let d = abs(c.redComponent - corner.redComponent) + abs(c.greenComponent - corner.greenComponent)
+                    + abs(c.blueComponent - corner.blueComponent)
+                if d > 0.15 {
+                    differing += 1
+                    if isLower { lower += 1 }
+                }
+            }
+        }
+        return (Double(differing) / Double(max(total, 1)), Double(lower) / Double(max(lowerTotal, 1)))
     }
 
     public func close() {
