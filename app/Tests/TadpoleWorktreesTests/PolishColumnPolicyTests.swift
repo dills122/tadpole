@@ -3,6 +3,13 @@ import XCTest
 
 @MainActor
 final class PolishColumnPolicyTests: XCTestCase {
+    nonisolated func testGeometryProposalKeepsTheMiddleBandWithoutReadingViewState() {
+        XCTAssertNil(WorktreesTable.branchVisibilityChange(paneWidth: 704))
+        XCTAssertNil(WorktreesTable.branchVisibilityChange(paneWidth: 725))
+        XCTAssertEqual(WorktreesTable.branchVisibilityChange(paneWidth: 736), true)
+        XCTAssertEqual(WorktreesTable.branchVisibilityChange(paneWidth: 703), false)
+    }
+
     func testColumnVisibilityDoesNotOscillateNearTheThreshold() {
         XCTAssertFalse(WorktreesTable.branchVisibility(paneWidth: 715, wasVisible: false))
         XCTAssertFalse(WorktreesTable.branchVisibility(paneWidth: 725, wasVisible: false))

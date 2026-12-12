@@ -206,12 +206,20 @@ public struct WorktreesTable: View {
     /// Without it the columns' minimums, spacing and the table's inset come to 578 pt, so they also fit beside a
     /// legacy scroller (a Mac with only a mouse, or the Always scroll bar setting), which leaves 583 of the 600 pt.
     /// Size fits "Measuring…", Coverage "Outside Tadpole"; Last active wraps its longest words.
-    static let fullColumnsMinWidth: CGFloat = 720
+    nonisolated static let fullColumnsMinWidth: CGFloat = 720
 
     static func showsBranchColumn(paneWidth: CGFloat) -> Bool { paneWidth >= fullColumnsMinWidth }
 
-    static func branchVisibility(paneWidth: CGFloat, wasVisible: Bool) -> Bool {
-        wasVisible ? paneWidth >= fullColumnsMinWidth - 16 : paneWidth >= fullColumnsMinWidth + 16
+    /// Geometry transforms are Sendable. Classify width without capturing the view's actor-isolated state;
+    /// nil keeps the previous visibility within the hysteresis band.
+    nonisolated static func branchVisibilityChange(paneWidth: CGFloat) -> Bool? {
+        if paneWidth >= fullColumnsMinWidth + 16 { return true }
+        if paneWidth < fullColumnsMinWidth - 16 { return false }
+        return nil
+    }
+
+    nonisolated static func branchVisibility(paneWidth: CGFloat, wasVisible: Bool) -> Bool {
+        branchVisibilityChange(paneWidth: paneWidth) ?? wasVisible
     }
 
     @State private var branchIsVisible = false
@@ -221,9 +229,11 @@ public struct WorktreesTable: View {
             tableContent(showsBranch: Self.branchVisibility(paneWidth: viewport.size.width, wasVisible: branchIsVisible))
                 .frame(width: viewport.size.width, height: viewport.size.height)
         }
-            .onGeometryChange(for: Bool.self) { proxy in
-                Self.branchVisibility(paneWidth: proxy.size.width, wasVisible: branchIsVisible)
-            } action: { branchIsVisible = $0 }
+            .onGeometryChange(for: Bool?.self) { proxy in
+                Self.branchVisibilityChange(paneWidth: proxy.size.width)
+            } action: { next in
+                if let next, next != branchIsVisible { branchIsVisible = next }
+            }
     }
 
     private func tableContent(showsBranch: Bool) -> some View {
