@@ -28,6 +28,10 @@ public final class SpaceModel {
     @ObservationIgnored private var running: [String: RunningScan] = [:]
     /// Bumped by Stop, so a "Scan all" that is between two worktrees knows to end.
     @ObservationIgnored private var stopGeneration = 0
+    /// Set while a "Scan all" loop runs: a second one is not started beside it. Holds the `stopGeneration` it began in.
+    @ObservationIgnored private var scanAllRun: Int?
+    /// Only the newest read applies its answer, and none after `stop()` (swift-audit B1).
+    @ObservationIgnored private var newest = NewestAnswer()
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var coalescer: RefreshCoalescer?
     @ObservationIgnored private let fromLastTimeNotice: FromLastTimeNotice
@@ -56,6 +60,9 @@ public final class SpaceModel {
     @ObservationIgnored private let pollInterval: Duration
     @ObservationIgnored private let maxPolls: Int
     @ObservationIgnored private var polls = 0
+    /// How the poll waits between two asks. Tests replace it, so that no clock is involved.
+    typealias PollSleeper = @MainActor (Duration) async -> Void
+    @ObservationIgnored var pollSleeper: PollSleeper = { try? await Task.sleep(for: $0) }
 
     /// The service has not measured some worktree and has not said it cannot.
     private var anyAwaitingSize: Bool {
@@ -70,8 +77,9 @@ public final class SpaceModel {
         guard polls < maxPolls else { return }
         polls += 1
         let wait = pollInterval
+        let sleeper = pollSleeper
         pollTask = Task { [weak self] in
-            try? await Task.sleep(for: wait)
+            await sleeper(wait)
             guard !Task.isCancelled else { return }
             await self?.refresh()
         }
@@ -85,7 +93,7 @@ public final class SpaceModel {
 
     /// The last list for the window to keep: only one the service has just answered. A list from the cache or
     /// from a failed refresh is not passed on again.
-    public var worktreesSnapshot: [Worktree]? { hasLoaded && !isFromLastTime ? worktrees : nil }
+    public var worktreesSnapshot: [Worktree]? { hasLoaded && !isFromLastTime && loadError == nil ? worktrees : nil }
 
     /// First paint from an earlier list; `refresh()` then replaces it. Marked as from the last time.
     public func seed(_ list: [Worktree]) {
@@ -104,8 +112,11 @@ public final class SpaceModel {
     }
 
     public func refresh() async {
+        let ticket = newest.begin()
         do {
-            worktrees = try await source.load(repoId: repoId)
+            let loaded = try await source.load(repoId: repoId)
+            guard newest.accepts(ticket) else { return }
+            worktrees = loaded
             // A worktree that is gone takes its scan with it.
             let live = Set(worktrees.map(\.id))
             scans = scans.filter { live.contains($0.key) }
@@ -118,6 +129,7 @@ public final class SpaceModel {
             rebuild()
             scheduleMeasuringPoll()
         } catch {
+            guard newest.accepts(ticket) else { return }
             loadError = RepoActionWording.failure(error)
             loadErrorDetails = RepoActionWording.developerDetails(error)
             // The list may be old and could not be refreshed: the screen says so now.
@@ -156,7 +168,11 @@ public final class SpaceModel {
     /// Scans every worktree that can be scanned, one after the other. The walk reads the disk and
     /// changes nothing, so it is bounded to one at a time.
     public func scanAll() async {
+        // A second press while one runs must not start a second batch or walk a finished worktree again.
+        guard scanAllRun == nil else { return }
         let generation = stopGeneration
+        scanAllRun = generation
+        defer { if scanAllRun == generation { scanAllRun = nil } }
         for section in presentation.sections where section.canScan {
             if generation != stopGeneration { break }
             await scan(worktreeId: section.id)
@@ -167,6 +183,7 @@ public final class SpaceModel {
     /// shows what it showed before the scan began. Changes no file (a scan only reads).
     public func stopScans() {
         stopGeneration += 1
+        scanAllRun = nil
         guard !running.isEmpty else { return }
         for (id, r) in running {
             r.task.cancel()
@@ -183,6 +200,7 @@ public final class SpaceModel {
     /// Refreshes now (unless `refreshNow` is false), then on every event that can change
     /// this repository's list. Notifications are hints, so each one triggers a refetch.
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
+        newest.resume()
         task?.cancel()
         coalescer?.cancel()
         let repoId = self.repoId
@@ -206,6 +224,7 @@ public final class SpaceModel {
     }
 
     public func stop() {
+        newest.stop()
         task?.cancel()
         task = nil
         coalescer?.cancel()

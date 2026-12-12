@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import TadpoleClient
 
 /// The Launchers section's state and rules (docs/design/launcher-setup.md 7). It never edits a file itself: it runs the
 /// bundled `tadpole launchers` program, first `list` and dry runs (which change nothing), and a real `setup` or `undo`
@@ -25,6 +26,8 @@ public final class LaunchersModel {
     /// reopen of the same program and action let the old dry run fill the new sheet, and the confirm would run over a
     /// preview that was not this request's.
     @ObservationIgnored private var session = 0
+    /// Only the newest list read applies its answer and clears `isLoading` (swift-audit B1).
+    @ObservationIgnored private var newest = NewestAnswer()
 
     public init(runner: SetupRunner) {
         self.runner = runner
@@ -40,9 +43,13 @@ public final class LaunchersModel {
     static let listArguments = ["launchers", "list", "--all", "--json"]
 
     public func refresh() async {
+        let ticket = newest.begin()
         isLoading = true
-        defer { isLoading = false }
-        switch await ask(Self.listArguments, as: LauncherList.self) {
+        // An older read that ends first leaves "loading" on: the newer one is still running.
+        defer { if newest.accepts(ticket) { isLoading = false } }
+        let answer = await ask(Self.listArguments, as: LauncherList.self)
+        guard newest.accepts(ticket) else { return }
+        switch answer {
         case .success(let value):
             list = value
             problem = nil

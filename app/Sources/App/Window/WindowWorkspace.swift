@@ -37,6 +37,8 @@ public final class WindowWorkspace {
     @ObservationIgnored private var pendingLoad: Task<Void, Never>?
     /// When a Space or Cleanup list painted from the last time says so. Tests replace it, so that no clock is involved.
     @ObservationIgnored var fromLastTimeNotice: FromLastTimeNotice = .standard
+    /// Walks the ignored folders of a Space screen. Tests replace it, so that no real folder is read.
+    @ObservationIgnored var spaceScanner: IgnoredScanner = FileSystemIgnoredScanner()
 
     init(
         client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil, spaceSource: WorktreesSource? = nil,
@@ -80,7 +82,8 @@ public final class WindowWorkspace {
             if let repoId = worktrees?.repoId, space == nil {
                 closeRepoScreens()
                 let model = SpaceModel(
-                    repoId: repoId, source: spaceSource ?? DaemonWorktreesSource(client: client), fromLastTimeNotice: fromLastTimeNotice)
+                    repoId: repoId, source: spaceSource ?? DaemonWorktreesSource(client: client), scanner: spaceScanner,
+                    fromLastTimeNotice: fromLastTimeNotice)
                 // Subscribe before the first fetch so no event between the two is missed.
                 model.observe(client.eventUpdates())
                 if let last = spaceSnapshots[repoId] { model.seed(last) }
@@ -95,7 +98,11 @@ public final class WindowWorkspace {
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
                 if isVisible { model.observe(client.eventUpdates(), refreshNow: false) }
-                pendingLoad = Task { await model.refresh() }
+                // Leaving Cleanup in the turn it opened discards `model` before this runs: it must not read, or start its clock.
+                pendingLoad = Task { [weak self] in
+                    guard let self, self.cleanup === model else { return }
+                    await model.refresh()
+                }
             }
         case .attention, .settings:
             if settings == nil {
@@ -199,6 +206,8 @@ public final class WindowWorkspace {
         if let cleanup, let repoId = cleanup.repoId {
             if let list = cleanup.candidatesSnapshot { cleanupSnapshots = [repoId: list] } else { cleanupSnapshots[repoId] = nil }
         }
+        // A discarded Space screen must not go on walking the disk (a hidden window only pauses it: `setVisible`).
+        space?.stopScans()
         space?.stop()
         space = nil
         cleanup?.cancel()

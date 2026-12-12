@@ -46,6 +46,8 @@ public final class ReposModel {
     @ObservationIgnored private let actions: RepoActionsPerformer?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var coalescer: RefreshCoalescer?
+    /// Only the newest read applies its answer, and none after `stop()` (swift-audit B1).
+    @ObservationIgnored private var newest = NewestAnswer()
     /// How the window after a read is waited out; tests replace it.
     @ObservationIgnored var refreshSleeper: RefreshCoalescer.Sleeper = { try? await Task.sleep(for: $0) }
 
@@ -109,14 +111,17 @@ public final class ReposModel {
     }
 
     public func refresh() async {
+        let ticket = newest.begin()
         do {
             let loaded = try await source.load()
+            guard newest.accepts(ticket) else { return }
             presentation = ReposPresentation.make(list: loaded.list, attention: loaded.attention)
             hasLoaded = true
             lastUpdated = refreshDate()
             loadError = nil
             loadErrorDetails = nil
         } catch {
+            guard newest.accepts(ticket) else { return }
             loadError = RepoActionWording.failure(error)
             loadErrorDetails = RepoActionWording.developerDetails(error)
         }
@@ -125,6 +130,7 @@ public final class ReposModel {
     /// Refreshes on every event that can change the list, and first right away unless
     /// `refreshNow` is false (the client's `.connected` event already triggers one).
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
+        newest.resume()
         task?.cancel()
         coalescer?.cancel()
         let coalescer = RefreshCoalescer(sleeper: refreshSleeper) { [weak self] in await self?.refresh() }
@@ -144,6 +150,7 @@ public final class ReposModel {
     }
 
     public func stop() {
+        newest.stop()
         task?.cancel()
         task = nil
         coalescer?.cancel()

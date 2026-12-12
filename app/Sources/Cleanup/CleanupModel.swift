@@ -293,7 +293,7 @@ public final class CleanupModel {
             if isFromLastTime { endNoticeWait(show: true) }
             rebuild()  // so the rows stop saying "Active now" (issue #526 F7)
         }
-        await refreshIdleDays()
+        await refreshIdleDays(for: mine)
     }
 
     /// What wording `answer` gives, built off the main actor. `presentation` is nil when the inputs are the ones on
@@ -390,10 +390,16 @@ public final class CleanupModel {
         rebuild()
     }
 
-    private func refreshIdleDays() async {
+    private func refreshIdleDays(for refresh: Int) async {
         guard let repoId else { return }
         // The stepper is an extra: when the read fails it is left out and the list still works.
-        do { idleDays = try await performer.idleDays(repoId: repoId) } catch {
+        do {
+            let days = try await performer.idleDays(repoId: repoId)
+            // A newer refresh (or `stop()`) came while this was read: its answer is the one that counts.
+            guard refresh == refreshGeneration else { return }
+            idleDays = days
+        } catch {
+            guard refresh == refreshGeneration else { return }
             idleDays = nil
             AppLog.cleanup.error("Could not read the idle days: \(AppLog.kind(error), privacy: .public)")
         }
