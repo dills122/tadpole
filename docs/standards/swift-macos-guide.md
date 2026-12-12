@@ -10,16 +10,17 @@ Contents: [1 Layout](#1-the-package-and-its-layers) · [2 Toolchain](#2-language
 
 ## 1. The package and its layers
 
-`app/Package.swift` (swift-tools-version 6.0, `platforms: [.macOS(.v14)]`) defines one library target per area plus one executable (12 targets in all, plus the test-only `TadpoleTestSupport`; one external package, Sparkle, only in `TadpoleApp`, section 21):
+`app/Package.swift` (swift-tools-version 6.0, `platforms: [.macOS(.v14)]`) defines one library target per area plus one executable (13 targets in all, plus the test-only `TadpoleTestSupport`; one external package, Sparkle, only in `TadpoleApp`, section 21):
 
 | Layer | Targets (paths under `app/Sources/`) | Rule |
 |---|---|---|
 | Client | `TadpoleClient` (`Client/`) | Models, the daemon client, reconnect, launch-agent registration, `NewestAnswer`, `RefreshCoalescer`, `AppLog`. No UI, no SwiftUI import. |
-| Shared UI | `TadpoleUI` (`UI/`) | Tokens (`Tokens.swift`), status words (`StatusMapping.swift`), components, sheets, `UILongList`, `BlockingWork`. Depends on Client. |
+| Core | `TadpoleCore` (`Core/`) | UI-free policy shared by every screen: wording (`PlainWords`, `RepoActionWording`), `ByteFormat`, `MinuteClock`, `FromLastTimeNotice`, `WorktreesSource`, the quit and update policy (`WorkGuard`), `InstallLayout`, `BlockingWork`, the `MutatingFlow` contract. No SwiftUI import. A screen never becomes the shared kernel: shared code goes here. |
+| Shared UI | `TadpoleUI` (`UI/`) | Tokens (`Tokens.swift`), status words (`StatusMapping.swift`), components, sheets, `UILongList`. Depends on Client. |
 | Screens | `TadpoleRepos`, `TadpoleWorktrees`, `TadpoleEnroll`, `TadpoleSpace`, `TadpoleCleanup`, `TadpoleRemove`, `TadpoleSettings`, `TadpoleSetup` | Each screen is a pair: a **model** (`@Observable`, `@MainActor`) plus a pure **presentation** (plain structs of words and numbers) and a view. |
 | App | `TadpoleApp` (`App/`), executable `TadpoleMenuBar` (`App/Main/`) | `AppModel` joins the screens; scenes and commands live here. |
 
-**Do** keep this direction of dependency: a strict one-way graph with no cycles [measured by the round-2 report: 12 targets, 36 edges]. **The edges between screens are not as simple as "never on each other":** `TadpoleRepos` is today the hidden shared kernel (6 of 7 screen targets import it, mostly for words and formatting: `ByteFormat`, `PlainWords`, `FromLastTimeNotice`, `WorktreesSource`, `RepoActionWording`), and `TadpoleRemove` also imports `TadpoleEnroll`. [ADR-6](#adr-6--layering-and-where-shared-code-goes) says where that goes (a UI-free `TadpoleCore`, owner decision Q3, built by WP4); until it lands, follow `Package.swift` as it is and do not add a new screen-to-screen edge. **Do** put behaviour in the model or presentation type so a test can read it without drawing a view (0 of 21 model and presentation files import SwiftUI or AppKit [measured by the report]). **Don't** import SwiftUI into `TadpoleClient`.
+**Do** keep this direction of dependency: Client, Core, UI, screens, App, executable, a strict one-way graph with no cycles. Screens depend on Client, Core and UI and never on each other; the one allowed edge is `TadpoleRemove` to `TadpoleEnroll` ([ADR-6](#adr-6--layering-and-where-shared-code-goes)). `TadpoleRepos` is a leaf that only `TadpoleApp` imports. `PackageGraphTests` fails on an undeclared import, a sideways or upward edge, or any other screen-to-screen edge. **Do** put behaviour in the model or presentation type so a test can read it without drawing a view (0 of 21 model and presentation files import SwiftUI or AppKit [measured by the report]). **Don't** import SwiftUI into `TadpoleClient`.
 
 Example of the split: `ReposModel` (`app/Sources/Repos/ReposModel.swift`) holds state and calls a `ReposSource`; `ReposPresentation` (`ReposPresentation.swift`) turns a daemon reply into rows of text that a snapshot test compares byte for byte (`app/Tests/TadpoleReposTests/Snapshots/`).
 
@@ -527,10 +528,10 @@ Copy this list into the PR body and tick it. Items a worker cannot verify are wr
 | [3](#adr-3--model-lifetime-owner-pause-dispose-and-a-safety-net) | Model lifetime: owner, pause, dispose, safety net | `assertFreed` exists (WP6); `ScreenFeed` with WP2 |
 | [4](#adr-4--blocking-io-and-child-processes) | Blocking I/O and child processes | `BlockingWork` exists (B3); `ProgramRunner` with WP5 |
 | [5](#adr-5--one-owner-per-shared-daemon-fact) | One owner per shared daemon fact | WP3 |
-| [6](#adr-6--layering-and-where-shared-code-goes) | Layering and where shared code goes | WP4 |
-| [7](#adr-7--mutating-features-declare-their-quit-and-relaunch-behaviour) | Mutating features declare quit and relaunch behaviour | WP4 |
+| [6](#adr-6--layering-and-where-shared-code-goes) | Layering and where shared code goes | `TadpoleCore`, `AppEnvironment`, `PackageGraphTests`, `CompositionRootTests` (WP4) |
+| [7](#adr-7--mutating-features-declare-their-quit-and-relaunch-behaviour) | Mutating features declare quit and relaunch behaviour | `MutatingFlow` and the `UpdateSafetyTests` table (WP4) |
 | [8](#adr-8--appkit-bridges) | AppKit bridges | B3 fixed one bridge; the rule is in force now |
-| [9](#adr-9--recipe-adding-a-feature-section) | Recipe: adding a feature section | shrinks after WP2 and WP4 |
+| [9](#adr-9--recipe-adding-a-feature-section) | Recipe: adding a feature section | shrinks after WP2 (WP4 done) |
 
 ### ADR-1 · Wire compatibility
 
@@ -564,7 +565,7 @@ Copy this list into the PR body and tick it. Items a worker cannot verify are wr
   2. A child process is started only through one `ProgramRunner` that requires a timeout, drains stdout and stderr at the same time, caps the output, takes an explicit environment, and maps cancel to terminate and then kill.
   3. Setup keeps its owner-approved "stop waiting, the helper runs on" behaviour (#662, [brief](../brief.md#2026-12-11-owner-decision-setup-stop-waiting-after-five-minutes-s123)) as an explicit option of the runner.
   4. CPU-only work, such as preparing table rows, stays an ordinary detached task with a cancellation bridge.
-- **In code today.** `BlockingWork` exists in `UI/BlockingWork.swift` (B3 #729): waits moved to a GCD global queue, stderr drained concurrently. It sits in `TadpoleUI` for lack of a better home; it moves to `TadpoleCore` with WP4. **There are still three hand-written `Process` wrappers** (`CLILoginItem` in `Settings/LoginItem.swift`, `SetupRunner`, `IgnoredScanner`) with different timeout, stderr and environment rules, and no shared runner type, output cap or admission bound. `ProgramRunner` **arrives with WP5**. Until then a new shell-out copies the most careful of the three, not the newest.
+- **In code today.** `BlockingWork` exists in `Core/BlockingWork.swift` (B3 #729, moved to `TadpoleCore` by WP4): waits moved to a GCD global queue, stderr drained concurrently. **There are still three hand-written `Process` wrappers** (`CLILoginItem` in `Settings/LoginItem.swift`, `SetupRunner`, `IgnoredScanner`) with different timeout, stderr and environment rules, and no shared runner type, output cap or admission bound. `ProgramRunner` **arrives with WP5**. Until then a new shell-out copies the most careful of the three, not the newest.
 
 ### ADR-5 · One owner per shared daemon fact
 
@@ -582,7 +583,7 @@ Copy this list into the PR body and tick it. Items a worker cannot verify are wr
   3. Every directly imported module is a declared dependency in `Package.swift`.
   4. `public` only when another source target needs it; tests use `@testable`.
   5. Adapters (`Daemon*`) are built in one `AppEnvironment` value that `main` builds. **No default argument may name a `.shared` singleton.**
-- **In code today.** There is no `Core` target (owner decision Q3: **one** new UI-free `TadpoleCore`, built by WP4, which also moves `TadpoleRepos`'s shared helpers and `WorkGuard` and declares MenuBar → Client). `AppModel.init` takes about 13 parameters and builds adapters with `x ?? Daemon…(client:)`; `WorkGuard.shared`, `QuitRequest.shared` and `ShowWindowRequests.shared` are default arguments (`AppModel.swift`), so tests rewire a process-wide guard. WP4 removes them. Until then do not add a screen-to-screen import, a `.shared` default or another `?? Daemon…`.
+- **In code today.** `TadpoleCore` exists (owner decision Q3: **one** new UI-free target) and `TadpoleRepos` is a leaf. Every directly imported module is declared, and `PackageGraphTests` enforces the layers and the one Remove → Enroll edge. `main` builds one `AppEnvironment` (`AppEnvironment.daemonBacked` is the only place a `Daemon*(client:)` adapter is built); `AppModel(environment:)` and `WindowWorkspace(environment:)` build none, and no default argument names `.shared` (`CompositionRootTests`). The process-wide `WorkGuard.shared`, `QuitRequest.shared` and `ShowWindowRequests.shared` still exist because SwiftUI builds the app delegate without arguments; only `main` and that delegate name them.
 
 ### ADR-7 · Mutating features declare their quit and relaunch behaviour
 
@@ -590,7 +591,7 @@ Copy this list into the PR body and tick it. Items a worker cannot verify are wr
   1. Each mutating feature exposes two read-only facts: `mutationInProgress` (blocks Quit) and `outcomeNeedsAcknowledgement` (holds an update relaunch).
   2. `App` combines them; one row per flow in a contract table, tested in `UpdateSafetyTests`.
   3. A new mutating flow cannot merge without its row and a fake-driven test. A read-only flow declares "neither".
-- **In code today.** `AppModel` builds `WorkInFlight` from each feature's internal phases (setup, launcher, normal, force and cleanup), lists the result-holding sheets separately and maps 7 sheets; `WorkGuard` defaults to "not busy". A new flow compiles while being missed by the quit guard. The contract table and the two facts **arrive with WP4**; Finish Updating is the next mutating flow and must declare its row. **Keep "work running" separate from "a result is still on screen"**; the 29 `WorkGuard` tests pin it.
+- **In code today.** `MutatingFlow` (in `TadpoleCore`) is adopted by setup, launchers, normal removal, force removal and cleanup; `AppModel` only combines their answers over `MutatingFlowName`, whose switch stops compiling for a new flow, and the `UpdateSafetyTests` table has one row per flow and fails for a case without one. Finish Updating is the next mutating flow and must add its case and row. **Keep "work running" separate from "a result is still on screen"**; the `WorkGuard` tests and the table pin it. The enroll, pause, resume and remove-from-Tadpole dialog has never held Quit or a relaunch (one quick call); that is unchanged and open as an owner decision.
 
 ### ADR-8 · AppKit bridges
 
@@ -606,7 +607,7 @@ Copy this list into the PR body and tick it. Items a worker cannot verify are wr
 *Today's path, from the round-2 walk-throughs (12 to 13 Swift files for one new screen [reviewer-measured]). Steps marked ★ stay after WP2 and WP4; the others shrink or go.*
 
 1. ★ **Data.** Reuse an existing typed read if it covers the need. A new daemon method is a contract change request at a gate (schema, goldens, the decoder map, the Rust handler), plus an ADR-1 cross-version fixture pair. `MethodContractTests` fails until the typed method and the schema agree.
-2. ★ **Port.** In the feature target, a 1 to 2 method protocol (`XSource`) and a `DaemonXSource` adapter. **Today** the adapter is also built by hand in `AppModel.init` and `WindowWorkspace` with `x ?? DaemonXSource(client:)` (2 of the matching edits); WP4's `AppEnvironment` leaves one registration.
+2. ★ **Port.** In the feature target, a 1 to 2 method protocol (`XSource`) and a `DaemonXSource` adapter. Register the adapter once in `AppEnvironment` (a field, built in `daemonBacked`); `AppModel` and `WindowWorkspace` take it from there.
 3. ★ **Model.** A `@MainActor @Observable final class XModel`. **Today** it copies the event loop, `RefreshCoalescer`, poll, `NewestAnswer`, visibility, seeding and `stop()` from the nearest sibling (30 to 150 lines of the most timing-sensitive code in the app). **After WP2** it composes a `ScreenFeed<Value>` with an event scope from the `affects` table (ADR-2, ADR-3, ADR-5). State is `public private(set)`; no SwiftUI import.
 4. ★ **Presentation.** A pure `XPresentation.make(...)` holds every user sentence.
 5. ★ **View.** A thin `XView(model:)` and a pure `XContentView(presentation:, actions)`. **Today** it decides loading, empty, failed and stale itself; **after WP2** it draws `LoadState` through one shared state view. Tokens only (`UIType`, `UISpacing`, `UITextColor`); long lists use `UILongList`.
