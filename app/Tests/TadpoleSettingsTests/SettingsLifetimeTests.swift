@@ -13,7 +13,7 @@ final class SettingsLifetimeTests: XCTestCase {
         await assertFreed(
             "SettingsModel", streams: [events],
             build: {
-                let model = SettingsModel(performer: performer, shim: shimOK)
+                let model = SettingsModel(performer: performer, status: .unanswered(), shim: shimOK)
                 model.observe(events.stream, refreshNow: false)
                 return model
             },
@@ -26,7 +26,7 @@ final class SettingsLifetimeTests: XCTestCase {
         await assertFreed(
             "SettingsModel (no stop)", streams: [events],
             build: {
-                let model = SettingsModel(performer: performer, shim: shimOK)
+                let model = SettingsModel(performer: performer, status: .unanswered(), shim: shimOK)
                 model.observe(events.stream, refreshNow: false)
                 return model
             })
@@ -36,7 +36,7 @@ final class SettingsLifetimeTests: XCTestCase {
         let performer = try FakePerformer()
         await HeapProbe.assertSteady("SettingsModel start and stop") {
             let events = TrackedStream()
-            let model = SettingsModel(performer: performer, shim: shimOK)
+            let model = SettingsModel(performer: performer, status: .unanswered(), shim: shimOK)
             model.observe(events.stream, refreshNow: false)
             model.stop()
         }

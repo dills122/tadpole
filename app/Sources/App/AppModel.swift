@@ -35,8 +35,8 @@ public enum WindowSheet: String, CaseIterable, Sendable {
 public final class AppModel {
     public private(set) var connection: ConnectionState
     public private(set) var launchAgent: LaunchAgentStatus
-    /// Last diagnostics.status, as the daemon reported it.
-    public private(set) var status: StatusResult?
+    /// Last diagnostics.status, as the daemon reported it. Nil while the service is away. The store owns it (ADR-5).
+    public var status: StatusResult? { statusStore.current }
     /// Set when a user-requested service action failed.
     public private(set) var actionError: String?
     /// The system's own text behind `actionError`, shown only behind a Details button (checklist 5.1).
@@ -83,13 +83,14 @@ public final class AppModel {
     @ObservationIgnored private let registrar: LaunchAgentRegistrar
     @ObservationIgnored private let firstLaunch: FirstLaunchStore
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
-    /// Reads the status once for a burst of events instead of once per event.
-    @ObservationIgnored private var statusRefresh: RefreshCoalescer?
+    /// The one owner of the daemon's status (ADR-5.1): seeded by the handshake, read again on an attention event or a
+    /// resync, newest answer wins (swift-audit B1, F). The screens read it; none asks the service for it.
+    @ObservationIgnored public let statusStore: StatusStore
     /// Reads the daemon's status. Tests replace it to hold an answer.
-    @ObservationIgnored var statusReader: @Sendable () async throws -> StatusResult
-    /// Only the newest status read applies its answer; a connection change or `stop()` makes every read still on its way
-    /// stale, so a late answer cannot put a status back after the daemon went down (swift-audit B1, F).
-    @ObservationIgnored private var statusAnswers = NewestAnswer()
+    @ObservationIgnored var statusReader: @Sendable () async throws -> StatusResult {
+        get { statusStore.reader }
+        set { statusStore.reader = newValue }
+    }
 
     /// Built from one `AppEnvironment` (swift-arch WP4, ADR-6.5): `main` builds the real one, a test builds one over a
     /// scratch socket and replaces the parts it needs.
@@ -107,12 +108,12 @@ public final class AppModel {
         self.updates = UpdatesModel(
             info: appInfo, installedVersion: aboutSource.installedVersion, opener: aboutSource.opener, updater: aboutSource.updater)
         self.client = client
-        self.statusReader = { try await client.status() }
+        self.statusStore = environment.status
         self.registrar = registrar
         self.firstLaunch = firstLaunch
         self.firstLaunchDecided = firstLaunch.hasDecided
         self.workspace = WindowWorkspace(environment: environment)
-        self.repos = ReposModel(source: environment.reposSource, actions: environment.repoActions)
+        self.repos = ReposModel(source: environment.reposSource, actions: environment.repoActions, status: environment.status)
         self.repoDialog = RepoDialogModel(actions: environment.repoActions, coverage: environment.coverage)
         self.removeFlow = RemoveFlowModel(
             normal: RemoveWorktreeModel(performer: environment.worktreeRemoval),
@@ -175,27 +176,20 @@ public final class AppModel {
     /// Starts the connection. Never registers anything with launchd.
     public func start() {
         guard tasks.isEmpty else { return }
-        statusAnswers.resume()
         let client = self.client
         // Event streams are not replayed, so subscribe before the client can connect.
-        let appEvents = client.eventUpdates()
-        statusRefresh = RefreshCoalescer { [weak self] in await self?.refreshStatus() }
+        statusStore.observe(client.eventUpdates())
         repos.observe(client.eventUpdates(), refreshNow: false)
         tasks.append(Task { [weak self] in
             for await state in client.stateUpdates() { self?.apply(state) }
-        })
-        tasks.append(Task { [weak self] in
-            for await event in appEvents { await self?.handle(event) }
         })
         Task { await client.start() }
     }
 
     public func stop() async {
-        statusAnswers.stop()
+        statusStore.stop()
         for t in tasks { t.cancel() }
         tasks = []
-        statusRefresh?.cancel()
-        statusRefresh = nil
         repos.stop()
         repoDialog.cancel()
         removeFlow.normal.cancel()
@@ -441,33 +435,12 @@ public final class AppModel {
     }
 
     func apply(_ state: ConnectionState) {
-        // A status read asked for before this change is older than the state: drop it (`.connected` carries its own).
-        statusAnswers.begin()
+        // The store drops a status read asked for before this change and takes the state's own (`.connected` carries one).
+        statusStore.connectionChanged(state)
         if registrationPhase(connection) != registrationPhase(state) { launchAgent = registrar.status() }
         connection = state
         workspace.setConnected(state.isConnected)
-        if case .connected(let s) = state { status = s }
-        if !state.isConnected { status = nil }
     }
 
-    private func handle(_ event: ClientEvent) async {
-        switch event {
-        case .connected, .notification(.attentionChanged), .notification(.resync):
-            statusRefresh?.request()
-        case .notification:
-            break
-        }
-    }
-
-    func refreshStatus() async {
-        let ticket = statusAnswers.begin()
-        do {
-            let answer = try await statusReader()
-            guard statusAnswers.accepts(ticket) else { return }
-            status = answer
-        } catch {
-            // The previous status stays on screen; the banner already says when the daemon is away.
-            AppLog.daemon.error("Could not refresh the status: \(AppLog.kind(error), privacy: .public)")
-        }
-    }
+    func refreshStatus() async { await statusStore.refresh() }
 }

@@ -24,11 +24,11 @@ func goldenResult<R: Codable & Sendable>(_ method: String, from file: String = #
 /// Serves `repos.list` from the golden file (or with no repositories), with no daemon.
 struct FakeReposSource: ReposSource {
     let empty: Bool
-    func load() async throws -> (list: ReposListResult, attention: [AttentionItem]) {
+    func load() async throws -> ReposListResult {
         let list: ReposListResult = try goldenResult("repos.list") { r in
             if empty { r["repos"] = [] }
         }
-        return (list, [])
+        return list
     }
 }
 

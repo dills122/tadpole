@@ -12,7 +12,7 @@ final class ReposLifetimeTests: XCTestCase {
         await assertFreed(
             "ReposModel", streams: [events],
             build: {
-                let model = ReposModel(source: FakeReposSource([.failure(SourceDown())]))
+                let model = ReposModel(source: FakeReposSource([.failure(SourceDown())]), status: .unanswered())
                 model.observe(events.stream)
                 return model
             },
@@ -22,7 +22,7 @@ final class ReposLifetimeTests: XCTestCase {
     func testStartingAndStoppingTheModelAgainAndAgainDoesNotGrowTheHeap() async {
         await HeapProbe.assertSteady("ReposModel start and stop") {
             let events = TrackedStream()
-            let model = ReposModel(source: FakeReposSource([.failure(SourceDown())]))
+            let model = ReposModel(source: FakeReposSource([.failure(SourceDown())]), status: .unanswered())
             model.observe(events.stream, refreshNow: false)
             model.stop()
         }
@@ -34,7 +34,7 @@ final class ReposLifetimeTests: XCTestCase {
         await assertFreed(
             "ReposModel (no stop)", streams: [events],
             build: {
-                let model = ReposModel(source: FakeReposSource([.failure(SourceDown())]))
+                let model = ReposModel(source: FakeReposSource([.failure(SourceDown())]), status: .unanswered())
                 model.observe(events.stream)
                 return model
             })
