@@ -211,7 +211,7 @@ where Row.ID: Sendable {
     let onActivate: ((Row.ID) -> Void)?
     let onMenu: ((Row.ID, UIRowMenu.Anchor) -> Void)?
     /// Anything besides the row and its flags that changes how the row looks (swift-audit Y). Part of a row's equality.
-    let rowInputs: AnyHashable?
+    let rowInputs: (any Hashable & Sendable)?
     let expands: Bool
     let now: Date?
     let rowHeight: UIListRowHeight
@@ -244,7 +244,7 @@ where Row.ID: Sendable {
         onToggle: ((Row.ID) -> Void)? = nil,
         onActivate: ((Row.ID) -> Void)? = nil,
         onMenu: ((Row.ID, UIRowMenu.Anchor) -> Void)? = nil,
-        rowInputs: AnyHashable? = nil,
+        rowInputs: (any Hashable & Sendable)? = nil,
         expands: Bool = true,
         now: Date? = nil,
         rowHeight: UIListRowHeight,
@@ -386,7 +386,7 @@ struct UIListRowHost<Row: Identifiable & Equatable & Sendable, Content: View>: V
     let context: UIListRowContext
     let height: UIListRowHeight
     let opensOnClick: Bool
-    let inputs: AnyHashable?
+    let inputs: (any Hashable & Sendable)?
     /// This row is the cursor's and the list has a menu: it reports its frame (the others pay nothing).
     let reportsFrame: Bool
     let frameSink: UIListRowFrame
@@ -395,9 +395,12 @@ struct UIListRowHost<Row: Identifiable & Equatable & Sendable, Content: View>: V
     let content: (Row, UIListRowContext) -> Content
     @State private var hovering = false
 
+    private nonisolated static func erased<T: Hashable>(_ value: T) -> AnyHashable { AnyHashable(value) }
+    private nonisolated static func erased(_ value: (any Hashable & Sendable)?) -> AnyHashable? { value.map { erased($0) } }
+
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.row == b.row && a.context == b.context && a.height == b.height && a.opensOnClick == b.opensOnClick
-            && a.inputs == b.inputs && a.reportsFrame == b.reportsFrame
+            && Self.erased(a.inputs) == Self.erased(b.inputs) && a.reportsFrame == b.reportsFrame
     }
 
     var body: some View {
