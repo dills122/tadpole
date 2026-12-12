@@ -185,6 +185,14 @@ public final class CleanupModel {
     @ObservationIgnored private var polls = 0
     @ObservationIgnored private let fromLastTimeNotice: FromLastTimeNotice
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    /// Bumped by every refresh; an answer or a build for an older refresh is dropped.
+    @ObservationIgnored private var refreshGeneration = 0
+    /// Bumped by every build of the rows; a build that finished after a newer one started is dropped (issue #698).
+    @ObservationIgnored private var buildGeneration = 0
+    /// The inputs of the rows on screen, so an unchanged answer is not worded again.
+    @ObservationIgnored private var builtInputs: CleanupBuildInputs?
+    /// Words the rows. Tests replace it to see where it runs and to hold it.
+    @ObservationIgnored var presentationBuilder: @Sendable (CleanupBuildInputs) -> CleanupPresentation = { $0.make() }
 
     /// `pollInterval` and `maxPolls` bound how long the model keeps asking for sizes the service has not
     /// measured yet; after that the size is said to be unknown.
@@ -241,19 +249,36 @@ public final class CleanupModel {
 
     public func refresh() async {
         clock.start()
+        refreshGeneration += 1
+        let mine = refreshGeneration
         do {
-            candidates = try await performer.candidates(repoId: repoId)
-            let selectable = Set((candidates?.candidates ?? []).filter(\.selectable).map(\.worktree.id))
-            selection.formIntersection(selectable)
-            hasLoaded = true
-            loadError = nil
-            loadErrorDetails = nil
-            isFromLastTime = false
-            endNoticeWait(show: false)
+            let answer = try await performer.candidates(repoId: repoId)
+            // A later refresh owns the outcome; this answer is older than the one it will apply.
+            guard mine == refreshGeneration else { return }
+            // The rows are worded off the main actor (issue #698): a poll every 3 s while sizes are measured rebuilt
+            // every row on it (50 ms at 200 rows, 150 ms at 2,000 [measured, release]). An answer equal to the one
+            // on screen is not worded again, and the view is not told anything changed.
+            guard let built = await presentationFor(answer, current: true, refresh: mine) else { return }
+            candidates = answer
+            let selectable = Set(answer.candidates.filter(\.selectable).map(\.worktree.id))
+            // Observed values are set only when they change: an unchanged poll then redraws nothing.
+            let kept = selection.intersection(selectable)
+            if kept != selection { selection = kept }
+            if !hasLoaded { hasLoaded = true }
+            if loadError != nil { loadError = nil }
+            if loadErrorDetails != nil { loadErrorDetails = nil }
+            if isFromLastTime { isFromLastTime = false }
+            if noticeTask != nil || showsFromLastTimeNotice { endNoticeWait(show: false) }
             listIsCurrent = true
-            rebuild()
+            if let fresh = built.presentation {
+                presentation = fresh.with(selection: selection)
+                builtInputs = built.inputs
+            } else if presentation.selectionText != CleanupPresentation.selectionText(selection) {
+                selectionChanged()
+            }
             scheduleMeasuringPoll()
         } catch {
+            guard mine == refreshGeneration else { return }
             loadError = RepoActionWording.failure(error)
             loadErrorDetails = RepoActionWording.developerDetails(error)
             // What is on screen may be old now; it is not kept for next time.
@@ -263,6 +288,33 @@ public final class CleanupModel {
             rebuild()  // so the rows stop saying "Active now" (issue #526 F7)
         }
         await refreshIdleDays()
+    }
+
+    /// What wording `answer` gives, built off the main actor. `presentation` is nil when the inputs are the ones on
+    /// screen (nothing to do). Nil altogether when a newer refresh started meanwhile. When the person sorted or showed
+    /// the current worktrees while it was being built, it is built again with their choice (generation token).
+    private func presentationFor(
+        _ answer: CandidatesResult, current: Bool, refresh: Int
+    ) async -> (presentation: CleanupPresentation?, inputs: CleanupBuildInputs)? {
+        while true {
+            let inputs = CleanupBuildInputs(
+                candidates: answer, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls,
+                selectionOff: false, current: current)
+            if inputs == builtInputs { return (nil, inputs) }
+            buildGeneration += 1
+            let build = buildGeneration
+            let made = await Self.build(inputs, with: presentationBuilder)
+            guard refresh == refreshGeneration else { return nil }
+            if build == buildGeneration { return (made, inputs) }
+        }
+    }
+
+    /// Runs the builder off the main actor: a `nonisolated` async function runs on the global executor
+    /// (Swift 6 language mode), never on the caller's actor.
+    nonisolated private static func build(
+        _ inputs: CleanupBuildInputs, with builder: @Sendable (CleanupBuildInputs) -> CleanupPresentation
+    ) async -> CleanupPresentation {
+        builder(inputs)
     }
 
     private var hasRowsMeasuring: Bool {
@@ -425,11 +477,36 @@ public final class CleanupModel {
         presentation = presentation.with(selection: selection)
     }
 
+    /// Words the rows again on the main actor, for the person's own changes (sort, Show current) and for a seed or a
+    /// failed refresh. It supersedes any build still running off the main actor.
     private func rebuild() {
-        presentation = candidates.map {
-            .make(
-                $0, selection: selection, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls,
-                selectionOff: isFromLastTime, current: !isFromLastTime && loadError == nil)
-        } ?? .empty
+        buildGeneration += 1
+        guard let candidates else {
+            presentation = .empty
+            builtInputs = nil
+            return
+        }
+        let inputs = CleanupBuildInputs(
+            candidates: candidates, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls,
+            selectionOff: isFromLastTime, current: !isFromLastTime && loadError == nil)
+        presentation = presentationBuilder(inputs).with(selection: selection)
+        builtInputs = inputs
+    }
+}
+
+/// Everything the rows' words depend on. The selection is not in it: a row reads its checkbox from the selection, and
+/// the count beside "Review removal…" is set on the main actor (`with(selection:)`).
+struct CleanupBuildInputs: Equatable, Sendable {
+    let candidates: CandidatesResult
+    let showCurrent: Bool
+    let sort: CleanupSort
+    let measuring: Bool
+    let selectionOff: Bool
+    let current: Bool
+
+    func make() -> CleanupPresentation {
+        .make(
+            candidates, selection: [], showCurrent: showCurrent, sort: sort, measuring: measuring,
+            selectionOff: selectionOff, current: current)
     }
 }
