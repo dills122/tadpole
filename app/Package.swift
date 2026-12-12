@@ -44,7 +44,7 @@ let package = Package(
         .target(name: "TadpoleSettings", dependencies: ["TadpoleClient", "TadpoleRepos", "TadpoleUI"], path: "Sources/Settings"),
         // Item #347: the first-run setup screens. They run the bundled `tadpole setup --json` and draw its
         // answer; they never repeat a setup step themselves.
-        .target(name: "TadpoleSetup", dependencies: ["TadpoleUI"], path: "Sources/Setup"),
+        .target(name: "TadpoleSetup", dependencies: ["TadpoleClient", "TadpoleUI"], path: "Sources/Setup"),
         // Item UI-0: type styles, spacing, status chips, empty state and banner shared by every
         // screen (docs/design/app-ui.md 4.3 and 4.4). Reads the daemon enums, owns no state.
         .target(name: "TadpoleUI", dependencies: ["TadpoleClient"], path: "Sources/UI"),
