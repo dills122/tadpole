@@ -31,7 +31,7 @@ final class SetupRunnerOutcomeTests: XCTestCase {
 
     func testAStoppedWaitIsNotASuccessAndTheHelperRunsOn() async throws {
         let program = dir.appendingPathComponent("tadpole")
-        try "#!/bin/sh\necho $$ > pid\nwhile [ ! -e release ]; do :; done\necho '{}'\n"
+        try "#!/bin/sh\necho $$ > pid.tmp && mv pid.tmp pid\nwhile [ ! -e release ]; do :; done\necho '{}'\n"
             .write(to: program, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
         let manual = ManualSchedule()

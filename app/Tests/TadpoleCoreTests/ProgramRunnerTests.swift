@@ -182,7 +182,7 @@ final class ProgramRunnerTests: XCTestCase {
     // MARK: Setup's mode: stop waiting, the helper runs on
 
     func testStopWaitingLeavesTheChildRunningAfterTheTimeout() async throws {
-        let child = try script("echo $$ > pid\nwhile [ ! -e release ]; do :; done")
+        let child = try script("echo $$ > pid.tmp && mv pid.tmp pid\nwhile [ ! -e release ]; do :; done")
         let manual = ManualSchedule()
         let run = runInBackground(
             ProgramRunner(schedule: manual.schedule), request(child, timeout: .seconds(300), when: .stopWaiting))
@@ -200,7 +200,7 @@ final class ProgramRunnerTests: XCTestCase {
     }
 
     func testStopWaitingAlsoLeavesTheChildRunningWhenTheTaskIsCancelled() async throws {
-        let child = try script("echo $$ > pid\nwhile [ ! -e release ]; do :; done")
+        let child = try script("echo $$ > pid.tmp && mv pid.tmp pid\nwhile [ ! -e release ]; do :; done")
         let manual = ManualSchedule()
         let run = runInBackground(
             ProgramRunner(schedule: manual.schedule), request(child, timeout: .seconds(300), when: .stopWaiting))
