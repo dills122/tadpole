@@ -18,6 +18,8 @@ public enum SetupRunError: Error, Equatable, Sendable {
 }
 
 /// Runs `tadpole` with arguments and returns what it printed. The real one starts a program; tests use a fake.
+/// The final JSON reply does not identify safe interruption points. An app-side wait may end,
+/// but callers must leave a mutating helper alone when they cannot prove it is between writes.
 public protocol SetupRunner: Sendable {
     func run(arguments: [String]) async throws -> SetupRunOutput
 }

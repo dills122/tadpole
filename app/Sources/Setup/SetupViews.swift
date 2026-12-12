@@ -16,18 +16,26 @@ public struct SetupSheetView: View {
                 if let problem = model.problem {
                     InlineBanner(tone: .critical, message: problem)
                 }
-                switch model.screen {
-                case .welcome: WelcomeScreen(intro: model.welcomeIntro)
-                case .plan: PlanScreen(model: model)
-                case .pathLine: PathLineScreen(model: model)
-                case .questions: QuestionsScreen(model: model)
-                case .repositories: RepositoriesScreen(model: model)
-                case .review: ReviewScreen(model: model)
-                case .working: WorkingScreen(model: model)
-                case .result: ResultScreen(model: model)
+                if model.showsStopWaitingConfirmation {
+                    Sentence(SetupWaitWording.confirmation)
+                } else if let notice = model.waitingNotice {
+                    InlineBanner(tone: .neutral, message: notice)
+                } else {
+                    switch model.screen {
+                    case .welcome: WelcomeScreen(intro: model.welcomeIntro)
+                    case .plan: PlanScreen(model: model)
+                    case .pathLine: PathLineScreen(model: model)
+                    case .questions: QuestionsScreen(model: model)
+                    case .repositories: RepositoriesScreen(model: model)
+                    case .review: ReviewScreen(model: model)
+                    case .working: WorkingScreen(model: model)
+                    case .result: ResultScreen(model: model)
+                    }
                 }
             }
         }
+        // The AppKit sheet's zero-height proposal still needs its bounded content height.
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

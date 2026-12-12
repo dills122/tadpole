@@ -152,14 +152,14 @@ public final class AppModel {
     /// One plain line while an update the person chose waits for the work and its outcome (#547). Nil otherwise.
     public var updateHeldNotice: String? { workGuard.update == .heldForWork ? WorkGuard.updateHeldNotice : nil }
 
-    /// A real setup (or a launcher set up or undo) is changing this Mac, or a removal (normal, force or cleanup) is deleting folders. Reading the lists,
-    /// previews and the setup's read-only looks do not count: only work that must not be cut off.
+    /// Setup the app is still waiting for, a launcher change, or a removal that must not be cut off.
+    /// Confirmed Stop waiting releases setup's app-side quit hold; its helper can remain active (#662).
     public var isBusyWithWork: Bool { workInFlight.isBusy }
 
     var workInFlight: WorkInFlight {
         WorkInFlight(
             // A launcher set up or undo edits a shell file: it is setup work, and the app must not quit under it.
-            setupRunning: setup.screen == .working || launchers.isWorking, normalRemoval: removeFlow.normal.phase == .removing,
+            setupRunning: setup.isWaitingForSetup || launchers.isWorking, normalRemoval: removeFlow.normal.phase == .removing,
             forceRemoval: removeFlow.force.phase == .removing, cleanupRemoval: workspace.cleanup?.phase == .removing)
     }
 
