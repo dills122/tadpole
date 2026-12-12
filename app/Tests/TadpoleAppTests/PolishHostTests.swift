@@ -66,6 +66,6 @@ func populatedPolishModel() throws -> AppModel {
     let candidates: CandidatesResult = try goldenResult("cleanup.candidates")
     let source = PolishWorktreesSource(rows: list.worktrees)
     return AppModel(client: DaemonClient(socketPath: "/tmp/made-up-polish-host.sock"), registrar: NoLaunchd(),
-                    firstLaunch: MemoryFirstLaunchStore(), repos: ReposModel(source: FakeReposSource(empty: false)),
+                    firstLaunch: MemoryFirstLaunchStore(), reposSource: FakeReposSource(empty: false),
                     cleanupPerformer: ScriptedCleanupPerformer(lists: [candidates]), spaceSource: source, worktreesSource: source)
 }

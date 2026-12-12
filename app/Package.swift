@@ -70,7 +70,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "TadpoleMenuBar",
-            dependencies: ["TadpoleApp", "TadpoleClient", "TadpoleSettings", "TadpoleSetup"],
+            dependencies: ["TadpoleApp", "TadpoleClient", "TadpoleCore", "TadpoleSettings", "TadpoleSetup"],
             path: "Sources/App/Main",
             // Sparkle.framework sits in Contents/Frameworks of the app (scripts/make-app-bundle.sh puts it there).
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]

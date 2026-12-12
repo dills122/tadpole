@@ -308,7 +308,7 @@ final class WindowReopenTests: XCTestCase {
         let client = DaemonClient(socketPath: "/tmp/fixture-not-started/s.sock")
         let model = AppModel(
             client: client, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(),
-            repos: ReposModel(source: FakeReposSource(empty: false)), worktreesSource: source)
+            reposSource: FakeReposSource(empty: false), worktreesSource: source)
         model.workspace.setVisible(false)
         return model
     }

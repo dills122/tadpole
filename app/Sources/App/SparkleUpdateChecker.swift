@@ -20,7 +20,7 @@ import TadpoleSettings
 enum SparkleUpdateChecker {
     /// Nil unless the bundle is a packaged app with an https update address and a real update key
     /// (`UpdateConfiguration.isUsable`): an unpackaged or placeholder-key build must not start the client.
-    static func make(bundle: Bundle = .main, workGuard: WorkGuard = .shared) -> UpdateChecking? {
+    static func make(bundle: Bundle = .main, workGuard: WorkGuard) -> UpdateChecking? {
         guard UpdateConfiguration.isUsable(info: bundle.infoDictionary, isPackagedApp: bundle.bundleURL.pathExtension == "app") else { return nil }
         // Sparkle's own windows, wrapped so a dismissed, downloaded update is cancelled and a quit is refused while one
         // waits for an answer (#546).

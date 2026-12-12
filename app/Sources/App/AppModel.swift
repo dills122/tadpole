@@ -82,8 +82,6 @@ public final class AppModel {
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let registrar: LaunchAgentRegistrar
     @ObservationIgnored private let firstLaunch: FirstLaunchStore
-    /// Overrides the real cleanup performer. Tests only.
-    @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     /// Reads the status once for a burst of events instead of once per event.
     @ObservationIgnored private var statusRefresh: RefreshCoalescer?
@@ -93,26 +91,12 @@ public final class AppModel {
     /// stale, so a late answer cannot put a status back after the daemon went down (swift-audit B1, F).
     @ObservationIgnored private var statusAnswers = NewestAnswer()
 
-    /// `loginItem` is the real "open at login" control in the app and a stand-in that says it is not
-    /// available everywhere else (tests, previews).
-    public convenience init(
-        client: DaemonClient, registrar: LaunchAgentRegistrar, loginItem: LoginItemControl = UnavailableLoginItem(),
-        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none, launchers: LaunchersModel = .unavailable
-    ) {
-        self.init(
-            client: client, registrar: registrar, firstLaunch: UserDefaultsFirstLaunchStore(), loginItem: loginItem, setup: setup,
-            aboutSource: aboutSource, launchers: launchers)
-    }
-
-    /// `repos`, `cleanupPerformer`, `removeFlow` and `worktreesSource` replace the daemon-backed ones in tests.
-    init(
-        client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore,
-        repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil,
-        loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: WorktreesSource? = nil,
-        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none, removeFlow: RemoveFlowModel? = nil,
-        workGuard: WorkGuard = .shared, launchers: LaunchersModel = .unavailable,
-        worktreesSource: WorktreesSource? = nil
-    ) {
+    /// Built from one `AppEnvironment` (swift-arch WP4, ADR-6.5): `main` builds the real one, a test builds one over a
+    /// scratch socket and replaces the parts it needs.
+    public init(environment: AppEnvironment) {
+        let client = environment.client, registrar = environment.registrar, firstLaunch = environment.firstLaunch
+        let workGuard = environment.workGuard, setup = environment.setup, launchers = environment.launchers
+        let aboutSource = environment.aboutSource
         self.workGuard = workGuard
         self.setup = setup
         self.launchers = launchers
@@ -127,17 +111,12 @@ public final class AppModel {
         self.registrar = registrar
         self.firstLaunch = firstLaunch
         self.firstLaunchDecided = firstLaunch.hasDecided
-        self.cleanupPerformer = cleanupPerformer
-        self.workspace = WindowWorkspace(
-            client: client, cleanupPerformer: cleanupPerformer, spaceSource: spaceSource, loginItem: loginItem,
-            worktreesSource: worktreesSource)
-        self.repos = repos ?? ReposModel(
-            source: DaemonReposSource(client: client), actions: DaemonRepoActions(client: client))
-        self.repoDialog = RepoDialogModel(
-            actions: DaemonRepoActions(client: client), coverage: DaemonCoverageSource(client: client))
-        self.removeFlow = removeFlow ?? RemoveFlowModel(
-            normal: RemoveWorktreeModel(performer: DaemonWorktreeRemoval(client: client)),
-            force: ForceRemoveModel(performer: DaemonForceRemoval(client: client)))
+        self.workspace = WindowWorkspace(environment: environment)
+        self.repos = ReposModel(source: environment.reposSource, actions: environment.repoActions)
+        self.repoDialog = RepoDialogModel(actions: environment.repoActions, coverage: environment.coverage)
+        self.removeFlow = RemoveFlowModel(
+            normal: RemoveWorktreeModel(performer: environment.worktreeRemoval),
+            force: ForceRemoveModel(performer: environment.forceRemoval))
         self.connection = client.state
         self.launchAgent = registrar.status()
         // One sheet at a time: About closes before the update guide opens.

@@ -170,9 +170,10 @@ final class UpdateSafetyTests: XCTestCase {
     func testARunningNormalRemovalIsSeenByTheGuard() async throws {
         let g = WorkGuard()
         let performer = GatedNormalRemoval()
-        let flow = RemoveFlowModel(
-            normal: RemoveWorktreeModel(performer: performer), force: ForceRemoveModel(performer: GatedForceRemoval()))
-        let model = AppModel(client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), removeFlow: flow, workGuard: g)
+        let model = AppModel(
+            client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), worktreeRemoval: performer,
+            forceRemoval: GatedForceRemoval(), workGuard: g)
+        let flow = model.removeFlow
         await model.requestRemoveWorktree(worktreeId: "wt_feat01")
         guard case .reviewing = flow.normal.phase else { return XCTFail("expected the review, got \(flow.normal.phase)") }
         XCTAssertTrue(g.holdsRelaunch, "an open removal sheet holds a relaunch even before anything is deleted")
@@ -190,8 +191,10 @@ final class UpdateSafetyTests: XCTestCase {
     func testARunningForceRemovalIsSeenByTheGuard() async throws {
         let g = WorkGuard()
         let performer = GatedForceRemoval()
-        let flow = RemoveFlowModel(normal: RemoveWorktreeModel(performer: GatedNormalRemoval()), force: ForceRemoveModel(performer: performer))
-        let model = AppModel(client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), removeFlow: flow, workGuard: g)
+        let model = AppModel(
+            client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), worktreeRemoval: GatedNormalRemoval(),
+            forceRemoval: performer, workGuard: g)
+        let flow = model.removeFlow
         await model.requestForceRemove(worktreeId: "wt_feat01")
         guard case .reviewing(let review) = flow.force.phase else { return XCTFail("expected the review, got \(flow.force.phase)") }
         flow.force.typed = review.path
@@ -213,7 +216,7 @@ final class UpdateSafetyTests: XCTestCase {
             policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
         let model = AppModel(
             client: c, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(),
-            repos: ReposModel(source: FakeReposSource(empty: false)), cleanupPerformer: performer, workGuard: g)
+            reposSource: FakeReposSource(empty: false), cleanupPerformer: performer, workGuard: g)
         await model.openRepository("repo_a", section: .cleanup)
         let cleanup = try XCTUnwrap(model.workspace.cleanup)
         cleanup.toggle("wt_feat01")

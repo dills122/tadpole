@@ -39,7 +39,7 @@ public struct AboutSource {
     /// The update client is Sparkle when the bundle is a packaged app with a real update key, else `NoUpdateChecker`; it is
     /// created but not started. NO TEST may call it.
     @MainActor
-    public static func live(bundle: Bundle = .main, home: String = NSHomeDirectory()) -> AboutSource {
+    public static func live(bundle: Bundle = .main, home: String = NSHomeDirectory(), workGuard: WorkGuard) -> AboutSource {
         let packaged = bundle.bundleURL.pathExtension == "app"
         let version = packaged ? bundle.infoDictionary?["CFBundleShortVersionString"] as? String : nil
         let build = packaged ? bundle.infoDictionary?["CFBundleVersion"] as? String : nil
@@ -47,7 +47,7 @@ public struct AboutSource {
             appVersion: version, build: build,
             installedVersion: { if case .version(let v) = InstallRecord.read(home: home) { return v } else { return nil } },
             opener: WorkspaceLinkOpener(),
-            updater: SparkleUpdateChecker.make(bundle: bundle) ?? NoUpdateChecker())
+            updater: SparkleUpdateChecker.make(bundle: bundle, workGuard: workGuard) ?? NoUpdateChecker())
     }
 }
 

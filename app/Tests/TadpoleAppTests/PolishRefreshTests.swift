@@ -22,7 +22,7 @@ final class PolishRefreshTests: XCTestCase {
     func testConcurrentManualRefreshesShareOneRead() async {
         let source = HeldPolishRepos()
         let model = AppModel(client: DaemonClient(socketPath: "/tmp/made-up-polish.sock"), registrar: NoLaunchd(),
-                             firstLaunch: MemoryFirstLaunchStore(), repos: ReposModel(source: source))
+                             firstLaunch: MemoryFirstLaunchStore(), reposSource: source)
         let first = model.beginManualRefresh()
         let second = model.beginManualRefresh()
         XCTAssertTrue(model.isRefreshing)
@@ -37,7 +37,7 @@ final class PolishRefreshTests: XCTestCase {
     func testStartingManualRefreshPublishesStateBeforeReturningItsHandle() async {
         let source = HeldPolishRepos()
         let model = AppModel(client: DaemonClient(socketPath: "/tmp/made-up-refresh-state.sock"), registrar: NoLaunchd(),
-                             firstLaunch: MemoryFirstLaunchStore(), repos: ReposModel(source: source))
+                             firstLaunch: MemoryFirstLaunchStore(), reposSource: source)
         let handle = model.beginManualRefresh()
         XCTAssertTrue(model.isRefreshing)
         await Wait.until("refresh enters its source") { source.calls == 1 }
