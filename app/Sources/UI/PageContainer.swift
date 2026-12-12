@@ -15,6 +15,10 @@ public struct ScreenPage<Content: View>: View {
     /// The padding on each side of the column.
     public static var inset: CGFloat { UISpacing.windowInset }
 
+    /// The narrowest a non-scrolling page is ever asked to be laid out at. The real pane is at least 580 pt (the
+    /// window's 860 pt minimum less the sidebar's 280 pt maximum); the floor sits under that, so it never clips.
+    public static var minimumPaneWidth: CGFloat { 480 }
+
     private let scrolls: Bool
     private let spacing: CGFloat
     private let content: Content
@@ -34,8 +38,12 @@ public struct ScreenPage<Content: View>: View {
             }
             .pageLayoutRole(.pane)
         } else {
+            // A floor under the width the pane can be asked for. The window's split view sizes this pane from its
+            // answer at a near-zero width, where every line of text wraps word by word and the column answers
+            // hundreds of points; the split view then laid the whole window out that tall, centred (#694's family:
+            // an answer at a proposal no test asked for). It is below every width the pane really gets.
             column
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(minWidth: Self.minimumPaneWidth, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .pageLayoutRole(.pane)
         }
     }
