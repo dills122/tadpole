@@ -204,6 +204,8 @@ public struct UIListDisclosure<Label: View>: View {
                 .frame(width: UIShape.iconColumn).accessibilityHidden(true)
             label
         }
+        // At least the minimum target tall: the name line alone is 16 pt (swift audit A9).
+        .frame(minHeight: UIShape.minimumHitTarget)
         .contentShape(Rectangle())
         .onTapGesture { toggle() }
         .accessibilityElement(children: .ignore)

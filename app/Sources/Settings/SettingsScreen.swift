@@ -195,7 +195,13 @@ public struct SettingsContentView: View {
     // MARK: Low free space
 
     private func minimum(_ v: SettingsPresentation.VolumeRow) -> String {
-        minimumText[v.id] ?? v.minimumGB.map(String.init) ?? ""
+        Self.fieldText(v, edited: minimumText[v.id])
+    }
+
+    /// What the minimum field holds: what the person typed, else the saved value exactly (a minimum set from the command
+    /// line can be 1.6 GB; showing 2 would offer a value that cannot be saved over it).
+    static func fieldText(_ v: SettingsPresentation.VolumeRow, edited: String?) -> String {
+        edited ?? v.minimumFieldText ?? ""
     }
 
     private func minimumValue(_ v: SettingsPresentation.VolumeRow) -> Int? {
@@ -232,7 +238,7 @@ public struct SettingsContentView: View {
                             placeholder: "e.g. 20", unit: "GB", onSubmit: { setMinimum(v) })
                         Button("Set minimum") { setMinimum(v) }.disabled(!canSetMinimum(v))
                             .accessibilityLabel(v.setMinimumLabel)
-                        if v.minimumGB != nil {
+                        if v.hasMinimum {
                             Button("Clear") { onMinimum(v.id, nil); minimumText[v.id] = nil }
                                 .accessibilityLabel(v.clearMinimumLabel)
                         }
