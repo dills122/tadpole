@@ -173,6 +173,10 @@ public struct SettingsPresentation: Equatable, Sendable {
             attention: attentionLines(status: status, repos: repos, shim: shim, serviceDown: serviceDown))
     }
 
+    /// The days the service accepts for "idle after" (`MAX_INACTIVITY_DAYS` in `crates/core/src/classify/activity.rs`).
+    /// A stepper with a lower top would rewrite a saved larger number on the first click.
+    static let inactivityDaysRange = 1...10_000
+
     static func shimText(_ s: ShimState) -> String {
         switch s {
         case .first(let dir):
@@ -217,8 +221,11 @@ public struct SettingsPresentation: Equatable, Sendable {
             missedByRepo[item.repoId ?? "", default: 0] += 1
         }
         var missedDone: Set<String> = []
+        var seen: Set<String> = []
         for item in status?.attention ?? [] {
-            let key = [item.kind.rawValue, item.repoId, item.worktreeId, item.volumeId].compactMap { $0 }.joined(separator: ":")
+            let key = item.groupKey
+            // One line per group, the same groups the sidebar badge counts. Missed coverage has its own folding below.
+            if item.kind != .missedCoverage, !item.kind.isUnrecognized, !seen.insert(key).inserted { continue }
             let (title, detail): (String, String)
             var actions: [AttentionAction] = []
             switch item.kind {
