@@ -58,7 +58,9 @@ final class CleanupActionBarTests: XCTestCase {
             let mirror = Mirror(reflecting: value)
             if let button = value as? Button<Text> {
                 let fields = Mirror(reflecting: button)
-                let label = try XCTUnwrap(fields.descendant("label") as? Text)
+                guard let label = fields.descendant("label") as? Text else {
+                    return XCTFail("SwiftUI's button label storage changed")
+                }
                 buttons.append(Control(label: label, enabled: enabled))
                 return
             }
@@ -68,7 +70,9 @@ final class CleanupActionBarTests: XCTestCase {
                 let fields = Mirror(reflecting: modifier)
                 if let keyPath = fields.descendant("keyPath") as? WritableKeyPath<EnvironmentValues, Bool>,
                    keyPath == \EnvironmentValues.isEnabled {
-                    let transform = try XCTUnwrap(fields.descendant("transform") as? (inout Bool) -> Void)
+                    guard let transform = fields.descendant("transform") as? (inout Bool) -> Void else {
+                        return XCTFail("SwiftUI's enabled transform storage changed")
+                    }
                     transform(&childEnabled)
                 }
                 try walk(content, enabled: childEnabled, depth: depth + 1)
