@@ -37,6 +37,8 @@ public actor DaemonClient {
         var timer: Task<Void, Never>?
         /// The queued write of this request; not done means part of it may still wait for the daemon to read.
         var write: UnixSocketConnection.WriteTicket?
+        /// How long this request may take; a cancelled read whose write is unfinished keeps a timer of this length.
+        var timeout: Duration = .zero
     }
     private var pending: [RequestId: Pending] = [:]
     /// How many requests wait for an answer. Read by tests: a cancelled read frees its slot at once.
@@ -360,6 +362,7 @@ public actor DaemonClient {
         // The timeout is armed before the write is queued, and the write never runs on this actor: a daemon that is
         // not reading (an inline removal) can block it for as long as it likes (swift-audit B3, G).
         var request = Pending(continuation: continuation, connection: conn)
+        request.timeout = timeout
         request.timer = timer(timeout) { [weak self] in await self?.expire(id) }
         request.write = conn.enqueue(payload) { [weak self] failure in
             guard let failure else { return }
@@ -370,8 +373,20 @@ public actor DaemonClient {
 
     private func expire(_ id: RequestId) { drop(id, throwing: ClientError.timeout) }
 
-    /// The task of a read was cancelled: it ends now. A reply that still arrives matches nothing and is ignored.
-    private func cancelRead(_ id: RequestId) { drop(id, throwing: CancellationError()) }
+    /// The task of a read was cancelled: it ends now and frees its slot. A reply that still arrives matches nothing and
+    /// is ignored. Its write is not touched: nothing half sent is abandoned (the writer finishes the message), and the
+    /// connection, with every other request on it (a removal may be running), stays up. If the write is still stuck
+    /// after the request's own timeout, a timer gives the connection up, as `expire` does for a request that is not
+    /// cancelled.
+    private func cancelRead(_ id: RequestId) {
+        guard let request = pending.removeValue(forKey: id) else { return }
+        request.timer?.cancel()
+        request.continuation.resume(throwing: CancellationError())
+        if let write = request.write, !write.isDone {
+            let conn = request.connection
+            _ = timer(request.timeout) { if !write.isDone { conn.close() } }
+        }
+    }
 
     private func drop(_ id: RequestId, throwing error: Error) {
         guard let request = pending.removeValue(forKey: id) else { return }

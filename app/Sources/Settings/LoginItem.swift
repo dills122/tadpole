@@ -106,7 +106,7 @@ public struct CLILoginItem: LoginItemControl {
     static func run(cli: String, arguments: [String]) async -> CommandRun {
         let request = ProgramRunner.Request(
             program: URL(fileURLWithPath: cli), arguments: arguments, environment: ProcessInfo.processInfo.environment,
-            timeout: .seconds(60), mergeErrorIntoOutput: true)
+            limit: .terminate(after: .seconds(60)), mergeErrorIntoOutput: true)
         do {
             let out = try await ProgramRunner().run(request)
             // A task cancelled before the start never ran the command: nothing was changed, and it must not read as success.

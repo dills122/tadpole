@@ -152,7 +152,7 @@ public struct GitIgnoredPathLister: IgnoredPathLister {
                 "-C", worktreePath, "ls-files", "--others", "--ignored", "--exclude-standard",
                 "--directory", "--no-empty-directory", "-z",
             ],
-            environment: env, timeout: .seconds(timeoutSeconds), stdoutLimit: maxListingBytes, stderrLimit: 64 * 1024)
+            environment: env, limit: .terminate(after: .seconds(timeoutSeconds)), stdoutLimit: maxListingBytes, stderrLimit: 64 * 1024)
         let output: ProgramRunner.Output
         do { output = try runner.runBlocking(request) } catch let failure as ProgramRunner.StartFailure {
             throw Failure(description: "Git could not be started: \(failure.reason)")

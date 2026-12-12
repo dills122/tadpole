@@ -225,4 +225,47 @@ final class TransportScaleTests: XCTestCase {
         }
         await client.stop()
     }
+
+    /// A read is cancelled while its own write still waits for the daemon (the daemon reads nothing, so the 600 KB request
+    /// does not fit the socket buffers). The cancel frees the read and nothing else: the connection, and with it every
+    /// other request in flight, stays up. The unfinished write is still bounded: the timer for it closes the connection
+    /// only if the write is still stuck when it fires.
+    func testCancellingAReadWithAnUnfinishedWriteKeepsTheConnectionUntilItsOwnTimeout() async throws {
+        let daemon = try TestDaemon()
+        daemon.stallReads(after: "events.subscribe")
+        try daemon.start()
+        defer { daemon.stop() }
+        let timer = ManualTimer()
+        let client = DaemonClient(socketPath: daemon.path, policy: Self.fast, timer: timer.arm)
+        await client.start()
+        _ = try await connected(client)
+        let armedBefore = timer.count
+        let huge = String(repeating: "a", count: 600_000)
+        let read = Task { try await client.cleanupCandidates(repoId: huge) }
+        try await timer.waitForCount(armedBefore + 1)  // registered; its write is blocked
+
+        read.cancel()
+        let ended = Flag()
+        await Wait.finishes("the cancelled read ended") {
+            _ = await read.result
+            ended.set()
+        }
+        guard ended.value else { return }
+        do {
+            _ = try await read.value
+            XCTFail("cancelled")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        let pending = await client.pendingRequestCount
+        XCTAssertEqual(pending, 0)
+        XCTAssertTrue(client.state.isConnected, "a cancelled read does not take the connection with it: \(client.state)")
+
+        // The write is still stuck when its own timer fires: only then is the connection given up.
+        await timer.fire(at: armedBefore + 1)
+        await Wait.finishes("the stuck write ended the connection") {
+            for await state in client.stateUpdates() where !state.isConnected { break }
+        }
+        await client.stop()
+    }
 }

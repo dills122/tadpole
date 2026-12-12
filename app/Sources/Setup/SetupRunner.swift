@@ -44,9 +44,8 @@ public struct ProcessSetupRunner: SetupRunner {
     let program: URL
     let home: String
     let workingDirectory: URL
-    /// Tests give it a runner whose timer they fire by hand, and a shorter `longestWait` to see.
+    /// Tests give it a runner whose timer they watch.
     let runner: ProgramRunner
-    let longestWait: Duration
 
     /// `workingDirectory` is where the program starts. It is never a repository: setup reads the folder it starts in
     /// when no repository is named, so the app starts it in an empty temporary folder.
@@ -55,20 +54,14 @@ public struct ProcessSetupRunner: SetupRunner {
         self.home = home
         self.workingDirectory = workingDirectory
         self.runner = ProgramRunner()
-        self.longestWait = Self.longestWait
     }
 
-    init(program: URL, home: String, workingDirectory: URL, runner: ProgramRunner, longestWait: Duration) {
+    init(program: URL, home: String, workingDirectory: URL, runner: ProgramRunner) {
         self.program = program
         self.home = home
         self.workingDirectory = workingDirectory
         self.runner = runner
-        self.longestWait = longestWait
     }
-
-    /// How long the runner waits at most. Far past the model's own five-minute "stop waiting" (#662): that is the
-    /// owner-approved limit, and it never ends the helper; this one only keeps the wait from being unbounded.
-    static let longestWait: Duration = .seconds(24 * 60 * 60)
 
     public func run(arguments: [String]) async throws -> SetupRunOutput {
         guard FileManager.default.isExecutableFile(atPath: program.path) else { throw SetupRunError.programMissing }
@@ -76,10 +69,12 @@ public struct ProcessSetupRunner: SetupRunner {
         // a Terminal would, and nothing odd leaks in. SHELL lets it pick the right shell file for the PATH line.
         var environment = ["HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         if let shell = ProcessInfo.processInfo.environment["SHELL"] { environment["SHELL"] = shell }
-        // `.stopWaiting`: the helper is never ended by the app, only waited for (ADR-4.3, #662); it may be between two writes.
+        // `.leaveRunning`: the helper is never ended by the app, and there is no time limit here: the model owns "stop
+        // waiting" (#662, ADR-4.3) and keeps waiting for the helper's real answer behind it. The helper may be between
+        // two writes, and a wait that gave up would turn into a false "nothing was changed".
         let request = ProgramRunner.Request(
-            program: program, arguments: arguments, environment: environment, timeout: longestWait,
-            workingDirectory: workingDirectory, whenTimedOut: .stopWaiting, stdoutLimit: 8 * 1024 * 1024,
+            program: program, arguments: arguments, environment: environment, limit: .leaveRunning,
+            workingDirectory: workingDirectory, stdoutLimit: 8 * 1024 * 1024,
             stderrLimit: 1024 * 1024)
         let output: ProgramRunner.Output
         do {

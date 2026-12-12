@@ -4,13 +4,14 @@ import os
 /// The one way the app starts a child program (ADR-4, swift-arch WP5). It replaces three hand-written `Process`
 /// wrappers that differed in timeout, stderr and environment rules.
 ///
-/// - The request must say how long to wait (`timeout`) and what environment the child gets. Neither has a default.
+/// - The request must say how long the child may run (`limit`) and what environment it gets. Neither has a default.
 /// - Standard output and standard error are read at the same time, so a child that fills one pipe never waits for a
 ///   reader that is busy with the other. Each is kept up to a limit; the rest is read and thrown away, so the child is
 ///   never stalled and the app never holds more than the limit.
-/// - A timeout, or a cancelled task, ends the child with SIGTERM and, if it is still there after `terminationGrace`,
-///   with SIGKILL. The one exception is `.stopWaiting`: Setup's owner-approved "stop waiting, the helper runs on"
-///   (#662, ADR-4.3). Then the app stops waiting and the child is left alone, because it may be between two writes.
+/// - A timeout, or a cancelled task, ends the child with SIGTERM and, if it is still there after the grace, with
+///   SIGKILL. The one exception is `.leaveRunning`: Setup's owner-approved "stop waiting, the helper runs on" (#662,
+///   ADR-4.3). Then there is no time limit and nothing ever ends the child, because it may be between two writes; the
+///   wait lasts until the child ends, and only a cancelled task stops it (the answer is then `.stoppedWaiting`).
 /// - Waiting never takes a thread of Swift's cooperative pool (`BlockingWork`).
 ///
 /// Time is injected as `schedule`, like the client's request timer, so a test fires a timeout by hand and no test waits.
@@ -27,11 +28,12 @@ public struct ProgramRunner: Sendable {
         return { stopped.withLock { $0 = true } }
     }
 
-    public enum WhenTimedOut: Sendable, Equatable {
-        /// End the child: SIGTERM, then SIGKILL after `terminationGrace`.
-        case terminate
-        /// Stop waiting and leave the child running (ADR-4.3). Its answer is thrown away.
-        case stopWaiting
+    /// How long the child may run, and what happens at the end of that time. Every request chooses one.
+    public enum Limit: Sendable, Equatable {
+        /// After `after`, end the child: SIGTERM, then SIGKILL `grace` later. A cancelled task ends it the same way.
+        case terminate(after: Duration, grace: Duration = .seconds(2))
+        /// No time limit, and the app never ends the child (ADR-4.3). The wait lasts until it ends on its own.
+        case leaveRunning
     }
 
     public struct Request: Sendable {
@@ -40,10 +42,7 @@ public struct ProgramRunner: Sendable {
         /// Exactly what the child gets: nothing is added and nothing is inherited.
         public var environment: [String: String]
         public var workingDirectory: URL?
-        public var timeout: Duration
-        public var whenTimedOut: WhenTimedOut
-        /// How long a child that was sent SIGTERM has before SIGKILL.
-        public var terminationGrace: Duration
+        public var limit: Limit
         /// How much of each stream is kept. Anything past it is read and dropped.
         public var stdoutLimit: Int
         public var stderrLimit: Int
@@ -51,18 +50,15 @@ public struct ProgramRunner: Sendable {
         public var mergeErrorIntoOutput: Bool
 
         public init(
-            program: URL, arguments: [String] = [], environment: [String: String], timeout: Duration,
-            workingDirectory: URL? = nil, whenTimedOut: WhenTimedOut = .terminate,
-            terminationGrace: Duration = .seconds(2), stdoutLimit: Int = 4 * 1024 * 1024,
+            program: URL, arguments: [String] = [], environment: [String: String], limit: Limit,
+            workingDirectory: URL? = nil, stdoutLimit: Int = 4 * 1024 * 1024,
             stderrLimit: Int = 256 * 1024, mergeErrorIntoOutput: Bool = false
         ) {
             self.program = program
             self.arguments = arguments
             self.environment = environment
             self.workingDirectory = workingDirectory
-            self.timeout = timeout
-            self.whenTimedOut = whenTimedOut
-            self.terminationGrace = terminationGrace
+            self.limit = limit
             self.stdoutLimit = stdoutLimit
             self.stderrLimit = stderrLimit
             self.mergeErrorIntoOutput = mergeErrorIntoOutput
@@ -72,11 +68,11 @@ public struct ProgramRunner: Sendable {
     public enum Outcome: Sendable, Equatable {
         /// The child ended by itself.
         case exited
-        /// The timeout passed and the child was ended (`.terminate`).
+        /// The time limit passed and the child was ended (`.terminate`).
         case timedOut
         /// The task was cancelled and the child was ended.
         case cancelled
-        /// The app stopped waiting (`.stopWaiting`, on the timeout or on cancel). The child runs on; the other
+        /// The app stopped waiting because the task was cancelled (`.leaveRunning`). The child runs on; the other
         /// fields hold nothing.
         case stoppedWaiting
     }
@@ -112,12 +108,12 @@ public struct ProgramRunner: Sendable {
 
     // MARK: Async
 
-    /// Runs the program. Cancelling the task ends the child (or, for `.stopWaiting`, stops waiting). Throws
+    /// Runs the program. Cancelling the task ends the child (or, for `.leaveRunning`, stops waiting). Throws
     /// `StartFailure` when the program cannot be started.
     public func run(_ request: Request) async throws -> Output {
         let token = CancelToken()
         return try await withTaskCancellationHandler {
-            if request.whenTimedOut == .stopWaiting {
+            if request.limit == .leaveRunning {
                 return try await runLeavingItRunning(request, token: token)
             }
             return try await BlockingWork.runThrowing { try self.runBlocking(request, token: token) }
@@ -126,19 +122,17 @@ public struct ProgramRunner: Sendable {
         }
     }
 
-    /// `.stopWaiting`: the child is started and waited for on a thread of its own, and the caller is answered by
-    /// whichever comes first, that thread or the timer. Nothing ever ends the child.
+    /// `.leaveRunning`: the child is started and waited for on a thread of its own, and the caller is answered by
+    /// whichever comes first, the child's end or the task's cancel. No timer, and nothing ever ends the child.
     private func runLeavingItRunning(_ request: Request, token: CancelToken) async throws -> Output {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Output, Error>) in
             let once = Once(continuation)
             let stopped = Output(
                 outcome: .stoppedWaiting, status: 0, stdout: Data(), stderr: Data(), stdoutTruncated: false,
                 stderrTruncated: false, pipeStillOpen: false)
-            let cancelTimer = schedule(request.timeout) { once.resume(returning: stopped) }
             token.onCancel { once.resume(returning: stopped) }
             DispatchQueue.global(qos: .userInitiated).async {
                 let answer = Result { try self.runBlocking(request, token: nil, endsChild: false) }
-                cancelTimer()
                 once.resume(with: answer)
             }
         }
@@ -149,7 +143,7 @@ public struct ProgramRunner: Sendable {
     /// Runs the program on the calling thread and waits for it. For callers that already are on a thread of their own
     /// (a scan on `BlockingWork`); everything else uses `run`.
     public func runBlocking(_ request: Request, token: CancelToken? = nil) throws -> Output {
-        try runBlocking(request, token: token, endsChild: request.whenTimedOut == .terminate)
+        try runBlocking(request, token: token, endsChild: request.limit != .leaveRunning)
     }
 
     private func runBlocking(_ request: Request, token: CancelToken?, endsChild: Bool) throws -> Output {
@@ -175,14 +169,14 @@ public struct ProgramRunner: Sendable {
         control.started()
         var cancels: [@Sendable () -> Void] = []
         if endsChild {
-            let grace = request.terminationGrace
+            guard case .terminate(let timeout, let grace) = request.limit else { preconditionFailure("limit checked above") }
             let schedule = self.schedule
             let end: @Sendable (Outcome) -> Void = { outcome in
                 guard control.terminate(for: outcome) else { return }
                 let cancelKill = schedule(grace) { control.kill() }
                 control.onFinished(cancelKill)
             }
-            cancels.append(schedule(request.timeout) { end(.timedOut) })
+            cancels.append(schedule(timeout) { end(.timedOut) })
             token?.onCancel { end(.cancelled) }
         }
 

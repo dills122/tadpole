@@ -49,12 +49,12 @@ final class ProgramRunnerTests: XCTestCase {
     }
 
     private func request(
-        _ program: URL, timeout: Duration = .seconds(30), when: ProgramRunner.WhenTimedOut = .terminate,
+        _ program: URL, limit: ProgramRunner.Limit = .terminate(after: .seconds(30)),
         env: [String: String] = ["PATH": "/usr/bin:/bin"], stdoutLimit: Int = 1 << 20, stderrLimit: Int = 1 << 20,
         merge: Bool = false
     ) -> ProgramRunner.Request {
         ProgramRunner.Request(
-            program: program, environment: env, timeout: timeout, workingDirectory: dir, whenTimedOut: when,
+            program: program, environment: env, limit: limit, workingDirectory: dir,
             stdoutLimit: stdoutLimit, stderrLimit: stderrLimit, mergeErrorIntoOutput: merge)
     }
 
@@ -124,7 +124,7 @@ final class ProgramRunnerTests: XCTestCase {
     func testTheTimeoutEndsTheChildWithTerminate() async throws {
         let child = try script("exec sleep 30")
         let manual = ManualSchedule()
-        let run = runInBackground(ProgramRunner(schedule: manual.schedule), request(child, timeout: .seconds(7)))
+        let run = runInBackground(ProgramRunner(schedule: manual.schedule), request(child, limit: .terminate(after: .seconds(7))))
         await Wait.until("the timeout is armed") { manual.count >= 1 }
         XCTAssertEqual(manual.duration(at: 0), .seconds(7))
 
@@ -179,32 +179,29 @@ final class ProgramRunnerTests: XCTestCase {
         XCTAssertEqual(out.status, SIGKILL)
     }
 
-    // MARK: Setup's mode: stop waiting, the helper runs on
+    // MARK: Setup's mode: no limit, the helper runs on
 
-    func testStopWaitingLeavesTheChildRunningAfterTheTimeout() async throws {
-        let child = try script("echo $$ > pid.tmp && mv pid.tmp pid\nwhile [ ! -e release ]; do :; done")
+    /// `.leaveRunning` arms no timer at all: the wait lasts until the child ends, and the real answer comes back.
+    func testLeaveRunningHasNoTimerAndReturnsTheRealAnswer() async throws {
+        let child = try script("echo $$ > pid.tmp && mv pid.tmp pid\nwhile [ ! -e release ]; do :; done\necho finished\nexit 3")
         let manual = ManualSchedule()
-        let run = runInBackground(
-            ProgramRunner(schedule: manual.schedule), request(child, timeout: .seconds(300), when: .stopWaiting))
-        await Wait.until("the timeout is armed and the child is running") { manual.count >= 1 && self.exists("pid") }
-        let pid = try XCTUnwrap(Int32(String(contentsOf: dir.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
-
-        manual.fire(at: 0)
-        let out = try await run.value
-        XCTAssertEqual(out.outcome, .stoppedWaiting)
-        XCTAssertTrue(isAlive(pid), "the helper runs on")
-        XCTAssertEqual(manual.count, 1, "no kill timer: nothing ever ends the child")
+        let run = runInBackground(ProgramRunner(schedule: manual.schedule), request(child, limit: .leaveRunning))
+        await Wait.until("the child is running") { self.exists("pid") }
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(manual.count, 0, "no timer: nothing can give up the wait or end the child")
 
         FileManager.default.createFile(atPath: dir.appendingPathComponent("release").path, contents: nil)
-        await Wait.until("the helper ended by itself") { !self.isAlive(pid) }
+        let out = try await run.value
+        XCTAssertEqual(out.outcome, .exited)
+        XCTAssertEqual(out.status, 3)
+        XCTAssertEqual(String(decoding: out.stdout, as: UTF8.self), "finished\n")
     }
 
-    func testStopWaitingAlsoLeavesTheChildRunningWhenTheTaskIsCancelled() async throws {
+    func testLeaveRunningStopsWaitingWhenTheTaskIsCancelledAndTheChildRunsOn() async throws {
         let child = try script("echo $$ > pid.tmp && mv pid.tmp pid\nwhile [ ! -e release ]; do :; done")
         let manual = ManualSchedule()
-        let run = runInBackground(
-            ProgramRunner(schedule: manual.schedule), request(child, timeout: .seconds(300), when: .stopWaiting))
-        await Wait.until("the child is running") { manual.count >= 1 && self.exists("pid") }
+        let run = runInBackground(ProgramRunner(schedule: manual.schedule), request(child, limit: .leaveRunning))
+        await Wait.until("the child is running") { self.exists("pid") }
         let pid = try XCTUnwrap(Int32(String(contentsOf: dir.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
 
         run.cancel()
