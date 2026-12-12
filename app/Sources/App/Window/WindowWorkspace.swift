@@ -8,6 +8,42 @@ import TadpoleSettings
 import TadpoleSpace
 import TadpoleWorktrees
 
+/// The window's models that read the service, by a typed key (ADR-3.1). Each is a `SectionHost`, so the workspace loops
+/// over them to refresh, pause and dispose instead of switching on each section; what is special to one section is in
+/// this key and nowhere else.
+enum SectionHostKey: CaseIterable, Hashable, Sendable {
+    case worktrees
+    case space
+    case cleanup
+    case settings
+
+    /// The model listens to the service while the window is visible and `section` is on screen. Space and Cleanup go on
+    /// listening after the person leaves them, as before; the table and the Attention and Settings page do not.
+    func observes(whileOn section: MainSection) -> Bool {
+        switch self {
+        case .worktrees: section == .worktrees
+        case .settings: section == .attention || section == .settings
+        case .space, .cleanup: true
+        }
+    }
+
+    /// The window's Refresh reads this model. The table is read only while it is the section on screen.
+    func refreshes(whileOn section: MainSection) -> Bool {
+        switch self {
+        case .worktrees: section == .worktrees
+        case .space, .cleanup, .settings: true
+        }
+    }
+}
+
+/// Changes whenever a model the section needs appears or goes away (for example the menu bar window closed settings),
+/// so the section builds it again. A typed value, so a new section cannot be left out of a hand-written string.
+struct NeededModels: Hashable, Sendable {
+    let section: MainSection
+    let present: Set<SectionHostKey>
+    let repoId: String?
+}
+
 /// What the main window shows: its selected section and its own models for the open
 /// repository. The menu bar popover is a summary with no screens of its own (item UI-2), so
 /// these are the only ones.
@@ -29,8 +65,8 @@ public final class WindowWorkspace {
     @ObservationIgnored private let worktreesSource: WorktreesSource
     @ObservationIgnored private var isVisible = true
     @ObservationIgnored private var hasLiveConnection = true
-    @ObservationIgnored private var observingWorktrees: WorktreesModel?
-    @ObservationIgnored private var observingSettings: SettingsModel?
+    /// The models that are listening to the service now. A model that is not here is paused.
+    @ObservationIgnored private var observing: [SectionHostKey: any SectionHost] = [:]
     @ObservationIgnored private let settingsPerformer: SettingsPerformer
     @ObservationIgnored private let loginItem: LoginItemControl
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
@@ -53,6 +89,25 @@ public final class WindowWorkspace {
         self.loginItem = environment.loginItem
     }
 
+    private func host(_ key: SectionHostKey) -> (any SectionHost)? {
+        switch key {
+        case .worktrees: worktrees
+        case .space: space
+        case .cleanup: cleanup
+        case .settings: settings
+        }
+    }
+
+    /// The models that exist now, in key order.
+    private var hosts: [(key: SectionHostKey, host: any SectionHost)] {
+        SectionHostKey.allCases.compactMap { key in host(key).map { (key, $0) } }
+    }
+
+    /// What `MainSectionContent` watches to build the models its section needs.
+    var neededModels: NeededModels {
+        NeededModels(section: section, present: Set(hosts.map(\.key)), repoId: worktrees?.repoId)
+    }
+
     /// True while a cleanup removal in the window is running, or its result has not been
     /// dismissed. Same rule as `AppModel.navigationLocked`: the result must stay reachable.
     public var navigationLocked: Bool {
@@ -69,7 +124,6 @@ public final class WindowWorkspace {
     public func navigate(to target: MainSection) -> Bool {
         guard !navigationLocked else { return false }
         section = target
-        updateWorktreesObservation()
         pendingLoad = nil
         // Leaving Cleanup drops a preview that is waiting for the daemon (it deletes nothing), so a
         // late answer or failure cannot land on a screen nobody is looking at, nor lock navigation.
@@ -86,8 +140,10 @@ public final class WindowWorkspace {
                 let model = SpaceModel(
                     repoId: repoId, source: spaceSource, scanner: spaceScanner,
                     fromLastTimeNotice: fromLastTimeNotice)
-                // Subscribe before the first fetch so no event between the two is missed.
+                // Subscribe before the first fetch so no event between the two is missed. A Space screen opened while the
+                // window is hidden listens and reads at once, as it always did; only a visible one is tracked as listening.
                 model.observe(client.eventUpdates())
+                if isVisible { observing[.space] = model }
                 if let last = spaceSnapshots[repoId] { model.seed(last) }
                 space = model
             }
@@ -99,7 +155,7 @@ public final class WindowWorkspace {
                     fromLastTimeNotice: fromLastTimeNotice)
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
-                if isVisible { model.observe(client.eventUpdates(), refreshNow: false) }
+                if isVisible { startObserving(.cleanup, model, refreshNow: false) }
                 // Leaving Cleanup in the turn it opened discards `model` before this runs: it must not read, or start its clock.
                 pendingLoad = Task { [weak self] in
                     guard let self, self.cleanup === model else { return }
@@ -111,14 +167,11 @@ public final class WindowWorkspace {
                 let model = SettingsModel(performer: settingsPerformer, login: loginItem)
                 settings = model
                 // Subscribe before the first fetch so no event between the two is missed; that fetch is the first read.
-                if isVisible {
-                    model.observe(client.eventUpdates(), refreshNow: false)
-                    observingSettings = model
-                }
+                if isVisible { startObserving(.settings, model, refreshNow: false) }
                 pendingLoad = Task { await model.refresh() }
             }
         }
-        updateSettingsObservation()
+        updateObservation()
         return true
     }
 
@@ -134,10 +187,10 @@ public final class WindowWorkspace {
     @discardableResult
     public func navigateToRepository(_ repoId: String, section target: MainSection = .worktrees) -> Bool {
         guard !navigationLocked else { return false }
-        worktrees?.stop()
+        worktrees?.dispose()
         closeRepoScreens()
         let detail = WorktreesModel(repoId: repoId, source: worktreesSource)
-        detail.stop()
+        detail.pause()
         detail.setConnected(hasLiveConnection)
         worktrees = detail
         return navigate(to: target.needsRepository ? target : .worktrees)
@@ -150,15 +203,14 @@ public final class WindowWorkspace {
         return true
     }
 
-    /// Reads every open list again.
+    /// Reads every open list again. The models read side by side.
     func refresh() async {
         guard isVisible else { return }
-        let table = section == .worktrees ? worktrees : nil
-        async let worktreeRead: Void? = table?.refresh()
-        async let spaceRead: Void? = space?.refresh()
-        async let cleanupRead: Void? = cleanup?.refresh()
-        async let settingsRead: Void? = settings?.refresh()
-        _ = await (worktreeRead, spaceRead, cleanupRead, settingsRead)
+        let section = self.section
+        let reading = hosts.filter { $0.key.refreshes(whileOn: section) }.map(\.host)
+        await withTaskGroup(of: Void.self) { group in
+            for host in reading { group.addTask { await host.refresh() } }
+        }
     }
 
     /// A closed window retains table choices but does no worktree reads or measuring polls.
@@ -166,15 +218,7 @@ public final class WindowWorkspace {
     public func setVisible(_ visible: Bool) {
         guard isVisible != visible else { return }
         isVisible = visible
-        updateWorktreesObservation()
-        updateSettingsObservation()
-        if visible {
-            space?.observe(client.eventUpdates())
-            cleanup?.observe(client.eventUpdates())
-        } else {
-            space?.stop()
-            cleanup?.stop()
-        }
+        updateObservation()
     }
 
     func setConnected(_ connected: Bool) {
@@ -183,23 +227,22 @@ public final class WindowWorkspace {
         cleanup?.setConnected(connected)
     }
 
-    /// The Attention and Settings page follows the service (connects, attention, settings and repository changes) only
-    /// while it is on screen: a page nobody looks at reads nothing. Coming back to it, or reopening the window, reads at
-    /// once, since events were not heard meanwhile (audit item J, #722).
-    private func updateSettingsObservation() {
-        let wanted = isVisible && (section == .attention || section == .settings) ? settings : nil
-        guard observingSettings !== wanted else { return }
-        observingSettings?.stop()
-        observingSettings = wanted
-        wanted?.observe(client.eventUpdates())
+    private func startObserving(_ key: SectionHostKey, _ model: any SectionHost, refreshNow: Bool) {
+        observing[key] = model
+        model.observe(client.eventUpdates(), refreshNow: refreshNow)
     }
 
-    private func updateWorktreesObservation() {
-        let visibleModel = isVisible && section == .worktrees ? worktrees : nil
-        guard observingWorktrees !== visibleModel else { return }
-        observingWorktrees?.stop()
-        observingWorktrees = visibleModel
-        visibleModel?.observe(client.eventUpdates())
+    /// Each model listens to the service only while the window is visible and its section is on screen (a page nobody
+    /// looks at reads nothing), and is paused otherwise. Coming back to a page, or reopening the window, reads at once,
+    /// since events were not heard meanwhile (audit item J, #722). Subscribes before the first fetch.
+    private func updateObservation() {
+        for key in SectionHostKey.allCases {
+            let wanted = isVisible && key.observes(whileOn: section) ? host(key) : nil
+            if observing[key] === wanted { continue }
+            observing[key]?.pause()
+            observing[key] = wanted
+            wanted?.observe(client.eventUpdates(), refreshNow: true)
+        }
     }
 
     /// Forgets the kept lists: something may have changed (a removal, a pause, an unenroll), or the window is going.
@@ -209,14 +252,13 @@ public final class WindowWorkspace {
     }
 
     func stop() {
-        observingWorktrees = nil
-        worktrees?.stop()
+        observing = [:]
+        for (_, host) in hosts { host.dispose() }  // nothing is held once the window is stopped
         worktrees = nil
-        observingSettings = nil
-        settings?.stop()
-        closeRepoScreens()  // saves the open screen's list...
-        dropSnapshots()     // ...so forget everything after it: nothing is held once the window is stopped
+        space = nil
+        cleanup = nil
         settings = nil
+        dropSnapshots()
     }
 
     private func closeRepoScreens() {
@@ -230,11 +272,11 @@ public final class WindowWorkspace {
             if let list = cleanup.candidatesSnapshot { cleanupSnapshots = [repoId: list] } else { cleanupSnapshots[repoId] = nil }
         }
         // A discarded Space screen must not go on walking the disk (a hidden window only pauses it: `setVisible`).
-        space?.stopScans()
-        space?.stop()
+        observing[.space] = nil
+        observing[.cleanup] = nil
+        space?.dispose()
         space = nil
-        cleanup?.cancel()
-        cleanup?.stop()
+        cleanup?.dispose()
         cleanup = nil
     }
 }

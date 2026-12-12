@@ -54,12 +54,6 @@ enum ServiceWait {
 struct MainSectionContent: View {
     let model: AppModel
 
-    /// Changes whenever a model this section needs appears or goes away (for example the menu bar
-    /// window closed settings), so the section builds it again.
-    private var neededModels: String {
-        "\(model.section.rawValue) \(model.workspace.settings == nil) \(model.workspace.space == nil) \(model.workspace.cleanup == nil) \(model.workspace.worktrees?.repoId ?? "-")"
-    }
-
     var body: some View {
         Group {
             if model.section == .worktrees, let detail = model.workspace.worktrees {
@@ -78,7 +72,7 @@ struct MainSectionContent: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let bar = cleanupActionBar { bar }
         }
-        .task(id: neededModels) { model.navigate(to: model.section) }
+        .task(id: model.workspace.neededModels) { model.navigate(to: model.section) }
     }
 
     /// The same guarded review entry point as the former toolbar item. The bar lives outside the scrolling page.
