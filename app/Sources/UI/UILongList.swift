@@ -156,6 +156,13 @@ public enum UIListCursor {
         }
     }
 
+    /// The cursor, only while its row is still listed. A row removed or filtered away elsewhere must not be opened,
+    /// checked or given a menu from a stale cursor (swift-audit AA).
+    public static func live<ID: Equatable>(_ ids: [ID], _ cursor: ID?) -> ID? {
+        guard let cursor, ids.contains(cursor) else { return nil }
+        return cursor
+    }
+
     /// The row the focus ring moves to. With no ring yet (or its row gone), Down starts at the first row and Up at the
     /// last.
     public static func moved<ID: Equatable>(_ ids: [ID], from current: ID?, by delta: Int) -> ID? {
@@ -176,6 +183,8 @@ public final class UIListProbe {
     public private(set) var command: (serial: Int, value: UIListCursor.Command)?
     /// The focused row of the last list that obeyed a command, as text.
     @ObservationIgnored public private(set) var focusedRow: String?
+    /// The window a menu is placed in; the real key window when nil.
+    @ObservationIgnored public var window: NSWindow?
 
     public init() {}
 
@@ -200,7 +209,9 @@ where Row.ID: Sendable {
     let selection: Set<Row.ID>
     let onToggle: ((Row.ID) -> Void)?
     let onActivate: ((Row.ID) -> Void)?
-    let onMenu: ((Row.ID) -> Void)?
+    let onMenu: ((Row.ID, UIRowMenu.Anchor) -> Void)?
+    /// Anything besides the row and its flags that changes how the row looks (swift-audit Y). Part of a row's equality.
+    let rowInputs: AnyHashable?
     let expands: Bool
     let now: Date?
     let rowHeight: UIListRowHeight
@@ -211,6 +222,8 @@ where Row.ID: Sendable {
 
     @State private var cursor: Row.ID?
     @State private var expanded: Set<Row.ID> = []
+    /// Where the focused row is in the window, for its menu. Not observed: nothing draws it.
+    @State private var anchor = UIListRowFrame()
     @FocusState private var hasFocus: Bool
     @Environment(\.uiListProbe) private var probe
 
@@ -218,7 +231,9 @@ where Row.ID: Sendable {
     ///   - selection: the checked rows. The list draws nothing for it; a row reads `context.isSelected`.
     ///   - onToggle: the screen's own guarded "check or uncheck" (Space, the checkbox). Nil: no selection.
     ///   - onActivate: Return, and a click on the row: opens the row (Overview). Nil: Return shows the details.
-    ///   - onMenu: Control-Return: the focused row's actions menu (Overview's "…").
+    ///   - onMenu: Control-Return: the focused row's actions menu (Overview's "…"), with the point to open it at.
+    ///   - rowInputs: what a row's builder captures that is not the row: a value that, when it changes, redraws every row
+    ///     on screen (Overview's "can act"). Rows are otherwise redrawn only when their own value or flags change.
     ///   - expands: rows have details that Return, Right and Left show and hide (`context.isExpanded`).
     ///   - now: the minute clock the rows word ages at, if they do (`context.now`).
     ///   - sectionSpacing: the gap above every section heading but the first.
@@ -228,7 +243,8 @@ where Row.ID: Sendable {
         selection: Set<Row.ID> = [],
         onToggle: ((Row.ID) -> Void)? = nil,
         onActivate: ((Row.ID) -> Void)? = nil,
-        onMenu: ((Row.ID) -> Void)? = nil,
+        onMenu: ((Row.ID, UIRowMenu.Anchor) -> Void)? = nil,
+        rowInputs: AnyHashable? = nil,
         expands: Bool = true,
         now: Date? = nil,
         rowHeight: UIListRowHeight,
@@ -243,6 +259,7 @@ where Row.ID: Sendable {
         self.onToggle = onToggle
         self.onActivate = onActivate
         self.onMenu = onMenu
+        self.rowInputs = rowInputs
         self.expands = expands
         self.now = now
         self.rowHeight = rowHeight
@@ -261,6 +278,7 @@ where Row.ID: Sendable {
                         ForEach(section.rows) { row in
                             UIListRowHost(
                                 row: row, context: context(for: row.id), height: rowHeight, opensOnClick: onActivate != nil,
+                                inputs: rowInputs, reportsFrame: onMenu != nil && cursor == row.id, frameSink: anchor,
                                 probe: probe, onClick: { click(row.id) }, content: rowContent
                             )
                             .equatable()
@@ -322,25 +340,43 @@ where Row.ID: Sendable {
     }
 
     private func perform(_ command: UIListCursor.Command, _ proxy: ScrollViewProxy) {
+        // Everything but a move acts on the cursor's row, and only while that row is still listed.
+        let live = UIListCursor.live(ids, cursor)
         switch command {
         case .move(let delta):
             guard let next = UIListCursor.moved(ids, from: cursor, by: delta) else { return }
             cursor = next
             proxy.scrollTo(next)  // no anchor: scrolls only as far as needed to show the row
         case .toggleSelection:
-            if let cursor { onToggle?(cursor) }
+            if let live { onToggle?(live) }
         case .activate:
-            guard let cursor else { return }
-            if let onActivate { onActivate(cursor) } else { toggleExpansion(cursor) }
+            guard let live else { return }
+            if let onActivate { onActivate(live) } else { toggleExpansion(live) }
         case .expand:
-            if let cursor { expanded.insert(cursor) }
+            if let live { expanded.insert(live) }
         case .collapse:
-            if let cursor { expanded.remove(cursor) }
+            if let live { expanded.remove(live) }
         case .showMenu:
-            if let cursor { onMenu?(cursor) }
+            if let live {
+                onMenu?(live, UIRowMenu.screenAnchor(forRowFrame: anchor.frame(of: live), in: probe?.window ?? NSApp.keyWindow))
+            }
         }
         probe?.focused(cursor.map { "\($0)" })
     }
+}
+
+/// The focused row's frame in the window, written by that row alone and read when its menu is asked for.
+@MainActor
+final class UIListRowFrame {
+    private var id: AnyHashable?
+    private var frame: CGRect?
+
+    func set(_ id: AnyHashable, _ frame: CGRect) {
+        self.id = id
+        self.frame = frame
+    }
+
+    func frame(of id: some Hashable) -> CGRect? { self.id == AnyHashable(id) ? frame : nil }
 }
 
 /// One row: its height rule, the focus ring, hover for rows that open on click, and the equality that lets an
@@ -350,6 +386,10 @@ struct UIListRowHost<Row: Identifiable & Equatable & Sendable, Content: View>: V
     let context: UIListRowContext
     let height: UIListRowHeight
     let opensOnClick: Bool
+    let inputs: AnyHashable?
+    /// This row is the cursor's and the list has a menu: it reports its frame (the others pay nothing).
+    let reportsFrame: Bool
+    let frameSink: UIListRowFrame
     let probe: UIListProbe?
     let onClick: @MainActor () -> Void
     let content: (Row, UIListRowContext) -> Content
@@ -357,6 +397,7 @@ struct UIListRowHost<Row: Identifiable & Equatable & Sendable, Content: View>: V
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.row == b.row && a.context == b.context && a.height == b.height && a.opensOnClick == b.opensOnClick
+            && a.inputs == b.inputs && a.reportsFrame == b.reportsFrame
     }
 
     var body: some View {
@@ -370,8 +411,17 @@ struct UIListRowHost<Row: Identifiable & Equatable & Sendable, Content: View>: V
             .onTapGesture { onClick() }
             .modifier(UIListHover(isOn: opensOnClick, hovering: $hovering))
             .overlay { focusRing }
+            .background { if reportsFrame { frameReader } }
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(context.isSelected ? .isSelected : [])
+    }
+
+    /// Reports this row's frame in the window while it is the cursor's. A background, so the row's own views keep their
+    /// identity when the cursor arrives or leaves.
+    private var frameReader: some View {
+        let id = AnyHashable(row.id)
+        let sink = frameSink
+        return Color.clear.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { sink.set(id, $0) }
     }
 
     @ViewBuilder private var focusRing: some View {

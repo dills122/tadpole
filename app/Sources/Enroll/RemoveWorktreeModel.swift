@@ -129,6 +129,8 @@ public final class RemoveWorktreeModel: MutatingFlow {
 
     public private(set) var phase: Phase = .closed
     public private(set) var worktreeId: String?
+    /// The path of the worktree the person reviewed and confirmed, kept for the result's buttons to name (A5).
+    public private(set) var reviewedPath: String?
     /// True only when the service answered the real removal with a result that says it did not remove
     /// the worktree (`skipped` or `failed`). False after a timeout, a lost connection, an unreadable
     /// reply, a reply with no result, or a failed preview: then the first removal may still be running,
@@ -214,6 +216,7 @@ public final class RemoveWorktreeModel: MutatingFlow {
         let mine = session
         do {
             // The id that was reviewed, so what is removed is what was shown.
+            reviewedPath = review.path
             let r = try await performer.remove(worktreeId: review.worktreeId, dryRun: false)
             guard mine == session else { return }
             // `skipped` with `error` is "could not be written down first" (#584 F8): Force cannot write it down either,
@@ -250,6 +253,7 @@ public final class RemoveWorktreeModel: MutatingFlow {
         session += 1
         phase = .closed
         worktreeId = nil
+        reviewedPath = nil
         serviceRefused = false
     }
 }

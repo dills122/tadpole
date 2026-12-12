@@ -37,6 +37,19 @@ final class CleanupSheetSpecTests: XCTestCase {
         }
     }
 
+    /// Swift-audit A5: VoiceOver hears what the red button removes, not just a count.
+    func testTheReviewButtonNamesWhatItRemovesForVoiceOver() throws {
+        let one = review(1)
+        let three = review(3)
+        let first = try XCTUnwrap(one.willRemove.first).text
+        let oneLabel = try XCTUnwrap(try button(CleanupSheet.spec(phase: .reviewing(one)), "confirm").accessibilityLabel)
+        XCTAssertTrue(oneLabel.contains(first) && oneLabel.hasPrefix("Remove"), oneLabel)
+        let threeLabel = try XCTUnwrap(try button(CleanupSheet.spec(phase: .reviewing(three)), "confirm").accessibilityLabel)
+        let firstOfThree = try XCTUnwrap(three.willRemove.first).text
+        XCTAssertTrue(threeLabel.contains("3 worktrees") && threeLabel.contains(firstOfThree), threeLabel)
+        XCTAssertTrue(threeLabel.contains("2 more"), threeLabel)
+    }
+
     func testNothingToRemoveDisablesTheButton() throws {
         XCTAssertFalse(try button(CleanupSheet.spec(phase: .reviewing(review(0))), "confirm").isEnabled)
     }

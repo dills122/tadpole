@@ -24,13 +24,16 @@ public enum RepoDialogSheet {
             let working = phase == .performing
             // Remove from Tadpole forgets a repository (no file is deleted) but is a removal, so Return
             // does not confirm it; Pause, Resume and Enroll are undoable and Return does.
-            var isRemoval = false
-            if case .remove? = action { isRemoval = true }
+            var removedRepository: RepoRef?
+            if case .remove(let repo)? = action { removedRepository = repo }
+            let isRemoval = removedRepository != nil
             return SheetSpec(title: confirmation?.title ?? "Review", buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel, enabled: !working,
                                 help: working ? "It has started and cannot be cancelled." : nil),
                 SheetButtonSpec("confirm", confirmation?.confirmLabel ?? "Confirm", isRemoval ? .destructive : .primary,
-                                enabled: !working, returnKey: !isRemoval, symbol: isRemoval ? SheetSymbol.forgets : nil),
+                                enabled: !working, returnKey: !isRemoval,
+                                accessibilityLabel: removedRepository.map { "Remove repository \($0.name) from Tadpole" },
+                                symbol: isRemoval ? SheetSymbol.forgets : nil),
             ])
         case .finished:
             return SheetSpec(title: "Result", buttons: [SheetButtonSpec("done", "Done", .primary, returnKey: true, escapeKey: true)])
@@ -119,7 +122,7 @@ public enum RemoveWorktreeSheet {
     /// The review's line when nothing is at risk. "Service", as in the force sheet and the rest of the app.
     public static let nothingAtRisk = "The service found no uncommitted files or unique commits."
 
-    public static func spec(phase: RemoveWorktreeModel.Phase, canEscalate: Bool = false) -> SheetSpec {
+    public static func spec(phase: RemoveWorktreeModel.Phase, canEscalate: Bool = false, worktreePath: String? = nil) -> SheetSpec {
         switch phase {
         case .closed:
             return SheetSpec(title: "", buttons: [])
@@ -138,7 +141,8 @@ public enum RemoveWorktreeSheet {
             ])
         case .finished:
             var buttons = [SheetButtonSpec("done", "Done", .primary, returnKey: true, escapeKey: true)]
-            if canEscalate { buttons.insert(SheetButtonSpec("force", "Force Remove…", .destructive, leading: true, symbol: SheetSymbol.deletes), at: 0) }
+            if canEscalate { buttons.insert(SheetButtonSpec("force", "Force Remove…", .destructive, leading: true,
+                                                      accessibilityLabel: worktreePath.map { "Force remove worktree \($0)" }, symbol: SheetSymbol.deletes), at: 0) }
             return SheetSpec(title: "Result", buttons: buttons)
         }
     }
@@ -171,7 +175,7 @@ public struct RemoveWorktreeView: View {
         if model.phase == .closed {
             Color.clear.frame(width: 1, height: 1)
         } else {
-            UISheet(RemoveWorktreeSheet.spec(phase: model.phase, canEscalate: canEscalate), perform: perform) { content }
+            UISheet(RemoveWorktreeSheet.spec(phase: model.phase, canEscalate: canEscalate, worktreePath: model.reviewedPath), perform: perform) { content }
         }
     }
 

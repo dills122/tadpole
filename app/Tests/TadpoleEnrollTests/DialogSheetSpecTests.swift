@@ -118,6 +118,26 @@ final class DialogSheetSpecTests: XCTestCase {
         XCTAssertNotNil(try button(removing, "cancel").help)
     }
 
+    /// Swift-audit A5: VoiceOver reads which repository "Remove from Tadpole" forgets, as it reads the worktree.
+    func testRemoveFromTadpoleNamesTheRepositoryForVoiceOver() async throws {
+        let m = await opened(.remove(ref()))
+        let spec = RepoDialogSheet.spec(phase: m.phase, confirmation: m.confirmation, action: m.action, pathIsValid: false)
+        let label = try XCTUnwrap(try button(spec, "confirm").accessibilityLabel)
+        XCTAssertTrue(label.contains("acme-web"), label)
+        XCTAssertTrue(label.contains("Remove"), label)
+        // Pause and Resume are not removals: their words already name the step.
+        let pause = await opened(.pause(ref()))
+        XCTAssertNil(try button(RepoDialogSheet.spec(phase: pause.phase, confirmation: pause.confirmation, action: pause.action, pathIsValid: false), "confirm").accessibilityLabel)
+    }
+
+    /// Swift-audit A5: the result step's "Force Remove…" names the worktree it would force off the disk.
+    func testForceRemoveNamesTheWorktreeForVoiceOver() throws {
+        let failed = RemoveWorktreeModel.Phase.finished(.failed("Git refused."))
+        let offered = RemoveWorktreeSheet.spec(phase: failed, canEscalate: true, worktreePath: "/work/acme-web-worktrees/fix-login")
+        let label = try XCTUnwrap(try button(offered, "force").accessibilityLabel)
+        XCTAssertTrue(label.contains("/work/acme-web-worktrees/fix-login") && label.contains("Force"), label)
+    }
+
     func testForceRemoveIsOfferedOnlyAfterAFailureAndNeverAsTheDefault() async throws {
         let failed = RemoveWorktreeModel.Phase.finished(.failed("Git refused."))
         let plain = RemoveWorktreeSheet.spec(phase: failed)
