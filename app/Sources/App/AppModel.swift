@@ -374,6 +374,12 @@ public final class AppModel {
     /// Any sheet at all is up: the menu items that open a sheet wait (sheets are never stacked).
     public var anySheetOpen: Bool { !openSheets.isEmpty }
 
+    /// A request from outside the window (the popover's rows, the Go menu, Settings…) may change the window's screen: no sheet
+    /// is up and no cleanup removal holds the window (swift audit W1). Navigating under a sheet cancels a cleanup review that
+    /// is waiting for the person's answer, or swaps the section behind a removal or setup they are in the middle of. Such a
+    /// request only brings the window forward.
+    public var mayNavigate: Bool { !anySheetOpen && !workspace.navigationLocked }
+
     /// The sheets whose models say they are up, in a fixed order. At most one, except for a moment inside a handover.
     public var openSheets: [WindowSheet] {
         WindowSheet.allCases.filter { sheet in

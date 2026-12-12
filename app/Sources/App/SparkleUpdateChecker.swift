@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Sparkle
 import TadpoleCore
@@ -24,7 +25,10 @@ enum SparkleUpdateChecker {
         guard UpdateConfiguration.isUsable(info: bundle.infoDictionary, isPackagedApp: bundle.bundleURL.pathExtension == "app") else { return nil }
         // Sparkle's own windows, wrapped so a dismissed, downloaded update is cancelled and a quit is refused while one
         // waits for an answer (#546).
-        let driver = GuardedUserDriver(inner: SPUStandardUserDriver(hostBundle: bundle, delegate: nil), workGuard: workGuard)
+        // Its delegate brings the app forward before a scheduled alert, so the daily check's alert is not left behind other
+        // apps (swift audit W2). Sparkle keeps it weakly, so the client owns it.
+        let alerts = ScheduledUpdateAlertsDelegate(alerts: ScheduledUpdateAlerts(bringForward: { NSApplication.shared.activate() }))
+        let driver = GuardedUserDriver(inner: SPUStandardUserDriver(hostBundle: bundle, delegate: alerts), workGuard: workGuard)
         // Holds an update's relaunch back while a setup or a removal runs, or its outcome is on screen (audit F4, #547).
         let gate = RelaunchGate(workGuard: workGuard)
         let delegate = RelaunchPostponer(gate: gate)
@@ -33,7 +37,30 @@ enum SparkleUpdateChecker {
         workGuard.onUpdateQuitRefused = { [weak gate] in gate?.resumeAfterRefusedQuit() }
         let updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: driver, delegate: delegate)
         // Sparkle keeps the driver and the delegate weakly, so the client owns them.
-        return UpdateClient(engine: updater, keepAlive: [driver, delegate])
+        return UpdateClient(engine: updater, keepAlive: [driver, delegate, alerts])
+    }
+}
+
+/// Sparkle's gentle scheduled reminders (`SPUStandardUserDriverDelegate`), answered by `ScheduledUpdateAlerts` (tested without
+/// Sparkle). This type only converts Sparkle's types. `@preconcurrency`: the protocol is not annotated, but Sparkle's standard
+/// user driver is a UI driver and calls its delegate on the main thread, so the conformance checks that at run time.
+@MainActor
+private final class ScheduledUpdateAlertsDelegate: NSObject, @preconcurrency SPUStandardUserDriverDelegate {
+    private let alerts: ScheduledUpdateAlerts
+
+    init(alerts: ScheduledUpdateAlerts) {
+        self.alerts = alerts
+        super.init()
+    }
+
+    var supportsGentleScheduledUpdateReminders: Bool { alerts.supportsGentleReminders }
+
+    func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool) -> Bool {
+        alerts.sparkleShouldShowScheduledUpdate(inImmediateFocus: immediateFocus)
+    }
+
+    func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
+        alerts.willShow(sparkleShows: handleShowingUpdate, userInitiated: state.userInitiated)
     }
 }
 

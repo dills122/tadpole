@@ -43,11 +43,15 @@ public struct MenuBarContentView: View {
 
     // MARK: Opening the window
 
-    /// Opens the window on `section` (or where it was), or on a repository. The popover closes.
-    private func openInWindow(_ section: MainSection?, repoId: String? = nil) {
-        if let repoId { model.navigateToRepository(repoId, section: section ?? .worktrees) }
+    /// Opens the window on `section` (or where it was), or on a repository. The popover closes. With a sheet up in the window
+    /// the window only comes forward: its screen and its sheet stay (swift audit W1). `mayNavigate` is read now unless the
+    /// caller read it before opening a sheet itself.
+    private func openInWindow(_ section: MainSection?, repoId: String? = nil, mayNavigate: Bool? = nil) {
+        let navigates = mayNavigate ?? model.mayNavigate
         guard let lifecycle else {
-            if repoId == nil, let section { model.navigate(to: section) }
+            guard navigates else { return }
+            if let repoId { model.navigateToRepository(repoId, section: section ?? .worktrees) }
+            else if let section { model.navigate(to: section) }
             return
         }
         // The popover is the key window now; remember it so it can be hidden.
@@ -55,7 +59,7 @@ public struct MenuBarContentView: View {
         let open = openWindow
         Task {
             await TadpoleWindow.show(
-                model: model, lifecycle: lifecycle, section: repoId == nil ? section : nil, popover: popover) {
+                model: model, lifecycle: lifecycle, section: section, repoId: repoId, navigates: navigates, popover: popover) {
                 open(id: MainWindowMetrics.windowID)
             }
         }
@@ -187,7 +191,12 @@ public struct MenuBarContentView: View {
                         Text("No repositories yet").font(UIType.font(.headline))
                         Text("Enroll a repository to start managing its worktrees.").popoverSentence()
                             .multilineTextAlignment(.center)
-                        Button("Enroll Repository…") { model.startEnroll(); openInWindow(.overview) }
+                        Button("Enroll Repository…") {
+                            // Whether the window may change screen is read before the sheet this click opens.
+                            let navigates = model.mayNavigate
+                            model.startEnroll()
+                            openInWindow(.overview, mayNavigate: navigates)
+                        }
                             // Off while a sheet is up in the window: one sheet at a time (#670).
                             .disabled(!model.mayOpen(.repoDialog))
                             .padding(.top, UISpacing.scale[0])
