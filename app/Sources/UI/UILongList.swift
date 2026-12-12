@@ -29,7 +29,7 @@ import SwiftUI
 //    actor.
 // 6. **One keyboard stop.** The list is one focus stop (owner decision 2026-12-11): Up and Down move a focus ring and
 //    scroll it into view, Space checks the focused row, Return opens it (or shows its details), Right and Left show and
-//    hide its details, Control-Return opens its actions menu. Space selects only; nothing with an effect has a key here
+//    hide its details, Control-Return opens its actions menu at the row (not at the pointer). Space selects only; nothing with an effect has a key here
 //    (guide section 5).
 // 7. **No pinned section headers** (owner decision 2026-12-11).
 //
