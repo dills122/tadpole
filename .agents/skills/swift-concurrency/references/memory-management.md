@@ -239,19 +239,6 @@ func saveData() {
 
 **When safe**: Task completes quickly, acceptable for object to live until done.
 
-### Long-running task (weak self required)
-
-```swift
-func startPolling() {
-    task = Task { [weak self] in
-        while let self = self {
-            await self.fetchUpdates()
-            try? await Task.sleep(for: .seconds(5))
-        }
-    }
-}
-```
-
 ### Async sequence monitoring (weak self + guard)
 
 ```swift
@@ -265,21 +252,6 @@ func startMonitoring() {
 }
 ```
 
-### Cancellable work with cleanup
-
-```swift
-func startWork() {
-    task = Task { [weak self] in
-        defer { self?.cleanup() }
-
-        while let self = self {
-            await self.doWork()
-            try? await Task.sleep(for: .seconds(1))
-        }
-    }
-}
-```
-
 ## Decision Tree
 
 ```
@@ -288,9 +260,9 @@ Task captures self?
 │  └─ Strong capture OK
 │
 ├─ Long-running or infinite?
-│  ├─ Can use weak self? → Use [weak self]
-│  ├─ Need manual control? → Store task, cancel explicitly
-│  └─ Async sequence? → [weak self] + guard
+│  ├─ Ownership? → Store the task handle and cancel explicitly
+│  ├─ Restart or suspension? → Guard replies and cleanup by generation
+│  └─ Captures self? → Keep strong lifetimes narrow; weak capture alone is insufficient
 │
 └─ Self owns task?
    ├─ Yes → High risk of retain cycle
@@ -299,13 +271,13 @@ Task captures self?
 
 ## Best Practices
 
-1. **Default to weak self** for long-running tasks
-2. **Use guard let self** in async sequences
-3. **Cancel tasks explicitly** when possible
+1. **Own long-running tasks** with a stored handle and explicit cancellation; weak self alone does not establish cleanup.
+2. **Keep strong captures narrow** in async sequences; avoid retaining the owner across an indefinite suspension.
+3. **Cancel tasks explicitly** when ownership ends; propagate cancellation or return rather than swallowing a sleep cancellation.
 4. **Add deinit logging** during development
 5. **Test object deallocation** in unit tests
 7. **Document lifetime expectations** in comments
-8. **Prefer cancellation** over weak self when possible
+8. **Guard restartable replies and cleanup by generation** so a late cancelled task cannot overwrite its replacement.
 9. **Avoid nested strong captures** in task closures
 10. **Use isolated deinit** for cleanup (Swift 6.2+)
 
@@ -357,27 +329,6 @@ deinit {
 ```
 
 ## Examples by Use Case
-
-### Polling service
-
-```swift
-final class PollingService {
-    private var task: Task<Void, Never>?
-
-    func start() {
-        task = Task { [weak self] in
-            while let self = self {
-                await self.poll()
-                try? await Task.sleep(for: .seconds(5))
-            }
-        }
-    }
-
-    func stop() {
-        task?.cancel()
-    }
-}
-```
 
 ### Notification observer
 

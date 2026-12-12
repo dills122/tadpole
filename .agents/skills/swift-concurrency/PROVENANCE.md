@@ -25,7 +25,7 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 | `skills/swift-concurrency/references/core-data.md` | [references/core-data.md](references/core-data.md) | `c89c4846fa64a2389abf807684ed373a6c0e6d16351dfa051e1fd71b85444d00` | `9800c9e366009c2a1c382cc10f8b52e134452a5cbbbec560a905950c0e107250` |
 | `skills/swift-concurrency/references/glossary.md` | [references/glossary.md](references/glossary.md) | `20dd1f05717810944af675db215d758efa5d1c7b487ee007faae1ec4e2a7c36f` | `9224c35de8a725f31fd193b8d795a93993a40ed91ce3f998118dc5639ec29553` |
 | `skills/swift-concurrency/references/linting.md` | [references/linting.md](references/linting.md) | `ead994f6e254208acf298a588ad9a49bbd9779530f31e01c74c4d32d06a7bd4a` | `6ba8eb70d473c0c055b13d2ca8d4cb2d805bee272b78eaa465bdf84bfd67e4c3` |
-| `skills/swift-concurrency/references/memory-management.md` | [references/memory-management.md](references/memory-management.md) | `28dcb8a7ff7411390ca0b7f1b0db16d6b00c3705bd6ed1f9b649c476bf0a7554` | `a062ed00f18d3d7003150805354778d54a453647800e413e3fd8a342c8d7a8ce` |
+| `skills/swift-concurrency/references/memory-management.md` | [references/memory-management.md](references/memory-management.md) | `28dcb8a7ff7411390ca0b7f1b0db16d6b00c3705bd6ed1f9b649c476bf0a7554` | `f9e799bd6851a27237f11d9eb2b497bfeb5ce334d718aee234c1de59a9b53773` |
 | `skills/swift-concurrency/references/migration.md` | [references/migration.md](references/migration.md) | `9115da8228d3a19426869627c28b7ed444f8d783723039293cceb46a1fc1c570` | `f6819b30d8ae497411b1f13a3e5c42b2070a0f6d195296ab4b7268057c662090` |
 | `skills/swift-concurrency/references/observation.md` | [references/observation.md](references/observation.md) | `5f08a877b7e29220acbbbec4cecdea5e3a0daa55b4fcdc390d0d46547ac33d8b` | `43cd62817ad570441a230fa4645dff534d6857b2e3b8027dedafb97c3a706098` |
 | `skills/swift-concurrency/references/performance.md` | [references/performance.md](references/performance.md) | `dfd74c1c592ce42c520b54a309ba2b50e228608efa055fd6b597067e9ad71668` | `df0796c39cb237838d6fc6052cd2c3867827b99bc1b0aae51e7cc19bc43f4b66` |
@@ -202,3 +202,9 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 ## Review follow-up
 
 - `references/async-algorithms.md` and `references/observation.md`: added explicit no-AsyncAlgorithms dependency boundary, injected sleeper/clock and generation-token rules; rewrote the manual-debounce mistake, solution, Best Practices items 1/6/7 and observation example comments to preserve the project-compatible pattern.
+
+## Owner-authorized third review round (2026-12-11)
+
+- `references/memory-management.md`: removed the three remaining sections “Long-running task (weak self required)”, “Cancellable work with cleanup” and “Polling service”. Their weak-self loops promoted the owner across suspension and swallowed sleep cancellation; they lacked generation guards. This completes the weak-self polling removal stated in the final adaptation ledger above.
+- Aligned the long-running-task decision-tree branch and Best Practices items 1, 2, 3 and 8 with stored task ownership, explicit cancellation, narrow strong captures and generation guards on restartable replies and cleanup. No replacement polling recipe or executable helper was added.
+- Refreshed the imported memory-management.md SHA-256; the pinned source hash and every other source/imported hash remain unchanged.
