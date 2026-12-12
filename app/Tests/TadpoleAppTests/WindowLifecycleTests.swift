@@ -27,6 +27,38 @@ final class WindowLifecycleTests: XCTestCase {
         XCTAssertEqual(fake.events, ["regular", "open", "activate"])
     }
 
+    // MARK: swift-audit B3 (O): a window shown by the fallback present is counted when it closes
+
+    func testAWindowOnlyThePresentCallShowedStillEndsTheDockIconWhenItCloses() async {
+        let fake = FakeActivation()
+        var visible: [Bool] = []
+        let lifecycle = WindowLifecycle(activation: fake, visibilityChanged: { visible.append($0) })
+        await lifecycle.present(delay: .zero) {}
+        XCTAssertEqual(visible, [true])
+        // AppKit told nobody this window appeared (the fallback case), but it does tell when it closes.
+        lifecycle.windowClosed(NSWindow())
+        XCTAssertEqual(visible, [true, false])
+        XCTAssertEqual(fake.events.last, "accessory")
+    }
+
+    func testACloseOfAnUnknownWindowIsStillIgnoredWhileACountedOneIsOpen() async {
+        let fake = FakeActivation()
+        let lifecycle = WindowLifecycle(activation: fake)
+        await lifecycle.present(delay: .zero) {}
+        let counted = NSWindow()
+        XCTAssertTrue(lifecycle.windowAppeared(counted))
+        lifecycle.windowClosed(NSWindow())
+        XCTAssertFalse(fake.events.contains("accessory"), "the counted window is still open")
+        lifecycle.windowClosed(counted)
+        XCTAssertEqual(fake.events.last, "accessory")
+    }
+
+    func testACloseWithNoPresentAndNoCountedWindowChangesNothing() {
+        let (lifecycle, fake) = make()
+        lifecycle.windowClosed(NSWindow())
+        XCTAssertEqual(fake.events, [])
+    }
+
     func testTheLastWindowClosingRestoresAccessory() {
         let (lifecycle, fake) = make()
         let a = NSWindow(), b = NSWindow()

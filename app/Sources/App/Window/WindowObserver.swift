@@ -38,23 +38,25 @@ struct WindowObserver: NSViewRepresentable {
             let center = NotificationCenter.default
             observers.append(center.addObserver(
                 forName: NSWindow.willCloseNotification, object: window, queue: .main
-            ) { _ in
-                MainActor.assumeIsolated { lifecycle.windowClosed(window) }
+            ) { [weak window] _ in
+                // Weak: a block that holds its window keeps it alive for as long as the center holds the block
+                // (swift-audit B3, WO). A window already gone has nothing left to close.
+                MainActor.assumeIsolated { if let window { lifecycle.windowClosed(window) } }
             })
             // A reused window registers again when it becomes key (a no-op when it is already registered), so the Dock
             // icon and the window's reads follow every open and close. [unverified on a real Mac]
             observers.append(center.addObserver(
                 forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main
-            ) { _ in
-                MainActor.assumeIsolated { _ = lifecycle.windowAppeared(window) }
+            ) { [weak window] _ in
+                MainActor.assumeIsolated { if let window { _ = lifecycle.windowAppeared(window) } }
             })
             // A window put back on screen without becoming key (activation refused) is seen only through its occlusion
             // state. [unverified on a real Mac]
             observers.append(center.addObserver(
                 forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
-            ) { _ in
+            ) { [weak window] _ in
                 MainActor.assumeIsolated {
-                    if window.occlusionState.contains(.visible) { _ = lifecycle.windowAppeared(window) }
+                    if let window, window.occlusionState.contains(.visible) { _ = lifecycle.windowAppeared(window) }
                 }
             })
         }
