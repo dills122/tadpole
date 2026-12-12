@@ -56,8 +56,8 @@ final class CleanupViewRenderTests: XCTestCase {
         }
     }
 
-    func testTheToolbarGroupHasItsOwnSpacingAndInset() {
-        XCTAssertGreaterThanOrEqual(CleanupToolbarMetrics.gap, UISpacing.scale[1])
-        XCTAssertGreaterThanOrEqual(CleanupToolbarMetrics.inset, UISpacing.scale[1], "the count never touches its pill")
+    func testTheActionBarHasItsOwnSpacingAndInset() {
+        XCTAssertGreaterThanOrEqual(CleanupActionBarMetrics.gap, UISpacing.scale[1])
+        XCTAssertGreaterThanOrEqual(CleanupActionBarMetrics.inset, UISpacing.scale[1], "the summary and buttons have a page inset")
     }
 }

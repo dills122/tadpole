@@ -75,7 +75,17 @@ struct MainSectionContent: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let bar = cleanupActionBar { bar }
+        }
         .task(id: neededModels) { model.navigate(to: model.section) }
+    }
+
+    /// The same guarded review entry point as the former toolbar item. The bar lives outside the scrolling page.
+    var cleanupActionBar: CleanupActionBar? {
+        guard model.section == .cleanup, let cleanup = model.workspace.cleanup else { return nil }
+        return CleanupActionBar(
+            model: cleanup, isAvailable: model.mayOpen(.cleanup), review: { await model.requestCleanupReview() })
     }
 
     @ViewBuilder private var notices: some View {

@@ -71,44 +71,6 @@ public struct CleanupView: View {
     }
 }
 
-/// Spacing of the cleanup toolbar group, from `UISpacing`.
-enum CleanupToolbarMetrics {
-    /// Between the count and the buttons.
-    static let gap: CGFloat = UISpacing.scale[2]
-    /// Inside the group's edge, so the count never touches the pill around it.
-    static let inset: CGFloat = UISpacing.scale[1]
-}
-
-/// The toolbar of the cleanup screen: how many are selected and the one button that starts a removal.
-/// Selecting and previewing delete nothing; the button only opens the review (docs/design/app-ui.md 4.6.5).
-public struct CleanupToolbarItems: View {
-    let model: CleanupModel
-    /// "Review removal…". The window passes its own request, which is refused while another sheet is up (#670).
-    let review: @MainActor () async -> Void
-
-    public init(model: CleanupModel, review: (@MainActor () async -> Void)? = nil) {
-        self.model = model
-        self.review = review ?? { await model.review() }
-    }
-
-    public var body: some View {
-        let p = model.presentation
-        // One toolbar item with its own spacing: the count, then the two buttons, a standard gap apart,
-        // and room before the window's own buttons (issue #478).
-        HStack(spacing: CleanupToolbarMetrics.gap) {
-            Text(p.toolbarSummary).font(UIType.font(.callout)).foregroundStyle(UITextColor.content)
-                .fixedSize()
-            Button("Clear") { model.clearSelection() }
-                .disabled(!p.canReview || model.phase != .list)
-            Button("Review removal…") { Task { await review() } }
-                .buttonStyle(.borderedProminent)
-                .disabled(!p.canReview || model.phase != .list)
-                .help("Check what would be removed. Nothing is deleted until you confirm.")
-        }
-        .padding(.horizontal, CleanupToolbarMetrics.inset)
-    }
-}
-
 /// The pure list, so a render test needs no model or daemon.
 public struct CleanupListView: View {
     let presentation: CleanupPresentation
