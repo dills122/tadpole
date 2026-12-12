@@ -382,7 +382,7 @@ public struct ActionConfirmationView: View {
             HStack(spacing: UISpacing.betweenRows) {
                 Spacer()
                 Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
-                Button(confirmation.confirmLabel, action: onConfirm).keyboardShortcut(.defaultAction)
+                Button(confirmation.confirmLabel, action: onConfirm)  // not the default button: Return does not confirm a removal
             }
         }
         .padding(UISpacing.scale[2])
