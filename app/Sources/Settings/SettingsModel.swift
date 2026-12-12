@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import TadpoleClient
 import TadpoleRepos
+import TadpoleUI
 
 /// `settings.get`, `settings.set`, `diagnostics.status` and `repos.list`. The live one
 /// wraps `DaemonClient`; tests use a fake.
@@ -68,6 +69,9 @@ public final class SettingsModel {
     /// Counts the saves the service has accepted. A refresh whose settings were read before a save landed must not put
     /// them back, or the next edit would send the whole low-space value built from them and erase the save (issue #721).
     @ObservationIgnored private var savesAccepted = 0
+    /// The last shim check. It reads files (a whole copy of Git and of the shim), so it runs off the main actor once per
+    /// refresh, and every rebuild uses this answer.
+    @ObservationIgnored private var shim: ShimState = .notFound(firstGit: nil)
 
     public init(
         performer: SettingsPerformer, shim: ShimProbe = PathShimProbe(), login: LoginItemControl = UnavailableLoginItem()
@@ -145,6 +149,11 @@ public final class SettingsModel {
             loadError = RepoActionWording.failure(error)
             loadErrorDetails = RepoActionWording.developerDetails(error)
         }
+        let probe = shimProbe
+        let checked = await BlockingWork.run(qos: .userInitiated) { probe.check() }
+        // A newer refresh may have started and finished while the check ran: its answer stands.
+        guard newest.accepts(ticket) else { return }
+        shim = checked
         hasLoaded = true
         rebuild()
     }
@@ -224,7 +233,7 @@ public final class SettingsModel {
 
     private func rebuild() {
         presentation = .make(
-            app: app, overrides: overrides, status: status, repos: repos, shim: shimProbe.check(), serviceDown: serviceDown,
+            app: app, overrides: overrides, status: status, repos: repos, shim: shim, serviceDown: serviceDown,
             login: login.state())
     }
 }

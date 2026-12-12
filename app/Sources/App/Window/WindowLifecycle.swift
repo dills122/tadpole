@@ -35,6 +35,9 @@ public final class WindowLifecycle {
     private let visibilityChanged: @MainActor (Bool) -> Void
     private var requested = false
     private var open: Set<ObjectIdentifier> = []
+    /// `present` showed the window and AppKit has not told this object about any window since: the one that closes next
+    /// is that window, though it was never counted (swift-audit B3, O).
+    private var shownByPresent = false
     /// The last value given to `visibilityChanged`; nil before the first.
     private var reportedVisible: Bool?
 
@@ -64,6 +67,7 @@ public final class WindowLifecycle {
         activation.setRegular()
         if delay > .zero { try? await Task.sleep(for: delay) }
         open()
+        if self.open.isEmpty { shownByPresent = true }
         // Fails open: a window may be showing now even if AppKit never tells this object (a reopened window that does
         // not become key). Its reads must not stay paused; the next close of a counted window pauses them again.
         report(visible: true)
@@ -75,6 +79,7 @@ public final class WindowLifecycle {
     /// the window opens at launch only when no repository is enrolled. The caller closes it.
     public func windowAppeared(_ window: NSWindow) -> Bool {
         if !requested && now() - startedAt < launchGrace { return false }
+        shownByPresent = false
         if open.insert(ObjectIdentifier(window)).inserted {
             activation.setRegular()
             report(visible: true)
@@ -85,7 +90,9 @@ public final class WindowLifecycle {
     /// A Tadpole window closed. When it was the last one the Dock icon goes away; the app
     /// keeps running with only its menu bar icon.
     public func windowClosed(_ window: NSWindow) {
-        guard open.remove(ObjectIdentifier(window)) != nil else { return }
+        let wasCounted = open.remove(ObjectIdentifier(window)) != nil
+        guard wasCounted || shownByPresent else { return }
+        shownByPresent = false
         if open.isEmpty {
             report(visible: false)
             activation.setAccessory()

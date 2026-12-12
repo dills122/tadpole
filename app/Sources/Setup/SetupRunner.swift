@@ -1,4 +1,5 @@
 import Foundation
+import TadpoleUI
 
 public struct SetupRunOutput: Equatable, Sendable {
     public let exitCode: Int32
@@ -54,7 +55,7 @@ public struct ProcessSetupRunner: SetupRunner {
     public func run(arguments: [String]) async throws -> SetupRunOutput {
         guard FileManager.default.isExecutableFile(atPath: program.path) else { throw SetupRunError.programMissing }
         let program = program, home = home, directory = workingDirectory
-        return try await Task.detached(priority: .userInitiated) { () -> SetupRunOutput in
+        return try await BlockingWork.runThrowing { () throws -> SetupRunOutput in
             let process = Process()
             process.executableURL = program
             process.arguments = arguments
@@ -83,6 +84,6 @@ public struct ProcessSetupRunner: SetupRunner {
             try? errHandle.close()
             let errText = (try? Data(contentsOf: errFile)).map { String(decoding: $0, as: UTF8.self) } ?? ""
             return SetupRunOutput(exitCode: process.terminationStatus, stdout: String(decoding: data, as: UTF8.self), stderr: errText)
-        }.value
+        }
     }
 }

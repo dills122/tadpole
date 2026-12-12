@@ -137,4 +137,71 @@ final class SettingsModelTests: XCTestCase {
         await m.setMinimum(volumeId: "vol_internal", gigabytes: 5)
         XCTAssertTrue(p.patches.isEmpty)
     }
+
+    // MARK: swift-audit B3 (I): the shim probe reads files, so it does not run on the main actor
+
+    /// An older refresh whose shim check is still running must not publish its answer over a newer refresh's.
+    func testAnOlderRefreshesSlowShimCheckDoesNotOverwriteANewerOne() async throws {
+        let probe = GatedShim(first: .installed(dir: "/slow/shimbin"), then: .notFound(firstGit: nil))
+        let m = make(try FakePerformer(), shim: probe)
+        let older = Task { await m.refresh() }
+        for await _ in probe.firstEntered { break }  // the older refresh is inside its shim check
+        await m.refresh()  // the newer refresh finishes completely, with the later answer
+        probe.releaseFirst()
+        await older.value
+        let newer = make(try FakePerformer(), shim: FixedShim(state: .notFound(firstGit: nil)))
+        await newer.refresh()
+        let stale = make(try FakePerformer(), shim: FixedShim(state: .installed(dir: "/slow/shimbin")))
+        await stale.refresh()
+        XCTAssertNotEqual(newer.presentation.shimText, stale.presentation.shimText, "the two answers must read differently")
+        XCTAssertEqual(m.presentation.shimText, newer.presentation.shimText)
+    }
+
+    func testTheShimProbeRunsOffTheMainThread() async throws {
+        let probe = ThreadRecordingShim()
+        let m = make(try FakePerformer(), shim: probe)
+        await m.refresh()
+        XCTAssertEqual(probe.threads, [false], "one probe per refresh, and never on the main thread")
+        let reference = make(try FakePerformer())
+        await reference.refresh()
+        XCTAssertEqual(m.presentation.shimText, reference.presentation.shimText, "the same words as an in-line probe gave")
+    }
+}
+
+/// Records whether each `check()` ran on the main thread.
+final class ThreadRecordingShim: ShimProbe, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Bool] = []
+    var threads: [Bool] { lock.withLock { recorded } }
+    func check() -> ShimState {
+        lock.withLock { recorded.append(Thread.isMainThread) }
+        return .first(dir: "/opt/tadpole/bin")
+    }
+}
+
+/// The first `check()` waits until the test releases it; every later one answers at once.
+final class GatedShim: ShimProbe, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    private let gate = DispatchSemaphore(value: 0)
+    private let firstAnswer: ShimState
+    private let laterAnswer: ShimState
+    let firstEntered: AsyncStream<Void>
+    private let entered: AsyncStream<Void>.Continuation
+
+    init(first: ShimState, then later: ShimState) {
+        firstAnswer = first
+        laterAnswer = later
+        (firstEntered, entered) = AsyncStream<Void>.makeStream()
+    }
+
+    func releaseFirst() { gate.signal() }
+
+    func check() -> ShimState {
+        let n = lock.withLock { () -> Int in calls += 1; return calls }
+        guard n == 1 else { return laterAnswer }
+        entered.yield()
+        gate.wait()
+        return firstAnswer
+    }
 }

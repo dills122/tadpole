@@ -1,4 +1,5 @@
 import Foundation
+import TadpoleUI
 
 /// Whether the Tadpole app opens when the person logs in.
 public enum LoginItemState: Equatable, Sendable {
@@ -101,10 +102,16 @@ public struct CLILoginItem: LoginItemControl {
                     + "In a terminal, run `tadpole app \(on ? "install-login" : "uninstall-login")`.")
         }
         let args = Self.arguments(enabling: on)
-        let run = await Task.detached(priority: .userInitiated) { () -> CommandRun in
+        let run = await Self.run(cli: cli, arguments: args)
+        if let message = Self.failureMessage(run) { throw LoginItemError(message) }
+    }
+
+    /// Runs the command and waits for it to end. Its output (both streams) is read to the end first.
+    static func run(cli: String, arguments: [String]) async -> CommandRun {
+        await BlockingWork.run { () -> CommandRun in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: cli)
-            p.arguments = args
+            p.arguments = arguments
             let pipe = Pipe()
             p.standardOutput = pipe
             p.standardError = pipe
@@ -112,7 +119,6 @@ public struct CLILoginItem: LoginItemControl {
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             p.waitUntilExit()
             return .exited(p.terminationStatus, String(decoding: data, as: UTF8.self))
-        }.value
-        if let message = Self.failureMessage(run) { throw LoginItemError(message) }
+        }
     }
 }

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 /// Why a connection attempt failed. Drives the daemon-down banner text.
 public enum ConnectFailure: Error, Sendable, Equatable {
@@ -14,7 +15,7 @@ public enum ConnectFailure: Error, Sendable, Equatable {
 
 /// One newline-delimited connection to the daemon. Blocking POSIX I/O on a reader
 /// thread, surfaced as an AsyncStream of lines. Safe to use from any task.
-// Sendable: `lock` guards `isClosed` and every write to `fd`; `fd`, `lines` and `continuation` never change after init.
+// Sendable: `lock` guards `isClosed`, `writers`, `fdClosed` and the closing of `fd`; `writeLock` keeps one write whole; the rest never changes after init.
 final class UnixSocketConnection: @unchecked Sendable {
     /// Each element is one message line without its trailing newline. Finishes when the
     /// peer closes or `close()` is called.
@@ -24,6 +25,14 @@ final class UnixSocketConnection: @unchecked Sendable {
     private let continuation: AsyncStream<Data>.Continuation
     private let lock = NSLock()
     private var isClosed = false
+    /// Writes that have passed the closed check and may still touch `fd`. The reader thread closes `fd` only when none
+    /// is left, so a write never meets a closed (or reused) descriptor, and `close()` never waits for a write.
+    private var writers = 0
+    private var fdClosed = false
+    /// Held for the whole of one write, so two messages never mix. Never taken by `close()`.
+    private let writeLock = NSLock()
+    /// Where `enqueue` does its blocking writes, in the order they were asked for.
+    private let writeQueue = DispatchQueue(label: "tadpole.socket.writer")
 
     /// A line longer than this ends the connection; the daemon never sends one.
     static let maxLineBytes = 16 * 1024 * 1024
@@ -72,15 +81,45 @@ final class UnixSocketConnection: @unchecked Sendable {
         return UnixSocketConnection(fd: fd)
     }
 
-    /// Writes one message and its newline. Throws `notConnected` when not one byte left (the
-    /// request was never sent), and `connectionLost` when the write broke part way (the daemon
-    /// may have read it).
+    /// Whether one queued write has been handed to the kernel in full. Read by the client when a request times out: a
+    /// write that is not done leaves half a message on the wire, so the connection is dropped.
+    final class WriteTicket: Sendable {
+        private let done = OSAllocatedUnfairLock(initialState: false)
+        var isDone: Bool { done.withLock { $0 } }
+        fileprivate func finish() { done.withLock { $0 = true } }
+    }
+
+    /// Queues one message for writing and returns at once. The write may block (a daemon that is not reading fills the
+    /// socket's buffer); it blocks a thread of the writer queue, never the caller. `completion` runs on that queue with
+    /// nil when the whole message left, or with why it did not (see `send`).
+    @discardableResult
+    func enqueue(_ message: Data, completion: @escaping @Sendable (ClientError?) -> Void) -> WriteTicket {
+        let ticket = WriteTicket()
+        writeQueue.async { [self] in
+            var failure: ClientError?
+            do { try send(message) } catch { failure = (error as? ClientError) ?? .connectionLost }
+            ticket.finish()
+            completion(failure)
+        }
+        return ticket
+    }
+
+    /// Writes one message and its newline, blocking until it has all left. Throws `notConnected` when not one byte left
+    /// (the request was never sent), and `connectionLost` when the write broke part way (the daemon may have read it).
+    /// `close()` wakes a write that waits on a full buffer: it then throws like any broken write.
     func send(_ message: Data) throws {
         var out = message
         out.append(0x0A)
+        writeLock.lock()
+        defer { writeLock.unlock() }
         lock.lock()
-        defer { lock.unlock() }
-        guard !isClosed else { throw ClientError.notConnected }
+        guard !isClosed else {
+            lock.unlock()
+            throw ClientError.notConnected
+        }
+        writers += 1
+        lock.unlock()
+        defer { endWrite() }
         var offset = 0
         try out.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
             while offset < buf.count {
@@ -94,8 +133,23 @@ final class UnixSocketConnection: @unchecked Sendable {
         }
     }
 
+    private func endWrite() {
+        lock.lock()
+        writers -= 1
+        closeDescriptorIfDone()
+        lock.unlock()
+    }
+
+    /// Caller holds `lock`.
+    private func closeDescriptorIfDone() {
+        if isClosed, writers == 0, !fdClosed {
+            fdClosed = true
+            Darwin.close(fd)
+        }
+    }
+
     /// Ends the connection. The reader thread observes EOF, finishes the stream and
-    /// releases the descriptor.
+    /// releases the descriptor. Never waits for a write: a write blocked on a full buffer is woken by the shutdown.
     func close() {
         lock.lock()
         defer { lock.unlock() }
@@ -117,11 +171,11 @@ final class UnixSocketConnection: @unchecked Sendable {
             }
             if pending.count > Self.maxLineBytes { break }
         }
-        // Mark closed under the write lock before releasing the descriptor so a late
-        // send can never write to a reused fd number.
+        // Mark closed under the lock before releasing the descriptor so a late send can never write to a reused fd
+        // number. A write still in flight closes it when it ends (`endWrite`).
         lock.lock()
         isClosed = true
-        Darwin.close(fd)
+        closeDescriptorIfDone()
         lock.unlock()
         continuation.finish()
     }
