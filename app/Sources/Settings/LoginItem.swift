@@ -109,7 +109,11 @@ public struct CLILoginItem: LoginItemControl {
             timeout: .seconds(60), mergeErrorIntoOutput: true)
         do {
             let out = try await ProgramRunner().run(request)
-            return .exited(out.status, String(decoding: out.stdout, as: UTF8.self))
+            // A task cancelled before the start never ran the command: nothing was changed, and it must not read as success.
+            guard out.didStart else { return .couldNotStart("cancelled before it started") }
+            // A command that was ended (timeout, cancel) did not finish its work, whatever status the signal left.
+            let status = out.outcome == .exited ? out.status : max(out.status, 1)
+            return .exited(status, String(decoding: out.stdout, as: UTF8.self))
         } catch let failure as ProgramRunner.StartFailure {
             return .couldNotStart(failure.reason)
         } catch {

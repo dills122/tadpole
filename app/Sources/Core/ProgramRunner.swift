@@ -92,6 +92,8 @@ public struct ProgramRunner: Sendable {
         public var stderrTruncated: Bool
         /// The child ended but a pipe stayed open (a grandchild holds it), so the output may be short.
         public var pipeStillOpen: Bool
+        /// False when nothing was started (the task was cancelled before the run): the child never ran.
+        public var didStart = true
 
         public var succeeded: Bool { outcome == .exited && status == 0 }
     }
@@ -167,7 +169,7 @@ public struct ProgramRunner: Sendable {
         if token?.isCancelled == true {
             return Output(
                 outcome: .cancelled, status: 0, stdout: Data(), stderr: Data(), stdoutTruncated: false,
-                stderrTruncated: false, pipeStillOpen: false)
+                stderrTruncated: false, pipeStillOpen: false, didStart: false)
         }
         do { try process.run() } catch { throw StartFailure(reason: String(describing: error)) }
         control.started()
