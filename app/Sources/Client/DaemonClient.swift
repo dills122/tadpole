@@ -39,6 +39,8 @@ public actor DaemonClient {
         var write: UnixSocketConnection.WriteTicket?
     }
     private var pending: [RequestId: Pending] = [:]
+    /// How many requests wait for an answer. Read by tests: a cancelled read frees its slot at once.
+    var pendingRequestCount: Int { pending.count }
 
     /// Arms a request's timeout: after the duration, call the closure. The real one sleeps on a task;
     /// tests pass one they fire by hand, so no test waits on the clock (checklist 3.4).
@@ -168,7 +170,12 @@ public actor DaemonClient {
         }
         connection = conn
         let reader = Task { [weak self] in
-            for await line in conn.lines { await self?.receive(line) }
+            for await frame in conn.lines {
+                    switch frame {
+                    case .line(let line): await self?.receive(line)
+                    case .tooLarge(let head): await self?.receiveTooLarge(head: head)
+                    }
+                }
             await self?.readerEnded(conn)
         }
 
@@ -294,15 +301,20 @@ public actor DaemonClient {
 
     /// Sends one request and decodes its result. Throws `ClientError`.
     /// `timeout` nil means `requestTimeout`.
+    ///
+    /// `cancellable` is for reads only (ADR-4): when the calling task is cancelled the call throws `CancellationError`
+    /// at once and its slot is free; an answer that comes later is ignored. A call that changes something is never
+    /// cancellable: the request has left, so the person must be told it "may have happened" (the wording of
+    /// `connectionLost` and `timeout`), and it ends only by its answer, a lost connection or its timeout.
     public func call<P: Codable & Sendable, R: Codable & Sendable>(
-        _ method: String, _ params: P, as: R.Type = R.self, timeout: Duration? = nil
+        _ method: String, _ params: P, as: R.Type = R.self, timeout: Duration? = nil, cancellable: Bool = false
     ) async throws -> R {
         guard state.isConnected else { throw ClientError.notConnected }
-        return try await rawCall(method, params, timeout: timeout)
+        return try await rawCall(method, params, timeout: timeout, cancellable: cancellable)
     }
 
     private func rawCall<P: Codable & Sendable, R: Codable & Sendable>(
-        _ method: String, _ params: P, timeout: Duration? = nil
+        _ method: String, _ params: P, timeout: Duration? = nil, cancellable: Bool = false
     ) async throws -> R {
         guard let conn = connection else { throw ClientError.notConnected }
         let id = RequestId.int(nextId)
@@ -315,17 +327,22 @@ public actor DaemonClient {
         }
 
         let timeout = timeout ?? requestTimeout
-        let timer = self.timer
-        let data: Data = try await withCheckedThrowingContinuation { continuation in
-            // The timeout is armed before the write is queued, and the write never runs on this actor: a daemon that is
-            // not reading (an inline removal) can block it for as long as it likes (swift-audit B3, G).
-            var request = Pending(continuation: continuation, connection: conn)
-            request.timer = timer(timeout) { [weak self] in await self?.expire(id) }
-            request.write = conn.enqueue(payload) { [weak self] failure in
-                guard let failure else { return }
-                Task { await self?.writeFailed(id, failure) }
+        let data: Data
+        if cancellable {
+            // Nothing is sent for a task that is already cancelled. The request is registered before this task
+            // suspends, so a cancel that arrives at any later moment finds it.
+            if Task.isCancelled { throw CancellationError() }
+            data = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation {
+                    register($0, id: id, on: conn, payload: payload, timeout: timeout)
+                }
+            } onCancel: {
+                Task { await self.cancelRead(id) }
             }
-            pending[id] = request
+        } else {
+            data = try await withCheckedThrowingContinuation {
+                register($0, id: id, on: conn, payload: payload, timeout: timeout)
+            }
         }
         do {
             return try decoder.decode(RPCResponse<R>.self, from: data).result
@@ -334,10 +351,32 @@ public actor DaemonClient {
         }
     }
 
-    private func expire(_ id: RequestId) {
+    /// Arms a request's timeout, queues its write and records it as waiting. Runs on the actor, inside the continuation
+    /// body, so nothing can answer or cancel the request before it is recorded.
+    private func register(
+        _ continuation: CheckedContinuation<Data, Error>, id: RequestId, on conn: UnixSocketConnection, payload: Data,
+        timeout: Duration
+    ) {
+        // The timeout is armed before the write is queued, and the write never runs on this actor: a daemon that is
+        // not reading (an inline removal) can block it for as long as it likes (swift-audit B3, G).
+        var request = Pending(continuation: continuation, connection: conn)
+        request.timer = timer(timeout) { [weak self] in await self?.expire(id) }
+        request.write = conn.enqueue(payload) { [weak self] failure in
+            guard let failure else { return }
+            Task { await self?.writeFailed(id, failure) }
+        }
+        pending[id] = request
+    }
+
+    private func expire(_ id: RequestId) { drop(id, throwing: ClientError.timeout) }
+
+    /// The task of a read was cancelled: it ends now. A reply that still arrives matches nothing and is ignored.
+    private func cancelRead(_ id: RequestId) { drop(id, throwing: CancellationError()) }
+
+    private func drop(_ id: RequestId, throwing error: Error) {
         guard let request = pending.removeValue(forKey: id) else { return }
         request.timer?.cancel()
-        request.continuation.resume(throwing: ClientError.timeout)
+        request.continuation.resume(throwing: error)
         // Half a request on the wire: nothing written after it could be read as a message. End this connection; the
         // run loop reconnects.
         if let write = request.write, !write.isDone { request.connection.close() }
@@ -385,6 +424,20 @@ public actor DaemonClient {
         } else {
             continuation.resume(returning: line)
         }
+    }
+
+    /// A reply over the size cap was dropped as it arrived. Its request, found by the id at the start of the line, fails
+    /// with `replyTooLarge` and the connection stays up: a reconnect would only ask for the same thing again (ADR-4).
+    /// A line with no id is a notification, which is only a hint: it becomes a resync, so nothing is missed.
+    private func receiveTooLarge(head: Data) {
+        log(ConnectionLogEntry(category: .replyTooLarge))
+        guard let number = LineFramer.requestId(inHead: head) else {
+            events.yield(.notification(.resync(Resync(subscriptionId: "app", seq: 0, reason: .eventsDropped))))
+            return
+        }
+        guard let request = pending.removeValue(forKey: .int(number)) else { return }
+        request.timer?.cancel()
+        request.continuation.resume(throwing: ClientError.replyTooLarge)
     }
 
     /// Type and coding path only. Never the message content.

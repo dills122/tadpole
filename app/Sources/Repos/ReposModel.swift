@@ -135,6 +135,8 @@ public final class ReposModel {
             guard feed.accepts(ticket) else { return }
             listVersion += 1
             feed.succeeded(loaded, at: refreshDate())
+        } catch is CancellationError {
+            return  // a cancelled read is not a failure: nothing to show (ADR-4)
         } catch {
             guard feed.accepts(ticket) else { return }
             feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))

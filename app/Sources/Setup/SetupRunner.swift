@@ -53,38 +53,32 @@ public struct ProcessSetupRunner: SetupRunner {
         self.workingDirectory = workingDirectory
     }
 
+    /// How long the runner waits at most. Far past the model's own five-minute "stop waiting" (#662): that is the
+    /// owner-approved limit, and it never ends the helper; this one only keeps the wait from being unbounded.
+    static let longestWait: Duration = .seconds(24 * 60 * 60)
+
     public func run(arguments: [String]) async throws -> SetupRunOutput {
         guard FileManager.default.isExecutableFile(atPath: program.path) else { throw SetupRunError.programMissing }
-        let program = program, home = home, directory = workingDirectory
-        return try await BlockingWork.runThrowing { () throws -> SetupRunOutput in
-            let process = Process()
-            process.executableURL = program
-            process.arguments = arguments
-            process.currentDirectoryURL = directory
-            // A small, fixed environment: the person's HOME and a plain PATH, so setup reads the same shell and Git
-            // a Terminal would, and nothing odd leaks in. SHELL lets it pick the right shell file for the PATH line.
-            var environment = ["HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
-            if let shell = ProcessInfo.processInfo.environment["SHELL"] { environment["SHELL"] = shell }
-            process.environment = environment
-            // Standard output comes through a pipe that is read to the end; standard error goes to a temporary file, so
-            // neither can fill up and stall the program, and no second reader thread is needed.
-            let out = Pipe()
-            let errFile = FileManager.default.temporaryDirectory.appendingPathComponent("tadpole-setup-\(UUID().uuidString).err")
-            guard FileManager.default.createFile(atPath: errFile.path, contents: nil),
-                  let errHandle = try? FileHandle(forWritingTo: errFile)
-            else { throw SetupRunError.couldNotStart }
-            defer { try? FileManager.default.removeItem(at: errFile) }
-            process.standardOutput = out
-            process.standardError = errHandle
-            do { try process.run() } catch {
-                try? errHandle.close()
-                throw SetupRunError.programMissing
-            }
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            try? errHandle.close()
-            let errText = (try? Data(contentsOf: errFile)).map { String(decoding: $0, as: UTF8.self) } ?? ""
-            return SetupRunOutput(exitCode: process.terminationStatus, stdout: String(decoding: data, as: UTF8.self), stderr: errText)
+        // A small, fixed environment: the person's HOME and a plain PATH, so setup reads the same shell and Git
+        // a Terminal would, and nothing odd leaks in. SHELL lets it pick the right shell file for the PATH line.
+        var environment = ["HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        if let shell = ProcessInfo.processInfo.environment["SHELL"] { environment["SHELL"] = shell }
+        // `.stopWaiting`: the helper is never ended by the app, only waited for (ADR-4.3, #662); it may be between two writes.
+        let request = ProgramRunner.Request(
+            program: program, arguments: arguments, environment: environment, timeout: Self.longestWait,
+            workingDirectory: workingDirectory, whenTimedOut: .stopWaiting, stdoutLimit: 8 * 1024 * 1024,
+            stderrLimit: 1024 * 1024)
+        let output: ProgramRunner.Output
+        do {
+            // An unstructured task: the helper's wait is never cancelled from here, as before (the model resumes its
+            // own wait instead of cancelling this one).
+            output = try await Task { try await ProgramRunner().run(request) }.value
+        } catch is ProgramRunner.StartFailure {
+            throw SetupRunError.programMissing
         }
+        guard output.outcome == .exited else { throw SetupRunError.couldNotStart }
+        return SetupRunOutput(
+            exitCode: output.status, stdout: String(decoding: output.stdout, as: UTF8.self),
+            stderr: String(decoding: output.stderr, as: UTF8.self))
     }
 }
