@@ -58,7 +58,8 @@ public enum StatusMapping {
             return kind == .main
                 ? .init("Main checkout", symbol: "folder")
                 : .init("Outside Tadpole", symbol: "minus.circle")
-        case .unknown: return .init("Unknown", symbol: unknownSymbol)
+        // A state this app has not heard of (ADR-1.2) is worded as the service's own "cannot tell": never as covered.
+        case .unknown, .unrecognized: return .init("Unknown", symbol: unknownSymbol)
         }
     }
 
@@ -146,7 +147,7 @@ public enum StatusMapping {
         case .recentChange?: return "It changed a moment ago, so Tadpole is waiting. Not covered yet."
         case .awaitingSettle?: return "Tadpole is waiting for it to settle. Not covered yet."
         case .permissionUnknown?: return "Tadpole is not sure it may look at it. Not covered yet."
-        case nil: return "Tadpole is still checking. Not covered yet."
+        case nil, .unrecognized?: return "Tadpole is still checking. Not covered yet."
         }
     }
 }

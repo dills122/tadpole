@@ -67,7 +67,7 @@ public enum WorktreeTableQuery {
             switch row.coverage.state {
             case .missed: return .rank(0)
             case .pending: return .rank(1)
-            case .unknown: return .rank(2)
+            case .unknown, .unrecognized: return .rank(2)
             case .unmanaged: return .rank(3)
             case .managed: return .rank(4)
             }

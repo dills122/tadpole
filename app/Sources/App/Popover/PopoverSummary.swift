@@ -150,6 +150,8 @@ public struct PopoverSummary: Equatable, Sendable {
             guard !mine.isEmpty else { continue }
             lines.append(line(kind, mine, repoNames: repoNames, volumeNames: volumeNames))
         }
+        // Only kinds this app has not heard of (ADR-1.2): no line to show, so no card.
+        guard !lines.isEmpty else { return nil }
         let missed = items.contains { $0.kind == .missedCoverage }
         return AttentionCard(lines: Array(lines.prefix(maxAttentionLines)), note: missed ? missedNote : nil)
     }
@@ -181,6 +183,8 @@ public struct PopoverSummary: Equatable, Sendable {
             return "\(repos.count) repositories were moved"
         case .daemonTrouble:
             return "The Tadpole service reported a problem"
+        case .unrecognized:
+            return ""  // never asked: the loop above lists the kinds this app knows (ADR-1.2)
         }
     }
 }

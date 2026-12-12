@@ -8,8 +8,13 @@ public enum DownReason: Sendable, Equatable {
     case refused
     case permissionDenied
     case connectionLost
-    /// The socket answered but the handshake failed.
+    /// The socket answered but the handshake failed for a reason other than an unreadable answer. The text is one
+    /// word from a closed set (`timeout`, `closed`, `rejected`, `other`), never anything the service said.
     case handshakeFailed(String)
+    /// The service answered the handshake with something this app cannot read (ADR-1.5): a value or a field the
+    /// models do not accept. It is running; the app is the one that does not understand. The text is the model type
+    /// and coding path ("StatusResult at daemon.pid"), never the content.
+    case unreadableAnswer(String)
     case unreachable(String)
 }
 

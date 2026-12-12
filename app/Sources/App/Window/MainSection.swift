@@ -70,6 +70,7 @@ public enum MainSection: String, CaseIterable, Identifiable, Sendable, Hashable 
         case .volumeOffline, .repoMoved: return .overview
         case .missedCoverage: return .launcherCoverage
         case .daemonTrouble: return .settings
+        case .unrecognized: return .attention
         }
     }
 }
@@ -78,7 +79,8 @@ public enum MainSection: String, CaseIterable, Identifiable, Sendable, Hashable 
 /// for the disk kinds). Seven `missed_coverage` items in one repository are one group.
 public enum AttentionGroups {
     public static func count(_ items: [AttentionItem]) -> Int {
-        Set(items.map { item -> String in
+        // A kind this app has not heard of has no line on the Attention page, so it is not counted (ADR-1.2).
+        Set(items.filter { !$0.kind.isUnrecognized }.map { item -> String in
             switch item.kind {
             case .lowSpace, .volumeOffline: return "\(item.kind.rawValue):\(item.volumeId ?? "")"
             default: return "\(item.kind.rawValue):\(item.repoId ?? "")"

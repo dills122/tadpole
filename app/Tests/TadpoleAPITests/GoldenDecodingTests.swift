@@ -163,9 +163,10 @@ final class GoldenDecodingTests: XCTestCase {
     func testStatusGoldenCarriesTypedDelegations() throws {
         let data = try Data(contentsOf: goldenDir.appendingPathComponent("diagnostics.status.response.json"))
         let r = try Self.decoder.decode(RPCResponse<StatusResult>.self, from: data).result
-        XCTAssertEqual(r.delegations.count, 3)
-        XCTAssertEqual(r.delegations.first?.reason, .postCheckoutHook)
-        XCTAssertEqual(r.delegations.first?.count, 3)
+        let delegations = try XCTUnwrap(r.delegations, "the golden status reports its delegations")
+        XCTAssertEqual(delegations.count, 3)
+        XCTAssertEqual(delegations.first?.reason, .postCheckoutHook)
+        XCTAssertEqual(delegations.first?.count, 3)
     }
 
     func settingsGet(_ name: String) throws -> RPCResponse<SettingsGetResult> {

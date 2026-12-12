@@ -81,8 +81,9 @@ public struct CoverageExplanation: Equatable, Sendable {
             headline = "\(managed) of \(total) worktrees were made through Tadpole. The rest were not, or Tadpole cannot tell."
         }
 
+        // A reason this app has not heard of has no sentence yet (ADR-1.2), so it is left out of the lines.
         var perReason: [DelegateReason: Int] = [:]
-        for d in status.delegations where repo == nil || d.repoId == repo?.id {
+        for d in status.delegations ?? [] where !d.reason.isUnrecognized && (repo == nil || d.repoId == repo?.id) {
             perReason[d.reason, default: 0] += d.count
         }
         let delegations = DelegateReason.allCases.compactMap { reason -> DelegationLine? in
@@ -136,7 +137,8 @@ public struct CoverageExplanation: Equatable, Sendable {
             (label, detail) = ("Being checked", pendingText(l.coverage.reason))
         case .unmanaged:
             (label, detail) = ("Bypasses Tadpole", "It creates worktrees without Tadpole. Those worktrees are not covered.")
-        case .unknown:
+        case .unknown, .unrecognized:
+            // A state this app has not heard of is worded as "not known", never as covered (ADR-1.3).
             (label, detail) = ("Not known", "Tadpole could not tell. Treat it as not covered.")
         }
         return LauncherLine(launcher: l.launcher, state: l.coverage.state, label: label, detail: detail)
@@ -148,7 +150,7 @@ public struct CoverageExplanation: Equatable, Sendable {
         case .recentChange?: return "It changed a moment ago, so Tadpole is waiting. Not covered yet."
         case .awaitingSettle?: return "Tadpole is waiting for it to settle. Not covered yet."
         case .permissionUnknown?: return "Tadpole is not sure it may look at it. Not covered yet."
-        case nil: return "Tadpole is still checking. Not covered yet."
+        case nil, .unrecognized?: return "Tadpole is still checking. Not covered yet."
         }
     }
 
@@ -220,6 +222,7 @@ public struct CoverageExplanation: Equatable, Sendable {
         case .noSource: return "because no existing worktree was available to copy from"
         case .volumeUnsupported: return "because the disk does not support copy-on-write clones"
         case .volumeUnknown: return "because Tadpole could not tell what the disk supports"
+        case .unrecognized: return ""  // never asked: unrecognized reasons are left out of every line (ADR-1.2)
         }
     }
 }

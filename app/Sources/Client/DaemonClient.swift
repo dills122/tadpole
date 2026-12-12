@@ -19,6 +19,9 @@ public actor DaemonClient {
     public nonisolated let removalTimeout: Duration
     private let timer: RequestTimer
     private let reconnectSleeper: ReconnectSleeper
+    private let log: @Sendable (ConnectionLogEntry) -> Void
+    /// The last entry written, so a retry that fails the same way is not logged again.
+    private var lastLogged: ConnectionLogEntry?
     private let decoder = TadpoleCoding.makeDecoder()
     private let encoder = TadpoleCoding.makeEncoder()
 
@@ -57,7 +60,8 @@ public actor DaemonClient {
         requestTimeout: Duration = .seconds(10),
         removalTimeout: Duration = .seconds(300),
         timer: @escaping RequestTimer = DaemonClient.sleepingTimer,
-        reconnectSleeper: @escaping ReconnectSleeper = { try? await Task.sleep(for: $0) }
+        reconnectSleeper: @escaping ReconnectSleeper = { try? await Task.sleep(for: $0) },
+        log: @escaping @Sendable (ConnectionLogEntry) -> Void = ConnectionLogEntry.writeToSystemLog
     ) {
         self.socketPath = socketPath
         self.policy = policy
@@ -65,6 +69,7 @@ public actor DaemonClient {
         self.removalTimeout = removalTimeout
         self.timer = timer
         self.reconnectSleeper = reconnectSleeper
+        self.log = log
     }
 
     // MARK: Observation
@@ -77,6 +82,15 @@ public actor DaemonClient {
 
     /// Yields `.connected` after each (re)subscription and every server notification.
     public nonisolated func eventUpdates() -> AsyncStream<ClientEvent> { events.stream() }
+
+    /// Every state change goes through here: it reaches the observers, and the log when it is a change.
+    private func publish(_ state: ConnectionState) {
+        states.yield(state)
+        let entry = ConnectionLogEntry(state)
+        guard entry != lastLogged else { return }
+        lastLogged = entry
+        log(entry)
+    }
 
     // MARK: Lifecycle
 
@@ -104,7 +118,7 @@ public actor DaemonClient {
         // A `start()` made while this stop waited owns the connection and the requests now; touching them would undo it.
         guard runTask == nil else { return }
         failPending(with: ClientError.connectionLost)
-        states.yield(.idle)
+        publish(.idle)
     }
 
     private func runLoop() async {
@@ -112,20 +126,20 @@ public actor DaemonClient {
         while !Task.isCancelled {
             // Keep the last failure visible during retries. A successful session publishes
             // its connected state itself; trying again is not a recovery.
-            if failures == 0 { states.yield(.connecting(attempt: failures)) }
+            if failures == 0 { publish(.connecting(attempt: failures)) }
             let outcome = await runSession()
             if Task.isCancelled { return }
             switch outcome {
             case .ended(let sawConnected):
                 // A session that came up resets the backoff.
                 failures = sawConnected ? 1 : failures + 1
-                states.yield(.daemonDown(.connectionLost, attempt: failures))
+                publish(.daemonDown(.connectionLost, attempt: failures))
             case .down(let reason):
                 failures += 1
-                states.yield(.daemonDown(reason, attempt: failures))
+                publish(.daemonDown(reason, attempt: failures))
             case .incompatible(let supported):
                 failures += 1
-                states.yield(.incompatible(supported: supported))
+                publish(.incompatible(supported: supported))
             }
             await reconnectSleeper(policy.delay(forAttempt: failures))
         }
@@ -170,7 +184,7 @@ public actor DaemonClient {
             conn.close()
             await reader.value
             teardown(conn)
-            return .down(.handshakeFailed("\(error)"))
+            return .down(Self.handshakeFailure(error))
         }
 
         if case .connected(let status) = connectedState, status.apiVersion != tadpoleAPIVersion {
@@ -180,7 +194,7 @@ public actor DaemonClient {
             return .incompatible([status.apiVersion])
         }
 
-        states.yield(connectedState)
+        publish(connectedState)
         var probe: Task<Void, Never>?
         if case .registryUnavailable = connectedState {
             // The daemon is up but its registry is not. Keep asking until it recovers.
@@ -195,10 +209,29 @@ public actor DaemonClient {
             recoveredIncompatible = nil
             return .incompatible(supported)
         }
+        if let path = recoveredUnreadable {
+            recoveredUnreadable = nil
+            return .down(.unreadableAnswer(path))
+        }
         return .ended(sawConnected: true)
     }
 
     private var recoveredIncompatible: [String]?
+    /// The coding path of a status the registry probe could not read, held until the session ends.
+    private var recoveredUnreadable: String?
+
+    /// Why the handshake failed. A reply the models cannot read (an unknown strict value, a missing required field)
+    /// is its own reason: the service is running, and the app is the one that cannot read what it said (ADR-1.5).
+    /// Every other failure is one word from a closed set, never the error text.
+    static func handshakeFailure(_ error: Error) -> DownReason {
+        switch error {
+        case ClientError.decoding(let what): return .unreadableAnswer(what)
+        case ClientError.timeout: return .handshakeFailed("timeout")
+        case ClientError.connectionLost, ClientError.notConnected: return .handshakeFailed("closed")
+        case ClientError.rpc: return .handshakeFailed("rejected")
+        default: return .handshakeFailed("other")
+        }
+    }
 
     /// While the registry is unavailable: re-probe diagnostics.status with the reconnect
     /// backoff. On success, move to `.connected` and tell models to refetch.
@@ -215,13 +248,17 @@ public actor DaemonClient {
                     conn.close()
                     return
                 }
-                states.yield(.connected(status))
+                publish(.connected(status))
                 events.yield(.connected)
                 return
             } catch ClientError.rpc(let e) where e.data.kind == "registry_unavailable" {
                 continue
             } catch ClientError.timeout {
                 continue
+            } catch ClientError.decoding(let path) {
+                recoveredUnreadable = path
+                conn.close()
+                return
             } catch {
                 return  // connection lost: the session loop reconnects
             }
@@ -355,8 +392,10 @@ public actor DaemonClient {
         guard let e = error as? DecodingError else { return "\(type)" }
         let path: [CodingKey]
         switch e {
-        case .typeMismatch(_, let c), .valueNotFound(_, let c), .keyNotFound(_, let c), .dataCorrupted(let c):
+        case .typeMismatch(_, let c), .valueNotFound(_, let c), .dataCorrupted(let c):
             path = c.codingPath
+        // The context of a missing key ends at its container; the key is the useful part of the path.
+        case .keyNotFound(let key, let c): path = c.codingPath + [key]
         @unknown default: path = []
         }
         return "\(type) at \(path.map(\.stringValue).joined(separator: "."))"

@@ -246,6 +246,9 @@ public struct SettingsPresentation: Equatable, Sendable {
             case .daemonTrouble:
                 title = "The Tadpole service reported a problem"
                 detail = "If it keeps happening, stop and start it again. " + ServiceGuidance.stop
+            case .unrecognized:
+                // A kind this app has not heard of (ADR-1.2): kept in the status, no words for it yet.
+                continue
             }
             out.append(AttentionLine(id: key, source: .daemon(item.kind), title: title, detail: detail, actions: actions))
         }

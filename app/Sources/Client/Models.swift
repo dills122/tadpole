@@ -8,6 +8,50 @@ import Foundation
 // The app is thin: these are plain data carriers. Values such as settings.get
 // `resolved.*.effective` arrive already computed by the daemon.
 
+// MARK: - Wire compatibility (ADR-1, docs/standards/swift-macos-guide.md section 8)
+
+/// An enum whose unknown value is advisory: a newer service may add values without a version change, and the
+/// app must still connect and read everything else (ADR-1.2). A value the app has not heard of decodes as
+/// `.unrecognized(name)` and keeps its wire name. It means "do not decide anything from this"; it is never
+/// "removable", "clean" or "covered".
+///
+/// Only advisory or display enums conform: attention kind, delegation and pending reasons, registry and
+/// launcher states, resync reason. A value that decides what is safe (cleanup groups and reasons, protections,
+/// removal blockers, statuses and reasons, presence, management, availability) stays a plain closed enum, and
+/// an unknown one fails the read (ADR-1.3). `WireCompatibilityTests` checks both lists.
+public protocol AdvisoryWireEnum: RawRepresentable, Codable, Sendable, Hashable where RawValue == String {
+    /// Every value the app knows, in the order the app words them. Not the unrecognized one.
+    static var known: [Self] { get }
+    /// The value for a wire name the app has not heard of. Its `rawValue` is that name.
+    static func unrecognized(_ name: String) -> Self
+}
+
+extension AdvisoryWireEnum {
+    /// The known value with this wire name, else an unrecognized one that keeps the name.
+    static func parse(_ name: String) -> Self { known.first { $0.rawValue == name } ?? .unrecognized(name) }
+
+    public init(rawValue: String) { self = Self.parse(rawValue) }
+
+    /// True for a value the app has not heard of.
+    public var isUnrecognized: Bool { !Self.known.contains { $0.rawValue == rawValue } }
+
+    /// The wire name of a value the app has not heard of; nil for a known one.
+    public var unrecognizedName: String? { isUnrecognized ? rawValue : nil }
+
+    /// Two values are the same when their wire names are: `unrecognized("x")` is the value `x` names.
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.rawValue == rhs.rawValue }
+    public func hash(into hasher: inout Hasher) { hasher.combine(rawValue) }
+
+    public init(from decoder: Decoder) throws {
+        self = Self.parse(try decoder.singleValueContainer().decode(String.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
 // MARK: - Enums
 
 public enum BackendKind: String, Codable, Sendable { case clone, vfs }
@@ -17,12 +61,43 @@ public enum Availability: String, Codable, Sendable {
     case volumeOffline = "volume_offline"
     case unknown
 }
-public enum CoverageState: String, Codable, Sendable { case managed, pending, missed, unmanaged, unknown }
-public enum PendingReason: String, Codable, Sendable {
-    case busyProcess = "busy_process"
-    case recentChange = "recent_change"
-    case awaitingSettle = "awaiting_settle"
-    case permissionUnknown = "permission_unknown"
+/// Advisory (ADR-1.2). `unknown` is what the service says when it cannot tell; `unrecognized` is a state this
+/// app has not heard of. Both read as "not covered" wherever the app words coverage.
+public enum CoverageState: AdvisoryWireEnum {
+    case managed, pending, missed, unmanaged, unknown
+    case unrecognized(String)
+
+    public static let known: [CoverageState] = [
+        .managed, .pending, .missed, .unmanaged, .unknown,
+    ]
+    public var rawValue: String {
+        switch self {
+        case .managed: return "managed"
+        case .pending: return "pending"
+        case .missed: return "missed"
+        case .unmanaged: return "unmanaged"
+        case .unknown: return "unknown"
+        case .unrecognized(let name): return name
+        }
+    }
+}
+/// Advisory (ADR-1.2).
+public enum PendingReason: AdvisoryWireEnum {
+    case busyProcess, recentChange, awaitingSettle, permissionUnknown
+    case unrecognized(String)
+
+    public static let known: [PendingReason] = [
+        .busyProcess, .recentChange, .awaitingSettle, .permissionUnknown,
+    ]
+    public var rawValue: String {
+        switch self {
+        case .busyProcess: return "busy_process"
+        case .recentChange: return "recent_change"
+        case .awaitingSettle: return "awaiting_settle"
+        case .permissionUnknown: return "permission_unknown"
+        case .unrecognized(let name): return name
+        }
+    }
 }
 public enum WorktreeKind: String, Codable, Sendable { case main, linked }
 public enum Presence: String, Codable, Sendable {
@@ -64,14 +139,42 @@ public enum RemovalReason: String, Codable, Sendable {
     case error
 }
 public enum LowSpaceMode: String, Codable, Sendable { case warn, decline }
-public enum AttentionKind: String, Codable, Sendable {
-    case missedCoverage = "missed_coverage"
-    case daemonTrouble = "daemon_trouble"
-    case lowSpace = "low_space"
-    case volumeOffline = "volume_offline"
-    case repoMoved = "repo_moved"
+/// Advisory (ADR-1.2): a newer service may add a kind. The app keeps the item and has no words for it yet.
+public enum AttentionKind: AdvisoryWireEnum {
+    case missedCoverage, daemonTrouble, lowSpace, volumeOffline, repoMoved
+    case unrecognized(String)
+
+    public static let known: [AttentionKind] = [
+        .missedCoverage, .daemonTrouble, .lowSpace, .volumeOffline, .repoMoved,
+    ]
+    public var rawValue: String {
+        switch self {
+        case .missedCoverage: return "missed_coverage"
+        case .daemonTrouble: return "daemon_trouble"
+        case .lowSpace: return "low_space"
+        case .volumeOffline: return "volume_offline"
+        case .repoMoved: return "repo_moved"
+        case .unrecognized(let name): return name
+        }
+    }
 }
-public enum RegistryState: String, Codable, Sendable { case ok, rebuilding, error }
+/// Advisory (ADR-1.2).
+public enum RegistryState: AdvisoryWireEnum {
+    case ok, rebuilding, error
+    case unrecognized(String)
+
+    public static let known: [RegistryState] = [
+        .ok, .rebuilding, .error,
+    ]
+    public var rawValue: String {
+        switch self {
+        case .ok: return "ok"
+        case .rebuilding: return "rebuilding"
+        case .error: return "error"
+        case .unrecognized(let name): return name
+        }
+    }
+}
 public enum EventTopic: String, Codable, Sendable { case repos, worktrees, attention, settings }
 public enum ChangeKind: String, Codable, Sendable { case added, updated, removed }
 public enum WorktreeField: String, Codable, Sendable {
@@ -80,9 +183,21 @@ public enum WorktreeField: String, Codable, Sendable {
     case merge, activity, cleanup, space
 }
 public enum SettingsScope: String, Codable, Sendable { case app, repo }
-public enum ResyncReason: String, Codable, Sendable {
-    case eventsDropped = "events_dropped"
-    case daemonRestarted = "daemon_restarted"
+/// Advisory (ADR-1.2). Any resync means "read everything again", whatever the reason.
+public enum ResyncReason: AdvisoryWireEnum {
+    case eventsDropped, daemonRestarted
+    case unrecognized(String)
+
+    public static let known: [ResyncReason] = [
+        .eventsDropped, .daemonRestarted,
+    ]
+    public var rawValue: String {
+        switch self {
+        case .eventsDropped: return "events_dropped"
+        case .daemonRestarted: return "daemon_restarted"
+        case .unrecognized(let name): return name
+        }
+    }
 }
 
 // MARK: - Domain
@@ -149,15 +264,42 @@ public struct WorktreeSpace: Codable, Sendable, Equatable {
     public let unmeasurable: Unmeasurable
 }
 
-/// Why a request was handed to plain Git. Raw values are the wire names.
-public enum DelegateReason: String, Codable, Sendable, CaseIterable {
-    case forceFlag = "force_flag", resetBranchFlag = "reset_branch_flag", orphanFlag = "orphan_flag",
-         noCheckoutFlag = "no_checkout_flag", sparseCheckout = "sparse_checkout",
-         partialClone = "partial_clone", submodules, transformingAttributes = "transforming_attributes",
-         transformingConfig = "transforming_config", postCheckoutHook = "post_checkout_hook",
-         hooksUnresolved = "hooks_unresolved", staleFacts = "stale_facts",
-         factsUnavailable = "facts_unavailable", startPointMoved = "start_point_moved",
-         noSource = "no_source", volumeUnsupported = "volume_unsupported", volumeUnknown = "volume_unknown"
+/// Why a request was handed to plain Git (advisory, ADR-1.2). `allCases` lists the reasons the app knows, in the
+/// order it words them; an unrecognized reason is counted but has no sentence yet.
+public enum DelegateReason: AdvisoryWireEnum, CaseIterable {
+    case forceFlag, resetBranchFlag, orphanFlag, noCheckoutFlag, sparseCheckout, partialClone, submodules,
+         transformingAttributes, transformingConfig, postCheckoutHook, hooksUnresolved, staleFacts,
+         factsUnavailable, startPointMoved, noSource, volumeUnsupported, volumeUnknown
+    case unrecognized(String)
+
+    public static let known: [DelegateReason] = [
+        .forceFlag, .resetBranchFlag, .orphanFlag, .noCheckoutFlag, .sparseCheckout, .partialClone,
+        .submodules, .transformingAttributes, .transformingConfig, .postCheckoutHook, .hooksUnresolved,
+        .staleFacts, .factsUnavailable, .startPointMoved, .noSource, .volumeUnsupported, .volumeUnknown,
+    ]
+    public var rawValue: String {
+        switch self {
+        case .forceFlag: return "force_flag"
+        case .resetBranchFlag: return "reset_branch_flag"
+        case .orphanFlag: return "orphan_flag"
+        case .noCheckoutFlag: return "no_checkout_flag"
+        case .sparseCheckout: return "sparse_checkout"
+        case .partialClone: return "partial_clone"
+        case .submodules: return "submodules"
+        case .transformingAttributes: return "transforming_attributes"
+        case .transformingConfig: return "transforming_config"
+        case .postCheckoutHook: return "post_checkout_hook"
+        case .hooksUnresolved: return "hooks_unresolved"
+        case .staleFacts: return "stale_facts"
+        case .factsUnavailable: return "facts_unavailable"
+        case .startPointMoved: return "start_point_moved"
+        case .noSource: return "no_source"
+        case .volumeUnsupported: return "volume_unsupported"
+        case .volumeUnknown: return "volume_unknown"
+        case .unrecognized(let name): return name
+        }
+    }
+    public static var allCases: [DelegateReason] { known }
 }
 
 public struct DelegationCount: Codable, Sendable, Equatable {
@@ -481,7 +623,9 @@ public struct StatusResult: Codable, Sendable, Equatable {
     public let volumes: [Volume]
     public let counts: StatusCounts
     public let launchers: [LauncherCoverage]
-    public let delegations: [DelegationCount]
+    /// Optional on purpose (ADR-1.4): added after the first release of the contract, so an older service may not
+    /// send it. nil means "not reported by this service", which is not the same as none.
+    public let delegations: [DelegationCount]?
     public let attention: [AttentionItem]
 }
 public struct SubscribeParams: Codable, Sendable, Equatable {
