@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 import TadpoleClient
+import TadpoleCore
 import TadpoleRepos
 import TadpoleTestSupport
 import TadpoleUI
@@ -74,7 +75,7 @@ final class RepoOpenBlankTests: XCTestCase {
 
     /// The Overview's list: the one repository, with the counts the daemon gave it.
     private struct SoloRepos: ReposSource {
-        func load() async throws -> (list: ReposListResult, attention: [AttentionItem]) {
+        func load() async throws -> ReposListResult {
             let list: ReposListResult = try goldenResult("repos.list") { r in
                 var repo = (r["repos"] as! [[String: Any]])[0]
                 repo["id"] = RepoOpenBlankTests.repoId
@@ -85,7 +86,7 @@ final class RepoOpenBlankTests: XCTestCase {
                                   "needs_review": 0, "ready_to_remove": 0]
                 r["repos"] = [repo]
             }
-            return (list, [])
+            return list
         }
     }
 
@@ -95,7 +96,7 @@ final class RepoOpenBlankTests: XCTestCase {
             policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
         let model = AppModel(
             client: client, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(),
-            repos: ReposModel(source: SoloRepos()), worktreesSource: ShapedSource(shape: shape))
+            reposSource: SoloRepos(), worktreesSource: ShapedSource(shape: shape))
         await model.repos.refresh()
         return model
     }
