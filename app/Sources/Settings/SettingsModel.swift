@@ -77,6 +77,42 @@ public final class SettingsModel {
         self.login = login
     }
 
+    /// How a burst of events is waited out. Tests replace it, so that no clock is involved.
+    @ObservationIgnored var refreshSleeper: RefreshCoalescer.Sleeper = { try? await Task.sleep(for: $0) }
+    @ObservationIgnored private var eventTask: Task<Void, Never>?
+    @ObservationIgnored private var eventRefresh: RefreshCoalescer?
+
+    /// Reads again (after `refreshNow`'s first read) whenever the service connects, says its attention, settings or
+    /// repositories changed, or asks for a resync. Events are hints: a burst becomes one read and at most one more.
+    /// Without this the page keeps "The Tadpole service is not running" after the service is back (audit item J, #722).
+    public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
+        eventTask?.cancel()
+        eventRefresh?.cancel()
+        let coalescer = RefreshCoalescer(sleeper: refreshSleeper) { [weak self] in await self?.refresh() }
+        eventRefresh = coalescer
+        eventTask = Task { [weak self] in
+            if refreshNow { await self?.refresh() }
+            for await event in events {
+                guard !Task.isCancelled else { return }
+                switch event {
+                case .connected, .notification(.resync), .notification(.attentionChanged), .notification(.settingsChanged),
+                    .notification(.repoChanged):
+                    coalescer.request()
+                case .notification(.worktreeChanged):
+                    break
+                }
+            }
+        }
+    }
+
+    /// Ends the observation: no more reads from events.
+    public func stop() {
+        eventTask?.cancel()
+        eventTask = nil
+        eventRefresh?.cancel()
+        eventRefresh = nil
+    }
+
     public func refresh() async {
         let ticket = newest.begin()
         let savesBefore = savesAccepted

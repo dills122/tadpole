@@ -97,7 +97,18 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     /// The service's own words (`WorktreesPresentation.Detail`, unchanged): the inspector keeps them behind its Details line.
     public let details: [WorktreesPresentation.Detail]
     /// What the inspector shows first: the same facts in the words of the table and its chips (issue #598).
-    public let inspectorLines: [WorktreesPresentation.Detail]
+    public private(set) var inspectorLines: [WorktreesPresentation.Detail]
+
+    /// This row as the inspector shows it while the list may be out of date (no live connection, or the last refresh
+    /// failed): an active worktree is "Active at last look", as in the table's Last active column. Otherwise the row itself.
+    func inspected(current: Bool) -> WorktreeTableRow {
+        guard !current, activity.state == .active else { return self }
+        var copy = self
+        copy.inspectorLines = inspectorLines.map {
+            $0.label == "activity" ? .init(label: $0.label, value: InspectorWords.activity(activity, current: false)) : $0
+        }
+        return copy
+    }
 
     /// The Branch column: the branch, or "detached 4f2a91c".
     public var branchText: String? { branch ?? detachedNote }

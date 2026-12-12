@@ -80,7 +80,14 @@ public final class WorktreeTableState {
 
     public var footer: String { WorktreeTableQuery.footer(all: rows, shown: visible) }
     public var hasOnlyTheMainCheckout: Bool { WorktreeTableQuery.hasOnlyTheMainCheckout(rows) }
-    public var selectedRow: WorktreeTableRow? { selection.flatMap { id in rows.first { $0.id == id } } }
+    /// The selected row, as the inspector words it: while the list may be out of date, "Active at last look".
+    public var selectedRow: WorktreeTableRow? { selection.flatMap { id in rows.first { $0.id == id } }?.inspected(current: activityIsCurrent) }
+    /// The list is the service's latest answer over a live connection. Set by `WorktreesModel`; the table's Last active
+    /// column gets the same fact from the view.
+    public private(set) var activityIsCurrent = true
+    func setActivityCurrent(_ current: Bool) {
+        if activityIsCurrent != current { activityIsCurrent = current }
+    }
     public var isFiltering: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty || !chips.isEmpty }
 
     public func count(_ chip: WorktreeTableQuery.Chip) -> Int {

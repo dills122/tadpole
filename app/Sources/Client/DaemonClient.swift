@@ -23,7 +23,7 @@ public actor DaemonClient {
     private let encoder = TadpoleCoding.makeEncoder()
 
     private let states = Broadcaster<ConnectionState>(initial: .idle, replayLatest: true)
-    private let events = Broadcaster<ClientEvent>(replayLatest: false)
+    private let events = Broadcaster<ClientEvent>.events()
 
     private var runTask: Task<Void, Never>?
     private var connection: UnixSocketConnection?
