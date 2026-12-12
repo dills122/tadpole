@@ -4,6 +4,7 @@ import XCTest
 import TadpoleClient
 import TadpoleSettings
 import TadpoleSetup
+import TadpoleTestSupport
 import TadpoleUI
 @testable import TadpoleApp
 
@@ -99,7 +100,10 @@ final class PageWidthTests: XCTestCase {
         return Measured(pane: pane, column: column, paintedMaxX: painted)
     }
 
-    private func assertFullWidth(_ m: Measured, window width: CGFloat, _ what: String, painted: Bool,
+    /// `scroller`: the width of the legacy vertical scroller the page is shown beside, 0 for overlay scrollers. The
+    /// scroller sits outside the column's padding, so the trailing space is then exactly the padding plus the scroller:
+    /// nothing else is accepted, so a page that stops short of the edge still fails.
+    private func assertFullWidth(_ m: Measured, window width: CGFloat, _ what: String, painted: Bool, scroller: CGFloat = 0,
                                  file: StaticString = #filePath, line: UInt = #line) {
         let report = "\(what) at \(Int(width)): pane x \(m.pane.minX)...\(m.pane.maxX) column x \(m.column.minX)...\(m.column.maxX)"
             + " painted to \(m.paintedMaxX.map { "\($0)" } ?? "-")"
@@ -107,9 +111,9 @@ final class PageWidthTests: XCTestCase {
         // The pane is the window less the sidebar: nothing narrows the page itself.
         XCTAssertGreaterThan(m.pane.width, width - MainWindowMetrics.sidebarMax - 2, report, file: file, line: line)
         XCTAssertEqual(m.leading, inset, accuracy: 1, "leading padding: \(report)", file: file, line: line)
-        XCTAssertEqual(m.trailing, inset, accuracy: 1, "trailing padding: \(report)", file: file, line: line)
-        XCTAssertEqual(m.leading, m.trailing, accuracy: 1, "padding not equal: \(report)", file: file, line: line)
-        XCTAssertEqual(m.column.width, m.pane.width - 2 * inset, accuracy: 1, "column width: \(report)", file: file, line: line)
+        let trailing = inset + scroller
+        XCTAssertEqual(m.trailing, trailing, accuracy: 1, "trailing padding (scroller \(scroller)): \(report)", file: file, line: line)
+        XCTAssertEqual(m.column.width, m.pane.width - m.leading - trailing, accuracy: 1, "column width: \(report)", file: file, line: line)
         if painted {
             // Something on the screen (a card, a divider, a right-aligned button) reaches the column's right edge,
             // and nothing is drawn in the trailing padding.
@@ -146,12 +150,20 @@ final class PageWidthTests: XCTestCase {
         await model.stop()
     }
 
+    /// The Settings page is taller than the window, so it scrolls and a legacy scroller is shown. Under overlay scrollers the column fills the pane to
+    /// its padding; under legacy ones (a Mac with only a mouse, the macOS CI runner, #688) the scroller sits beside it.
+    /// Both are run, forced in-process, so the result does not depend on the host's scroll bar setting.
     func testSettingsUsesTheFullWidthAtEveryWindowWidth() async throws {
         let model = makeWindowTestModel()
         await model.open(section: .settings)
-        for width in Self.widths {
-            // With no service the form does not load; the column is still measured. The form itself is below.
-            assertFullWidth(try measure(model, width: width, "Settings"), window: width, "Settings", painted: false)
+        for (style, scroller) in [(NSScroller.Style.overlay, CGFloat(0)), (.legacy, ScrollerStyle.legacyWidth)] {
+            try await ScrollerStyle.with(style) {
+                for width in Self.widths {
+                    // With no service the form does not load; the column is still measured. The form itself is below.
+                    assertFullWidth(try measure(model, width: width, "Settings"), window: width, "Settings \(style == .legacy ? "legacy" : "overlay")",
+                                    painted: false, scroller: scroller)
+                }
+            }
         }
         await model.stop()
     }
