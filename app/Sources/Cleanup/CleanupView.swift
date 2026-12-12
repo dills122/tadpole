@@ -122,20 +122,20 @@ public struct CleanupListView: View {
             } else {
                 Text(presentation.totalText).font(UIType.font(.body)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)
                 CleanupHeaderRow(sort: sort, onSort: onSort)
-                // Lazy: only the rows on screen are built and laid out, so a long list does not re-wrap every row on
-                // each frame of a sidebar slide (issue #680). Groups keep a section's gap between them.
-                LazyVStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    ForEach(presentation.groups) { g in
-                        Section {
-                            ForEach(g.rows) { row in
-                                CleanupRowView(row: row, isSelected: row.isSelected(in: selection), now: now, onToggle: onToggle)
-                                    .equatable()
-                            }
-                        } header: {
-                            groupHeading(g)
-                                .padding(.top, g.id == presentation.groups.first?.id ? 0 : UISpacing.betweenSections - UISpacing.betweenRows)
-                        }
-                    }
+                // The standard long list (issue #698): lazy, lean rows (a drawn checkbox and Details, no AppKit view per
+                // row), one keyboard stop, details kept by the list. Groups keep a section's gap between them.
+                UILongList(
+                    "Cleanup candidates",
+                    sections: presentation.groups.map { UIListSection(id: $0.id, rows: $0.rows) },
+                    selection: selection, onToggle: onToggle, now: now,
+                    rowHeight: .selfSizing(minimum: CleanupRowView.minimumHeight),
+                    rowSpacing: UISpacing.betweenRows, sectionSpacing: UISpacing.betweenSections - UISpacing.betweenRows
+                ) { section in
+                    if let g = presentation.groups.first(where: { $0.id == section.id }) { groupHeading(g) }
+                } row: { row, context in
+                    CleanupRowView(
+                        row: row, isSelected: row.selectable && context.isSelected, showsDetails: context.isExpanded,
+                        now: context.now ?? now, onToggle: onToggle, onDetails: { context.toggleExpansion() })
                 }
             }
             Text(CleanupPresentation.estimateNotice).uiExplanation()
@@ -320,17 +320,24 @@ struct CleanupHeaderRow: View {
 
 /// One worktree: a checkbox, the folder (bold) with its path, one plain line saying why, then its branch, size,
 /// last active and state. A worktree that cannot be selected says why in words. The raw evidence is under Details.
+/// A lean row of the standard long list (issue #698): the checkbox and Details are drawn controls, so a row scrolling in
+/// builds no AppKit view; whether Details is open is kept by the list, so it survives the row scrolling out.
 struct CleanupRowView: View, Equatable {
     let row: CleanupPresentation.Row
     var isSelected = false
+    var showsDetails = false
     var now = Date()
     let onToggle: (String) -> Void
-    @State private var showsDetails = false
+    var onDetails: () -> Void = {}
 
-    /// The callback is the same for every row and every update, so a row whose words, checkbox and clock are unchanged
-    /// is not drawn again (issue #680: a click changes one row, not all of them).
+    /// The shortest a row is (folder, path, the sentence and the padding at the body size), the list's first estimate
+    /// for rows it has not measured yet.
+    static let minimumHeight: CGFloat = 56
+
+    /// The callbacks are the same for every row and every update, so a row whose words, checkbox, details and clock are
+    /// unchanged is not drawn again (issue #680: a click changes one row, not all of them).
     nonisolated static func == (a: CleanupRowView, b: CleanupRowView) -> Bool {
-        a.row == b.row && a.isSelected == b.isSelected && a.now == b.now
+        a.row == b.row && a.isSelected == b.isSelected && a.showsDetails == b.showsDetails && a.now == b.now
     }
 
     /// One line. A worktree that cannot be selected shows its reason beside an orange hand (the facts are under Details);
@@ -356,10 +363,9 @@ struct CleanupRowView: View, Equatable {
                     whyLine
                     // At least a gap between the sentence and its button, so Details never touches the text.
                     Spacer(minLength: CleanupColumns.gap)
-                    Button(showsDetails ? "Hide details" : "Details") { showsDetails.toggle() }
-                        .buttonStyle(.plain).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint).uiPointer()
-                        .fixedSize()
-                        .accessibilityLabel("Details for \(row.folder)")
+                    UIListRowButton(
+                        showsDetails ? "Hide details" : "Details", style: .plain,
+                        accessibilityLabel: "Details for \(row.folder)", action: onDetails)
                 }
                 if showsDetails {
                     if row.selectionNote != nil { Text(row.why).uiExplanation() }
@@ -377,10 +383,9 @@ struct CleanupRowView: View, Equatable {
 
     private var columns: some View {
         CleanupColumnsLayout {
-            Toggle("", isOn: Binding(get: { isSelected }, set: { _ in onToggle(row.id) }))
-                .labelsHidden().disabled(!row.selectable)
-                .accessibilityLabel("Select \(row.folder)")
-                .accessibilityHint(row.checkboxHint ?? "")
+            UIListCheckbox(
+                isOn: isSelected, isEnabled: row.selectable, label: "Select \(row.folder)", hint: row.checkboxHint,
+                toggle: { onToggle(row.id) })
                 .frame(width: CleanupColumns.check, alignment: .center)
             VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
                 Text(row.folder).font(UIType.font(.body).weight(.medium)).uiPathLine().help(row.path)
@@ -450,15 +455,60 @@ struct CleanupReviewBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             Text(review.headline).font(UIType.font(.body).weight(.medium)).uiWrapping()
-            ForEach(review.willRemove) { Text($0.text).font(UIType.font(.path)).uiPathLine().textSelection(.enabled) }
+            CleanupSheetLines("Worktrees that would be removed", lines: review.willRemove) {
+                Text($0.text).font(UIType.font(.path)).uiPathLine().textSelection(.enabled)
+            }
             if let e = review.estimateText { Text(e).font(UIType.font(.callout)).uiWrapping() }
             if !review.wontRemove.isEmpty {
                 Text("Would not be removed:").font(UIType.font(.callout).weight(.medium))
-                ForEach(review.wontRemove) { UIToneLabel($0.text, symbol: "hand.raised", tone: .caution).uiWrapping() }
+                CleanupSheetLines("Worktrees that would not be removed", lines: review.wontRemove) {
+                    UIToneLabel($0.text, symbol: "hand.raised", tone: .caution).uiWrapping()
+                }
             }
             Text("Branches are kept. Removing a worktree deletes its folder and the files in it.").uiExplanation()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The worktree lines of a Cleanup sheet (issue #701). Up to `eagerLimit` lines are plain lines, as before. A longer
+/// list sits in a box of its own height that scrolls, drawn by the standard long list, so the sheet opens with the lines
+/// on screen built and not every line: at 2,000 lines the eager list took 3.6 s to open the review and 28 ms a scroll
+/// frame [measured, release]. The lines stay selectable.
+struct CleanupSheetLines<Line: Identifiable & Equatable, Row: View>: View where Line.ID: Sendable {
+    /// The most lines drawn as plain lines; more go in the box.
+    static var eagerLimit: Int { 12 }
+    /// The box's height: about eight path lines, so the sheet's other lines and buttons stay in its 500 pt.
+    static var boxHeight: CGFloat { 168 }
+
+    let label: String
+    let lines: [Line]
+    let row: (Line) -> Row
+
+    init(_ label: String, lines: [Line], @ViewBuilder row: @escaping (Line) -> Row) {
+        self.label = label
+        self.lines = lines
+        self.row = row
+    }
+
+    var body: some View {
+        if lines.count <= Self.eagerLimit {
+            ForEach(lines) { row($0) }
+        } else {
+            ScrollView(.vertical) {
+                UILongList(
+                    label, sections: [UIListSection(id: "lines", rows: lines)], expands: false,
+                    rowHeight: .selfSizing(minimum: UIType.Role.path.documentedSize), rowSpacing: UISpacing.betweenRows
+                ) { _ in
+                    EmptyView()
+                } row: { line, _ in
+                    row(line)
+                }
+                .padding(UISpacing.scale[1])
+            }
+            .frame(height: Self.boxHeight)
+            .background(RoundedRectangle(cornerRadius: UIShape.rowRadius).strokeBorder(Color.primary.opacity(0.12)))
+        }
     }
 }
 
@@ -569,7 +619,7 @@ struct CleanupResultView: View {
                 } else {
                     UISectionHeading("\(title) (\(lines.count))")
                 }
-                ForEach(lines) { line in
+                CleanupSheetLines(title, lines: lines) { line in
                     Text(line.text).font(path ? UIType.font(.path) : UIType.font(.callout))
                         .uiWrapping().textSelection(.enabled)
                 }

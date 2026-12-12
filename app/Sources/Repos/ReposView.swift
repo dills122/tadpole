@@ -143,6 +143,12 @@ public struct ReposListView: View {
         self.onRowAction = onRowAction
     }
 
+    /// Control-Return on the focused card: the same menu as its "…".
+    private func showMenu(_ id: String, _ perform: @escaping (RepoActionKind, String) -> Void) {
+        guard let row = presentation.groups.lazy.flatMap(\.rows).first(where: { $0.id == id }) else { return }
+        UIRowMenu.popUp(UIRowMenu.make(RepoRowView.menuItems(row, perform)))
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let loadError {
@@ -157,17 +163,20 @@ public struct ReposListView: View {
                     message: "Enroll a repository to start managing its worktrees.",
                     actionTitle: onEnroll == nil ? nil : "Enroll Repository…", action: onEnroll)
             } else {
-                // Lazy: only the cards on screen are built and laid out, so a sidebar slide does not re-wrap every card
-                // on each frame (issue #680). Volume groups keep a section's gap between them.
-                LazyVStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    ForEach(presentation.groups) { group in
-                        Section {
-                            ForEach(group.rows) { row in RepoRowView(row: row, onSelect: onSelect, onRowAction: onRowAction) }
-                        } header: {
-                            VolumeGroupHeading(group: group)
-                                .padding(.top, group.id == presentation.groups.first?.id ? 0 : UISpacing.betweenSections - UISpacing.betweenRows)
-                        }
-                    }
+                // The standard long list (issue #699): lazy, lean cards (the card opens on click, the "…" menu is built
+                // only when clicked, no AppKit view per card), one keyboard stop. Volume groups keep a section's gap.
+                UILongList(
+                    "Repositories",
+                    sections: presentation.groups.map { UIListSection(id: $0.id, rows: $0.rows) },
+                    onActivate: onSelect, onMenu: onRowAction.map { perform in { id in showMenu(id, perform) } }, expands: false,
+                    rowHeight: .selfSizing(minimum: RepoRowView.minHeight),
+                    rowSpacing: UISpacing.betweenRows, sectionSpacing: UISpacing.betweenSections - UISpacing.betweenRows
+                ) { section in
+                    if let group = presentation.groups.first(where: { $0.id == section.id }) { VolumeGroupHeading(group: group) }
+                } row: { row, context in
+                    RepoRowView(
+                        row: row, isHovered: context.isHovered,
+                        onSelect: onSelect.map { open in { open(row.id) } }, onRowAction: onRowAction)
                 }
             }
         }
@@ -244,9 +253,14 @@ enum RepoCountStyle {
 /// or offline, its path, then the worktree count and the counts that need a look as chips. The whole
 /// card opens the repository; the `…` menu keeps Pause, Resume and Remove from Tadpole, each of which
 /// opens its review sheet. The chevron is always on the trailing edge.
+///
+/// A lean row of the standard long list (issue #699): the list opens the card on click (and on Return), draws the
+/// hover from `isHovered`, and the "…" is a drawn `UIRowMenuButton`; no AppKit view is built per card.
 struct RepoRowView: View {
     let row: ReposPresentation.RepoRow
-    let onSelect: ((String) -> Void)?
+    var isHovered = false
+    /// Opens the repository; nil leaves the card inert.
+    let onSelect: (() -> Void)?
     let onRowAction: ((RepoActionKind, String) -> Void)?
 
     /// Room kept inside a selectable card, left of the chevron, for the actions menu.
@@ -265,25 +279,28 @@ struct RepoRowView: View {
     @ViewBuilder private var cardBody: some View {
         if let onSelect {
             ZStack(alignment: .topTrailing) {
-                Button { onSelect(row.id) } label: {
-                    HStack(alignment: .center, spacing: UISpacing.betweenRows) {
-                        content.padding(.trailing, onRowAction == nil ? 0 : Self.menuColumn)
-                        Image(systemName: "chevron.right")
-                            .font(UIType.font(.subheadline).weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .frame(width: UIShape.iconColumn, alignment: .trailing)
-                            .accessibilityHidden(true)
-                            .reportFrame("chevron:\(row.id)")
-                    }
-                    .padding(UISpacing.scale[2])
-                    .frame(minHeight: Self.minHeight)
-                    .contentShape(Rectangle())
+                HStack(alignment: .center, spacing: UISpacing.betweenRows) {
+                    content.padding(.trailing, onRowAction == nil ? 0 : Self.menuColumn)
+                    Image(systemName: "chevron.right")
+                        .font(UIType.font(.subheadline).weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: UIShape.iconColumn, alignment: .trailing)
+                        .accessibilityHidden(true)
+                        .reportFrame("chevron:\(row.id)")
                 }
-                .buttonStyle(UIRowButtonStyle())
+                .padding(UISpacing.scale[2])
+                .frame(minHeight: Self.minHeight)
+                .contentShape(Rectangle())
+                // The look of a clickable row (`UIRowButtonStyle`): a faint highlight under the pointer.
+                .background(
+                    RoundedRectangle(cornerRadius: UIShape.rowRadius).fill(Color.primary.opacity(isHovered ? 0.07 : 0)))
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(row.name)
-                // The path, counts and chips are children of this button; a label alone would hide them.
+                // The path, counts and chips, which a label alone would hide.
                 .accessibilityValue(row.spokenValue)
                 .accessibilityHint("Opens this repository")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { onSelect() }
                 if let onRowAction {
                     // Top of the card, left of the chevron.
                     actionsMenu(onRowAction)
@@ -304,27 +321,21 @@ struct RepoRowView: View {
     /// 64 pt (docs/design/app-ui.md 4.6.2).
     static let minHeight: CGFloat = 64
 
+    /// The "…" menu: Pause or Resume, then Remove from Tadpole, each opening its review sheet.
+    static func menuItems(_ row: ReposPresentation.RepoRow, _ perform: @escaping (RepoActionKind, String) -> Void) -> [UIRowMenuItem?] {
+        let id = row.id
+        return [
+            row.management == .enabled
+                ? UIRowMenuItem("Pause…") { perform(.pause, id) } : UIRowMenuItem("Resume…") { perform(.resume, id) },
+            nil,
+            UIRowMenuItem("Remove from Tadpole…") { perform(.remove, id) },
+        ]
+    }
+
     private func actionsMenu(_ perform: @escaping (RepoActionKind, String) -> Void) -> some View {
-        Menu {
-            if row.management == .enabled {
-                Button("Pause…") { perform(.pause, row.id) }
-            } else {
-                Button("Resume…") { perform(.resume, row.id) }
-            }
-            Divider()
-            Button("Remove from Tadpole…") { perform(.remove, row.id) }
-        } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(UIType.font(.body))
-                .frame(width: UIShape.iconColumn, height: UIShape.iconColumn)
-                .contentShape(Rectangle())
+        UIRowMenuButton(label: "Actions for \(row.name)", help: "Pause, resume or remove this repository") {
+            Self.menuItems(row, perform)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Pause, resume or remove this repository")
-        .accessibilityLabel("Actions for \(row.name)")
-        .uiPointer()
         .reportFrame("menu:\(row.id)")
     }
 
