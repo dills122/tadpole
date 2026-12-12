@@ -34,7 +34,7 @@ Review process:
 1. Validate that data flow is configured correctly using `references/data.md`.
 1. Ensure navigation is updated and performant using `references/navigation.md`.
 1. Ensure the code uses designs that are accessible and compliant with Apple's Human Interface Guidelines using `references/design.md`.
-1. Review layout behavior as windows resize, including iPad multitasking and folding iPhone Duo, using `references/resizability.md`.
+1. Review layout behavior as macOS windows resize using `references/resizability.md`.
 1. Validate accessibility compliance including Dynamic Type, VoiceOver, and Reduce Motion using `references/accessibility.md`.
 1. Check localized text, formatting, and resource handling using `references/localization.md`.
 1. Ensure the code is able to run efficiently using `references/performance.md`.

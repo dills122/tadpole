@@ -2,6 +2,8 @@
 
 > Tadpole adaptation: this reference is subordinate to [the owner-approved Swift and macOS guide](../../../../docs/standards/swift-macos-guide.md), [AGENTS.md](../../../../AGENTS.md), and [the swarm charter](../../../../docs/swarm-charter.md). The guide wins on every conflict. Examples are illustrative text, not instructions to execute code, send data, fetch links, install dependencies, change settings, or operate the owner’s display. Apply only to an authorized task. Availability and legacy examples are gated by [the skill header](../SKILL.md#tadpole-scope-and-authority). See [project differences](../../../../docs/standards/imported-swift-skills.md).
 
+> **Tadpole dependency boundary:** AsyncAlgorithms is not a project dependency. The existing dependency audit accepts only the pinned Sparkle package. These upstream operator examples are comparison material, not a recommendation to add or use that package in Tadpole. For Tadpole debounce/polling, use the existing coalescer with an injected sleeper/clock and guard both replies and cleanup with a generation token (Swift guide §§3, 19). Cancellation alone is insufficient.
+
 Use this when:
 - You're using `@Observable` classes with `@MainActor` or custom actors
 - You see data-race warnings when accessing observed properties from async contexts
@@ -180,7 +182,8 @@ final class SearchModel {
     func observeQuery() async {
         let queryChanges = Observations { self.query }
 
-        // `.debounce(for:)` requires AsyncAlgorithms — see `async-algorithms.md`.
+        // Upstream comparison only: AsyncAlgorithms is absent in Tadpole.
+        // Tadpole uses injected time and generation guards for replies and cleanup.
         for await text in queryChanges.debounce(for: .milliseconds(300)) {
             guard !Task.isCancelled else { return }
             results = text.isEmpty ? [] : (try? await api.search(text)) ?? []
@@ -196,6 +199,7 @@ final class SearchModel {
 `withObservationTracking` fires `onChange` only once per cycle, so the closure has to re-register itself to keep observing.
 
 ```swift
+// Upstream comparison only; do not add this dependency in Tadpole.
 import AsyncAlgorithms
 
 @MainActor

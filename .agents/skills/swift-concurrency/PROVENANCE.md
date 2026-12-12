@@ -19,7 +19,7 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 | `skills/swift-concurrency/SKILL.md` | [SKILL.md](SKILL.md) | `8c667b2ff988251c7c291abe046b77d7b8fcfbe3b5ed36961e25e224b1ead491` | `cb6051877c2d6eae63197884d8f14b338a165b5e21f46b0999802da308f527b9` |
 | `skills/swift-concurrency/references/_index.md` | [references/_index.md](references/_index.md) | `7e9e076d885ef05402a67aa8a84b83e63a3c29b3d005816f6acb4c30b6d76531` | `20454029781e8637f5ac83a4b2c29fbcd8177882cb80a65a604402ec697327b0` |
 | `skills/swift-concurrency/references/actors.md` | [references/actors.md](references/actors.md) | `2de7cebbdd1cbc2b7c9312c7b59a3f44ada0456b6e74579aae7fba3e02b0b5fe` | `739274987fe47fa2d0bd935fd7d2430583bb4517824f93017bb1f96ea95e3e44` |
-| `skills/swift-concurrency/references/async-algorithms.md` | [references/async-algorithms.md](references/async-algorithms.md) | `9e16790e9b81850a37b3de995220074491f3efd5accab1f5daa0a633625fed40` | `935e3b1f0d346a2285194dacc965aaad45bde76b534d55e89f48303e2f4d5ece` |
+| `skills/swift-concurrency/references/async-algorithms.md` | [references/async-algorithms.md](references/async-algorithms.md) | `9e16790e9b81850a37b3de995220074491f3efd5accab1f5daa0a633625fed40` | `b69ac1eba8c22046f6b5007b9280e40c3c86d24f5ea48c63e98fedf5c2615c45` |
 | `skills/swift-concurrency/references/async-await-basics.md` | [references/async-await-basics.md](references/async-await-basics.md) | `e550aba692af77cf660ad6f754a65c52b01505cad234d159a6d47a919faaf536` | `29ab9c328d0c087dc0293176d44942e210208e135e7efb76b3fc2cacfff2abc7` |
 | `skills/swift-concurrency/references/async-sequences.md` | [references/async-sequences.md](references/async-sequences.md) | `33d853118e37c1ac380c253200571efa44fe7127b9b6512ba95b43e670a5f453` | `6a7c54314a3e8dd4029719508839c32ba9f0bff4d251956ae7472699c6e43558` |
 | `skills/swift-concurrency/references/core-data.md` | [references/core-data.md](references/core-data.md) | `c89c4846fa64a2389abf807684ed373a6c0e6d16351dfa051e1fd71b85444d00` | `9800c9e366009c2a1c382cc10f8b52e134452a5cbbbec560a905950c0e107250` |
@@ -27,7 +27,7 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 | `skills/swift-concurrency/references/linting.md` | [references/linting.md](references/linting.md) | `ead994f6e254208acf298a588ad9a49bbd9779530f31e01c74c4d32d06a7bd4a` | `6ba8eb70d473c0c055b13d2ca8d4cb2d805bee272b78eaa465bdf84bfd67e4c3` |
 | `skills/swift-concurrency/references/memory-management.md` | [references/memory-management.md](references/memory-management.md) | `28dcb8a7ff7411390ca0b7f1b0db16d6b00c3705bd6ed1f9b649c476bf0a7554` | `a062ed00f18d3d7003150805354778d54a453647800e413e3fd8a342c8d7a8ce` |
 | `skills/swift-concurrency/references/migration.md` | [references/migration.md](references/migration.md) | `9115da8228d3a19426869627c28b7ed444f8d783723039293cceb46a1fc1c570` | `f6819b30d8ae497411b1f13a3e5c42b2070a0f6d195296ab4b7268057c662090` |
-| `skills/swift-concurrency/references/observation.md` | [references/observation.md](references/observation.md) | `5f08a877b7e29220acbbbec4cecdea5e3a0daa55b4fcdc390d0d46547ac33d8b` | `f55fd4118f241bb541828d19725fd2893e8a26ea5b9605a7a414017730758c21` |
+| `skills/swift-concurrency/references/observation.md` | [references/observation.md](references/observation.md) | `5f08a877b7e29220acbbbec4cecdea5e3a0daa55b4fcdc390d0d46547ac33d8b` | `43cd62817ad570441a230fa4645dff534d6857b2e3b8027dedafb97c3a706098` |
 | `skills/swift-concurrency/references/performance.md` | [references/performance.md](references/performance.md) | `dfd74c1c592ce42c520b54a309ba2b50e228608efa055fd6b597067e9ad71668` | `df0796c39cb237838d6fc6052cd2c3867827b99bc1b0aae51e7cc19bc43f4b66` |
 | `skills/swift-concurrency/references/sendable.md` | [references/sendable.md](references/sendable.md) | `af8e026b3c205d3c3acb58bf9a59e456f063f564845f38020a91cac511a08ca8` | `7668b21795041ad42d3012c33f4d32cca7c3231e868630afab734523a7d96351` |
 | `skills/swift-concurrency/references/tasks.md` | [references/tasks.md](references/tasks.md) | `0401a762683454149d5ca532684901f4fb5597a6821acacc8d49d037db9a37e9` | `4c2e42a9db6dc76d6ccfd3859955aba64cb713e0ce72a41ddc09537158df9a9b` |
@@ -198,3 +198,7 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 - Final safety pass: removed residual launch-argument/Memory Graph operation directions from `references/memory-management.md`.
 
 - All adapted Markdown: trimmed upstream trailing whitespace and normalized final newlines; unchanged LICENSE bytes retained.
+
+## Review follow-up
+
+- `references/async-algorithms.md` and `references/observation.md`: added explicit no-AsyncAlgorithms dependency boundary, injected sleeper/clock and generation-token rules; rewrote the manual-debounce mistake, solution, Best Practices items 1/6/7 and observation example comments to preserve the project-compatible pattern.

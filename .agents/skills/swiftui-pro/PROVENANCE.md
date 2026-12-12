@@ -16,7 +16,7 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 
 | Upstream file | Imported file | Source SHA-256 | Imported SHA-256 |
 | --- | --- | --- | --- |
-| `swiftui-pro/SKILL.md` | [SKILL.md](SKILL.md) | `fc62139e262bd364cbbcab9b9f97557cd3fd6d2d4f73c4fab039d562fc324643` | `81d8ef806753b2e57ebfc423e260a001ddd646eb3c1d515b05d410094d9a0a53` |
+| `swiftui-pro/SKILL.md` | [SKILL.md](SKILL.md) | `fc62139e262bd364cbbcab9b9f97557cd3fd6d2d4f73c4fab039d562fc324643` | `d292a6a47651dafcc95a5250749c37f5fea8c610946e8a435d555bd329c6b907` |
 | `swiftui-pro/references/accessibility.md` | [references/accessibility.md](references/accessibility.md) | `46f865d3e5cf63f4394e8d55628e06897bf9eec7409d69331931225eac69a198` | `94c07c1f3448a0ff397bcb966bcfedb0d86462baa0ea4678cbc8d25b14b4699d` |
 | `swiftui-pro/references/api.md` | [references/api.md](references/api.md) | `a12fb9dcc02093b560dd82e2882556d7cd2d6652edc0006eb24ebc14bc669448` | `f71a8f453e99ec152112f7bb895029e70aa19307359255a67711576da849912f` |
 | `swiftui-pro/references/data.md` | [references/data.md](references/data.md) | `291a81fb0fc1befebcafe576d9e35cc8d47bb4d63baef50f6f2292300be797dd` | `a73fcdbe3daa75b61dfbdcaf9f34e9856a33d548794aecb8b11b31b26e115c4c` |
@@ -128,3 +128,7 @@ Source paths are relative to the pinned upstream repository. Imported paths are 
 - Final safety pass: removed residual launch-argument/Memory Graph operation directions from `references/performance.md`.
 
 - All adapted Markdown: trimmed upstream trailing whitespace and normalized final newlines; unchanged LICENSE bytes retained.
+
+## Review follow-up
+
+- `SKILL.md`: reworded the retained review-process line to macOS window resizing; removed the final iPad/folding-device direction.
