@@ -1,0 +1,210 @@
+import Foundation
+import Observation
+import TadpoleClient
+import os
+
+/// The background tasks of one `ScreenFeed`, behind a handle that cancels them when it is freed (ADR-3.2).
+///
+/// A task that listens to the service's events holds the event stream for as long as it runs. A model that is freed
+/// without `stop()` would leave it running for the life of the app. The tasks therefore live here, in an object
+/// that only the feed owns: when the feed goes, this goes, and its `deinit` cancels every task. It holds no
+/// reference to the feed, so it can never keep the feed alive.
+final class FeedTasks: Sendable {
+    enum Slot: Hashable, Sendable {
+        /// The event loop, and the first read it starts.
+        case events
+        /// The wait before the next measuring poll.
+        case poll
+        /// The wait before the "from the last time" note shows.
+        case notice
+    }
+
+    private let tasks = OSAllocatedUnfairLock(initialState: [Slot: Task<Void, Never>]())
+
+    /// Puts `task` in `slot` and cancels the one that was there.
+    func set(_ slot: Slot, _ task: Task<Void, Never>?) {
+        let old = tasks.withLock { state -> Task<Void, Never>? in
+            let old = state[slot]
+            state[slot] = task
+            return old
+        }
+        old?.cancel()
+    }
+
+    func cancel(_ slot: Slot) { set(slot, nil) }
+
+    func cancelAll() {
+        let all = tasks.withLock { state -> [Task<Void, Never>] in
+            let all = Array(state.values)
+            state = [:]
+            return all
+        }
+        for task in all { task.cancel() }
+    }
+
+    /// How many tasks are held. Tests use it to see that a stopped feed holds none.
+    var count: Int { tasks.withLock { $0.count } }
+
+    deinit { cancelAll() }
+}
+
+/// What every refreshing screen shares (ADR-2, ADR-3): its `LoadState`, the newest-answer ticket, the loop that
+/// turns the service's events into reads, the measuring poll, and `stop()`.
+///
+/// A model composes one (`let feed = ScreenFeed<Value>()`) and keeps its own words and rules. Nothing here knows
+/// what a screen shows or asks the service: the model passes its own `refresh` in.
+///
+/// Lifetime: the feed's tasks hold the model weakly, and they live in a `FeedTasks` box that cancels them when the
+/// feed is freed, so a forgotten `stop()` cannot leave a listener behind (ADR-3.2). `stop()` stays the explicit way
+/// to end it.
+@MainActor
+@Observable
+public final class ScreenFeed<Value: Sendable> {
+    /// The screen's data and how far to trust it.
+    public private(set) var state = LoadState<Value>()
+
+    @ObservationIgnored private var newest = NewestAnswer()
+    @ObservationIgnored private let tasks = FeedTasks()
+    @ObservationIgnored private var coalescer: RefreshCoalescer?
+    /// How a burst of events is waited out. Tests replace it, so that no clock is involved.
+    @ObservationIgnored public var coalesceSleeper: RefreshCoalescer.Sleeper = { try? await Task.sleep(for: $0) }
+    /// How the poll waits between two asks. Tests replace it, so that no clock is involved.
+    @ObservationIgnored public var pollSleeper: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    @ObservationIgnored public let pollInterval: Duration
+    @ObservationIgnored public let maxPolls: Int
+    /// The asks made since the last time nothing was left to measure.
+    @ObservationIgnored public private(set) var polls = 0
+
+    /// `pollInterval` and `maxPolls` bound how long a screen keeps asking for sizes the service has not measured yet
+    /// (issue #260).
+    public init(pollInterval: Duration = .seconds(3), maxPolls: Int = 10) {
+        self.pollInterval = pollInterval
+        self.maxPolls = maxPolls
+    }
+
+    // MARK: Newest answer (ADR-2.1, 2.2)
+
+    /// Starts a read. Call before the first `await`; check `accepts` after the last one, on the success and the
+    /// failure path.
+    @discardableResult
+    public func begin() -> Int { newest.begin() }
+
+    /// True while `ticket` is the newest read and the feed has not been stopped.
+    public func accepts(_ ticket: Int) -> Bool { newest.accepts(ticket) }
+
+    /// The feed was stopped and has not observed again.
+    public var isStopped: Bool { newest.isStopped }
+
+    // MARK: State
+
+    /// The service answered.
+    public func succeeded(_ value: Value, at date: Date) { state.succeeded(value, at: date) }
+
+    /// First paint from an earlier list. Never over data the service has already answered.
+    @discardableResult
+    public func seeded(_ cached: Value) -> Bool { state.seeded(cached) }
+
+    public func failed(_ failure: LoadFailure) { state.failed(failure) }
+
+    public func clearFailure() { state.clearFailure() }
+
+    public func replaceValue(_ value: Value) { state.replaceValue(value) }
+
+    public func setLinkDown(_ down: Bool) { state.linkIsDown = down }
+
+    // MARK: Lifecycle
+
+    /// Reads now (unless `refreshNow` is false), then again on every event `wants` says can change the screen.
+    /// Events are hints: a burst becomes one read and at most one more (`RefreshCoalescer`). Observing again replaces
+    /// the earlier loop.
+    public func observe(
+        _ events: AsyncStream<ClientEvent>, refreshNow: Bool = true,
+        wants: @escaping @Sendable (ClientEvent) -> Bool, refresh: @escaping @MainActor () async -> Void
+    ) {
+        newest.resume()
+        coalescer?.cancel()
+        let coalescer = RefreshCoalescer(sleeper: coalesceSleeper, action: refresh)
+        self.coalescer = coalescer
+        tasks.set(
+            .events,
+            Task {
+                if refreshNow { await refresh() }
+                for await event in events {
+                    guard !Task.isCancelled else { return }
+                    if wants(event) { coalescer.request() }
+                }
+            })
+    }
+
+    /// While something is still `awaiting` a measurement, asks again after `pollInterval`, at most `maxPolls` times,
+    /// so the numbers appear without the person doing anything and a service that never measures is not asked forever.
+    /// A newer answer replaces the wait that was pending.
+    public func schedulePoll(awaiting: Bool, refresh: @escaping @MainActor () async -> Void) {
+        tasks.cancel(.poll)
+        guard awaiting else { polls = 0; return }
+        guard polls < maxPolls else { return }
+        polls += 1
+        let wait = pollInterval
+        let sleeper = pollSleeper
+        tasks.set(
+            .poll,
+            Task {
+                await sleeper(wait)
+                guard !Task.isCancelled else { return }
+                await refresh()
+            })
+    }
+
+    /// The poll has asked as often as it may.
+    public var pollsExhausted: Bool { polls >= maxPolls }
+
+    /// Starts the wait before a note shows. `fire` runs when `wait` returns, unless the wait was cancelled.
+    public func startNotice(
+        after wait: @escaping @MainActor @Sendable () async -> Void, fire: @escaping @MainActor () -> Void
+    ) {
+        tasks.set(
+            .notice,
+            Task {
+                await wait()
+                guard !Task.isCancelled else { return }
+                fire()
+            })
+    }
+
+    public func cancelNotice() { tasks.cancel(.notice) }
+
+    /// True from `startNotice` until `cancelNotice`, `pause` or `stop` (also after the wait has returned).
+    public var isWaitingForNotice: Bool { tasksHold(.notice) }
+
+    /// Ends every read this feed has in flight or waiting: answers on the way are dropped, no event starts another,
+    /// the poll and notice waits end. Hiding the window pauses with this (ADR-3.3); `observe` starts it again.
+    ///
+    /// By default a read that is started afterwards without `observe` is refused too (Space, Repos, Worktrees).
+    /// `refusingLaterReads: false` drops only what is on the way and lets a later read apply (Cleanup keeps this).
+    public func pause(refusingLaterReads: Bool = true) {
+        newest.stop()
+        if !refusingLaterReads { newest.resume() }
+        endObservation()
+    }
+
+    /// Ends the event loop, the coalescer, the poll and the notice wait, and leaves the tickets alone: a read already on
+    /// its way still applies (Settings keeps this).
+    public func endObservation() {
+        tasks.cancelAll()
+        coalescer?.cancel()
+        coalescer = nil
+    }
+
+    /// The explicit end of the feed. Same teardown as `pause()`; a model's `stop()` calls it. A feed that is freed
+    /// without it ends the same way, through `FeedTasks`.
+    public func stop(refusingLaterReads: Bool = true) { pause(refusingLaterReads: refusingLaterReads) }
+
+    /// How many background tasks the feed holds now.
+    var heldTaskCount: Int { tasks.count }
+
+    private func tasksHold(_ slot: FeedTasks.Slot) -> Bool { tasks.holds(slot) }
+}
+
+extension FeedTasks {
+    func holds(_ slot: Slot) -> Bool { tasks.withLock { $0[slot] != nil } }
+}
