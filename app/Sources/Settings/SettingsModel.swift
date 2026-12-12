@@ -140,6 +140,8 @@ public final class SettingsModel: SectionHost {
             // Keep the last values on screen; the attention list says the service is down.
             serviceDown = true
             feed.clearFailure()
+        } catch is CancellationError {
+            return  // a cancelled read is not a failure: nothing to show (ADR-4)
         } catch {
             guard feed.accepts(ticket) else { return }
             feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))

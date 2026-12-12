@@ -201,7 +201,8 @@ public enum RepoActionWording {
                 + "The request may have been carried out. Check the list before trying again."
         case .timeout:
             return "The Tadpole service did not answer in time. Check the list before trying again."
-        case .decoding:
+        case .decoding, .replyTooLarge:
+            // (An answer over the size cap is worded like one the app cannot read until the owner words it: HOLD.)
             // The answer arrived, so the request was sent and may have been carried out: do not promise
             // that nothing changed (checklist 4.3). Same stance as a timeout.
             return "The Tadpole service sent an answer this app does not understand. "
@@ -217,7 +218,7 @@ public enum RepoActionWording {
     /// fully deleted (issue #521). Every other case reads as `failure(_:)`.
     public static func removalFailure(_ error: Error, several: Bool = false) -> String {
         switch error as? ClientError {
-        case .connectionLost?, .decoding?:
+        case .connectionLost?, .decoding?, .replyTooLarge?:
             return several
                 ? "The service stopped answering while removing. The worktrees may be partly or fully deleted. Check the list before trying again."
                 : "The service stopped answering while removing. The folder may be partly or fully deleted. Check it before trying again."
@@ -232,7 +233,7 @@ public enum RepoActionWording {
         guard let error = error as? ClientError else { return String(describing: error) }
         switch error {
         case .decoding, .socketPathTooLong: return error.description
-        case .rpc, .notConnected, .connectionLost, .timeout: return nil
+        case .rpc, .notConnected, .connectionLost, .timeout, .replyTooLarge: return nil
         }
     }
 }

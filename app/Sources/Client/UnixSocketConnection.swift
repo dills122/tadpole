@@ -17,12 +17,12 @@ public enum ConnectFailure: Error, Sendable, Equatable {
 /// thread, surfaced as an AsyncStream of lines. Safe to use from any task.
 // Sendable: `lock` guards `isClosed`, `writers`, `fdClosed` and the closing of `fd`; `writeLock` keeps one write whole; the rest never changes after init.
 final class UnixSocketConnection: @unchecked Sendable {
-    /// Each element is one message line without its trailing newline. Finishes when the
-    /// peer closes or `close()` is called.
-    let lines: AsyncStream<Data>
+    /// Each element is one message line without its trailing newline, or the note that a line was over the cap
+    /// (`LineFramer`). Finishes when the peer closes or `close()` is called.
+    let lines: AsyncStream<LineFramer.Frame>
 
     private let fd: Int32
-    private let continuation: AsyncStream<Data>.Continuation
+    private let continuation: AsyncStream<LineFramer.Frame>.Continuation
     private let lock = NSLock()
     private var isClosed = false
     /// Writes that have passed the closed check and may still touch `fd`. The reader thread closes `fd` only when none
@@ -34,12 +34,13 @@ final class UnixSocketConnection: @unchecked Sendable {
     /// Where `enqueue` does its blocking writes, in the order they were asked for.
     private let writeQueue = DispatchQueue(label: "tadpole.socket.writer")
 
-    /// A line longer than this ends the connection; the daemon never sends one.
+    /// A line longer than this is dropped as it arrives and its request fails with `replyTooLarge`; the connection
+    /// stays up. At about 800 bytes a worktree it is room for about 20,900 rows.
     static let maxLineBytes = 16 * 1024 * 1024
 
     private init(fd: Int32) {
         self.fd = fd
-        let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .unbounded)
+        let (stream, continuation) = AsyncStream<LineFramer.Frame>.makeStream(bufferingPolicy: .unbounded)
         self.lines = stream
         self.continuation = continuation
         let thread = Thread { [self] in self.readLoop() }
@@ -157,19 +158,14 @@ final class UnixSocketConnection: @unchecked Sendable {
     }
 
     private func readLoop() {
-        var pending = Data()
+        var framer = LineFramer(maxLineBytes: Self.maxLineBytes)
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
             let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
             if n < 0 && errno == EINTR { continue }
             if n <= 0 { break }
-            pending.append(chunk, count: n)
-            while let nl = pending.firstIndex(of: 0x0A) {
-                let line = pending.subdata(in: pending.startIndex..<nl)
-                pending.removeSubrange(pending.startIndex...nl)
-                if !line.isEmpty { continuation.yield(line) }
-            }
-            if pending.count > Self.maxLineBytes { break }
+            let frames = chunk.withUnsafeBytes { framer.feed(UnsafeRawBufferPointer(rebasing: $0[..<n])) }
+            for frame in frames { continuation.yield(frame) }
         }
         // Mark closed under the lock before releasing the descriptor so a late send can never write to a reused fd
         // number. A write still in flight closes it when it ends (`endWrite`).

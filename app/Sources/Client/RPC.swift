@@ -141,6 +141,9 @@ public enum ClientError: Error, Sendable, Equatable, CustomStringConvertible {
     /// A message did not match the models. Holds the type and coding path, never content.
     case decoding(String)
     case socketPathTooLong(Int)
+    /// The daemon's answer was longer than the app reads (`UnixSocketConnection.maxLineBytes`). The request was sent
+    /// and may have been carried out. The connection stays up; asking again gets the same answer.
+    case replyTooLarge
 
     public var description: String {
         switch self {
@@ -149,6 +152,7 @@ public enum ClientError: Error, Sendable, Equatable, CustomStringConvertible {
         case .timeout: return "the daemon did not answer in time"
         case .rpc(let e): return "daemon error \(e.data.kind): \(e.message)"
         case .decoding(let what): return "could not decode daemon message (\(what))"
+        case .replyTooLarge: return "the daemon's answer was larger than the app reads"
         case .socketPathTooLong(let n): return "socket path is \(n) bytes, over the Unix limit"
         }
     }

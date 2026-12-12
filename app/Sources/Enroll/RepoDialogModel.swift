@@ -116,6 +116,8 @@ public final class RepoDialogModel {
             let repo = repoId.flatMap { id in loaded.repos.first { $0.id == id } } ?? fallback
             coverage = CoverageExplanation.make(status: loaded.status, repo: repo)
             coverageError = nil
+        } catch is CancellationError {
+            return  // a cancelled read is not a failure: nothing to show (ADR-4)
         } catch {
             guard mine == session else { return }
             coverage = nil

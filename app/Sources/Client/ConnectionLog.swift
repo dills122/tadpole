@@ -18,6 +18,8 @@ public struct ConnectionLogEntry: Equatable, Sendable {
         case unreachable
         case handshakeFailed = "handshake_failed"
         case handshakeUnreadable = "handshake_unreadable"
+        /// Not a connection state: one answer was over the cap and was dropped (ADR-4). The link stays up.
+        case replyTooLarge = "reply_too_large"
     }
 
     public let category: Category

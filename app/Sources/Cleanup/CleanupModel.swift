@@ -279,6 +279,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
                 selectionChanged()
             }
             scheduleMeasuringPoll()
+        } catch is CancellationError {
+            return  // a cancelled read is not a failure: nothing to show (ADR-4)
         } catch {
             guard feed.accepts(mine) else { return }
             feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
@@ -392,6 +394,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
             // A newer refresh (or `stop()`) came while this was read: its answer is the one that counts.
             guard feed.accepts(refresh) else { return }
             idleDays = days
+        } catch is CancellationError {
+            return  // a cancelled read is not a failure: nothing to show (ADR-4)
         } catch {
             guard feed.accepts(refresh) else { return }
             idleDays = nil

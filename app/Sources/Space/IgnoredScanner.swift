@@ -79,9 +79,28 @@ public struct ScanLimits: Equatable, Sendable {
     }
 }
 
+/// What Git said is ignored, and whether the list was cut short at the reading limit (ADR-4).
+public struct IgnoredListing: Equatable, Sendable {
+    public let paths: [String]
+    /// More was listed than the scan reads; `paths` holds the first part, whole entries only.
+    public let truncated: Bool
+    public init(paths: [String], truncated: Bool = false) {
+        self.paths = paths
+        self.truncated = truncated
+    }
+}
+
 /// Lists what Git ignores in one worktree. Directories end in "/".
 public protocol IgnoredPathLister: Sendable {
     func ignoredPaths(worktreePath: String) throws -> [String]
+    /// The same, with whether it was cut short. A lister that never cuts its answer needs only `ignoredPaths`.
+    func ignoredListing(worktreePath: String) throws -> IgnoredListing
+}
+
+extension IgnoredPathLister {
+    public func ignoredListing(worktreePath: String) throws -> IgnoredListing {
+        IgnoredListing(paths: try ignoredPaths(worktreePath: worktreePath))
+    }
 }
 
 public protocol IgnoredScanner: Sendable {
@@ -98,49 +117,43 @@ public struct GitIgnoredPathLister: IgnoredPathLister {
     let timeoutSeconds: Double
     /// The program and its leading arguments; the Git arguments follow. Tests give it a fake script.
     let launch: [String]
+    /// How much of Git's answer is read (ADR-4). About 100,000 paths at 80 bytes; the scan's own budget stops sooner.
+    /// More than that is a worktree whose ignored files are mostly loose, and the scan then says it is partial.
+    let maxListingBytes: Int
     public init(timeoutSeconds: Double = 30) { self.init(timeoutSeconds: timeoutSeconds, launch: ["/usr/bin/env", "git"]) }
-    init(timeoutSeconds: Double, launch: [String]) {
+    init(timeoutSeconds: Double, launch: [String], maxListingBytes: Int = 8 * 1024 * 1024) {
         self.timeoutSeconds = timeoutSeconds
         self.launch = launch
+        self.maxListingBytes = maxListingBytes
     }
 
     public func ignoredPaths(worktreePath: String) throws -> [String] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: launch[0])
-        process.arguments = Array(launch.dropFirst()) + [
-            "-C", worktreePath, "ls-files", "--others", "--ignored", "--exclude-standard",
-            "--directory", "--no-empty-directory", "-z",
-        ]
+        try ignoredListing(worktreePath: worktreePath).paths
+    }
+
+    public func ignoredListing(worktreePath: String) throws -> IgnoredListing {
         var env = ProcessInfo.processInfo.environment
         env["GIT_OPTIONAL_LOCKS"] = "0"
-        process.environment = env
-        let out = Pipe()
-        let err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-        process.standardInput = FileHandle.nullDevice
-        do { try process.run() } catch { throw Failure(description: "Git could not be started: \(error.localizedDescription)") }
-        let killer = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: killer)
-        // Both pipes are read at once: Git can fill the error pipe (64 KiB) before it ends its answer, and then it waits
-        // for a reader that is still waiting for the answer (swift-audit B3, U).
-        let errRead = DispatchGroup()
-        let errBox = OSAllocatedUnfairLock(initialState: Data())
-        let errHandle = err.fileHandleForReading
-        DispatchQueue.global(qos: .utility).async(group: errRead) {
-            let data = errHandle.readDataToEndOfFile()
-            errBox.withLock { $0 = data }
+        // Called on a thread of its own (the scan runs on `BlockingWork`), so the runner's blocking form is the right one.
+        let request = ProgramRunner.Request(
+            program: URL(fileURLWithPath: launch[0]),
+            arguments: Array(launch.dropFirst()) + [
+                "-C", worktreePath, "ls-files", "--others", "--ignored", "--exclude-standard",
+                "--directory", "--no-empty-directory", "-z",
+            ],
+            environment: env, timeout: .seconds(timeoutSeconds), stdoutLimit: maxListingBytes, stderrLimit: 64 * 1024)
+        let output: ProgramRunner.Output
+        do { output = try ProgramRunner().runBlocking(request) } catch let failure as ProgramRunner.StartFailure {
+            throw Failure(description: "Git could not be started: \(failure.reason)")
         }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        errRead.wait()
-        let errData = errBox.withLock { $0 }
-        process.waitUntilExit()
-        killer.cancel()
-        guard process.terminationStatus == 0 else {
-            let text = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw Failure(description: text.isEmpty ? "Git exited with status \(process.terminationStatus)" : text)
+        guard output.outcome == .exited, output.status == 0 else {
+            let text = String(decoding: output.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw Failure(description: text.isEmpty ? "Git exited with status \(output.status)" : text)
         }
-        return data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        var tokens = output.stdout.split(separator: 0, omittingEmptySubsequences: true)
+        // A cut answer ends in the middle of an entry: that entry is not a path.
+        if output.stdoutTruncated, !tokens.isEmpty { tokens.removeLast() }
+        return IgnoredListing(paths: tokens.map { String(decoding: $0, as: UTF8.self) }, truncated: output.stdoutTruncated)
     }
 }
 
@@ -186,10 +199,11 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         worktreePath: String, lister: IgnoredPathLister, limits: ScanLimits, homePath: String = NSHomeDirectory(),
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) -> IgnoredScan {
-        let paths: [String]
-        do { paths = try lister.ignoredPaths(worktreePath: worktreePath) } catch {
+        let listing: IgnoredListing
+        do { listing = try lister.ignoredListing(worktreePath: worktreePath) } catch {
             return .unavailable("\(error)")
         }
+        let paths = listing.paths
         var budget = Budget(
             entries: limits.maxEntries, deadline: Date().addingTimeInterval(limits.maxSeconds), isCancelled: isCancelled)
         let root = URL(fileURLWithPath: worktreePath)
@@ -209,7 +223,9 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
             }
         }
         directories.sort { ($0.stats?.logicalBytes ?? -1) > ($1.stats?.logicalBytes ?? -1) }
-        let looseStats: DirectoryStats? = loose.files > 0 ? loose.stats(truncated: budget.exhausted) : nil
+        // A listing cut at its reading limit makes the loose files a lower bound too: some were never read.
+        let looseStats: DirectoryStats? =
+            loose.files > 0 || listing.truncated ? loose.stats(truncated: budget.exhausted || listing.truncated) : nil
         let seen = evidence(root)
         let build = BuildEvidence.gather(
             worktreePath: worktreePath, rootNames: seen.rootNames,
