@@ -98,7 +98,11 @@ public final class WindowWorkspace {
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
                 if isVisible { model.observe(client.eventUpdates(), refreshNow: false) }
-                pendingLoad = Task { await model.refresh() }
+                // Leaving Cleanup in the turn it opened discards `model` before this runs: it must not read, or start its clock.
+                pendingLoad = Task { [weak self] in
+                    guard let self, self.cleanup === model else { return }
+                    await model.refresh()
+                }
             }
         case .attention, .settings:
             if settings == nil {
