@@ -159,16 +159,9 @@ public final class UIListProbe {
     func focused(_ id: String?) { focusedRow = id }
 }
 
-private struct UIListProbeKey: EnvironmentKey {
-    static let defaultValue: UIListProbe? = nil
-}
-
 extension EnvironmentValues {
     /// A test sets this to count row bodies and send keyboard commands.
-    public var uiListProbe: UIListProbe? {
-        get { self[UIListProbeKey.self] }
-        set { self[UIListProbeKey.self] = newValue }
-    }
+    @Entry public var uiListProbe: UIListProbe? = nil
 }
 
 /// The standard long list. See the rules at the top of this file.
