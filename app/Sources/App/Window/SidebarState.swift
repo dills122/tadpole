@@ -19,5 +19,7 @@ public final class SidebarState {
         set { isVisible = newValue != .detailOnly }
     }
 
+    static func animation(reduceMotion: Bool) -> Animation? { reduceMotion ? nil : .default }
+
     public func toggle() { isVisible.toggle() }
 }

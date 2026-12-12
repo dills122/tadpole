@@ -37,4 +37,9 @@ final class SidebarStateTests: XCTestCase {
         model.sidebar.toggle()
         XCTAssertFalse(model.sidebar.isVisible)
     }
+    func testSidebarAnimationRespectsReducedMotion() {
+        XCTAssertNil(SidebarState.animation(reduceMotion: true))
+        XCTAssertNotNil(SidebarState.animation(reduceMotion: false))
+    }
+
 }
