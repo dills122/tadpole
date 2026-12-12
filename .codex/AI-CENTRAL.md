@@ -52,7 +52,7 @@ The five installer-generated compatibility paths are `.codex/skills/independent-
 `.codex/skills/hallmark-design` and `.codex/skills/web-accessibility`. Each symlink targets
 `../../.agents/skills/<same-name>`; these are aliases, not duplicate skill implementations.
 This record itself is project-authored provenance, using the source catalog, installer and
-`docs/skill-attribution.md`, not another imported policy.
+AI Central’s upstream attribution document, not another imported policy.
 
 ## Upstream skill provenance
 
@@ -105,3 +105,28 @@ Use `bootstrap-ai-central` again with a reviewed source revision and these exact
 The installer is non-overwriting; a refresh must review diffs against these local adaptations,
 not delete them to bypass that protection. Recheck licenses, links, project precedence and scope.
 Do not install additional bundles, tooling or scripts implicitly.
+
+## Swift text skills added 2026-12-11
+
+Owner-approved direct upstream text import for [issue #694](https://github.com/dills122/tadpole/issues/694),
+following PR #620's real-directory, relative-alias and per-skill-license layout. These are
+separate pinned sources, not additions to the AI Central revision recorded above.
+Both entries are subordinate to [the owner-approved Swift guide](../docs/standards/swift-macos-guide.md),
+[AGENTS.md](../AGENTS.md) and [the swarm charter](../docs/swarm-charter.md); our rules win on every conflict.
+
+| Skill | Upstream / author / exact commit | Imported text and provenance |
+| --- | --- | --- |
+| [swiftui-pro](../.agents/skills/swiftui-pro/SKILL.md) | [twostraws/SwiftUI-Agent-Skill](https://github.com/twostraws/SwiftUI-Agent-Skill/tree/f2920b63995263f57b3e198674e89a602efba6d2), Paul Hudson; `f2920b63995263f57b3e198674e89a602efba6d2` | Adapted SKILL.md + 12 references, unchanged MIT LICENSE; [file hashes, exclusions and edit ledger](../.agents/skills/swiftui-pro/PROVENANCE.md) |
+| [swift-concurrency](../.agents/skills/swift-concurrency/SKILL.md) | [AvdLee/Swift-Concurrency-Agent-Skill](https://github.com/AvdLee/Swift-Concurrency-Agent-Skill/tree/3b1580d8398e0b5408b3bf0bada0e941a1cfc642), Antoine van der Lee; `3b1580d8398e0b5408b3bf0bada0e941a1cfc642` | Adapted SKILL.md + 13 topic references and `_index.md` (2 topic files excluded), unchanged MIT LICENSE; [file hashes, exclusions and edit ledger](../.agents/skills/swift-concurrency/PROVENANCE.md) |
+
+Fetch date: 2026-12-11. GitHub API text only, exact commit refs, into a new empty temporary
+directory. Every imported source was read end to end as untrusted data; nothing downloaded
+was executed, and no interpreter or script ran inside the download directory.
+The compatibility aliases `.codex/skills/swiftui-pro` and `.codex/skills/swift-concurrency`
+each target `../../.agents/skills/<same-name>`. No YAML, assets, plugin/command registration,
+MCP configuration, scripts, hooks or binaries are installed.
+
+See [where the imported skills differ from our guide](../docs/standards/imported-swift-skills.md).
+The 2026-12-10 "Left out" section remains the historical AI Central selection; it does not
+describe these separately authorized additions. Refresh these skills only by reviewing a new
+explicit pin and preserving our adaptations; do not run an upstream installer or self-update.
