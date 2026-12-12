@@ -19,4 +19,18 @@ final class SpaceLifetimeTests: XCTestCase {
             },
             use: { $0.stop() })
     }
+
+    /// ADR-3.2: nobody calls `stop()`; dropping the model still ends its subscription.
+    func testAModelDroppedWithoutStopLetsGoOfItsEventStream() async {
+        let events = TrackedStream()
+        await assertFreed(
+            "SpaceModel (no stop)", streams: [events],
+            build: {
+                let model = SpaceModel(
+                    repoId: "r", source: FakeSource(list: []),
+                    scanner: FakeScanner(log: ScanLog(), result: IgnoredScan(directories: [], looseFiles: nil, packageManagers: [])))
+                model.observe(events.stream, refreshNow: false)
+                return model
+            })
+    }
 }
