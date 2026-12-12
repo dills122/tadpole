@@ -1191,6 +1191,32 @@ impl Cx<'_> {
                 .map_err(io)?;
             fs::create_dir(holder).map_err(io)?;
         }
+        match self.register_once(anchor, wt, branch, start, commit, true) {
+            // No start point was typed and `HEAD` moved after the request was
+            // read (an agent committed on the checked-out branch during a
+            // burst). The request names `commit`, so it is made there, by id,
+            // exactly as when `HEAD` had already moved at the check (#734). The
+            // first attempt has been taken back; a commit id cannot move, so
+            // this one cannot lose the race again.
+            Err(Fail::StartMoved) if start.is_none() => {
+                self.register_once(anchor, wt, branch, start, commit, false)
+            }
+            other => other,
+        }
+    }
+
+    /// One `git worktree add` and the checks after it. `head_by_name` lets a
+    /// request with no typed start point start at `HEAD` when the checkout Git
+    /// runs in has `commit` there, for plain Git's reflog text.
+    fn register_once(
+        &self,
+        anchor: &Path,
+        wt: &Path,
+        branch: Option<&str>,
+        start: Option<&str>,
+        commit: &CommitId,
+        head_by_name: bool,
+    ) -> Result<(), Fail> {
         // Git keeps its own `locked` (`initializing`) file, which it writes
         // before anything else and removes at the end of a plain add, until
         // `finish` removes it (#629).
@@ -1214,7 +1240,8 @@ impl Cx<'_> {
         // `HEAD` and the new branch's reflog says "Created from HEAD". Only when
         // the checkout Git runs in has that very commit at `HEAD`; otherwise
         // (a request made from another worktree) the commit id is the start.
-        let implicit_head = start.is_none()
+        let implicit_head = head_by_name
+            && start.is_none()
             && branch.is_some()
             && self.git_head(anchor).is_some_and(|h| h == *commit);
         args.push(OsStr::new(match start {
@@ -1222,6 +1249,7 @@ impl Cx<'_> {
             None if implicit_head => "HEAD",
             None => commit.as_str(),
         }));
+        self.hook("before-add");
         self.add_worktree(anchor, wt, branch, &args)?;
         // The worktree has no index yet: lock it at once, so no commit there can
         // record a tree with every file deleted (#629).

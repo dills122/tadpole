@@ -774,6 +774,58 @@ fn a_start_point_that_moved_since_the_shim_resolved_it_delegates() {
     assert!(!req.worktree_path.exists());
 }
 
+/// A request with no typed start point, made while `HEAD` was the requested
+/// commit, whose `HEAD` moves before `git worktree add` resolves it (an agent
+/// commits on `main` during a burst). The request names a commit id, so it is
+/// created at that commit, as it is when `HEAD` had already moved at the check
+/// above. It is not handed to plain Git, which would drop a request the backend
+/// can finish. Nothing is left from the first attempt.
+#[test]
+fn a_head_that_moves_during_registration_does_not_lose_a_request_that_named_a_commit() {
+    for mode in MODES {
+        let fx = Fx::new("head-moved-late");
+        let req = fx.branch("late", "late-branch");
+        let b = fx.backend_with(mode);
+        let (main, home) = (fx.main.clone(), fx.home.clone());
+        let moved = std::sync::atomic::AtomicBool::new(false);
+        b.set_point_hook(Box::new(move |step| {
+            if step == "before-add" && !moved.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                raw(
+                    &home,
+                    &main,
+                    &["commit", "-q", "--allow-empty", "-m", "moved"],
+                );
+            }
+        }));
+        // No typed start point: the request names `fx.commit`, which is `HEAD`
+        // when it is read and not when Git resolves it.
+        created(b.create(&req, &CreateOptions::default()).unwrap());
+        assert_eq!(
+            fx.g(&req.worktree_path, &["rev-parse", "HEAD"]),
+            fx.commit.as_str(),
+            "{mode:?}"
+        );
+        assert_eq!(
+            fx.g(&fx.main, &["rev-parse", "late-branch"]),
+            fx.commit.as_str(),
+            "{mode:?}"
+        );
+        assert_eq!(fx.listed().len(), 2, "{mode:?}");
+        assert!(
+            fx.g(&req.worktree_path, &["status", "--porcelain"])
+                .is_empty(),
+            "{mode:?}"
+        );
+        let ops = fx.common_dir().join("tadpole/ops");
+        assert!(
+            fs::read_dir(&ops)
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(true),
+            "no operation record is left ({mode:?})"
+        );
+    }
+}
+
 /// The P0 found in real use (2026-12-08): a `git fetch` moved the start point
 /// after eligibility read it and before `git worktree add` resolved it. Git
 /// then registered the worktree at the newer commit, the HEAD check failed and
