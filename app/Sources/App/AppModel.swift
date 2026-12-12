@@ -86,6 +86,11 @@ public final class AppModel {
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     /// Reads the status once for a burst of events instead of once per event.
     @ObservationIgnored private var statusRefresh: RefreshCoalescer?
+    /// Reads the daemon's status. Tests replace it to hold an answer.
+    @ObservationIgnored var statusReader: @Sendable () async throws -> StatusResult
+    /// Only the newest status read applies its answer; a connection change or `stop()` makes every read still on its way
+    /// stale, so a late answer cannot put a status back after the daemon went down (swift-audit B1, F).
+    @ObservationIgnored private var statusAnswers = NewestAnswer()
 
     /// `loginItem` is the real "open at login" control in the app and a stand-in that says it is not
     /// available everywhere else (tests, previews).
@@ -117,6 +122,7 @@ public final class AppModel {
         self.updates = UpdatesModel(
             info: appInfo, installedVersion: aboutSource.installedVersion, opener: aboutSource.opener, updater: aboutSource.updater)
         self.client = client
+        self.statusReader = { try await client.status() }
         self.registrar = registrar
         self.firstLaunch = firstLaunch
         self.firstLaunchDecided = firstLaunch.hasDecided
@@ -166,6 +172,7 @@ public final class AppModel {
     /// Starts the connection. Never registers anything with launchd.
     public func start() {
         guard tasks.isEmpty else { return }
+        statusAnswers.resume()
         let client = self.client
         // Event streams are not replayed, so subscribe before the client can connect.
         let appEvents = client.eventUpdates()
@@ -181,6 +188,7 @@ public final class AppModel {
     }
 
     public func stop() async {
+        statusAnswers.stop()
         for t in tasks { t.cancel() }
         tasks = []
         statusRefresh?.cancel()
@@ -429,7 +437,9 @@ public final class AppModel {
         }
     }
 
-    private func apply(_ state: ConnectionState) {
+    func apply(_ state: ConnectionState) {
+        // A status read asked for before this change is older than the state: drop it (`.connected` carries its own).
+        statusAnswers.begin()
         if registrationPhase(connection) != registrationPhase(state) { launchAgent = registrar.status() }
         connection = state
         workspace.setConnected(state.isConnected)
@@ -446,8 +456,13 @@ public final class AppModel {
         }
     }
 
-    private func refreshStatus() async {
-        do { status = try await client.status() } catch {
+    func refreshStatus() async {
+        let ticket = statusAnswers.begin()
+        do {
+            let answer = try await statusReader()
+            guard statusAnswers.accepts(ticket) else { return }
+            status = answer
+        } catch {
             // The previous status stays on screen; the banner already says when the daemon is away.
             AppLog.daemon.error("Could not refresh the status: \(AppLog.kind(error), privacy: .public)")
         }

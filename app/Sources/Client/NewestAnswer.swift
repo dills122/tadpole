@@ -11,6 +11,7 @@ public struct NewestAnswer: Sendable {
     public init() {}
 
     /// Starts a read. The ticket is the newest until another `begin()` or `stop()`.
+    @discardableResult
     public mutating func begin() -> Int {
         generation += 1
         return generation
