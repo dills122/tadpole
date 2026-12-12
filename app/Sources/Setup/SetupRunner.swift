@@ -32,7 +32,7 @@ public enum SetupProgramLocator {
     public static func locate(bundleURL: URL, home: String, fileManager: FileManager = .default) -> URL? {
         let bundled = bundleURL.appendingPathComponent("Contents/Helpers/tadpole")
         if fileManager.isExecutableFile(atPath: bundled.path) { return bundled }
-        let installed = URL(fileURLWithPath: home).appendingPathComponent(".tadpole/bin/tadpole")
+        let installed = URL(fileURLWithPath: InstallLayout.installedProgramPath(home: home))
         return fileManager.isExecutableFile(atPath: installed.path) ? installed : nil
     }
 }
