@@ -29,6 +29,48 @@ public protocol ClipboardWriting {
 @MainActor
 @Observable
 public final class SetupModel {
+    /// Owner decision 2026-12-11 (#662): after five minutes the person may end the app's wait.
+    nonisolated public static let stopWaitingDelay: Duration = .seconds(300)
+    public private(set) var showsStopWaitingConfirmation = false
+    /// The helper may still run after the app stops waiting. It must finish before another run starts.
+    public private(set) var hasActiveRun = false
+    public var isWaitingForSetup: Bool { screen == .working && isBusy }
+    private var waitWasStopped = false
+    private var waitClockRevision = 0
+    @ObservationIgnored private let waitNow: @MainActor () -> ContinuousClock.Instant
+    @ObservationIgnored private let waitSleeper: @MainActor (Duration) async -> Void
+    @ObservationIgnored private var waitStartedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var waitTimer: Task<Void, Never>?
+    @ObservationIgnored private var activeRun: Task<Void, Never>?
+    @ObservationIgnored private var appWait: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private var runGeneration = 0
+
+    public var canStopWaiting: Bool {
+        _ = waitClockRevision // The deadline task invalidates the observed sheet spec once time has passed.
+        guard isWaitingForSetup, hasActiveRun, let waitStartedAt else { return false }
+        return waitNow() - waitStartedAt >= Self.stopWaitingDelay
+    }
+
+    public var waitingNotice: String? { waitWasStopped && hasActiveRun ? SetupWaitWording.waitingResult : nil }
+
+    public func requestStopWaiting() {
+        guard canStopWaiting else { return }
+        showsStopWaitingConfirmation = true
+    }
+
+    /// Releases only the app's wait. The runner has no signal that proves a file is not mid-write,
+    /// so its task and helper are left alone; the CLI continues to own the install-record lock.
+    public func confirmStopWaiting() {
+        guard showsStopWaitingConfirmation, canStopWaiting else { return }
+        showsStopWaitingConfirmation = false
+        waitWasStopped = true
+        offerTaken = true
+        screen = .result
+        endAppWait()
+    }
+
+    func waitForActiveRun() async { await activeRun?.value }
+
     public private(set) var screen: SetupScreen = .welcome
     public private(set) var isOpen = false
     public var choices = SetupChoices()
@@ -57,10 +99,22 @@ public final class SetupModel {
 
     /// `checksForUpdates`: this app is packaged with its own program and a setup record exists, so a launch may ask the
     /// program, read-only, whether an update is waiting.
-    public init(
+    public convenience init(
         runner: SetupRunner, picker: FolderPicking, clipboard: ClipboardWriting, appPath: String?, need: SetupNeed,
         checksForUpdates: Bool = false
     ) {
+        self.init(runner: runner, picker: picker, clipboard: clipboard, appPath: appPath, need: need,
+                  checksForUpdates: checksForUpdates, now: { ContinuousClock.now })
+    }
+
+    public init(
+        runner: SetupRunner, picker: FolderPicking, clipboard: ClipboardWriting, appPath: String?, need: SetupNeed,
+        checksForUpdates: Bool = false,
+        now: @escaping @MainActor () -> ContinuousClock.Instant,
+        waitSleeper: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    ) {
+        self.waitNow = now
+        self.waitSleeper = waitSleeper
         self.checksForUpdates = checksForUpdates
         self.updatePending = need == .finishUpdating
         self.runner = runner
@@ -75,6 +129,7 @@ public final class SetupModel {
     /// Opens at the welcome screen. Runs nothing. The answers already chosen are kept.
     public func open() {
         isOpen = true
+        if hasActiveRun || waitWasStopped { return }
         screen = .welcome
         plan = nil
         review = nil
@@ -110,7 +165,7 @@ public final class SetupModel {
 
     /// Whether the person can go on from this screen.
     public var canContinue: Bool {
-        guard !isBusy else { return false }
+        guard !isBusy, !hasActiveRun else { return false }
         switch screen {
         case .plan: return plan.map { $0.outcome != .refused && $0.outcome != .unknown } == true && problem == nil
         case .review: return review.map { $0.outcome != .refused && $0.outcome != .unknown } == true && problem == nil
@@ -147,22 +202,56 @@ public final class SetupModel {
 
     /// The one place that changes the Mac: after Set Up, run once with `--yes` and show the answer.
     public func setUp() async {
-        guard isOpen, screen == .review, canContinue else { return }
+        guard isOpen, screen == .review, canContinue, !hasActiveRun else { return }
+        waitWasStopped = false
+        waitStartedAt = waitNow()
         screen = .working
         isBusy = true
+        hasActiveRun = true
         problem = nil
+        result = nil
+        runGeneration += 1
+        let generation = runGeneration
         let arguments = choices.arguments(dryRun: false, appPath: appPath)
-        switch await ask(arguments) {
-        case .report(let report): result = report
-        case .problem(let words): problem = words
+        let runner = self.runner, sleeper = self.waitSleeper
+        // The caller returns on completion OR confirmed Stop waiting. The helper's task has its
+        // own lifetime and never gets cancelled when that app-side continuation is resumed.
+        await withCheckedContinuation { continuation in
+            appWait = continuation
+            activeRun = Task { [weak self] in
+                let answer = await Self.ask(arguments, runner: runner)
+                guard let self, self.runGeneration == generation else { return }
+                self.activeRun = nil
+                self.hasActiveRun = false
+                self.showsStopWaitingConfirmation = false
+                switch answer {
+                case .report(let report): self.result = report
+                case .problem(let words): self.problem = words
+                }
+                self.screen = .result
+                self.endAppWait()
+            }
+            waitTimer = Task { [weak self] in
+                await sleeper(Self.stopWaitingDelay)
+                guard !Task.isCancelled, let self, self.runGeneration == generation, self.isWaitingForSetup else { return }
+                self.waitClockRevision += 1
+            }
         }
+    }
+
+    private func endAppWait() {
+        waitTimer?.cancel()
+        waitTimer = nil
         isBusy = false
-        screen = .result
+        let continuation = appWait
+        appWait = nil
+        continuation?.resume()
     }
 
     /// After a stopped run: look again from the plan, with the same answers. Finished steps show as already done.
     public func runAgain() async {
-        guard isOpen, !isBusy else { return }
+        guard isOpen, !isBusy, !hasActiveRun else { return }
+        waitWasStopped = false
         result = nil
         review = nil
         problem = nil
@@ -253,6 +342,12 @@ public final class SetupModel {
     // MARK: The sheet's title and buttons
 
     public var spec: SheetSpec {
+        if showsStopWaitingConfirmation {
+            return SheetSpec(title: SetupWaitWording.confirmTitle, buttons: [
+                SheetButtonSpec("keepWaiting", "Keep waiting", .cancel),
+                SheetButtonSpec("stopWaiting", "Stop waiting", .primary),
+            ])
+        }
         switch screen {
         case .welcome:
             return SheetSpec(title: SetupStrings.welcomeTitle.text, buttons: [
@@ -273,16 +368,17 @@ public final class SetupModel {
                 SheetButtonSpec("setUp", SetupStrings.buttonSetUp.text, .primary, enabled: canContinue, returnKey: false),
             ])
         case .working:
-            return SheetSpec(title: title, buttons: [
-                SheetButtonSpec("cancel", SetupStrings.buttonCancel.text, .cancel, enabled: false, help: SetupStrings.workingCannotClose.text),
-            ])
+            var buttons = [SheetButtonSpec("cancel", SetupStrings.buttonCancel.text, .cancel, enabled: false,
+                                          help: SetupStrings.workingCannotClose.text)]
+            if canStopWaiting { buttons.insert(SheetButtonSpec("askStopWaiting", "Stop waiting…", .secondary, leading: true), at: 0) }
+            return SheetSpec(title: title, buttons: buttons)
         case .result:
             var buttons: [SheetButtonSpec] = []
             if result != nil {
                 buttons.append(SheetButtonSpec("copyReport", SetupStrings.buttonCopyReport.text, .secondary, leading: true))
             }
-            if result == nil || summary?.needsAttention == true {
-                buttons.append(SheetButtonSpec("runAgain", SetupStrings.buttonRunAgain.text, .secondary))
+            if waitWasStopped || result == nil || summary?.needsAttention == true {
+                buttons.append(SheetButtonSpec("runAgain", SetupStrings.buttonRunAgain.text, .secondary, enabled: !hasActiveRun))
             }
             buttons.append(SheetButtonSpec("done", SetupStrings.buttonDone.text, .primary, returnKey: true, escapeKey: true))
             return SheetSpec(title: title, buttons: buttons)
@@ -290,6 +386,8 @@ public final class SetupModel {
     }
 
     public var title: String {
+        if showsStopWaitingConfirmation { return SetupWaitWording.confirmTitle }
+        if waitingNotice != nil { return SetupWaitWording.waitingTitle }
         switch screen {
         case .welcome: return SetupStrings.welcomeTitle.text
         case .plan: return SetupStrings.planTitle.text
@@ -311,6 +409,9 @@ public final class SetupModel {
     /// A button of the sheet was pressed.
     public func perform(_ id: String) {
         switch id {
+        case "askStopWaiting": requestStopWaiting()
+        case "keepWaiting": showsStopWaitingConfirmation = false
+        case "stopWaiting": confirmStopWaiting()
         case "cancel", "done": close()
         case "back": back()
         case "continue": Task { await next() }
@@ -323,7 +424,7 @@ public final class SetupModel {
 
     // MARK: Asking the program
 
-    private enum Asked {
+    private enum Asked: Sendable {
         case report(SetupReport)
         case problem(String)
     }
@@ -360,7 +461,9 @@ public final class SetupModel {
         isBusy = false
     }
 
-    private func ask(_ arguments: [String]) async -> Asked {
+    private func ask(_ arguments: [String]) async -> Asked { await Self.ask(arguments, runner: runner) }
+
+    private static func ask(_ arguments: [String], runner: SetupRunner) async -> Asked {
         do {
             let output = try await runner.run(arguments: arguments)
             switch SetupReply.parse(stdout: output.stdout) {
