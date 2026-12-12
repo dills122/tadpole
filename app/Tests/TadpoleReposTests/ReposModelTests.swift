@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 import TadpoleTestSupport
 import TadpoleClient
+import TadpoleCore
 @testable import TadpoleRepos
 
 /// Serves canned data and counts loads. No daemon, no socket, no launchd.

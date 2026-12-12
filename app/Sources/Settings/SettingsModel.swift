@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 import TadpoleUI
 
 /// `settings.get`, `settings.set`, `diagnostics.status` and `repos.list`. The live one

@@ -1,5 +1,6 @@
 import Foundation
 import TadpoleClient
+import TadpoleCore
 import TadpoleSettings
 import TadpoleSetup
 import XCTest

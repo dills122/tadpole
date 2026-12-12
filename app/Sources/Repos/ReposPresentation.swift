@@ -1,5 +1,6 @@
 import Foundation
 import TadpoleClient
+import TadpoleCore
 
 /// What the All repositories view shows, derived from `repos.list` and the attention
 /// list in `diagnostics.status`. Display only: it regroups and formats what the daemon

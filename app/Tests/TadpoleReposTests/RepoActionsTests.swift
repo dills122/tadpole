@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import XCTest
 import TadpoleClient
+import TadpoleCore
 import TadpoleTestSupport
 @testable import TadpoleRepos
 

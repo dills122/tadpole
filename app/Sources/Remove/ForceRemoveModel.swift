@@ -1,8 +1,8 @@
 import Foundation
 import Observation
 import TadpoleClient
+import TadpoleCore
 import TadpoleEnroll
-import TadpoleRepos
 
 /// `worktrees.remove` (dry run only, for the preview) and `worktrees.forceRemove`.
 /// The live one wraps `DaemonClient`; tests use a fake. Force takes one worktree id: there

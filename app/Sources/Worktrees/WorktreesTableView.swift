@@ -1,6 +1,6 @@
 import SwiftUI
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 import TadpoleUI
 #if canImport(AppKit)
 import AppKit

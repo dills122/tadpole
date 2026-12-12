@@ -1,6 +1,6 @@
 import Foundation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 import TadpoleUI
 
 /// The inspector's values in the words of the table and its chips (docs/design/app-ui.md 4.4), issue #598:

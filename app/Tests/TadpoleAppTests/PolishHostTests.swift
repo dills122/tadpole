@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 import TadpoleUI
 import TadpoleClient
+import TadpoleCore
 import TadpoleRepos
 import TadpoleCleanup
 import TadpoleTestSupport

@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 
 /// `cleanup.candidates` and `cleanup.remove`. The live one wraps `DaemonClient`; tests use a fake.
 public protocol CleanupPerformer: Sendable {

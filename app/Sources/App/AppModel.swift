@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import TadpoleCleanup
 import TadpoleClient
+import TadpoleCore
 import TadpoleEnroll
 import TadpoleRemove
 import TadpoleRepos

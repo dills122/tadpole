@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import TadpoleCore
 import TadpoleSettings
 
 /// The one way Tadpole quits: the popover's Quit, the app menu's Quit (Command-Q) and the quit Apple Event (Sparkle's

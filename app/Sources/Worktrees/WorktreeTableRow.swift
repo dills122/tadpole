@@ -1,6 +1,6 @@
 import Foundation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 import TadpoleUI
 
 /// What a worktree's space column says. A worktree the daemon has not measured yet (the first look

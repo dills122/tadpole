@@ -1,6 +1,6 @@
 import Foundation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 
 /// Words for the service guidance. `tadpole service start` is the supported way to run
 /// the service; the background program's own name is never shown to the person.

@@ -1,8 +1,8 @@
 import Foundation
 import XCTest
 import TadpoleClient
+import TadpoleCore
 import TadpoleTestSupport
-import TadpoleRepos
 @testable import TadpoleEnroll
 
 /// Records what the dialog sends. Never talks to a daemon.

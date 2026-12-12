@@ -4,6 +4,7 @@ import XCTest
 import TadpoleUI
 import TadpoleSettings
 import TadpoleClient
+import TadpoleCore
 import TadpoleTestSupport
 @testable import TadpoleApp
 

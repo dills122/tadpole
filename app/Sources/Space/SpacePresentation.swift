@@ -1,6 +1,6 @@
 import Foundation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 
 /// Where one worktree's ignored-folder scan stands.
 public enum ScanState: Equatable, Sendable {

@@ -1,4 +1,5 @@
 import Foundation
+import TadpoleCore
 import TadpoleUI
 
 /// Whether the Tadpole app opens when the person logs in.

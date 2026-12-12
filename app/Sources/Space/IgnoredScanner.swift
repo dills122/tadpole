@@ -1,5 +1,6 @@
 import Foundation
 import os
+import TadpoleCore
 import TadpoleUI
 
 /// Measured facts about one ignored directory. `logicalBytes` is the sum of file sizes;

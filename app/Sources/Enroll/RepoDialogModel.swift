@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 
 /// Where coverage comes from. The live one asks the daemon; tests use a fake or the stub.
 public protocol CoverageSource: Sendable {

@@ -1,6 +1,6 @@
 import Foundation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 import TadpoleUI
 
 /// A column of the cleanup table the list can be ordered by.

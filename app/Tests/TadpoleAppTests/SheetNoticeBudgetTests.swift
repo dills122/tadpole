@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
+import TadpoleCore
 import TadpoleSettings
 import TadpoleUI
 @testable import TadpoleApp

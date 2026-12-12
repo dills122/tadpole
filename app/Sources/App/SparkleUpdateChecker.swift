@@ -1,5 +1,6 @@
 import Foundation
 import Sparkle
+import TadpoleCore
 import TadpoleSettings
 
 /// The real update client: Sparkle 2, for the app bundle only (docs/design/updates.md). The helper programs in

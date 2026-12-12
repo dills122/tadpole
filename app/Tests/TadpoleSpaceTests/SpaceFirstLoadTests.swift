@@ -1,6 +1,6 @@
 import XCTest
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 @testable import TadpoleSpace
 
 /// Issue #669: a failed first load says so, with Retry, instead of a spinner for work that is not running.

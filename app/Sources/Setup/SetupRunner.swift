@@ -1,4 +1,5 @@
 import Foundation
+import TadpoleCore
 import TadpoleUI
 
 public struct SetupRunOutput: Equatable, Sendable {

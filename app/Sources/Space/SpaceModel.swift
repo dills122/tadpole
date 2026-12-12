@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 import TadpoleClient
-import TadpoleRepos
+import TadpoleCore
 
 /// The space screen of one repository. The service's numbers refresh on events; the
 /// ignored-folder scan walks the disk, so it runs only when the person asks, one worktree
