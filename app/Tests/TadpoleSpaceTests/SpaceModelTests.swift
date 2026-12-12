@@ -279,6 +279,71 @@ final class SpaceSeedTests: XCTestCase {
     }
 }
 
+/// FIX-SECTION-SWAP: the "from the last time" note waits, so a quick answer shows no note that comes and goes.
+@MainActor
+final class SpaceFromLastTimeNoticeTests: XCTestCase {
+    private let wait = Gate()
+
+    private func make(fail: Bool = false) throws -> (SpaceModel, [Worktree]) {
+        let ws = try worktrees(spaces: [["shared_bytes": 1, "private_bytes": 10, "estimated_reclaimable_bytes": 0]])
+        let gate = wait
+        let m = SpaceModel(
+            repoId: "r", source: FakeSource(list: ws, fail: fail),
+            fromLastTimeNotice: FromLastTimeNotice(wait: { await gate.pass() }))
+        return (m, ws)
+    }
+
+    /// Main-actor turns until `done` holds (the note's task runs on the main actor once its wait returns).
+    private func turns(until done: () -> Bool, _ what: String) async {
+        for _ in 0..<200 where !done() { await Task.yield() }
+        XCTAssertTrue(done(), what)
+    }
+
+    func testAQuickAnswerShowsNoNoteAtAll() async throws {
+        let (m, ws) = try make()
+        m.seed(ws)
+        XCTAssertTrue(m.isFromLastTime, "the list is still marked from the last time")
+        XCTAssertFalse(m.showsFromLastTimeNotice, "no note at first paint")
+        await m.refresh()
+        XCTAssertFalse(m.showsFromLastTimeNotice)
+        wait.open()  // the wait ends after the answer
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(m.showsFromLastTimeNotice, "a wait that ends after the answer shows nothing")
+        m.stop()
+    }
+
+    func testASlowAnswerShowsTheNoteUntilItLands() async throws {
+        let (m, ws) = try make()
+        m.seed(ws)
+        await wait.reached()
+        wait.open()
+        await turns(until: { m.showsFromLastTimeNotice }, "the note shows once the wait is over")
+        await m.refresh()
+        XCTAssertFalse(m.showsFromLastTimeNotice, "and goes when the answer lands")
+        XCTAssertFalse(m.isFromLastTime)
+        m.stop()
+    }
+
+    func testAFailedRefreshSaysSoAtOnce() async throws {
+        let (m, ws) = try make(fail: true)
+        m.seed(ws)
+        await m.refresh()
+        XCTAssertTrue(m.showsFromLastTimeNotice, "an old list that could not be refreshed is not left unexplained")
+        XCTAssertTrue(m.isFromLastTime)
+        m.stop()
+    }
+
+    func testStoppingEndsTheWait() async throws {
+        let (m, ws) = try make()
+        m.seed(ws)
+        await wait.reached()
+        m.stop()
+        wait.open()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(m.showsFromLastTimeNotice, "a stopped screen shows no late note")
+    }
+}
+
 
 /// A list that answers from a queue, then keeps repeating its last answer.
 final class SequenceSource: WorktreesSource, @unchecked Sendable {

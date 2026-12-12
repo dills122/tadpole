@@ -73,6 +73,8 @@ final class SectionSwapTests: XCTestCase {
     private var host: NSHostingView<AnyView>!
     private let probe = ScreenPresenceProbe()
     private let gate = ReadGate()
+    /// When the "from the last time" note may show: only when the test opens it (no clock).
+    private let noticeGate = ReadGate()
 
     private func host(_ model: AppModel) {
         host = NSHostingView(rootView: AnyView(MainWindowView(model: model).environment(\.screenPresenceProbe, probe)))
@@ -85,6 +87,7 @@ final class SectionSwapTests: XCTestCase {
 
     override func tearDown() async throws {
         gate.open(stayOpen: true)
+        noticeGate.open(stayOpen: true)
         window?.contentView = nil
         window = nil
         host = nil
@@ -113,9 +116,26 @@ final class SectionSwapTests: XCTestCase {
 
     private func makeModel() throws -> AppModel {
         let list: WorktreesListResult = try goldenResult("worktrees.list")
-        return makeWindowTestModel(
+        let model = makeWindowTestModel(
             emptyRepos: false, cleanup: GatedCandidatesPerformer(gate: gate),
             space: GatedSpaceSource(list: list.worktrees, gate: gate))
+        let notice = noticeGate
+        model.workspace.fromLastTimeNotice = FromLastTimeNotice(wait: { await notice.pass() })
+        return model
+    }
+
+    /// Opens Cleanup then Space for the first time, so each keeps its list for the next visit.
+    private func visitBoth(_ model: AppModel) async {
+        await model.repos.refresh()
+        host(model)
+        // First visits: no earlier list, so each loads (a spinner, then the rows); both lists are then kept.
+        XCTAssertTrue(model.navigateToRepository("repo_a", section: .cleanup))
+        gate.open(stayOpen: true)
+        await turns(until: { model.workspace.cleanup?.hasLoaded == true && model.workspace.cleanup?.isFromLastTime == false }, "Cleanup loads")
+        XCTAssertTrue(model.navigate(to: .space))
+        await turns(until: { model.workspace.space?.hasLoaded == true && model.workspace.space?.isFromLastTime == false }, "Space loads")
+        await turns(until: { self.probe.present.contains("space") }, "Space shows")
+        gate.close()
     }
 
     /// Opens `section` and lets the service answer after `answerAfter` turns. Returns the marks seen on each turn.
@@ -133,16 +153,7 @@ final class SectionSwapTests: XCTestCase {
 
     func testSwappingBetweenSpaceAndCleanupShowsNothingThatVanishesWhenTheAnswerLands() async throws {
         let model = try makeModel()
-        await model.repos.refresh()
-        host(model)
-        // First visits: no earlier list, so each loads (a spinner, then the rows); both lists are then kept.
-        XCTAssertTrue(model.navigateToRepository("repo_a", section: .cleanup))
-        gate.open(stayOpen: true)
-        await turns(until: { model.workspace.cleanup?.hasLoaded == true && model.workspace.cleanup?.isFromLastTime == false }, "Cleanup loads")
-        XCTAssertTrue(model.navigate(to: .space))
-        await turns(until: { model.workspace.space?.hasLoaded == true && model.workspace.space?.isFromLastTime == false }, "Space loads")
-        await turns(until: { self.probe.present.contains("space") }, "Space shows")
-        gate.close()
+        await visitBoth(model)
 
         for (section, mark, other) in [(MainSection.cleanup, "cleanup", "space"), (.space, "space", "cleanup"),
                                        (.cleanup, "cleanup", "space"), (.space, "space", "cleanup")] {
@@ -155,6 +166,26 @@ final class SectionSwapTests: XCTestCase {
             }
             // The service answers within a few turns: the "from the last time… Refreshing…" note never flashes.
             XCTAssertFalse(probe.everShown.contains("\(mark).fromLastTime"), "a note appeared and vanished; \(what)")
+        }
+        await model.stop()
+    }
+
+    /// The note still shows when it tells the person something: the service has not answered after the wait. It then
+    /// stays until the answer lands, and the screen it is on is the only one there.
+    func testASlowServiceStillGetsTheNoteUntilItAnswers() async throws {
+        let model = try makeModel()
+        await visitBoth(model)
+        for (section, mark, other) in [(MainSection.cleanup, "cleanup", "space"), (.space, "space", "cleanup")] {
+            probe.reset()
+            XCTAssertTrue(model.navigate(to: section))
+            for _ in 0..<4 { await turn() }
+            XCTAssertFalse(probe.present.contains("\(mark).fromLastTime"), "\(section): not before the wait is over")
+            noticeGate.open()
+            await turns(until: { self.probe.present.contains("\(mark).fromLastTime") }, "\(section): the note shows once the wait is over")
+            XCTAssertFalse(probe.present.contains { $0.hasPrefix(other) }, "\(section): only the open screen is there")
+            gate.open()
+            await turns(until: { !self.probe.present.contains("\(mark).fromLastTime") }, "\(section): the note goes when the answer lands")
+            gate.close()
         }
         await model.stop()
     }

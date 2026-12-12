@@ -11,7 +11,7 @@ public struct SpaceView: View {
     public var body: some View {
         SpaceContentView(
             presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError, loadErrorDetails: model.loadErrorDetails,
-            isFromLastTime: model.isFromLastTime,
+            isFromLastTime: model.showsFromLastTimeNotice,
             onScan: { id in Task { await model.scan(worktreeId: id) } },
             onScanAll: { Task { await model.scanAll() } },
             onStop: { model.stopScans() },

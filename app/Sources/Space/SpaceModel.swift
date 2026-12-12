@@ -27,6 +27,8 @@ public final class SpaceModel {
     @ObservationIgnored private var stopGeneration = 0
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var coalescer: RefreshCoalescer?
+    @ObservationIgnored private let fromLastTimeNotice: FromLastTimeNotice
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
     private struct RunningScan {
         let task: Task<IgnoredScan, Never>
@@ -37,8 +39,9 @@ public final class SpaceModel {
     /// one-second first look has not measured yet (issue #260), as the worktrees list does.
     public init(
         repoId: String, source: WorktreesSource, scanner: IgnoredScanner = FileSystemIgnoredScanner(),
-        pollInterval: Duration = .seconds(3), maxPolls: Int = 10
+        pollInterval: Duration = .seconds(3), maxPolls: Int = 10, fromLastTimeNotice: FromLastTimeNotice = .standard
     ) {
+        self.fromLastTimeNotice = fromLastTimeNotice
         self.repoId = repoId
         self.source = source
         self.scanner = scanner
@@ -73,6 +76,9 @@ public final class SpaceModel {
 
     /// The list on screen is the one from the last time (painted before the service answered, or the refresh failed).
     public private(set) var isFromLastTime = false
+    /// The screen says the list is from the last time: only once the service has not answered for a short while
+    /// (`FromLastTimeNotice`), so a quick answer shows no note that comes and goes (FIX-SECTION-SWAP).
+    public private(set) var showsFromLastTimeNotice = false
 
     /// The last list for the window to keep: only one the service has just answered. A list from the cache or
     /// from a failed refresh is not passed on again.
@@ -85,6 +91,13 @@ public final class SpaceModel {
         hasLoaded = true
         isFromLastTime = true
         rebuild()
+        let wait = fromLastTimeNotice.wait
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            await wait()
+            guard !Task.isCancelled, let self, self.isFromLastTime else { return }
+            self.showsFromLastTimeNotice = true
+        }
     }
 
     public func refresh() async {
@@ -95,6 +108,7 @@ public final class SpaceModel {
             scans = scans.filter { live.contains($0.key) }
             hasLoaded = true
             isFromLastTime = false
+            endNoticeWait(show: false)
             loadError = nil
             loadErrorDetails = nil
             rebuild()
@@ -102,7 +116,15 @@ public final class SpaceModel {
         } catch {
             loadError = RepoActionWording.failure(error)
             loadErrorDetails = RepoActionWording.developerDetails(error)
+            // The list may be old and could not be refreshed: the screen says so now.
+            if isFromLastTime { endNoticeWait(show: true) }
         }
+    }
+
+    private func endNoticeWait(show: Bool) {
+        noticeTask?.cancel()
+        noticeTask = nil
+        showsFromLastTimeNotice = show
     }
 
     /// Scans one worktree's ignored folders. Ignored when the worktree is unknown, is not
@@ -186,5 +208,7 @@ public final class SpaceModel {
         coalescer = nil
         pollTask?.cancel()
         pollTask = nil
+        noticeTask?.cancel()
+        noticeTask = nil
     }
 }

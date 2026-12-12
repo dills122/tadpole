@@ -34,6 +34,8 @@ public final class WindowWorkspace {
     @ObservationIgnored private var cleanupSnapshots: [String: CandidatesResult] = [:]
     /// The load started by the last `navigate(to:)`, so `open(section:)` can wait for it.
     @ObservationIgnored private var pendingLoad: Task<Void, Never>?
+    /// When a Space or Cleanup list painted from the last time says so. Tests replace it, so that no clock is involved.
+    @ObservationIgnored var fromLastTimeNotice: FromLastTimeNotice = .standard
 
     init(
         client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil, spaceSource: WorktreesSource? = nil,
@@ -76,7 +78,8 @@ public final class WindowWorkspace {
         case .space:
             if let repoId = worktrees?.repoId, space == nil {
                 closeRepoScreens()
-                let model = SpaceModel(repoId: repoId, source: spaceSource ?? DaemonWorktreesSource(client: client))
+                let model = SpaceModel(
+                    repoId: repoId, source: spaceSource ?? DaemonWorktreesSource(client: client), fromLastTimeNotice: fromLastTimeNotice)
                 // Subscribe before the first fetch so no event between the two is missed.
                 model.observe(client.eventUpdates())
                 if let last = spaceSnapshots[repoId] { model.seed(last) }
@@ -86,7 +89,8 @@ public final class WindowWorkspace {
             if let repoId = worktrees?.repoId, cleanup == nil {
                 closeRepoScreens()
                 let model = CleanupModel(
-                    repoId: repoId, performer: cleanupPerformer ?? DaemonCleanupPerformer(client: client))
+                    repoId: repoId, performer: cleanupPerformer ?? DaemonCleanupPerformer(client: client),
+                    fromLastTimeNotice: fromLastTimeNotice)
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
                 pendingLoad = Task { await model.refresh() }

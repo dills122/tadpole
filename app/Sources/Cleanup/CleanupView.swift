@@ -24,8 +24,9 @@ public struct CleanupView: View {
             if let e = model.loadError {
                 InlineBanner(tone: .caution, message: e, details: model.loadErrorDetails)
             }
-            if model.isFromLastTime {
-                // Painted before the service answered: say so, and keep the checkboxes off until it does.
+            if model.showsFromLastTimeNotice {
+                // Painted before the service answered and it is slow, or the refresh failed: say so. The checkboxes
+                // stay off until it answers (`isFromLastTime`), note or not.
                 InlineBanner(
                     tone: .neutral,
                     message: model.loadError == nil
