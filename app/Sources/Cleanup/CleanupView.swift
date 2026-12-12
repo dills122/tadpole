@@ -497,7 +497,7 @@ struct CleanupSheetLines<Line: Identifiable & Equatable, Row: View>: View where 
         } else {
             ScrollView(.vertical) {
                 UILongList(
-                    label, sections: [UIListSection(id: "lines", rows: lines)],
+                    label, sections: [UIListSection(id: "lines", rows: lines)], expands: false,
                     rowHeight: .selfSizing(minimum: UIType.Role.path.documentedSize), rowSpacing: UISpacing.betweenRows
                 ) { _ in
                     EmptyView()

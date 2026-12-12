@@ -168,7 +168,7 @@ public struct ReposListView: View {
                 UILongList(
                     "Repositories",
                     sections: presentation.groups.map { UIListSection(id: $0.id, rows: $0.rows) },
-                    onActivate: onSelect, onMenu: onRowAction.map { perform in { id in showMenu(id, perform) } },
+                    onActivate: onSelect, onMenu: onRowAction.map { perform in { id in showMenu(id, perform) } }, expands: false,
                     rowHeight: .selfSizing(minimum: RepoRowView.minHeight),
                     rowSpacing: UISpacing.betweenRows, sectionSpacing: UISpacing.betweenSections - UISpacing.betweenRows
                 ) { section in

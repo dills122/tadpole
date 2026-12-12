@@ -128,6 +128,33 @@ public enum UIListCursor {
         }
     }
 
+    /// What a list can do with its rows, so a key it has no use for goes on to the window (a sheet's buttons).
+    public struct Abilities: Equatable, Sendable {
+        public let selects: Bool
+        public let opens: Bool
+        public let expands: Bool
+        public let hasMenu: Bool
+
+        public init(selects: Bool, opens: Bool, expands: Bool, hasMenu: Bool) {
+            self.selects = selects
+            self.opens = opens
+            self.expands = expands
+            self.hasMenu = hasMenu
+        }
+    }
+
+    /// Whether the list acts on `command`: arrows always; Space only with a selection; Return to open, or to show
+    /// details; Right and Left only where rows have details; Control-Return only with a menu.
+    public static func handles(_ command: Command, _ list: Abilities) -> Bool {
+        switch command {
+        case .move: return true
+        case .toggleSelection: return list.selects
+        case .activate: return list.opens || list.expands
+        case .expand, .collapse: return list.expands
+        case .showMenu: return list.hasMenu
+        }
+    }
+
     /// The row the focus ring moves to. With no ring yet (or its row gone), Down starts at the first row and Up at the
     /// last.
     public static func moved<ID: Equatable>(_ ids: [ID], from current: ID?, by delta: Int) -> ID? {
@@ -173,6 +200,7 @@ where Row.ID: Sendable {
     let onToggle: ((Row.ID) -> Void)?
     let onActivate: ((Row.ID) -> Void)?
     let onMenu: ((Row.ID) -> Void)?
+    let expands: Bool
     let now: Date?
     let rowHeight: UIListRowHeight
     let rowSpacing: CGFloat
@@ -190,6 +218,7 @@ where Row.ID: Sendable {
     ///   - onToggle: the screen's own guarded "check or uncheck" (Space, the checkbox). Nil: no selection.
     ///   - onActivate: Return, and a click on the row: opens the row (Overview). Nil: Return shows the details.
     ///   - onMenu: Control-Return: the focused row's actions menu (Overview's "…").
+    ///   - expands: rows have details that Return, Right and Left show and hide (`context.isExpanded`).
     ///   - now: the minute clock the rows word ages at, if they do (`context.now`).
     ///   - sectionSpacing: the gap above every section heading but the first.
     public init(
@@ -199,6 +228,7 @@ where Row.ID: Sendable {
         onToggle: ((Row.ID) -> Void)? = nil,
         onActivate: ((Row.ID) -> Void)? = nil,
         onMenu: ((Row.ID) -> Void)? = nil,
+        expands: Bool = true,
         now: Date? = nil,
         rowHeight: UIListRowHeight,
         rowSpacing: CGFloat = 0,
@@ -212,6 +242,7 @@ where Row.ID: Sendable {
         self.onToggle = onToggle
         self.onActivate = onActivate
         self.onMenu = onMenu
+        self.expands = expands
         self.now = now
         self.rowHeight = rowHeight
         self.rowSpacing = rowSpacing
@@ -244,7 +275,9 @@ where Row.ID: Sendable {
             .focused($hasFocus)
             .focusEffectDisabled()
             .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .space, .return]) { press in
-                guard let command = UIListCursor.command(for: press.key, modifiers: press.modifiers) else { return .ignored }
+                guard let command = UIListCursor.command(for: press.key, modifiers: press.modifiers),
+                      UIListCursor.handles(command, abilities)
+                else { return .ignored }
                 perform(command, proxy)
                 return .handled
             }
@@ -260,6 +293,10 @@ where Row.ID: Sendable {
             .accessibilityElement(children: .contain)
             .accessibilityLabel(accessibilityLabel)
         }
+    }
+
+    private var abilities: UIListCursor.Abilities {
+        UIListCursor.Abilities(selects: onToggle != nil, opens: onActivate != nil, expands: expands, hasMenu: onMenu != nil)
     }
 
     private var ids: [Row.ID] { sections.flatMap { $0.rows.map(\.id) } }
