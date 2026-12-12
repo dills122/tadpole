@@ -100,19 +100,20 @@ public struct CLILoginItem: LoginItemControl {
         if let message = Self.failureMessage(run) { throw LoginItemError(message) }
     }
 
-    /// Runs the command and waits for it to end. Its output (both streams) is read to the end first.
+    /// Runs the command and waits for it to end. Its output (both streams, in the order written) is read to the end.
+    /// The command gets the app's own environment, named here on purpose. It ends the command if it takes over a minute
+    /// (`uninstall-login` is a launchctl call and a file delete); an ended command reads as a failed one.
     static func run(cli: String, arguments: [String]) async -> CommandRun {
-        await BlockingWork.run { () -> CommandRun in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: cli)
-            p.arguments = arguments
-            let pipe = Pipe()
-            p.standardOutput = pipe
-            p.standardError = pipe
-            do { try p.run() } catch { return .couldNotStart(String(describing: error)) }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            return .exited(p.terminationStatus, String(decoding: data, as: UTF8.self))
+        let request = ProgramRunner.Request(
+            program: URL(fileURLWithPath: cli), arguments: arguments, environment: ProcessInfo.processInfo.environment,
+            timeout: .seconds(60), mergeErrorIntoOutput: true)
+        do {
+            let out = try await ProgramRunner().run(request)
+            return .exited(out.status, String(decoding: out.stdout, as: UTF8.self))
+        } catch let failure as ProgramRunner.StartFailure {
+            return .couldNotStart(failure.reason)
+        } catch {
+            return .couldNotStart(String(describing: error))
         }
     }
 }

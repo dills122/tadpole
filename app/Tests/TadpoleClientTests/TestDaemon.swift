@@ -11,6 +11,8 @@ final class TestDaemon: @unchecked Sendable {
         case manyWorktrees(count: Int)
         /// A reply built by the test: the `result` object of a successful response.
         case result([String: Any])
+        /// A successful reply whose line is about `bytes` long, with `id` first as the real daemon writes it (WP5).
+        case oversize(bytes: Int)
         case silence
         case drop  // close this connection without answering
     }
@@ -186,6 +188,13 @@ final class TestDaemon: @unchecked Sendable {
         case .result(let result):
             let doc: [String: Any] = ["jsonrpc": "2.0", "id": obj["id"] as Any, "result": result]
             if let out = try? JSONSerialization.data(withJSONObject: doc) { write(fd, out) }
+            return
+        case .oversize(let bytes):
+            let head = Data(#"{"id":\#(obj["id"] as? Int ?? 0),"jsonrpc":"2.0","result":{"blob":""#.utf8)
+            var out = head
+            out.append(Data(repeating: 0x61, count: bytes))
+            out.append(Data(#""}}"#.utf8))
+            write(fd, out)
             return
         default: return
         }

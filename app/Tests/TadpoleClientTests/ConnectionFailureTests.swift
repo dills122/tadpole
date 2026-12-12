@@ -195,7 +195,9 @@ final class ConnectionFailureTests: XCTestCase {
             .daemonDown(.unreachable("errno 65 /Users/x"), attempt: 1),
         ]
         let entries = states.map { ConnectionLogEntry($0) }
-        XCTAssertEqual(Set(entries.map(\.category)).count, ConnectionLogEntry.Category.allCases.count)
+        // `replyTooLarge` is logged for one dropped answer, not for a connection state.
+        XCTAssertEqual(
+            Set(entries.map(\.category)), Set(ConnectionLogEntry.Category.allCases).subtracting([.replyTooLarge]))
         XCTAssertFalse(entries.map(\.text).joined().contains("/Users"), "an unreachable detail is never logged")
     }
 }
