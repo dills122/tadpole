@@ -152,7 +152,7 @@ The owner approved the split into the jobs below on 2026-12-06 (the only workflo
 | `scripts/check.sh slow` | Only the slow test tiers (`clone` and `extended`). No `fmt`, clippy or `swift`. |
 | `scripts/check.sh fmt` | `cargo fmt --check` |
 | `scripts/check.sh rust [tier...]` | Clippy (when `fast` is selected), a build of every target, the tier-table check, then the named tiers (`fast`, `clone`, `extended`; `slow` is `clone` plus `extended`; no argument is all of them). |
-| `scripts/check.sh swift` | `swift build`, then `swift test` in `app/` |
+| `scripts/check.sh swift` | `swift build` in `app/` with the **warnings ratchet** (it touches the sources first so every warning prints, and fails if the number of warning sites in `app/Sources` is above `SWIFT_WARNING_BASELINE` in `scripts/lib-swift-warnings.sh`; swift-arch WP6, owner decision Q7, no new job: the `swift` job runs this script), then `swift test` |
 | `scripts/check.sh tiers` | Builds every test target and checks that every test is in exactly one tier. |
 | `scripts/check.sh pick-tiers <base> <head>` | Prints `fast` or `fast clone`: the tiers a pull request needs (CI uses this). |
 

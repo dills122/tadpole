@@ -56,6 +56,7 @@ The reviewer prompt can quote this file whole. Quote the numbers (for example "f
 - 6.3 `Bundle.main.resourceURL` is checked before `Bundle.module`; resource lookups have a fallback.
 - 6.4 Real system controls (launchd, login items, `NSApplication` activation) are built in one place behind a protocol with a fake.
 - 6.5 Errors become plain words in one place; the previous good data stays on screen when a read fails.
+- 6.6 A new model, window root or `NSViewRepresentable` has an `assertFreed` test that checks the object is freed **and** its event stream ended ([guide ADR-3](swift-macos-guide.md#adr-3--model-lifetime-owner-pause-dispose-and-a-safety-net)); `scripts/check.sh swift` printed no more warning sites than the baseline.
 
 ## 7. Privacy and hygiene
 

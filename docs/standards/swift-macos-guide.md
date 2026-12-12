@@ -1,25 +1,25 @@
 # Swift and macOS development guide for the Tadpole app
 
-**STATUS: APPROVED AS REFERENCE (owner, 2026-12-09); the guide's open recommendations stay open.** Written 2026-12-08 for the `app/` SwiftPM package. It describes what the code does today and recommends what to do next. Sections that propose something new say **RECOMMENDATION**; the owner decides. The [core tenets](core-tenets.md) it relies on are approved (2026-12-09); anything marked **RECOMMENDATION** is still the owner's decision.
+**STATUS: APPROVED AS REFERENCE (owner, 2026-12-09); the guide's open recommendations stay open.** Written 2026-12-08 for the `app/` SwiftPM package. **Refreshed 2026-12-12 (swift-arch WP6, after the round-2 architecture report, [S124](../sources.md)):** stale facts corrected (module table, escape-hatch count, AppKit bridges, logging, dependencies, test count, the raw-error gap) and the architecture decisions ADR-2 to ADR-9 added as [section 25](#25-architecture-decisions-adrs). It describes what the code does today and recommends what to do next. Sections that propose something new say **RECOMMENDATION**; the owner decides. The [core tenets](core-tenets.md) it relies on are approved (2026-12-09); anything marked **RECOMMENDATION** is still the owner's decision.
 
 How to read it: each section starts with the plain rule, then **Do** / **Don't**, then a real example with the file it comes from. Every statement about an Apple API carries a label: **[verified: link]** (read on Apple's documentation site on 2026-12-08), **[inferred]** (reasoned from our code or from a well-known pattern, not checked against Apple's text), or **[unverified]** (do not rely on it; check before using). Statements about our own history are labelled with the issue or PR.
 
-Contents: [1 Layout](#1-the-package-and-its-layers) · [2 Toolchain](#2-language-level-and-toolchain) · [3 Concurrency](#3-concurrency) · [4 SwiftUI on macOS](#4-swiftui-patterns-on-macos) · [5 Keyboard, focus and menus](#5-keyboard-focus-and-menu-commands) · [6 Windows, menu bar and Dock](#6-windows-scenes-the-menu-bar-and-the-dock) · [7 AppKit](#7-appkit-interop) · [8 Daemon client](#8-the-daemon-client) · [9 Errors and text](#9-errors-and-user-facing-text) · [10 Logging](#10-logging) · [11 Persistence](#11-persistence) · [12 Resources](#12-resources-and-bundles) · [13 Localization](#13-localization-readiness) · [14 Appearance](#14-appearance) · [15 HIG](#15-human-interface-guidelines-for-macos) · [16 Accessibility](#16-accessibility-checklist) · [17 Distribution](#17-signing-notarization-and-sandboxing) · [18 Login items and launchd](#18-login-items-launchd-and-the-minimal-path) · [19 Testing](#19-testing) · [20 Build and CI](#20-build-and-ci) · [21 Dependencies](#21-dependencies) · [22 Style](#22-code-style-and-formatting) · [23 Pitfalls](#23-pitfalls-we-hit) · [24 Before a UI PR](#24-before-you-open-a-ui-pull-request)
+Contents: [1 Layout](#1-the-package-and-its-layers) · [2 Toolchain](#2-language-level-and-toolchain) · [3 Concurrency](#3-concurrency) · [4 SwiftUI on macOS](#4-swiftui-patterns-on-macos) · [5 Keyboard, focus and menus](#5-keyboard-focus-and-menu-commands) · [6 Windows, menu bar and Dock](#6-windows-scenes-the-menu-bar-and-the-dock) · [7 AppKit](#7-appkit-interop) · [8 Daemon client](#8-the-daemon-client) · [9 Errors and text](#9-errors-and-user-facing-text) · [10 Logging](#10-logging) · [11 Persistence](#11-persistence) · [12 Resources](#12-resources-and-bundles) · [13 Localization](#13-localization-readiness) · [14 Appearance](#14-appearance) · [15 HIG](#15-human-interface-guidelines-for-macos) · [16 Accessibility](#16-accessibility-checklist) · [17 Distribution](#17-signing-notarization-and-sandboxing) · [18 Login items and launchd](#18-login-items-launchd-and-the-minimal-path) · [19 Testing](#19-testing) · [20 Build and CI](#20-build-and-ci) · [21 Dependencies](#21-dependencies) · [22 Style](#22-code-style-and-formatting) · [23 Pitfalls](#23-pitfalls-we-hit) · [24 Before a UI PR](#24-before-you-open-a-ui-pull-request) · [25 Architecture decisions (ADR-1 to ADR-9)](#25-architecture-decisions-adrs)
 
 ---
 
 ## 1. The package and its layers
 
-`app/Package.swift` (swift-tools-version 6.0, `platforms: [.macOS(.v14)]`) defines one library target per area plus one executable:
+`app/Package.swift` (swift-tools-version 6.0, `platforms: [.macOS(.v14)]`) defines one library target per area plus one executable (12 targets in all, plus the test-only `TadpoleTestSupport`; one external package, Sparkle, only in `TadpoleApp`, section 21):
 
 | Layer | Targets (paths under `app/Sources/`) | Rule |
 |---|---|---|
-| Client | `TadpoleClient` (`Client/`) | Models, the daemon client, reconnect, launch-agent registration. No UI, no SwiftUI import. |
-| Shared UI | `TadpoleUI` (`UI/`) | Tokens (`Tokens.swift`), status words (`StatusMapping.swift`), components, sheets. Reads the daemon enums; owns no state. |
-| Screens | `TadpoleRepos`, `TadpoleWorktrees`, `TadpoleEnroll`, `TadpoleSpace`, `TadpoleCleanup`, `TadpoleRemove`, `TadpoleSettings` | Each screen is a pair: a **model** (`@Observable`, `@MainActor`) plus a pure **presentation** (plain structs of words and numbers) and a view. |
+| Client | `TadpoleClient` (`Client/`) | Models, the daemon client, reconnect, launch-agent registration, `NewestAnswer`, `RefreshCoalescer`, `AppLog`. No UI, no SwiftUI import. |
+| Shared UI | `TadpoleUI` (`UI/`) | Tokens (`Tokens.swift`), status words (`StatusMapping.swift`), components, sheets, `UILongList`, `BlockingWork`. Depends on Client. |
+| Screens | `TadpoleRepos`, `TadpoleWorktrees`, `TadpoleEnroll`, `TadpoleSpace`, `TadpoleCleanup`, `TadpoleRemove`, `TadpoleSettings`, `TadpoleSetup` | Each screen is a pair: a **model** (`@Observable`, `@MainActor`) plus a pure **presentation** (plain structs of words and numbers) and a view. |
 | App | `TadpoleApp` (`App/`), executable `TadpoleMenuBar` (`App/Main/`) | `AppModel` joins the screens; scenes and commands live here. |
 
-**Do** keep this direction of dependency (screens depend on Client and UI, never on each other except as `Package.swift` lists). **Do** put behaviour in the model or presentation type so a test can read it without drawing a view. **Don't** import SwiftUI into `TadpoleClient`.
+**Do** keep this direction of dependency: a strict one-way graph with no cycles [measured by the round-2 report: 12 targets, 36 edges]. **The edges between screens are not as simple as "never on each other":** `TadpoleRepos` is today the hidden shared kernel (6 of 7 screen targets import it, mostly for words and formatting: `ByteFormat`, `PlainWords`, `FromLastTimeNotice`, `WorktreesSource`, `RepoActionWording`), and `TadpoleRemove` also imports `TadpoleEnroll`. [ADR-6](#adr-6--layering-and-where-shared-code-goes) says where that goes (a UI-free `TadpoleCore`, owner decision Q3, built by WP4); until it lands, follow `Package.swift` as it is and do not add a new screen-to-screen edge. **Do** put behaviour in the model or presentation type so a test can read it without drawing a view (0 of 21 model and presentation files import SwiftUI or AppKit [measured by the report]). **Don't** import SwiftUI into `TadpoleClient`.
 
 Example of the split: `ReposModel` (`app/Sources/Repos/ReposModel.swift`) holds state and calls a `ReposSource`; `ReposPresentation` (`ReposPresentation.swift`) turns a daemon reply into rows of text that a snapshot test compares byte for byte (`app/Tests/TadpoleReposTests/Snapshots/`).
 
@@ -62,7 +62,7 @@ public func load() async throws -> (list: ReposListResult, attention: [Attention
 
 - **Do** store long-lived `Task`s in the owner (`AppModel.tasks`) and cancel them in one place. A cancelled loop must check `Task.isCancelled` (see `DaemonClient.runLoop`).
 - **Do** capture `[weak self]` in a task that outlives the call, as `DaemonClient.start()` and `AppModel.start()` do, so a model can be freed.
-- **Do** guard against a stale task that wakes up late. `RefreshCoalescer` keeps a `generation` counter for this: a cancelled task that woke late once marked its replacement as finished (found while writing the cancel test, PR #355).
+- **Do** guard against a stale task that wakes up late. `RefreshCoalescer` keeps a `generation` counter for this: a cancelled task that woke late once marked its replacement as finished (found while writing the cancel test, PR #355). For a refresh that writes observable state use `NewestAnswer` (`Client/NewestAnswer.swift`, swift-audit B1, #727): [ADR-2](#adr-2--reads-newest-answer-wins-and-one-load-state-contract).
 
 ### Don't
 
@@ -75,12 +75,12 @@ public func load() async throws -> (list: ReposListResult, attention: [Attention
 
 **Now (already true).** Language mode follows the 6.0 manifest (section 2). The package builds, so every `Sendable` and isolation check passes today, with these explicit escape hatches, all documented in code:
 
-- `@unchecked Sendable` on types that guard their own state with a lock or a one-shot flag: `UnixSocketConnection`, `Broadcaster`, `InstanceLock`, `ShowWindowHost`, `DistributedShowWindowChannel`, `UserDefaultsWorktreeSortStore`, `MemoryWorktreeSortStore`, and some test fakes. [measured: `grep -rn "@unchecked Sendable\|nonisolated(unsafe)" app/Sources` printed 11 lines on 2026-12-08.]
-- `nonisolated(unsafe)` on `UserDefaults` in `UserDefaultsFirstLaunchStore` (`App/Window/FirstLaunch.swift`), because `UserDefaults` is not marked `Sendable` in the SDK we build against [inferred].
+- `@unchecked Sendable` on types that guard their own state with a lock or a one-shot flag: `UnixSocketConnection`, `Broadcaster`, `UserDefaultsWorktreeSortStore` and the notification `Receiver` inside `DistributedShowWindowChannel`. [measured: `grep -rn "@unchecked Sendable\|nonisolated(unsafe)" app/Sources` printed 5 sites on 2026-12-12; it printed 11 on 2026-12-08 and the review in #380 removed the rest.] Test fakes may also carry one.
+- `nonisolated(unsafe)` on `UserDefaults` in `UserDefaultsFirstLaunchStore` (`App/Window/FirstLaunch.swift`), because `UserDefaults` is not marked `Sendable` in the SDK we build against [inferred]. It is the fifth of the 5 sites.
 
 **Rule for new code:** an `@unchecked Sendable` or `nonisolated(unsafe)` needs a one-line comment saying what protects the state, and a reviewer must be able to check that claim. A new one without the comment is a review blocker (checklist item).
 
-**Later. RECOMMENDATION.** (a) Keep the count above from growing; the 11 sites are listed in issue [#380](https://github.com/dills122/tadpole/issues/380);  replace the lock-based ones with actors where the call sites already `await`. (b) Do not adopt typed throws, `~Copyable`, or the newest isolation features (for example `nonisolated(nonsending)`, `@concurrent`) until the toolchain pinning above exists and the owner agrees; they depend on the compiler version. [unverified: exact availability by toolchain.]
+**Later. RECOMMENDATION.** (a) Keep the count above from growing: `UncheckedSendableTests` fails if a site has no comment above it or if the count goes over its cap (5; the history is in issue [#380](https://github.com/dills122/tadpole/issues/380)). Replace the lock-based ones with actors where the call sites already `await`. (b) Do not adopt typed throws, `~Copyable`, or the newest isolation features (for example `nonisolated(nonsending)`, `@concurrent`) until the toolchain pinning above exists and the owner agrees; they depend on the compiler version. [unverified: exact availability by toolchain.]
 
 ## 4. SwiftUI patterns on macOS
 
@@ -203,7 +203,7 @@ The app is an agent app: `LSUIElement` is `true` in `Info.plist` [verified: [LSU
 
 ## 7. AppKit interop
 
-**Rule:** stay in SwiftUI unless SwiftUI has no way to do it. Today `app/Sources` uses AppKit directly for: `NSApplication` activation (`WindowLifecycle`), `NSImage` for the menu bar template and brand marks (`BrandImages`), the `NSApplicationDelegateAdaptor` reopen hook, and `NSWindow` identification (`WindowObserver`). It has no `NSViewRepresentable`.
+**Rule:** stay in SwiftUI unless SwiftUI has no way to do it. Today `app/Sources` uses AppKit directly for: `NSApplication` activation (`WindowLifecycle`), `NSImage` for the menu bar template and brand marks (`BrandImages`), the `NSApplicationDelegateAdaptor` reopen hook, and `NSWindow` identification (`WindowObserver`). It has **three `NSViewRepresentable`s** [measured: grep on 2026-12-12]: `WindowObserver` (`App/Window/WindowObserver.swift`), `SidebarCollapseBehavior` (`App/Window/SidebarCollapseBehavior.swift`) and `PopoverScreenReader` (`App/Popover/PopoverView.swift`). They follow [ADR-8](#adr-8--appkit-bridges); swift-audit B3 (#729) fixed the one that held its window alive.
 
 - **When to add one.** `NSViewRepresentable` wraps an AppKit view for SwiftUI; you write `makeNSView` and `updateNSView`, and need a `Coordinator` to send events back to SwiftUI [verified: [NSViewRepresentable](https://developer.apple.com/documentation/swiftui/nsviewrepresentable), macOS 10.15]. Reasons that justify it: a control SwiftUI lacks, text behaviour SwiftUI cannot do, or a measured performance need. A style preference does not.
 - **Do** put AppKit behind a small protocol with a fake for tests (`ActivationControlling`, `NSAppActivation`).
@@ -211,7 +211,7 @@ The app is an agent app: `LSUIElement` is `true` in `Info.plist` [verified: [LSU
 
 ## 8. The daemon client
 
-The app talks to the daemon over a Unix domain socket with newline-delimited JSON-RPC. The daemon is the only source of truth about repositories; the app never reads Git or the registry itself (tenet 1).
+The app talks to the daemon over a Unix domain socket with newline-delimited JSON-RPC. The daemon is the only source of truth about repositories; the app never reads Git or the registry itself (tenet 1), **with one named, read-only exception (owner decision Q4, 2026-12-12, [S124](../sources.md)):** the Space screen's ignored-file scan runs in the app. `IgnoredScanner` (`Space/IgnoredScanner.swift`) starts `git ls-files --others --ignored --exclude-standard` on one worktree and walks the directories it names to measure them. It only reads, it changes nothing, and it runs only when the person asks for a scan. It stays until the daemon offers an equivalent; **moving it to the daemon is a post-MVP candidate** (gate work with a contract change request), not part of the current work. A new in-app read of Git or of the disk is not covered by this exception: it needs the owner's decision. The same exception is recorded in [architecture 10](../architecture/10-app.md).
 
 ### Connection model (`Client/DaemonClient.swift`, `UnixSocketConnection.swift`)
 
@@ -221,7 +221,7 @@ The app talks to the daemon over a Unix domain socket with newline-delimited JSO
 
 ### Timeouts and cancelling
 
-Every request has a timeout (`requestTimeout`, default 10 s). The call stores a `CheckedContinuation` in `pending[id]` and starts a sleeper that calls `expire(id)`. When the peer closes, `readerEnded` fails every pending call with `connectionLost` at once rather than waiting for the timeout.
+Every request has a timeout (`requestTimeout`, default 10 s). **Cancelling the calling `Task` does not cancel the daemon call:** `rawCall` waits on a checked continuation with no cancellation handler [measured by the report: 0 occurrences of `withTaskCancellationHandler` in `Client/`], so a cancelled read holds its pending slot until the timeout. A model therefore never relies on `Task.cancel()` for correctness; it checks its `NewestAnswer` ticket ([ADR-2](#adr-2--reads-newest-answer-wins-and-one-load-state-contract)). Mutating calls must never become cancellable: "cancelled" must not read as "did not happen". The call stores a `CheckedContinuation` in `pending[id]` and starts a sleeper that calls `expire(id)`. When the peer closes, `readerEnded` fails every pending call with `connectionLost` at once rather than waiting for the timeout.
 
 ### Why one slow call must not block others
 
@@ -229,7 +229,19 @@ Because the client is an actor, an `await` inside `rawCall` releases the actor; 
 
 ### Backpressure and coalescing
 
-The line stream is `.unbounded`, so a slow consumer grows memory. **Mitigation in place:** notifications are only hints. A model never applies an event; it refetches. A burst of hints becomes few reads through `RefreshCoalescer`: the first hint runs at once, hints during the read or its window collapse into one more run after `delay`, and the last hint is never lost. `AppModel.start()` and `ReposModel` use it. **RECOMMENDATION:** if a model ever needs the event contents, use a bounded buffer (`.bufferingNewest`) and say what is dropped. [inferred]
+The socket's line stream is `.unbounded` (`UnixSocketConnection`), so a slow consumer grows memory; the fan-out to listeners is bounded: each event stream keeps the newest 256 events, and a stream that overflowed is handed a `resync` marker so the model reads everything again (`Broadcaster.events()`, swift-audit B2, #728). **Mitigation in place:** notifications are only hints. A model never applies an event; it refetches. A burst of hints becomes few reads through `RefreshCoalescer`: the first hint runs at once, hints during the read or its window collapse into one more run after `delay`, and the last hint is never lost. `AppModel.start()` and `ReposModel` use it. **RECOMMENDATION:** if a model ever needs the event contents, use a bounded buffer (`.bufferingNewest`) and say what is dropped. [inferred]
+
+### Limits the app promises
+
+What the app is meant to handle, so a feature does not quietly assume more. These are promises about the app, not measurements of its limits.
+
+| Limit | Promise | Why that number |
+|---|---|---|
+| **Worktrees per repository** | **5,000** (owner decision Q5, 2026-12-12, [S124](../sources.md)). Above it the app is not promised to stay smooth or even to fit in one reply. | The owner's choice of what to support. For context, not as a promise: `UILongList` scrolled flat at 10,000 rows in the long-list spike [measured, spike LIST-SCROLL, #697]; one reply line is capped at 16 MiB (`maxLineBytes`), about 20,900 rows at roughly 800 bytes a row [inferred: arithmetic from the report's row-size estimate]; and the line reader rescans its buffer for each chunk, so a very large single reply costs quadratic time (8 MiB: 1.75 s in a release-build copy of the loop [measured by the report]). WP5 fixes the framing. |
+| **Space scans and the window** | A scan the person started **keeps running while the window is hidden** (owner decision Q6) and **stops when the Space screen is discarded** (switching repository or closing the section; `WindowWorkspace` calls `space?.stopScans()`, swift-audit B1, #727). | Hiding is not leaving; discarding is. A hidden window must not throw away minutes of scanning, and a discarded screen must not scan for nobody. The code already behaves so [inferred: read on 2026-12-12]: `WindowWorkspace.setVisible(false)` calls `SpaceModel.stop()`, which ends the event task and the polls and leaves running scans alone; `closeRepoScreens()` calls `stopScans()`. |
+| **Cached data** | One repository at a time per screen; nothing is kept across launches. | Keeps memory flat (`Space`, `Worktrees`, `Cleanup` models free after `stop()` [measured by three reviewers]). |
+| **Event buffer** | 256 events per listener, then a resync. | `Broadcaster.events()` (B2). |
+| **Request time** | 10 s for a read, 300 s for a removal. | `DaemonClient` timeouts. |
 
 ### Cached first paint
 
@@ -240,7 +252,8 @@ A screen shows the previous presentation while a refresh runs and keeps it if th
 1. Add it to `DaemonClient+Methods.swift` as a typed function over `call(_:_:as:)`; add the models to `Models.swift`.
 2. The model must decode the shared golden files in `api/golden/` (`TadpoleAPITests/GoldenDecodingTests.swift`). `api/schema.json` and `api/golden/*` are frozen (charter section 4): a Swift change never edits them.
 3. Decode errors report the **type and coding path only, never the message content** (`DaemonClient.describe`).
-4. Unknown enum cases from a newer daemon must not crash the app. [inferred: check the model before relying on it.]
+4. **Unknown values from a newer daemon.** Today all 25 wire enums in `Models.swift` are closed and every response field is required, so one unknown value or one missing field in the startup status fails the handshake and the app shows "Tadpole service is not running" [measured by the round-2 report's probe on the real `Models.swift`, 2026-12-12]. The rule that fixes this is [ADR-1](#adr-1--wire-compatibility), owner decision Q1 (built by WP1). Until it lands, a new method or field is a contract change at a gate, never a quiet Swift-only edit.
+5. **Typed methods equal the schema.** `MethodContractTests` (`Tests/TadpoleAPITests`) fails if the methods the client calls differ from the frozen schema's `x-methods` in either direction.
 
 ## 9. Errors and user-facing text
 
@@ -249,15 +262,15 @@ A screen shows the previous presentation while a refresh runs and keeps it if th
 - **Do** model refusals as typed values and map them to words in one place (`StatusMapping`, `CoverageExplanation`, `SettingsPresentation`). Example of good copy: `"The Tadpole shim is first on this app's PATH (\(dir))."` and the caveat line under it, "This app checks its own PATH. A terminal or an agent program can have a different one." (`Settings/SettingsPresentation.swift`).
 - **Do** say what is unknown. `AppModel.coverage` is `nil` until the daemon has answered "so nothing is claimed without data".
 - **Do** keep the previous good data on screen when a read fails (section 8).
-- **Gap found while writing this guide [inferred: code read on 2026-12-08]:** three models store the raw error text: `loadError = "\(error)"` in `Repos/ReposModel.swift` (line 113), `Space/SpaceModel.swift` (line 54) and `Worktrees/WorktreesModel.swift` (line 67). That is `ClientError.description` ("daemon error ...: ..."), which is the text those models keep. `Cleanup/CleanupModel.swift` and `Settings/SettingsModel.swift` already use `RepoActionWording.failure(error)` (`Repos/RepoActions.swift`). **RECOMMENDATION:** use the same mapper in the other three (issue [#378](https://github.com/dills122/tadpole/issues/378)). Not changed in this PR (docs only); whether the screens show `loadError` text directly is not checked here.
+- **The raw-error gap found on 2026-12-08 is closed** [measured: `grep -rn '"\\(error)"' app/Sources` printed nothing on 2026-12-12]. `Repos`, `Space`, `Worktrees`, `Cleanup` and `Settings` models all store `RepoActionWording.failure(error)` (`Repos/RepoActions.swift`) in `loadError` and keep `RepoActionWording.developerDetails(error)` for the Details control (issue [#378](https://github.com/dills122/tadpole/issues/378)). **Don't** reopen the gap: a new model uses the same mapper. What is still open is *how a failed first load is drawn*: at least four different ways [reviewers, confirmed in part by the round-2 report] ([ADR-2](#adr-2--reads-newest-answer-wins-and-one-load-state-contract), issue #723).
 
 ## 10. Logging
 
-**Current state [measured: `grep -rln "os.Logger\|import os" app/Sources` printed nothing on 2026-12-08]:** the app does not use `os.Logger` at all.
+**Current state [measured: `grep -rn "AppLog\." app/Sources` printed 3 call sites on 2026-12-12; on 2026-12-08 there was no logging at all]:** `AppLog` (`Client/AppLog.swift`) holds two `Logger`s (categories `daemon` and `cleanup`) and `AppLog.kind(error)`, which records only the error's *type name*. The three call sites log a failed status refresh, a failed worktree lookup and a failed idle-days read. Because `kind` is the type, every client failure reads `ClientError`; connection changes and handshake failures are not logged at all [measured by the round-2 report]. Closing that is part of WP1 (a closed set of failure categories, never daemon text).
 
-**RECOMMENDATION** when logging is added:
+**Rules** for logging (some are already followed by `AppLog`):
 
-- Use `Logger(subsystem: "io.github.dills122.tadpole", category: "<area>")`. `Logger` is macOS 11+ and gives each message a level [verified: [Logger](https://developer.apple.com/documentation/os/logger)]. The subsystem is the bundle id from `make-app-bundle.sh`.
+- Use `Logger(subsystem: "io.github.dills122.tadpole", category: "<area>")`, through `AppLog`. `Logger` is macOS 11+ and gives each message a level [verified: [Logger](https://developer.apple.com/documentation/os/logger)]. The subsystem is the bundle id from `make-app-bundle.sh`.
 - Interpolated strings and objects are **redacted by default**; mark a value public only when it holds nothing private, and use a hashed form when you need to correlate [verified: [Logger](https://developer.apple.com/documentation/os/logger), [OSLogPrivacy](https://developer.apple.com/documentation/os/oslogprivacy)]. For this project **a repository path, a branch name and a worktree path are private**: never log them with `.public` (tenet 15; the charter's data rules).
 - Never log message content from the daemon (matches `DaemonClient.describe`: type and coding path only). Never log secrets or environment.
 - Logging is local to the Mac; it is not telemetry and must not become a network call (tenet 10).
@@ -380,7 +393,7 @@ The alpha is one **signed and notarized app download**, Developer ID, outside th
 
 ## 19. Testing
 
-Run: `swift test` in `app/` (one command inside `scripts/check.sh swift`; `scripts/check.sh fast` is the PR gate, [CONTRIBUTING](../../CONTRIBUTING.md)). The package uses **XCTest** [measured: `import XCTest` in every test file]. At the time of writing the suite had about 620 tests, reported in PR #355 as 622 tests, 0 failures, 1 skipped [worker-reported in that PR].
+Run: `swift test` in `app/` (one command inside `scripts/check.sh swift`; `scripts/check.sh fast` is the PR gate, [CONTRIBUTING](../../CONTRIBUTING.md)). The package uses **XCTest** [measured: `import XCTest` in every test file]. At the time of writing the suite had **1,308 tests, 8 skipped, 0 failures** [measured: `scripts/check.sh fast` on swift-arch WP6's head, 2026-12-12; 1,277 on B3 #729's head per its PR body]; it was about 620 on 2026-12-08 (PR #355). The suite runs only after merge (section 20), so run it yourself before you open a PR.
 
 ### What a good test looks like here
 
@@ -388,7 +401,8 @@ Run: `swift test` in `app/` (one command inside `scripts/check.sh swift`; `scrip
 - **Pure presentation tests and text snapshots.** `ReposSnapshotTests` compares a presentation's text to a file in `Snapshots/`. A changed sentence changes the file in the same PR, on purpose (UI-8 changed copy deliberately and never deleted a test).
 - **Golden decoding** of the shared API files (`GoldenDecodingTests`) so the Swift models and the daemon agree.
 - **A real daemon, in a sandbox.** `RealDaemon` (`Tests/TadpoleClientTests/RealDaemon.swift`) runs the real `tadpoled` as a child on a temp socket, temp registry and **temp HOME**, and skips with a reason if the binary is missing rather than passing without running.
-- **Guard tests** read the test sources to make sure nobody constructs `CLILoginItem` or `ServiceManagementLaunchAgentRegistrar` (tenet 15).
+- **Guard tests** read the test sources to make sure nobody constructs `CLILoginItem` or `ServiceManagementLaunchAgentRegistrar` (tenet 15). Others read the sources for a rule: `UncheckedSendableTests` (every escape hatch is commented and the count is capped), `MethodContractTests` (the client's methods equal the schema's `x-methods`), and the token and layout scans.
+- **Lifetime tests** (`TadpoleTestSupport/Lifetime.swift`, [ADR-3](#adr-3--model-lifetime-owner-pause-dispose-and-a-safety-net)). A model that is freed has not necessarily stopped, so the check has two halves. `assertFreed(_:streams:build:use:)` builds the object, uses it, drops it, and checks that it was freed **and** that every `TrackedStream` it was handed ended (its consumer let go). `HeapProbe.assertSteady` runs a start-and-stop cycle many times and fails if the malloc heap grows by more than a small allowance per cycle. Neither reads a clock: a wait is a count of `Task.yield()` turns. Examples: `ReposLifetimeTests`, `SpaceLifetimeTests`, `CleanupLifetimeTests`; the kit's own tests (`LifetimeKitTests`) check that it fails when it should. **Do** give each new model, window root and `NSViewRepresentable` an `assertFreed` test. With `stop()` left out, today's models are freed but their subscription stays open, so such a test fails until the shared screen feed (WP2) makes the backstop automatic.
 
 ### Time: no wall-clock sleeps
 
@@ -427,10 +441,13 @@ No test touches the owner's real `HOME`, the live daemon socket, the login items
 - macOS runners are scarce. A PR runs only cheap Linux checks; the macOS `rust` and `swift` jobs run on `main`, nightly, and on a PR labelled `run-mac` ([ci.md](../ci.md)). **Do not** add a CI job, change a workflow, or "fix" a red test you did not touch; report a flake and ask for a re-run (common brief, rule 4). The one approved workflow change is the release workflow, by owner decision.
 - A Swift-only change that cannot be checked on Linux is listed in the PR as "macOS suite runs on main".
 - Run each heavy suite at most once, at the end. Hard timeouts on anything you start.
+- **The Swift warnings ratchet** (owner decision Q7, swift-arch WP6). `scripts/check.sh swift` (and so `fast` and `all`) touches the files in `app/Sources` before it builds, so the compiler prints every warning again (an up-to-date build prints none), and counts the distinct `file:line:col` **warning sites in `app/Sources`**. The count may only go down: a build with more sites than `SWIFT_WARNING_BASELINE` (`scripts/lib-swift-warnings.sh`) fails. **Do** fix a warning you cause. **Do** lower the baseline in the same change when you fix one. **Don't** raise it to make a build pass. Warnings in a dependency and in test targets are not counted. The baseline started at **9 sites** [measured on a clean build, Apple Swift 6.3.3, 2026-12-12: the `UILongList ==` isolation warning (4 sites, fixed by making `Row` and `UIListRowContext` `Sendable`), two "trailing closure is confusable" in `SingleInstance.swift`, one deprecated `.function` key modifier in `UILongList.swift`, and two "converting non-Sendable function value" in `CleanupView.swift` and `SpaceView.swift`] and is **5** after the fix. The ratchet's own cases live in `scripts/test-ci-tiers.sh`, which an existing CI job (`changes`) already runs; it adds no CI job. The macOS suite itself still runs only after merge, so the ratchet is a local gate: say what it printed in the PR.
+- **Which PRs get a macOS run (Q7, a proposal for the owner).** Today a pull request runs the Swift suite only with the `run-mac` label. The owner said yes to running it automatically for pull requests that touch `app/Sources/Client` (the connection) and `app/Sources/App/Window` (the window workspace). That needs a change to `.github/workflows/ci.yml`, which a worker does not make; the exact diff is in the pull request of swift-arch WP6 for the owner to apply. Until then the orchestrator adds `run-mac` by hand to such a PR.
+- **Scroll frame budgets (Q8): not in CI.** The CPU-time budgets in `ScrollBudget` (`TadpoleTestSupport/ScrollCostProbe.swift`) run only in a release build with `TADPOLE_SCROLL_BUDGETS=1`, and nothing switches that on today (the code comment says "the nightly macOS job", but no workflow does). The owner chose to leave this out of CI for now. It is a **manual pre-release step** in the [release guide](../release.md#per-release). Running it from the nightly macOS job is a written proposal there, not a decision.
 
 ## 21. Dependencies
 
-**Policy: prefer none.** `app/Package.swift` has no external package today [measured: no `dependencies:` entry]. The app uses Apple frameworks only (SwiftUI, AppKit, Foundation, Observation, ServiceManagement).
+**Policy: prefer none.** `app/Package.swift` has **one** external package: **Sparkle, pinned to exactly 2.10.1**, the update client, used only by `TadpoleApp` (owner decision 2026-12-09, [updates design](../design/updates.md)). `scripts/audit-no-network.sh` and `scripts/make-sbom.sh` fail on any other package or version, so a bump is a deliberate edit of `scripts/lib-sparkle.sh` and `Package.swift` together [measured: `dependencies:` entry read on 2026-12-12]. Everything else is Apple frameworks (SwiftUI, AppKit, Foundation, Observation, ServiceManagement). Round 2 adds no dependency: no state framework, no DI container.
 
 To add one (needs the owner's approval, because it adds supply-chain risk and a build input):
 
@@ -473,8 +490,12 @@ Each row is a real incident with where it is recorded. Read it before the topic.
 | 8 | A scene shape (two `#available`-guarded scenes) failed on the Swift 6.3 compiler | Prefer a runtime fix over an exotic scene shape; record compiler-version limits in a comment | `TadpoleMainWindowScene.swift` |
 | 9 | The menu bar icon was hidden by a full menu bar and the app was unreachable | Provide a second route to the window (section 6) | issue #263 |
 | 10 | Opening the window as an agent app needed a particular order (regular policy, wait, open, activate) | Keep activation behind a protocol; mark order as [unverified] until clicked on a real Mac (section 6) | `WindowLifecycle.swift`, ui-1-click-check |
-| 11 | Raw `"\(error)"` text can reach the screen | Map errors to plain words in one place (section 9) | `ReposModel.swift` line 113, `SpaceModel.swift` line 54, `WorktreesModel.swift` line 67 [inferred; open gap] |
+| 11 | Raw `"\(error)"` text could reach the screen (three models) | Map errors to plain words in one place (section 9). **Closed** by `RepoActionWording.failure`; kept as the record | issue #378 [measured: no `"\(error)"` left in `app/Sources` on 2026-12-12] |
 | 12 | "freed X" can differ from space really returned on a Mac with Time Machine local snapshots | Say what is measured, estimated or unknown; keep the caveat (tenet 7) | issue #210, ui-6 |
+| 13 | Four refreshing models had no newest-answer guard: a slow older answer could overwrite a newer one | `NewestAnswer`, checked on both the success and the failure path (ADR-2) | swift-audit B1, #727 |
+| 14 | A burst of events overflowed a listener's buffer and dropped the only hint; Settings and Attention never refreshed after a reconnect | Overflow ends with a `resync` marker; every screen that shows daemon data follows events (ADR-3, ADR-5) | swift-audit B2, #728 |
+| 15 | A `WindowObserver` notification block held its `NSWindow` strongly, so a closed window stayed alive; blocking pipe reads and `waitUntilExit` ran on Swift's cooperative pool | Weak captures in AppKit bridges (ADR-8); blocking work through `BlockingWork` (ADR-4) | swift-audit B3, #729 |
+| 16 | A weak reference to a model said "freed" while its event task kept listening for the life of the app | The lifetime check has two halves: object freed and subscription ended (ADR-3.4) | round-2 report, S2; `assertFreed` |
 
 ## 24. Before you open a UI pull request
 
@@ -489,9 +510,110 @@ Copy this list into the PR body and tick it. Items a worker cannot verify are wr
 - [ ] No new `Task.sleep` in a test; time is injected.
 - [ ] No test touches the real HOME, login items, Dock policy or live daemon; no real repository names or paths in fixtures.
 - [ ] New `@unchecked Sendable` / `nonisolated(unsafe)` has a comment naming what protects the state.
+- [ ] A new model, window root or `NSViewRepresentable` has an `assertFreed` test (ADR-3.5); `scripts/check.sh swift` printed no more warning sites than the baseline (section 20).
 - [ ] No `Bundle.module` without the `Bundle.main` check first; resource lookups have a fallback.
 - [ ] Only owned paths touched; no frozen file; no new dependency, entitlement or CI change.
 - [ ] `swift test` in `app/` (or `scripts/check.sh fast`) run, with the printed result in the PR; macOS-only checks listed as such.
 - [ ] A click-check step added for anything that can only be seen on a real Mac.
+
+## 25. Architecture decisions (ADRs)
+
+**STATUS: conventions, adopted with the owner's answers of 2026-12-12 to the round-2 architecture report ([brief](../brief.md#2026-12-12-owner-decisions-swift-architecture-round-2-nine-answers-s124), [S124](../sources.md)).** The reasons, the evidence and the work packages are in that report (tracking issue [#730](https://github.com/dills122/tadpole/issues/730)). Each entry says what to do **and what exists in the code today**: several rules are met by a helper that a later work package (WP) builds, and until then the rule is followed by hand. A rule that needs a helper which does not exist yet is marked **(arrives with WPn)**. Where an entry conflicts with sections 1 to 24, this section wins for new code and the older text is fixed in the same PR.
+
+| ADR | Topic | Built by |
+|---|---|---|
+| [1](#adr-1--wire-compatibility) | Wire compatibility (unknown values, missing fields, version skew) | WP1 |
+| [2](#adr-2--reads-newest-answer-wins-and-one-load-state-contract) | Reads: newest answer wins, one load-state contract | `NewestAnswer` exists (B1); `LoadState` with WP2 |
+| [3](#adr-3--model-lifetime-owner-pause-dispose-and-a-safety-net) | Model lifetime: owner, pause, dispose, safety net | `assertFreed` exists (WP6); `ScreenFeed` with WP2 |
+| [4](#adr-4--blocking-io-and-child-processes) | Blocking I/O and child processes | `BlockingWork` exists (B3); `ProgramRunner` with WP5 |
+| [5](#adr-5--one-owner-per-shared-daemon-fact) | One owner per shared daemon fact | WP3 |
+| [6](#adr-6--layering-and-where-shared-code-goes) | Layering and where shared code goes | WP4 |
+| [7](#adr-7--mutating-features-declare-their-quit-and-relaunch-behaviour) | Mutating features declare quit and relaunch behaviour | WP4 |
+| [8](#adr-8--appkit-bridges) | AppKit bridges | B3 fixed one bridge; the rule is in force now |
+| [9](#adr-9--recipe-adding-a-feature-section) | Recipe: adding a feature section | shrinks after WP2 and WP4 |
+
+### ADR-1 · Wire compatibility
+
+*Written by WP1 (swift-arch), not here.* This is a placeholder so that links to `#adr-1--wire-compatibility` resolve; WP1's pull request replaces this paragraph with the rule. The owner's answer to its question (Q1) is **yes**: additive changes within `tadpole/0`; tolerant decoding for advisory and display enums, strict for safety-bearing values; new response fields optional for one release; one cross-version fixture pair per contract change. The wording of the skew banner (Q2) is **held** for the owner.
+
+### ADR-2 · Reads: newest answer wins, and one load-state contract
+
+- **Rule.**
+  1. Every refresh that writes observable state takes a `NewestAnswer` ticket before its first `await` and checks it after the last `await`, on **both** the success and the failure path. A new hand-written generation counter is a review blocker.
+  2. **Cancelling a task does not guard against a stale answer.** A cancelled daemon read must still be ticket-checked, because the call itself does not stop (section 8).
+  3. Screen data is one `LoadState<Value>`: the value, where it came from (none, cached, live), the last success, the last failure (words plus details) and whether the link is down. One pure function turns it into the phase the screen draws: loading, failed (with Retry), empty, or content (possibly stale). **A failed read never makes a screen count as loaded**, and retained data stays visible when a refresh fails.
+  4. A feature's own workflow phases (preview, review, removing, result) stay their own enums; they are not folded into the load state.
+- **In code today.** `NewestAnswer` (`Client/NewestAnswer.swift`, B1 #727) is used by 5 models (Repos, Space, Settings, Launchers and `AppModel.refreshStatus`). Worktrees and Cleanup still keep their own generation counters; migrate them when next touched. `LoadState` and its phase function **do not exist yet (arrive with WP2)**. Today `hasLoaded` means three different things (succeeded, has cached data, attempt finished even after a failure: `SettingsModel` sets it on failure), and a failed first load is drawn at least four ways (Repos shows a spinner plus the banner, #723). The identical four-case enum in `SpaceView.swift` and `WorktreesTableView.swift` is the first thing WP2 extracts. Making failed first loads look alike is visible and is held for the owner's eyes.
+- **Test.** A model test against a fake: first load, a failure that keeps the data, a late answer that is dropped.
+
+### ADR-3 · Model lifetime: owner, pause, dispose, and a safety net
+
+- **Rule.**
+  1. Only `AppModel` and `WindowWorkspace` create, activate, pause and dispose screen models. A view never owns a long-lived model.
+  2. Every long-lived task (event loop, coalescer, poll, notice timer) belongs to a shared `ScreenFeed`, whose task handles live in a small `Sendable` box that **cancels them in its own `deinit`**, so a forgotten `stop()` cannot leak. `stop()` stays the explicit path.
+  3. **Pause and dispose are different verbs.** Hiding the window pauses reads. Disposing a model (switching repository, closing the section) also cancels its read-only jobs, such as a Space scan. A confirmed mutation keeps its own owner and its result stays reachable. (This is the owner's Q6 answer; see the limits table in section 8.)
+  4. **A weak capture is not cleanup.** A test checks that the subscription ended, not only that the model was freed.
+  5. Each new model, window root and `NSViewRepresentable` ships with an `assertFreed` test.
+- **In code today.** Rules 1, 3 and 4 hold. `WindowWorkspace.stop()` and `closeRepoScreens()` dispose; `setVisible(false)` pauses. The event loop, coalescer, poll, visibility and `stop()` are **copied by hand in Repos, Worktrees, Space, Cleanup and Settings**, and no model has a `deinit` backstop: with `stop()` omitted, models are freed but 0 of 4 event subscriptions end [measured by three reviewers of the round-2 report; the `assertFreed` examples show it]. `ScreenFeed` and the backstop **arrive with WP2**. Rule 5 is met now with `assertFreed` and `HeapProbe` (section 19); examples for Repos, Space and Cleanup are in the tests.
+- **Test.** `assertFreed(...)` with the model's `TrackedStream`s; `HeapProbe.assertSteady` for start-and-stop loops.
+
+### ADR-4 · Blocking I/O and child processes
+
+- **Rule.**
+  1. Nothing blocking (pipe reads, `waitUntilExit`, file walks, socket writes) runs on Swift's cooperative thread pool or on the main actor. It goes through `BlockingWork`.
+  2. A child process is started only through one `ProgramRunner` that requires a timeout, drains stdout and stderr at the same time, caps the output, takes an explicit environment, and maps cancel to terminate and then kill.
+  3. Setup keeps its owner-approved "stop waiting, the helper runs on" behaviour (#662, [brief](../brief.md#2026-12-11-owner-decision-setup-stop-waiting-after-five-minutes-s123)) as an explicit option of the runner.
+  4. CPU-only work, such as preparing table rows, stays an ordinary detached task with a cancellation bridge.
+- **In code today.** `BlockingWork` exists in `UI/BlockingWork.swift` (B3 #729): waits moved to a GCD global queue, stderr drained concurrently. It sits in `TadpoleUI` for lack of a better home; it moves to `TadpoleCore` with WP4. **There are still three hand-written `Process` wrappers** (`CLILoginItem` in `Settings/LoginItem.swift`, `SetupRunner`, `IgnoredScanner`) with different timeout, stderr and environment rules, and no shared runner type, output cap or admission bound. `ProgramRunner` **arrives with WP5**. Until then a new shell-out copies the most careful of the three, not the newest.
+
+### ADR-5 · One owner per shared daemon fact
+
+- **Rule.**
+  1. `diagnostics.status` has exactly one store, in `AppModel`, seeded by the handshake and refreshed by connected, attention and resync events. Repos, Settings, Attention and the repo dialog read the store; they never call `status()` themselves.
+  2. Any read needed by two or more screens follows the same rule.
+  3. The event-to-screen mapping is one pure, tested table (`ClientEvent.affects(scope)`). A new event topic must update it.
+- **In code today.** Not yet. `status()` is read by `AppModel` (the handshake, then again on `.connected`), `DaemonReposSource.load`, `SettingsModel.refresh` and the repo dialog [measured by the report: 4 call sites]. With Settings open, one attention event causes 3 status reads, 2 repository-list reads and 1 settings read [from reading the code after B2]. The store and the `affects` table **arrive with WP3**; until then do not add a fifth caller.
+
+### ADR-6 · Layering and where shared code goes
+
+- **Rule.**
+  1. Layers: Client (wire and transport) → **Core** (UI-free shared policy: wording, formatting, clocks, load state, `ScreenFeed`, quit and update policy, install layout, `BlockingWork`, `ProgramRunner`) → UI (SwiftUI components and tokens only) → features → App (composition, routing, cross-feature policy) → executable.
+  2. A feature never imports another feature unless they share a real flow. Remove → Enroll is the one existing case, until removal is consolidated.
+  3. Every directly imported module is a declared dependency in `Package.swift`.
+  4. `public` only when another source target needs it; tests use `@testable`.
+  5. Adapters (`Daemon*`) are built in one `AppEnvironment` value that `main` builds. **No default argument may name a `.shared` singleton.**
+- **In code today.** There is no `Core` target (owner decision Q3: **one** new UI-free `TadpoleCore`, built by WP4, which also moves `TadpoleRepos`'s shared helpers and `WorkGuard` and declares MenuBar → Client). `AppModel.init` takes about 13 parameters and builds adapters with `x ?? Daemon…(client:)`; `WorkGuard.shared`, `QuitRequest.shared` and `ShowWindowRequests.shared` are default arguments (`AppModel.swift`), so tests rewire a process-wide guard. WP4 removes them. Until then do not add a screen-to-screen import, a `.shared` default or another `?? Daemon…`.
+
+### ADR-7 · Mutating features declare their quit and relaunch behaviour
+
+- **Rule.**
+  1. Each mutating feature exposes two read-only facts: `mutationInProgress` (blocks Quit) and `outcomeNeedsAcknowledgement` (holds an update relaunch).
+  2. `App` combines them; one row per flow in a contract table, tested in `UpdateSafetyTests`.
+  3. A new mutating flow cannot merge without its row and a fake-driven test. A read-only flow declares "neither".
+- **In code today.** `AppModel` builds `WorkInFlight` from each feature's internal phases (setup, launcher, normal, force and cleanup), lists the result-holding sheets separately and maps 7 sheets; `WorkGuard` defaults to "not busy". A new flow compiles while being missed by the quit guard. The contract table and the two facts **arrive with WP4**; Finish Updating is the next mutating flow and must declare its row. **Keep "work running" separate from "a result is still on screen"**; the 29 `WorkGuard` tests pin it.
+
+### ADR-8 · AppKit bridges
+
+- **Rule.**
+  1. Notification observers in an `NSView` or a representable capture only weak references, or are selector-based. They are removed on detach, in `dismantleNSView` and in `deinit`.
+  2. Never capture an `NSWindow` or `NSView` strongly in an escaping closure.
+  3. Each bridge has an offscreen test for both disposal and reuse of the same window (never ordered front). `WindowObserverLifetimeTests` is the example.
+  4. A layout helper that builds its content more than once must say so, and its content holds no `.task`, `.onAppear` or owned models. `BoundedScroll` builds a hidden measuring copy that still runs `.task` and `.onAppear` [measured by the report: `appearances=2 tasks=2`]; nothing inside it starts work today, so this is a latent trap, not a bug.
+- **In code today.** Three bridges (section 7). B3 (#729) moved `WindowObserver` to weak captures. Rule 4 has no test yet; add one when a bridge or `BoundedScroll` content changes.
+
+### ADR-9 · Recipe: adding a feature section
+
+*Today's path, from the round-2 walk-throughs (12 to 13 Swift files for one new screen [reviewer-measured]). Steps marked ★ stay after WP2 and WP4; the others shrink or go.*
+
+1. ★ **Data.** Reuse an existing typed read if it covers the need. A new daemon method is a contract change request at a gate (schema, goldens, the decoder map, the Rust handler), plus an ADR-1 cross-version fixture pair. `MethodContractTests` fails until the typed method and the schema agree.
+2. ★ **Port.** In the feature target, a 1 to 2 method protocol (`XSource`) and a `DaemonXSource` adapter. **Today** the adapter is also built by hand in `AppModel.init` and `WindowWorkspace` with `x ?? DaemonXSource(client:)` (2 of the matching edits); WP4's `AppEnvironment` leaves one registration.
+3. ★ **Model.** A `@MainActor @Observable final class XModel`. **Today** it copies the event loop, `RefreshCoalescer`, poll, `NewestAnswer`, visibility, seeding and `stop()` from the nearest sibling (30 to 150 lines of the most timing-sensitive code in the app). **After WP2** it composes a `ScreenFeed<Value>` with an event scope from the `affects` table (ADR-2, ADR-3, ADR-5). State is `public private(set)`; no SwiftUI import.
+4. ★ **Presentation.** A pure `XPresentation.make(...)` holds every user sentence.
+5. ★ **View.** A thin `XView(model:)` and a pure `XContentView(presentation:, actions)`. **Today** it decides loading, empty, failed and stale itself; **after WP2** it draws `LoadState` through one shared state view. Tokens only (`UIType`, `UISpacing`, `UITextColor`); long lists use `UILongList`.
+6. ★ **Route.** Add a `MainSection` case (`App/Window/MainSection.swift`); the compiler lists every switch (title, symbol, shortcut, needs-repository). **Today** `WindowWorkspace` needs about **five matching hand edits**: `navigate(to:)`, `refresh()`, `setVisible(_:)`, `stop()`, and the `neededModels` string key in `MainSectionContent.swift`. A miss compiles and fails silently: a section that never refreshes, or a task that runs for the life of the app. **After WP2** a `SectionHost` loop does these.
+7. **Mutating?** Add the ADR-7 row, and a `WindowSheet` case if the feature has a sheet. **Today** sheets are wired as separate booleans with hand-written precedence masks; the single `.sheet(item:)` change is **held for the owner** (Q9), so keep following the existing pattern.
+8. ★ **Tests.** A model test against a fake (first load, failure keeps data, late answer dropped); one navigation test through `AppModel`; an `assertFreed` test; one `TestDaemon` test for a new method; a presentation snapshot; update the `MainSectionTests` pin.
+9. ★ **`Package.swift`.** The target, its direct dependencies (ADR-6.3), and the test target.
+10. **Docs.** Update the module table in section 1 and [architecture 10](../architecture/10-app.md) if a target was added.
 
 Companion: the repository-wide [review checklist](review-checklist.md).
