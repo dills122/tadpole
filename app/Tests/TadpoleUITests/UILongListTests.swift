@@ -1,0 +1,250 @@
+import AppKit
+import Observation
+import SwiftUI
+import XCTest
+import TadpoleTestSupport
+@testable import TadpoleUI
+
+/// The standard long list and its lean row kit (issue #697). Every list here is hosted the AppKit way, in a window that
+/// is never shown; keys are sent through `UIListProbe` because no key event reaches an offscreen window.
+@MainActor
+final class UILongListTests: XCTestCase {
+    // MARK: The keyboard model (pure)
+
+    func testKeysMapToTheOwnersKeyboardModel() {
+        XCTAssertEqual(UIListCursor.command(for: .downArrow, modifiers: []), .move(1))
+        XCTAssertEqual(UIListCursor.command(for: .upArrow, modifiers: []), .move(-1))
+        XCTAssertEqual(UIListCursor.command(for: .space, modifiers: []), .toggleSelection)
+        XCTAssertEqual(UIListCursor.command(for: .return, modifiers: []), .activate)
+        XCTAssertEqual(UIListCursor.command(for: .return, modifiers: [.control]), .showMenu)
+        XCTAssertEqual(UIListCursor.command(for: .rightArrow, modifiers: []), .expand)
+        XCTAssertEqual(UIListCursor.command(for: .leftArrow, modifiers: []), .collapse)
+        // Arrow keys arrive with the function and numeric pad flags set; they are still plain arrows.
+        XCTAssertEqual(UIListCursor.command(for: .downArrow, modifiers: [.numericPad, .function]), .move(1))
+        // Anything with Command, Option or Shift goes on to the menus and the window (Tab, shortcuts).
+        XCTAssertNil(UIListCursor.command(for: .downArrow, modifiers: [.command]))
+        XCTAssertNil(UIListCursor.command(for: .space, modifiers: [.shift]))
+        XCTAssertNil(UIListCursor.command(for: .return, modifiers: [.command]))
+        XCTAssertNil(UIListCursor.command(for: .tab, modifiers: []))
+        XCTAssertNil(UIListCursor.command(for: KeyEquivalent("a"), modifiers: []))
+    }
+
+    func testTheFocusRingMovesOneRowAndStopsAtTheEnds() {
+        let ids = ["a", "b", "c"]
+        XCTAssertNil(UIListCursor.moved([String](), from: nil, by: 1))
+        XCTAssertEqual(UIListCursor.moved(ids, from: nil, by: 1), "a", "Down with no ring starts at the first row")
+        XCTAssertEqual(UIListCursor.moved(ids, from: nil, by: -1), "c", "Up with no ring starts at the last row")
+        XCTAssertEqual(UIListCursor.moved(ids, from: "a", by: 1), "b")
+        XCTAssertEqual(UIListCursor.moved(ids, from: "c", by: 1), "c", "stops at the last row")
+        XCTAssertEqual(UIListCursor.moved(ids, from: "a", by: -1), "a", "stops at the first row")
+        XCTAssertEqual(UIListCursor.moved(ids, from: "gone", by: 1), "a", "a ring on a row that left starts again")
+    }
+
+    /// The actions are not part of a row's value: a new closure for the same row does not redraw it.
+    func testARowContextComparesItsFlagsOnly() {
+        let a = UIListRowContext(isSelected: true, toggleSelection: {}, toggleExpansion: {})
+        let b = UIListRowContext(isSelected: true, toggleSelection: nil, toggleExpansion: { print("other") })
+        XCTAssertEqual(a, b)
+        XCTAssertNotEqual(a, UIListRowContext(isSelected: false))
+        XCTAssertNotEqual(a, UIListRowContext(isSelected: true, isFocused: true))
+        XCTAssertNotEqual(a, UIListRowContext(isSelected: true, isExpanded: true))
+        XCTAssertNotEqual(a, UIListRowContext(isSelected: true, isHovered: true))
+    }
+
+    // MARK: The lean row kit
+
+    /// Increase Contrast draws a full-strength border, twice as thick; the box is the system's control colour.
+    func testTheCheckboxBorderFollowsIncreaseContrast() {
+        let light = UIListCheckboxStyle.resolve(colorScheme: .light, contrast: .standard)
+        let dark = UIListCheckboxStyle.resolve(colorScheme: .dark, contrast: .standard)
+        let lightHigh = UIListCheckboxStyle.resolve(colorScheme: .light, contrast: .increased)
+        let darkHigh = UIListCheckboxStyle.resolve(colorScheme: .dark, contrast: .increased)
+        XCTAssertEqual(light.borderWidth, 0.5)
+        XCTAssertEqual(lightHigh.borderWidth, 1)
+        XCTAssertEqual(lightHigh.border, .black)
+        XCTAssertEqual(darkHigh.border, .white)
+        XCTAssertNotEqual(light.border, dark.border)
+        XCTAssertEqual(light.onFill, .accentColor, "checked is the accent colour, as the system box")
+        XCTAssertEqual(light.boxFill, Color(nsColor: .controlColor))
+        XCTAssertEqual(UIListCheckbox.box, 14, "the system's regular checkbox")
+    }
+
+    /// The "…" menu is built when clicked, with its separators and actions; building it opens nothing.
+    func testTheRowMenuIsBuiltFromItsItems() {
+        var fired: [String] = []
+        let menu = UIRowMenu.make([
+            UIRowMenuItem("Pause…") { fired.append("pause") }, nil, UIRowMenuItem("Remove from Tadpole…") { fired.append("remove") },
+        ])
+        XCTAssertEqual(menu.items.map(\.title), ["Pause…", "", "Remove from Tadpole…"])
+        XCTAssertTrue(menu.items[1].isSeparatorItem)
+        XCTAssertTrue(menu.items[0].isEnabled && menu.items[2].isEnabled)
+        menu.performActionForItem(at: 2)
+        menu.performActionForItem(at: 0)
+        XCTAssertEqual(fired, ["remove", "pause"])
+    }
+
+    // MARK: A long list in the page, hosted the AppKit way
+
+    struct Item: Identifiable, Equatable {
+        let id: String
+        let title: String
+    }
+
+    @Observable final class Model {
+        var sections: [UIListSection<String, Item>]
+        var selection: Set<String> = []
+        var toggled: [String] = []
+        var activated: [String] = []
+        var menus: [String] = []
+        /// Row id and expanded flag of every row body the list ran.
+        @ObservationIgnored var drawn: [(String, Bool)] = []
+
+        init(_ n: Int) {
+            let rows = (0..<n).map { Item(id: "r\($0)", title: "Row \($0)") }
+            sections = [UIListSection(id: "first", rows: Array(rows.prefix(n / 2))), UIListSection(id: "second", rows: Array(rows.dropFirst(n / 2)))]
+        }
+
+        func toggle(_ id: String) {
+            toggled.append(id)
+            if !selection.insert(id).inserted { selection.remove(id) }
+        }
+    }
+
+    struct Screen: View {
+        let model: Model
+        let opens: Bool
+        var body: some View {
+            UILongList(
+                "Test rows", sections: model.sections, selection: model.selection, onToggle: { model.toggle($0) },
+                onActivate: opens ? { model.activated.append($0) } : nil, onMenu: { model.menus.append($0) },
+                rowHeight: .selfSizing(minimum: 44), rowSpacing: 8, sectionSpacing: 12
+            ) { section in
+                UISectionHeading(section.id)
+            } row: { item, context in
+                let _ = model.drawn.append((item.id, context.isExpanded))
+                HStack {
+                    UIListCheckbox(isOn: context.isSelected, label: "Select \(item.title)") { context.toggleSelection() }
+                    Text(item.title).font(UIType.font(.body))
+                    Spacer()
+                    UIListRowButton(context.isExpanded ? "Hide details" : "Details", style: .plain) { context.toggleExpansion() }
+                    UIRowMenuButton(label: "Actions for \(item.title)", help: "Actions") { [] }
+                }
+            }
+        }
+    }
+
+    func probe(_ model: Model, opens: Bool = false, _ listProbe: UIListProbe? = nil) -> ScrollCostProbe {
+        ScrollCostProbe(ProbePage { Screen(model: model, opens: opens) }.environment(\.uiListProbe, listProbe))
+    }
+
+    /// The kit's controls create no AppKit views: scrolling 4,800 pt through 2,000 rows builds what one row does.
+    func testALeanListBuildsNoAppKitViewsPerRowAndEachRowOnce() {
+        let one = probe(Model(1))
+        let baseline = one.builtViews
+        one.close()
+        for n in ScrollBudget.rowCounts {
+            let counter = UIListProbe()
+            let p = probe(Model(n), counter)
+            let before = counter.rowBodies
+            let r = p.run("lean-list", rows: n)
+            let bodies = counter.rowBodies - before
+            p.close()
+            XCTAssertTrue(r.scrolledPoints > 4_000, "\(r)")
+            XCTAssertLessThanOrEqual(r.viewsScrolled, baseline + 10, "\(n) rows: \(r); one row: \(baseline)")
+            let rowsPassed = r.scrolledPoints / (r.documentHeight / CGFloat(n))
+            XCTAssertGreaterThan(bodies, 0, "the probe counts row bodies")
+            XCTAssertLessThanOrEqual(Double(bodies) / Double(rowsPassed), 1.5, "\(n) rows: \(bodies) bodies for \(rowsPassed) rows")
+        }
+    }
+
+    /// Checking one row runs that row's body, not every row on screen.
+    func testCheckingOneRowRedrawsOneRow() {
+        let model = Model(200)
+        let counter = UIListProbe()
+        let p = probe(model, counter)
+        defer { p.close() }
+        let before = counter.rowBodies
+        model.toggle("r3")
+        p.settle()
+        XCTAssertEqual(model.selection, ["r3"])
+        XCTAssertLessThanOrEqual(counter.rowBodies - before, 1, "only the checked row redraws")
+        XCTAssertGreaterThanOrEqual(counter.rowBodies - before, 1, "the checked row redraws")
+    }
+
+    /// Down moves the ring and scrolls the page's own scroll view to it; Space checks the ring's row through the
+    /// screen's action; Return opens it in a list that opens rows; Control-Return asks for its menu.
+    func testTheKeyboardMovesTheRingScrollsToItAndActsOnIt() {
+        let model = Model(400)
+        let keys = UIListProbe()
+        let p = probe(model, opens: true, keys)
+        defer { p.close() }
+        XCTAssertEqual(p.scrollOffset, 0)
+        for _ in 0..<60 {
+            keys.send(.move(1))
+            p.settle(0.01)
+        }
+        XCTAssertEqual(keys.focusedRow, "r59")
+        XCTAssertGreaterThan(p.scrollOffset, 1_000, "the ring's row was scrolled into view")
+        keys.send(.toggleSelection)
+        p.settle()
+        XCTAssertEqual(model.toggled, ["r59"])
+        XCTAssertEqual(model.selection, ["r59"])
+        keys.send(.activate)
+        p.settle()
+        XCTAssertEqual(model.activated, ["r59"])
+        keys.send(.showMenu)
+        p.settle()
+        XCTAssertEqual(model.menus, ["r59"])
+        keys.send(.move(-1))
+        p.settle()
+        XCTAssertEqual(keys.focusedRow, "r58")
+    }
+
+    /// Return in a list that opens nothing shows the row's details; Right and Left show and hide them. The list keeps
+    /// which rows are open, so a row scrolled far away and back is still open (a row's own state would be gone).
+    func testDetailsStayOpenAfterTheRowScrollsAwayAndBack() {
+        let model = Model(600)
+        let keys = UIListProbe()
+        let p = probe(model, keys)
+        defer { p.close() }
+        keys.send(.move(1))
+        p.settle()
+        keys.send(.activate)
+        p.settle()
+        XCTAssertEqual(model.drawn.last { $0.0 == "r0" }?.1, true, "Return opened the first row's details")
+        XCTAssertEqual(model.toggled, [], "Return did not check anything")
+        p.frame(to: p.maxOffset)
+        p.settle(0.3)
+        model.drawn = []
+        p.frame(to: 0)
+        p.settle()
+        XCTAssertEqual(model.drawn.last { $0.0 == "r0" }?.1 ?? true, true, "still open after scrolling away and back")
+        keys.send(.collapse)
+        p.settle()
+        XCTAssertEqual(model.drawn.last { $0.0 == "r0" }?.1, false, "Left closed it")
+        keys.send(.expand)
+        p.settle()
+        XCTAssertEqual(model.drawn.last { $0.0 == "r0" }?.1, true, "Right opened it")
+    }
+
+    // MARK: L1: the page that holds a long list, hosted as AppKit hosts it
+
+    /// The list lives in the page's scroll view: whatever AppKit proposes (zero, nothing, a window, a huge size), the
+    /// page answers a finite size that does not grow with the rows, so a window is never sized to a 10,000-row list.
+    func testThePageAnswersEveryProposalWithoutGrowingWithTheRows() {
+        var answers: [Int: HostedRoot.Sizes] = [:]
+        for n in [1, 200, 10_000] {
+            let root = HostedRoot(ProbePage { Screen(model: Model(n), opens: false) }, width: 890, height: 640)
+            XCTAssertTrue(root.isOffscreen)
+            let s = root.sizes(finite: CGSize(width: 890, height: 640))
+            root.close()
+            print(s)
+            XCTAssertTrue(s.allFinite, "\(n) rows: \(s)")
+            XCTAssertEqual(s.finite.height, 640, accuracy: 0.5, "\(n) rows: the page fills a finite proposal")
+            XCTAssertLessThan(s.unspecified.height, 1_000, "\(n) rows: the page's own size is not the list's height")
+            answers[n] = s
+        }
+        XCTAssertEqual(answers[10_000]?.unspecified, answers[200]?.unspecified, "10,000 rows answer as 200 do")
+        XCTAssertEqual(answers[10_000]?.zero, answers[1]?.zero, "a zero-height proposal answers the same whatever the rows")
+    }
+}
