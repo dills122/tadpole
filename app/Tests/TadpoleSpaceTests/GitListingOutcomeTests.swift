@@ -30,17 +30,17 @@ final class GitListingOutcomeTests: XCTestCase {
 
     @MainActor
     func testAGitEndedByTheTimeoutIsAFailureNotAShortList() async throws {
-        let script = root.appendingPathComponent("fake-git")
-        try "#!/bin/sh\nprintf 'node_modules/\\0'\nexec sleep 30\n".write(to: script, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let fixture = try ProgramFixture(in: root)
+        defer { fixture.checkForLeaks() }
+        let script = try fixture.script("printf 'node_modules/\\0'\n" + fixture.hold)
         let manual = ManualSchedule()
         let lister = GitIgnoredPathLister(
-            timeoutSeconds: 30, launch: ["/bin/sh", script.path], runner: ProgramRunner(schedule: manual.schedule))
+            timeoutSeconds: 30, launch: [script.path], runner: ProgramRunner(schedule: manual.schedule))
         let path = root.path
         let listing = Task.detached { () -> Result<IgnoredListing, Error> in
             Result { try lister.ignoredListing(worktreePath: path) }
         }
-        await Wait.until("the timeout is armed") { manual.count >= 1 }
+        await Wait.until("the timeout is armed") { manual.count >= 1 && fixture.ready }
 
         manual.fire(at: 0)
         switch await listing.value {

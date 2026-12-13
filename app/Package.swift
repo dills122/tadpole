@@ -138,7 +138,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TadpoleSetupTests",
-            dependencies: ["TadpoleSetup", "TadpoleCore", "TadpoleUI"],
+            dependencies: ["TadpoleSetup", "TadpoleCore", "TadpoleUI", "TadpoleTestSupport"],
             path: "Tests/TadpoleSetupTests",
             exclude: ["Fixtures"]
         ),

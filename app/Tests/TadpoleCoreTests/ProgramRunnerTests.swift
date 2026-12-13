@@ -7,16 +7,20 @@ import TadpoleTestSupport
 /// swift-arch WP5 (ADR-4.2, 4.3): the one runner for child programs. Every child here is a shell script in a disposable
 /// folder; no real program, home or repository is touched. Time is a schedule the test fires by hand, so no test
 /// waits on a clock and none sleeps: a test waits for the state it needs (a timer armed, a file written) by yielding.
-@MainActor
 final class ProgramRunnerTests: XCTestCase {
     var dir: URL!
+    var fixture: ProgramFixture!
 
     override func setUpWithError() throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("tp-run-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        fixture = try ProgramFixture(in: dir)
     }
 
-    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+    override func tearDownWithError() throws {
+        fixture?.checkForLeaks()
+        try FileManager.default.removeItem(at: dir)
+    }
 
     /// Timers the test fires by hand.
     final class ManualSchedule: @unchecked Sendable {
@@ -36,16 +40,10 @@ final class ProgramRunnerTests: XCTestCase {
         func duration(at i: Int) -> Duration? { lock.withLock { i < armed.count ? armed[i].duration : nil } }
         func isCancelled(at i: Int) -> Bool { lock.withLock { armed[i].cancelled } }
         func fire(at i: Int) {
-            let fire = lock.withLock { armed[i].fire }
+            let fire = lock.withLock { i < armed.count ? armed[i].fire : nil }
+            guard let fire else { return XCTFail("missing timer") }
             fire()
         }
-    }
-
-    private func script(_ body: String) throws -> URL {
-        let url = dir.appendingPathComponent("child-\(UUID().uuidString.prefix(6)).sh")
-        try "#!/bin/sh\n\(body)\n".write(to: url, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-        return url
     }
 
     private func request(
@@ -67,7 +65,7 @@ final class ProgramRunnerTests: XCTestCase {
     /// 1 MiB on each stream before the child answers: far past the 64 KiB a pipe holds. Read one after the other, the
     /// child and the reader wait for each other. Read at the same time, the run ends.
     func testAChattyChildOnBothStreamsFinishes() async throws {
-        let child = try script(
+        let child = try fixture.script(
             #"head -c 1048576 /dev/zero | tr '\0' 'e' 1>&2; head -c 1048576 /dev/zero | tr '\0' 'o'; echo done"#)
         let manual = ManualSchedule()
         let out = try await ProgramRunner(schedule: manual.schedule).run(request(child, stdoutLimit: 4 << 20, stderrLimit: 4 << 20))
@@ -80,7 +78,7 @@ final class ProgramRunnerTests: XCTestCase {
 
     /// Past its limit a stream is read and dropped: the child is not stalled, the app holds only the limit.
     func testOutputOverTheLimitIsDroppedAndFlagged() async throws {
-        let child = try script(#"head -c 1048576 /dev/zero | tr '\0' 'o'; head -c 300000 /dev/zero | tr '\0' 'e' 1>&2"#)
+        let child = try fixture.script(#"head -c 1048576 /dev/zero | tr '\0' 'o'; head -c 300000 /dev/zero | tr '\0' 'e' 1>&2"#)
         let out = try await ProgramRunner(schedule: ManualSchedule().schedule)
             .run(request(child, stdoutLimit: 1000, stderrLimit: 50))
         XCTAssertEqual(out.outcome, .exited)
@@ -91,14 +89,14 @@ final class ProgramRunnerTests: XCTestCase {
     }
 
     func testMergingPutsBothStreamsInOneInTheOrderWritten() async throws {
-        let child = try script("echo first; echo second 1>&2; echo third")
+        let child = try fixture.script("echo first; echo second 1>&2; echo third")
         let out = try await ProgramRunner(schedule: ManualSchedule().schedule).run(request(child, merge: true))
         XCTAssertEqual(String(decoding: out.stdout, as: UTF8.self), "first\nsecond\nthird\n")
         XCTAssertTrue(out.stderr.isEmpty)
     }
 
     func testTheChildGetsExactlyTheEnvironmentItWasGiven() async throws {
-        let child = try script(#"echo "mine=$MINE home=${HOME-unset}""#)
+        let child = try fixture.script(#"echo "mine=$MINE home=${HOME-unset}""#)
         let out = try await ProgramRunner(schedule: ManualSchedule().schedule)
             .run(request(child, env: ["MINE": "yes", "PATH": "/usr/bin:/bin"]))
         XCTAssertEqual(String(decoding: out.stdout, as: UTF8.self), "mine=yes home=unset\n")
@@ -121,11 +119,12 @@ final class ProgramRunnerTests: XCTestCase {
     }
 
     /// The timer the runner arms is armed only once the child is running, so firing it ends a live child.
+    @MainActor
     func testTheTimeoutEndsTheChildWithTerminate() async throws {
-        let child = try script("exec sleep 30")
+        let child = try fixture.script(fixture.hold)
         let manual = ManualSchedule()
         let run = runInBackground(ProgramRunner(schedule: manual.schedule), request(child, limit: .terminate(after: .seconds(7))))
-        await Wait.until("the timeout is armed") { manual.count >= 1 }
+        await Wait.until("the timeout is armed") { manual.count >= 1 && self.fixture.ready }
         XCTAssertEqual(manual.duration(at: 0), .seconds(7))
 
         manual.fire(at: 0)
@@ -138,11 +137,12 @@ final class ProgramRunnerTests: XCTestCase {
     }
 
     /// A cancelled task ends the child with terminate, and the run still returns after it has been reaped.
+    @MainActor
     func testCancelEndsTheChildWithTerminate() async throws {
-        let child = try script("exec sleep 30")
+        let child = try fixture.script(fixture.hold)
         let manual = ManualSchedule()
         let run = runInBackground(ProgramRunner(schedule: manual.schedule), request(child))
-        await Wait.until("the timeout is armed") { manual.count >= 1 }
+        await Wait.until("the timeout is armed") { manual.count >= 1 && self.fixture.ready }
 
         run.cancel()
         let out = try await run.value
@@ -152,7 +152,7 @@ final class ProgramRunnerTests: XCTestCase {
 
     /// A task that was cancelled before the run starts the child never starts it.
     func testACancelBeforeTheStartStartsNothing() async throws {
-        let child = try script("touch started")
+        let child = try fixture.script("touch started")
         let token = CancelToken()
         token.cancel()
         let out = try ProgramRunner(schedule: ManualSchedule().schedule).runBlocking(request(child), token: token)
@@ -161,17 +161,17 @@ final class ProgramRunnerTests: XCTestCase {
     }
 
     /// A child that ignores terminate is killed when the grace timer fires, and not before.
+    @MainActor
     func testAChildThatIgnoresTerminateIsKilledAfterTheGrace() async throws {
-        let child = try script("trap '' TERM\n: > ready\nwhile :; do :; done")
+        let child = try fixture.script("trap '' TERM\n" + fixture.hold)
         let manual = ManualSchedule()
         let run = runInBackground(ProgramRunner(schedule: manual.schedule), request(child))
-        await Wait.until("the timeout is armed and the child ignores terminate") { manual.count >= 1 && self.exists("ready") }
+        await Wait.until("the timeout is armed and the child ignores terminate") { manual.count >= 1 && self.fixture.ready }
 
         manual.fire(at: 0)  // timeout: SIGTERM, which the child ignores
         await Wait.until("the grace timer is armed") { manual.count >= 2 }
         XCTAssertEqual(manual.duration(at: 1), .seconds(2))
-        for _ in 0..<200 { await Task.yield() }  // the child is still there: terminate did nothing
-        XCTAssertFalse(run.isCancelled)
+        XCTAssertTrue(isAlive(try XCTUnwrap(fixture.pid)), "TERM was ignored")
 
         manual.fire(at: 1)  // grace over: SIGKILL
         let out = try await run.value
@@ -179,42 +179,83 @@ final class ProgramRunnerTests: XCTestCase {
         XCTAssertEqual(out.status, SIGKILL)
     }
 
+    @MainActor
+    func testTimeoutReapsTheWholeProcessGroup() async throws {
+        try await exerciseProcessGroup(cancel: false)
+    }
+
+    @MainActor
+    func testCancellationReapsTheWholeProcessGroup() async throws {
+        try await exerciseProcessGroup(cancel: true)
+    }
+
+    /// The shell dies on TERM, but its worker ignores it and holds both pipes. The grace timer must
+    /// still reach the worker after the shell has gone. Only the test's private group may be signalled.
+    @MainActor
+    private func exerciseProcessGroup(cancel: Bool) async throws {
+        let child = try fixture.script("""
+            (trap '' TERM
+            \(fixture.hold)
+            ) &
+            wait
+            """)
+        let manual = ManualSchedule()
+        let run = runInBackground(ProgramRunner(schedule: manual.schedule), request(child))
+        await Wait.until("the worker ignores TERM") { manual.count > 0 && self.fixture.ready }
+        let leader = try XCTUnwrap(fixture.pid)
+        guard leader > 1, getpgid(leader) == leader, leader != getpgrp() else {
+            run.cancel()
+            return XCTFail("expected a private process group")
+        }
+
+        if cancel { run.cancel() } else { manual.fire(at: 0) }
+        await Wait.until("the shell has exited and grace is armed") { !self.isAlive(leader) && manual.count == 2 }
+        guard manual.count == 2 else { return }
+        XCTAssertTrue(isAlive(-leader), "the worker gets its grace period")
+        manual.fire(at: 1)
+        let out = try await run.value
+        XCTAssertEqual(out.outcome, cancel ? .cancelled : .timedOut)
+        XCTAssertFalse(out.pipeStillOpen)
+        XCTAssertFalse(isAlive(-leader), "a descendant survived the run")
+    }
+
     // MARK: Setup's mode: no limit, the helper runs on
 
     /// `.leaveRunning` arms no timer at all: the wait lasts until the child ends, and the real answer comes back.
+    @MainActor
     func testLeaveRunningHasNoTimerAndReturnsTheRealAnswer() async throws {
-        let child = try script("echo $$ > pid.tmp && mv pid.tmp pid\nwhile [ ! -e release ]; do :; done\necho finished\nexit 3")
+        let child = try fixture.script(fixture.hold + "\necho finished\nexit 3")
         let manual = ManualSchedule()
         let run = runInBackground(ProgramRunner(schedule: manual.schedule), request(child, limit: .leaveRunning))
-        await Wait.until("the child is running") { self.exists("pid") }
-        for _ in 0..<200 { await Task.yield() }
+        await Wait.until("the child is running") { self.fixture.ready }
         XCTAssertEqual(manual.count, 0, "no timer: nothing can give up the wait or end the child")
 
-        FileManager.default.createFile(atPath: dir.appendingPathComponent("release").path, contents: nil)
+        try fixture.release()
         let out = try await run.value
         XCTAssertEqual(out.outcome, .exited)
         XCTAssertEqual(out.status, 3)
         XCTAssertEqual(String(decoding: out.stdout, as: UTF8.self), "finished\n")
     }
 
+    @MainActor
     func testLeaveRunningStopsWaitingWhenTheTaskIsCancelledAndTheChildRunsOn() async throws {
-        let child = try script("echo $$ > pid.tmp && mv pid.tmp pid\nwhile [ ! -e release ]; do :; done")
+        let child = try fixture.script(fixture.hold)
         let manual = ManualSchedule()
         let run = runInBackground(ProgramRunner(schedule: manual.schedule), request(child, limit: .leaveRunning))
-        await Wait.until("the child is running") { self.exists("pid") }
-        let pid = try XCTUnwrap(Int32(String(contentsOf: dir.appendingPathComponent("pid"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        await Wait.until("the child is running") { self.fixture.ready }
+        let pid = try XCTUnwrap(fixture.pid)
 
         run.cancel()
         let out = try await run.value
         XCTAssertEqual(out.outcome, .stoppedWaiting)
         XCTAssertTrue(isAlive(pid))
-        FileManager.default.createFile(atPath: dir.appendingPathComponent("release").path, contents: nil)
+        try fixture.release()
         await Wait.until("the helper ended by itself") { !self.isAlive(pid) }
     }
 
     /// In the normal mode a finished child cancels the kill timer it armed for nothing.
     func testAChildThatEndsByItselfLeavesNoTimerRunning() async throws {
-        let child = try script("echo hi")
+        let child = try fixture.script("echo hi")
         let manual = ManualSchedule()
         let out = try await ProgramRunner(schedule: manual.schedule).run(request(child))
         XCTAssertEqual(out.outcome, .exited)

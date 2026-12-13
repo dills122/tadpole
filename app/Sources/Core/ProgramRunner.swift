@@ -8,7 +8,7 @@ import os
 /// - Standard output and standard error are read at the same time, so a child that fills one pipe never waits for a
 ///   reader that is busy with the other. Each is kept up to a limit; the rest is read and thrown away, so the child is
 ///   never stalled and the app never holds more than the limit.
-/// - A timeout, or a cancelled task, ends the child with SIGTERM and, if it is still there after the grace, with
+/// - Timeout and cancellation send SIGTERM to the child's private process group, then after the grace period
 ///   SIGKILL. The one exception is `.leaveRunning`: Setup's owner-approved "stop waiting, the helper runs on" (#662,
 ///   ADR-4.3). Then there is no time limit and nothing ever ends the child, because it may be between two writes; the
 ///   wait lasts until the child ends, and only a cancelled task stops it (the answer is then `.stoppedWaiting`).
@@ -248,7 +248,8 @@ private typealias Outcome = ProgramRunner.Outcome
 private final class ChildControl: Sendable {
     private struct State {
         let process: Process
-        var isStarted = false
+        var privateGroup: pid_t?
+        var escalated = false
         var isFinished = false
         var ended: Outcome?
         var killTimer: (@Sendable () -> Void)?
@@ -259,22 +260,38 @@ private final class ChildControl: Sendable {
 
     var outcome: Outcome? { state.withLock { $0.ended } }
 
-    func started() { state.withLock { $0.isStarted = true } }
+    /// On macOS Process normally starts a private group. Never signal the app's group or an
+    /// inherited group. If the child has no group of its own, we can only target the child.
+    func started() {
+        state.withLock {
+            let pid = $0.process.processIdentifier
+            if pid > 1, getpgid(pid) == pid, pid != getpgrp() { $0.privateGroup = pid }
+        }
+    }
 
     /// SIGTERM, once, and only while the child lives. False when there was nothing to end.
     func terminate(for outcome: Outcome) -> Bool {
         state.withLock {
-            guard $0.isStarted, !$0.isFinished, $0.ended == nil, $0.process.isRunning else { return false }
+            guard !$0.isFinished, $0.ended == nil, $0.process.isRunning else { return false }
             $0.ended = outcome
-            $0.process.terminate()
+            if let group = $0.privateGroup {
+                Darwin.kill(-group, SIGTERM)
+            } else {
+                $0.process.terminate()
+            }
             return true
         }
     }
 
     func kill() {
         state.withLock {
-            guard $0.isStarted, !$0.isFinished, $0.process.isRunning else { return }
-            Darwin.kill($0.process.processIdentifier, SIGKILL)
+            guard !$0.isFinished, !$0.escalated else { return }
+            $0.escalated = true
+            if let group = $0.privateGroup {
+                Darwin.kill(-group, SIGKILL)
+            } else if $0.process.isRunning {
+                Darwin.kill($0.process.processIdentifier, SIGKILL)
+            }
         }
     }
 
@@ -289,6 +306,22 @@ private final class ChildControl: Sendable {
     }
 
     func finished() {
+        // waitUntilExit reaps just the leader. A worker can ignore TERM and even close its
+        // pipes. Keep the grace timer live until the private group disappears or KILL fires.
+        // Only this blocking worker polls, and only after an interrupted run with survivors.
+        if let group = state.withLock({ $0.ended == nil ? nil : $0.privateGroup }) {
+            var reapDeadline: ContinuousClock.Instant?
+            while Darwin.kill(-group, 0) == 0 {
+                // KILL is asynchronous. Give the OS a bounded chance to reap an orphan even
+                // when it closed its pipes before termination.
+                if state.withLock({ $0.escalated }) {
+                    let deadline = reapDeadline ?? .now + ProgramRunner.pipeGraceAfterExit
+                    if ContinuousClock.now >= deadline { break }
+                    reapDeadline = deadline
+                }
+                usleep(10_000)
+            }
+        }
         let timer: (@Sendable () -> Void)? = state.withLock { state in
             state.isFinished = true
             let timer = state.killTimer
