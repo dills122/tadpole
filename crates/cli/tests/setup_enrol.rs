@@ -53,6 +53,12 @@ fn make_repo(parent: &Path, name: &str) -> PathBuf {
             "user.name=t",
             "-c",
             "user.email=t@invalid",
+            // Detached maintenance can remove objects/maintenance.lock during
+            // the exact .git snapshot. Keep the fixture quiet after commit.
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
             "commit",
             "-q",
             "--allow-empty",
