@@ -159,6 +159,7 @@ public struct SpacePresentation: Equatable, Sendable {
             let sized = scan.directories.compactMap { d in d.stats.map { (d.name, $0) } }
                 .sorted { $0.1.logicalBytes > $1.1.logicalBytes }
             guard let (name, stats) = sized.first else {
+                if scan.directories.isEmpty, let loose = scan.looseFiles { return Self.loose(loose) }
                 return scan.directories.isEmpty ? "Nothing ignored by Git" : "Ignored folders not measured (scan limit reached)"
             }
             let more = scan.directories.count - 1
@@ -184,6 +185,9 @@ public struct SpacePresentation: Equatable, Sendable {
         case .done(let scan):
             if let why = scan.unavailableReason { return "Ignored folders could not be listed by Git: \(why)" }
             if !scan.isComplete {
+                if scan.looseFiles?.hadReadFailure == true || scan.directories.contains(where: { $0.stats?.hadReadFailure == true }) {
+                    return "Partial scan. Some files or folders could not be read. The totals may be higher."
+                }
                 return "Partial scan: the limit was reached, so sizes marked \"at least\" or \"not measured\" are lower bounds or missing"
             }
             if scan.directories.isEmpty && scan.looseFiles == nil { return "Nothing ignored by Git in this worktree" }
@@ -245,6 +249,7 @@ public struct SpacePresentation: Equatable, Sendable {
     }
 
     private static func links(_ s: DirectoryStats) -> String {
+        if s.truncated && s.files == 0 { return "" }
         switch s.linkEvidence {
         case .noFiles: return "no files"
         case .hardLinks: return "\(s.hardLinkedFiles) of \(s.files) files are hard-linked (shared with other paths)"
@@ -254,7 +259,9 @@ public struct SpacePresentation: Equatable, Sendable {
     }
 
     private static func loose(_ s: DirectoryStats) -> String {
-        "\(files(s.files).replacingOccurrences(of: "file", with: "ignored file")) outside those folders: \(ByteFormat.string(s.logicalBytes)) logical"
+        let bound = s.truncated ? "at least " : ""
+        let count = files(s.files).replacingOccurrences(of: "file", with: "ignored file")
+        return "\(bound)\(count) outside those folders: \(bound)\(ByteFormat.string(s.logicalBytes)) logical"
     }
 
     // MARK: Advice
