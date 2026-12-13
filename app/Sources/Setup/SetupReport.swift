@@ -67,6 +67,23 @@ public struct SetupReportStep: Decodable, Equatable, Sendable {
     public let status: SetupStepStatus
     public let detail: String
     public let fix: String?
+    let data: StepData?
+
+    struct StepData: Decodable, Equatable, Sendable {
+        struct Repository: Decodable, Equatable, Sendable {
+            let root: String
+            let enrolled: Bool?
+        }
+
+        let repos: [Repository]?
+
+        // Other steps have their own payloads. Unknown data must not make a report unreadable.
+        private enum CodingKeys: CodingKey { case repos }
+        init(from decoder: Decoder) {
+            let fields = try? decoder.container(keyedBy: CodingKeys.self)
+            repos = try? fields?.decode([Repository].self, forKey: .repos)
+        }
+    }
 }
 
 public struct SetupDoctor: Decodable, Equatable, Sendable {

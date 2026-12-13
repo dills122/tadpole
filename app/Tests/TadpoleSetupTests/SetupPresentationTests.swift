@@ -161,6 +161,35 @@ final class SetupPresentationTests: XCTestCase {
         XCTAssertEqual(SetupPresentation.pathLineOffer(r), .alreadyThere(file: "~/.zprofile"))
     }
 
+    func testReviewUsesExactStructuredRootsForPendingRepositories() throws {
+        let json = #"""
+        {"dry_run":true,"steps":[{"n":8,"id":"enrol","status":"would_do",
+        "data":{"repos":[{"root":"/old","enrolled":true},{"root":"/app ","enrolled":false},{"root":"/app","enrolled":null}]},
+        "detail":"enrol:\n  /app \n    hooks: none\n  /app\n    hooks: pre-commit"}]}
+        """#
+        guard case .report(let report) = SetupReply.parse(stdout: json) else { return XCTFail() }
+        let looks = SetupPresentation.repositoryLooks(report)
+        XCTAssertEqual(looks.map(\.path), ["/app ", "/app"])
+        XCTAssertEqual(looks.map(\.lines), [["hooks: none"], ["hooks: pre-commit"]])
+    }
+
+    func testStructuredPathsDoNotDependOnParsingThePreviewText() {
+        let json = #"""
+        {"dry_run":true,"steps":[{"n":8,"id":"enrol","status":"would_do",
+        "data":{"repos":[{"root":"/app "},{"root":"/app"}]},"detail":"enrol"}]}
+        """#
+        guard case .report(let report) = SetupReply.parse(stdout: json) else { return XCTFail() }
+        XCTAssertEqual(SetupPresentation.repositoryLooks(report).map(\.path), ["/app ", "/app"])
+    }
+
+    func testOlderPreviewOnlyDropsIndentation() {
+        let json = #"""
+        {"dry_run":true,"steps":[{"n":8,"id":"enrol","status":"would_do","detail":"enrol:\n  /app \n  /app"}]}
+        """#
+        guard case .report(let report) = SetupReply.parse(stdout: json) else { return XCTFail() }
+        XCTAssertEqual(SetupPresentation.repositoryLooks(report).map(\.path), ["/app ", "/app"])
+    }
+
     func testTheRepositoryLookIsSplitIntoOneBlockPerRepository() throws {
         let blocks = SetupPresentation.repositoryLooks(try Fixture.report("dryrun-withrepo"))
         XCTAssertEqual(blocks.count, 1)

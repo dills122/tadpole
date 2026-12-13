@@ -42,20 +42,20 @@ public enum RepoDialogSheet {
 /// comes from `RepoDialogModel`, `ActionConfirmation` and `CoverageExplanation`.
 public struct RepoDialogView: View {
     let model: RepoDialogModel
-    @State private var path = ""
+    @State private var path = EnrollPath.typed("")
 
     public init(model: RepoDialogModel) { self.model = model }
 
     private var spec: SheetSpec {
         RepoDialogSheet.spec(
             phase: model.phase, confirmation: model.confirmation, action: model.action,
-            pathIsValid: EnrollPath.normalized(path) != nil)
+            pathIsValid: path.canSubmit)
     }
 
     private func perform(_ id: String) {
         switch id {
         case "cancel": model.cancel()
-        case "continue": Task { await model.submitPath(path) }
+        case "continue": Task { [path] in await model.submitPath(path) }
         case "confirm": Task { await model.confirm() }
         case "done": model.close()
         default: break
@@ -80,11 +80,11 @@ public struct RepoDialogView: View {
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     Button("Choose folder…", action: chooseFolder).buttonStyle(.borderedProminent)
                     Text("Path of a Git repository").uiExplanation()
-                    TextField("/Users/you/code/project", text: $path)
+                    TextField("/Users/you/code/project", text: $path.text)
                         .textFieldStyle(.roundedBorder)
                         // Without this VoiceOver reads only the example path in the placeholder (UI pass 2).
                         .accessibilityLabel("Path of a Git repository")
-                        .onSubmit { Task { await model.submitPath(path) } }
+                        .onSubmit { Task { [path] in await model.submitPath(path) } }
                     if let error { UIToneLabel(error, symbol: "xmark.octagon", tone: .critical).uiWrapping() }
                 }
             case .reviewing, .performing:
@@ -106,7 +106,7 @@ public struct RepoDialogView: View {
         panel.allowsMultipleSelection = false
         panel.prompt = "Choose"
         panel.message = "Choose a folder inside a Git repository."
-        if panel.runModal() == .OK, let url = panel.url { path = url.path }
+        if panel.runModal() == .OK, let url = panel.url { path = .picked(url.path) }
         #endif
     }
 }

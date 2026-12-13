@@ -61,6 +61,9 @@ fn make_repo(parent: &Path, name: &str) -> PathBuf {
         ],
     ] {
         let out = Command::new("git")
+            .env("HOME", parent)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .arg("-C")
             .arg(&repo)
             .args(args)
@@ -200,4 +203,120 @@ fn without_a_repository_the_step_says_how_to_name_one_and_never_searches() {
         step["detail"].as_str().unwrap().contains("--repo"),
         "{step}"
     );
+}
+
+/// Compare both the read-only plan and the actual requests made by setup. The fake
+/// service reports only what it was asked to enroll, so verification and recording run.
+fn check_selection(home: &Home, picks: &[PathBuf]) {
+    let expected: Vec<_> = picks.iter().map(|p| p.canonicalize().unwrap()).collect();
+    let daemon = Daemon::start();
+    daemon.track_enrollments();
+    let mut args = vec!["--json"];
+    for path in picks {
+        args.extend(["--repo", path.to_str().unwrap()]);
+    }
+    args.push("--dry-run");
+    let dry = home.run(&daemon.socket, &args);
+    assert_eq!(dry.code, 0, "{}", dry.stdout);
+    let report = dry.json();
+    let step = report["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "enrol")
+        .unwrap();
+    let roots: Vec<_> = step["data"]["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["root"])
+        .collect();
+    assert_eq!(json!(roots), json!(expected));
+    assert!(!daemon.seen_methods().iter().any(|m| m == "repos.enroll"));
+    assert!(!home.path().join(".tadpole").exists());
+
+    args.pop();
+    args.push("--yes");
+    let run = home.run(&daemon.socket, &args);
+    let sent: Vec<_> = daemon
+        .seen()
+        .into_iter()
+        .filter(|r| r["method"] == "repos.enroll")
+        .map(|r| r["params"]["path"].clone())
+        .collect();
+    assert_eq!(json!(sent), json!(expected));
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.path().join(".tadpole/install.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["repos"], json!(expected));
+}
+
+#[test]
+fn setup_preserves_the_selected_sibling_through_preview_enrollment_and_recording() {
+    for (available, selected) in [
+        (&["app "][..], &["app "][..]),
+        (&["app"], &["app"]),
+        (&["app", "app "], &["app "]),
+        (&["app", "app "], &["app"]),
+        (&["app", "app "], &["app ", "app"]),
+    ] {
+        let home = Home::new();
+        let parent = home.path().join("repos");
+        for name in available {
+            make_repo(&parent, name);
+        }
+        let before = support::listing(&parent);
+        let picks: Vec<_> = selected.iter().map(|n| parent.join(n)).collect();
+        check_selection(&home, &picks);
+        assert_eq!(support::listing(&parent), before);
+    }
+}
+
+#[test]
+fn moved_pick_inside_a_repo_never_enrolls_the_parent_or_sibling() {
+    let home = Home::new();
+    let parent = make_repo(home.path(), "parent");
+    let sibling = make_repo(&parent, "app");
+    let picked = make_repo(&parent, "app ");
+    std::fs::rename(&picked, parent.join("moved")).unwrap();
+    let before = support::listing(&parent);
+    let daemon = Daemon::start();
+    daemon.track_enrollments();
+    for mode in ["--dry-run", "--yes"] {
+        let run = home.run(
+            &daemon.socket,
+            &[
+                mode,
+                "--repo",
+                sibling.to_str().unwrap(),
+                "--repo",
+                picked.to_str().unwrap(),
+            ],
+        );
+        assert_ne!(run.code, 0, "{}", run.stdout);
+        assert!(
+            run.stdout.contains(picked.to_str().unwrap()),
+            "{}",
+            run.stdout
+        );
+        assert!(!daemon.seen_methods().iter().any(|m| m == "repos.enroll"));
+        assert!(!home.path().join(".tadpole/install.json").exists());
+        assert_eq!(support::listing(&parent), before);
+    }
+}
+
+#[test]
+fn setup_compares_the_exact_git_common_directory() {
+    let home = Home::new();
+    let repo = make_repo(home.path(), "app");
+    let common = repo.with_file_name("metadata ");
+    std::fs::rename(repo.join(".git"), &common).unwrap();
+    std::fs::write(repo.join(".git"), format!("gitdir: {}\n", common.display())).unwrap();
+    let daemon = Daemon::start();
+    daemon.override_result("repos.list", json!({"repos": [{"common_dir": common}]}));
+    let run = home.run(&daemon.socket, &["--yes", "--repo", repo.to_str().unwrap()]);
+    assert!(!daemon.seen_methods().iter().any(|m| m == "repos.enroll"));
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert!(run.stdout.contains("already enrolled"), "{}", run.stdout);
 }

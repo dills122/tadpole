@@ -217,7 +217,7 @@ public enum SetupPresentation {
                 let indent = text.prefix { $0 == " " }.count
                 if indent <= 2 {
                     flush()
-                    path = text.trimmingCharacters(in: .whitespaces)
+                    path = String(text.dropFirst(indent))
                 } else if let colon = text.firstIndex(of: ":") {
                     let key = text[..<colon].trimmingCharacters(in: .whitespaces)
                     let value = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)
@@ -225,7 +225,13 @@ public enum SetupPresentation {
                 }
             }
             flush()
-            return looks
+            // The CLI only prints detail blocks for pending repositories. Match by exact root,
+            // never by position: data.repos also includes those already enrolled.
+            guard let repos = step.data?.repos else { return looks }
+            return repos.filter { $0.enrolled != true }.map { repo in
+                let lines = looks.first { $0.path == repo.root }?.lines ?? []
+                return RepositoryLook(path: repo.root, lines: lines)
+            }
         case .alreadyDone:
             guard let rest = step.detail.after("already enrolled: ") else { return [] }
             return rest.components(separatedBy: ", ").map { RepositoryLook(path: $0, lines: ["already enrolled"]) }

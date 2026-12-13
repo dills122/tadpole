@@ -32,6 +32,32 @@ final class RepoDialogModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .closed)
     }
 
+    func testPickedFolderKeepsItsSpaceAndCannotFallBackAfterAMove() async throws {
+        let files = FileManager.default
+        let parent = URL(filePath: "/private/tmp", directoryHint: .isDirectory).appending(path: UUID().uuidString)
+        let picked = parent.appending(path: "app ")
+        try files.createDirectory(at: picked, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: parent) }
+        try files.createDirectory(at: parent.appending(path: "app"), withIntermediateDirectories: false)
+        let (m, actions, _) = make()
+        m.startEnroll()
+        await m.submitPath(.picked(picked.path))
+        XCTAssertEqual(m.action, .enroll(path: picked.path, picked: true))
+        await m.confirm()
+        XCTAssertEqual(actions.calls, ["enroll \(picked.path)"])
+        m.close()
+        m.startEnroll()
+        await m.submitPath(.picked(picked.path))
+        try files.moveItem(at: picked, to: parent.appending(path: "moved"))
+        await m.confirm()
+        XCTAssertEqual(actions.calls, ["enroll \(picked.path)"])
+        m.close()
+        m.startEnroll()
+        await m.submitPath(.picked(picked.path))
+        guard case .choosingPath(.some) = m.phase else { return XCTFail("Missing pick reached review") }
+        XCTAssertNil(m.action)
+    }
+
     func testARelativePathIsRefusedBeforeAnythingIsSent() async {
         let (m, actions, _) = make()
         m.startEnroll()
@@ -41,7 +67,7 @@ final class RepoDialogModelTests: XCTestCase {
         XCTAssertEqual(actions.calls, [])
         await m.submitPath("~/code/project")
         XCTAssertEqual(m.phase, .reviewing)
-        guard case .enroll(let p)? = m.action else { return XCTFail() }
+        guard case .enroll(let p, _)? = m.action else { return XCTFail() }
         XCTAssertTrue(p.hasSuffix("/code/project") && p.hasPrefix("/"))
     }
 

@@ -498,7 +498,14 @@ fn git_out(git: &Path, dir: &Path, args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|e| format!("cannot run Git: {e}"))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        // rev-parse writes the path verbatim followed by one LF. Trimming any
+        // more (or replacing undecodable bytes) could select another repository.
+        let mut text = String::from_utf8(out.stdout)
+            .map_err(|_| "Git returned a path that is not valid UTF-8".to_string())?;
+        if text.ends_with('\n') {
+            text.pop();
+        }
+        Ok(text)
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
@@ -557,12 +564,8 @@ impl SelfTestService for ClientService<'_> {
 impl Enroller for RealEnroller<'_> {
     fn inspect(&self, git: &Path, path: &Path) -> Result<RepoFacts, String> {
         use tadpole_core::deps::clone::{FsOps, SysOps};
-        let dir = if path.is_dir() {
-            path
-        } else {
-            path.parent().unwrap_or(path)
-        };
-        let root = PathBuf::from(git_out(git, dir, &["rev-parse", "--show-toplevel"])?);
+        // A missing selection must fail at -C, even inside another repository.
+        let root = PathBuf::from(git_out(git, path, &["rev-parse", "--show-toplevel"])?);
         let common = PathBuf::from(git_out(
             git,
             &root,

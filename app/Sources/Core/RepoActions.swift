@@ -19,11 +19,22 @@ public struct RepoRef: Equatable, Sendable {
 
 /// Something the user can ask for on a repository. Each one is confirmed first.
 public enum RepoAction: Equatable, Sendable {
-    case enroll(path: String)
+    case enroll(path: String, picked: Bool = false)
     case pause(RepoRef)
     case resume(RepoRef)
     /// Removes the registration only. Never deletes files.
     case remove(RepoRef)
+
+    /// A selection can disappear between picking, reviewing and confirming it.
+    /// Never reinterpret it as typed text or try another folder.
+    public func missingPickError() async -> String? {
+        guard case .enroll(let path, picked: true) = self else { return nil }
+        let exists = await BlockingWork.run {
+            var directory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+        }
+        return exists ? nil : "The chosen folder could not be found. Choose the folder again."
+    }
 }
 
 /// The words of a confirmation dialog. A pure function of the action, so the promise
@@ -38,7 +49,7 @@ public struct ActionConfirmation: Equatable, Sendable {
 
     public static func make(for action: RepoAction) -> ActionConfirmation {
         switch action {
-        case .enroll(let path):
+        case .enroll(let path, _):
             return ActionConfirmation(
                 title: "Start managing this repository?",
                 does: [
