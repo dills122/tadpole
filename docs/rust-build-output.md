@@ -3,6 +3,8 @@
 2026-12-10 · advice for people who use Tadpole on Rust repositories. Tadpole does not change anything in your Cargo setup; this page only tells you what we measured and what you may choose to do.
 
 > **Status of this page.** The owner answered questions 37 to 39 on 2026-12-10 ([brief](brief.md#batch-5-2026-12-10-questions-26-to-32-34-to-36-37-to-39-and-41), [S117](sources.md)): **a docs page only** (this one; no code, no Cargo setting changed for you), **sccache is the compiler cache to try**, **Kache was seen but is not endorsed**, and a short build-settings tip is added below. The owner did not say anything about the figures; they are one worker's measurements on one Mac. Question 40 (closing [#226](https://github.com/dills122/tadpole/issues/226)) is not answered here. The earlier banner, which said these were unconfirmed recommendations, is **superseded** for 37 to 39.
+>
+> **Added 2026-12-12:** the section [Measured settings for worker worktrees](#measured-settings-for-worker-worktrees) records the settings now applied to Tadpole's own worker sessions, with three-checkout measurements ([S126](sources.md)). The owner adopted steps 1 and 2 there ([brief](brief.md#2026-12-12-owner-decision-rust-build-settings-for-worker-sessions-s126)); cleanup of old `target/` folders is **not decided**.
 
 Labels: **[measured]** run on one Mac (an M1 Max, macOS 26.6, Rust and Cargo 1.97.1), one run each, in the [spike report](gates/evidence/rust-build-sharing-spike.md) ([S118](sources.md)) · **[prior]** measured earlier in [rust-target.md](gates/evidence/rust-target.md) and [rust-target-2.md](gates/evidence/rust-target-2.md) · **[read]** read on a project's own page, not run here · **[inferred]** reasoned, not run · **[unverified]** claimed or not found, not checked. Numbers come from one repository (this one) on one machine; yours will differ.
 
@@ -86,6 +88,133 @@ Tadpole does not install, configure or run any of these. Setting up any of them 
 
 We also read about, and do not suggest, two smaller tools (a lease pool that sets a global Git hook and is Linux only, and a build planner that replaces Cargo's own and describes itself as not ready) [read; spike section 3, claims 4b and 4c].
 
+## Measured settings for worker worktrees
+
+Added 2026-12-12 ([S126](sources.md)). This section is about the worker sessions that build Tadpole's own repository on the owner's Mac. It is not advice to change your Cargo setup, and Tadpole still sets nothing in your repositories. Labels are as above; the runs were one worker's, on one Mac, one run each, with other work running on the machine (load average 12 to 37 on 10 cores), so **CPU seconds and disk bytes are the steady columns and wall seconds are rough**.
+
+### What is set, and where
+
+The orchestrator set these in the **Orchestrator project configuration** (outside this repository) for every *new* worker session. Nothing is in `Cargo.toml`, `.cargo/config.toml`, CI or `scripts/`.
+
+```sh
+CARGO_INCREMENTAL=0
+CARGO_PROFILE_DEV_DEBUG=0
+RUSTC_WRAPPER=/opt/homebrew/bin/sccache
+SCCACHE_DIR=$HOME/.cache/tadpole-sccache                  # mode 0700
+SCCACHE_SERVER_UDS=$HOME/.cache/tadpole-sccache/run/server.sock
+SCCACHE_CACHE_SIZE=10G
+SCCACHE_BASEDIRS=$HOME/.ao/data/worktrees
+SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
+```
+
+sccache 0.21.0 was installed with `brew install sccache`. Sessions that started before the change keep their old environment.
+
+What each line does:
+
+- `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0`: no incremental cache and no debug info in dev builds (the two settings from the [section above](#two-settings-that-shrink-the-build-output-optional)). They are where the disk saving comes from.
+- `RUSTC_WRAPPER`: makes Cargo call sccache for each compile.
+- `SCCACHE_BASEDIRS`: strips the worktree folder from the cache key, so one worktree can reuse another's compiles. `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS` keeps two path variables whole, because sccache's own documentation warns that stripping them can bake another checkout's path into a hit [read, [S126](sources.md)].
+- `SCCACHE_CACHE_SIZE=10G`: a cap. This repository needs under 0.2 GiB of cache [measured], so the cap is far from tight.
+
+### What we measured
+
+**Three checkouts of one commit** (`7d8f792b`), each built once with `cargo test --workspace --no-run --locked` into its own in-tree `target/`; one at a time; the checkouts were plain copies, not registered Git worktrees [measured, treepool-440 report, section 2]:
+
+| Case | Disk, 3 checkouts | Wall, total | CPU, total | sccache hits (2nd and 3rd build) | Cache |
+|---|---|---|---|---|---|
+| Nothing set (Cargo defaults) | 5237 MiB | 100 s | 457 s | none | none |
+| The settings and sccache with `SCCACHE_BASEDIRS` (what is configured) | 1577 MiB | 55 s | 243 s | 90 of 94 (95.7%) | 84 MiB |
+| The same, `SCCACHE_BASEDIRS` unset | 1579 MiB | 63 s | 271 s | 74 of 94 (78.7%) | 124 MiB |
+
+- Against nothing set: disk down 70%, wall down 45%, CPU down 47% for three checkouts.
+- sccache does not make `target/` smaller (527 MiB against 525 MiB). The disk saving is the two settings; sccache saves compile time.
+- `SCCACHE_BASEDIRS` is the difference between 78.7% and 95.7% hits, and the cache grows about 6 MiB per extra checkout path with it against about 26 MiB without. With it set, where the `target/` folder sits does not matter [measured]. The 78.7% figure explains the "20 repeated misses" the earlier spike could not account for: that run had no `SCCACHE_BASEDIRS` and a different path each time [inferred; [S126](sources.md)].
+- The first, cold build costs about the same as with no cache (107.6 s of CPU against 108.5 s) [measured].
+- The settings alone, one build, no sccache: 1.75 GiB down to 0.53 GiB (−70%) and CPU 152 s down to 108 s (−29%) [measured]. The three-times figures for that case (1581 MiB, 79 s, 325 s) are **[modeled]** from the one measured build.
+
+**Release builds** (`cargo build --release --workspace --locked`) [measured, treepool-440 report, section 1]:
+
+- `target/` is small: 142 MiB. Cargo already builds release without incremental and without debug info, so the two settings change nothing there.
+- Stripping symbols saves 7 MiB (5%). Not worth a setting.
+- With a warm sccache and a fresh `target/`, a release build took 11 s of wall and 50 s of CPU against 30 s and 120 s with no cache (48 of 48 hits).
+
+**Linkers** [measured, treepool-440 report, section 3]: both Homebrew `ld64.lld` and the toolchain's `rust-lld` work on this Mac, but linking with them took **20 to 80% longer in wall time** than Apple's `ld` (about 40% less CPU). All 67 links of a test build took 4.7 s with `ld` and 5.6 s with either lld; linking is about 4.7 s of a roughly 30 s build, so even a free linker could save about 15%. **Not adopted.**
+
+**What the real worker `target/` folders held** [measured, `du` of seven worker worktrees, treepool-440 report, section 4]: 21.2 GiB over seven worktrees, about 3.1 GiB for each established one. Everything was a debug build. `debug/incremental` was 1.9 to 3.2 GiB per worktree, about 60 to 70% of each, and it grows with use, one folder per edit session. Many files in `incremental/` and `deps/` are the same file with two names (hard links), so adding the two columns double-counts; the unique total is the `debug` column. The settings stop the growth; they do not shrink a folder that already exists. A fresh worktree with the settings is about 0.53 GiB, so seven would be about 3.7 GiB instead of 21.2 GiB [modeled: 7 × the measured 527 MiB].
+
+### Set up sccache safely
+
+- **Local disk only.** The cache is a folder under `$HOME` owned by you. Do not configure a remote backend (S3, GCS, Redis, WebDAV or the GitHub Actions cache). Cache entries carry no signature: whoever can write the cache can plant an object that a later build links, and with a remote or shared backend the writer is not the reader [read, spike A7]. A local cache has the same trust as `target/` (same user, same permissions).
+- **Unix socket in a 0700 folder, never sccache's default.** By default the sccache server listens on `127.0.0.1:4226` over TCP with no authentication, and a compile request names the compiler to run, so any local process that can reach the port can make the server run a program as you [read, source of `src/server.rs`; spike A7]. On a one-user Mac that adds little; on a shared Mac it is a privilege problem. `SCCACHE_SERVER_UDS` puts the server on a socket instead. The socket file itself came out `srwxr-x---` (group can read), so the protection is the **0700 folder** around it:
+
+  ```sh
+  mkdir -p -m 700 "$HOME/.cache/tadpole-sccache/run"
+  chmod 700 "$HOME/.cache/tadpole-sccache" "$HOME/.cache/tadpole-sccache/run"
+  ```
+
+  The Linux-only abstract socket form does not exist on macOS [read].
+- **The servers stop themselves** after an idle period; `sccache --stop-server` stops one now.
+
+### The edit-loop tradeoff
+
+Incremental off roughly doubles to triples the time of an edit-and-rebuild: 6.2 s down to 12.5 s after editing the core crate, and 1.3 s to 3.8 s after editing a leaf crate (`CARGO_INCREMENTAL=0` with `debug = 0`; one edit each, on the earlier spike) [measured, spike A2; not re-measured on 2026-12-12]. sccache does **not** help an edit: the crate you changed is a miss. The settings also give no file and line in backtraces and no debugger symbols.
+
+So they suit a **fresh worktree that builds once** (a worker running `scripts/check.sh` and opening a pull request). **Do not set them in a long-lived worktree you debug in or edit all day**; unset them there (`unset CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG`, or start a shell without them).
+
+### Do not
+
+- **Do not share one `CARGO_TARGET_DIR` across worktrees**, even with sccache in use: the second worktree can run the other's code without telling you (above).
+- **Do not put the compiler wrapper in `.cargo/config.toml` or CI.** A `rustc-wrapper` in a committed Cargo config changes the build for everyone and would fail on a machine without sccache [inferred]. CI keeps its own cache (`Swatinem/rust-cache`, which already turns incremental off) and the pull-request checks are not changed [read, spike A4 and A5].
+- **Do not use lld** (above).
+
+### Check that it works, and turn it off
+
+```sh
+sccache --show-stats          # compile requests, hits, misses, "Cache location: Local disk"
+sccache --zero-stats          # then build, then --show-stats again, to see one build
+echo "$RUSTC_WRAPPER"         # empty or unset means sccache is not in use
+```
+
+Binary crates and procedural macros are never cached, so a build of only a binary shows requests that are all "non-cacheable"; build a library crate to see a write. A build with `CARGO_INCREMENTAL=1` set while sccache is the wrapper fails unless `SCCACHE_ALLOW_INCREMENTAL` is set [read, spike A4]; leave it unset.
+
+To turn it off for one shell: `unset RUSTC_WRAPPER CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG`, then `sccache --stop-server`. To turn it off for every new worker, remove the lines from the Orchestrator project configuration. The cache folder is plain files; deleting `~/.cache/tadpole-sccache` should be safe when no build is running [inferred; not tried].
+
+### Dev-only tools: nextest and cargo-expand
+
+Neither is installed or required by the repository. Nothing in `scripts/check.sh` or CI uses them, and **a `check.sh` switch to nextest is a later, separate decision** (it changes the check script, which the [review checklist](standards/review-checklist.md) treats as its own item).
+
+**cargo-nextest** runs the same test binaries as `cargo test`, one process per test. On this repository's fast tier (1923 tests, selected with a filter built from `scripts/ci-tiers.txt`) it took 187 and 189 s against 227 s for the `check.sh` cargo-test path at similar load, about 17% less, with no failures in four full runs [measured, spike section 2.4, load 15 to 19]. It does not run doctests.
+
+```sh
+cargo install --locked cargo-nextest
+cargo nextest run --workspace --no-fail-fast
+```
+
+The plain command above runs **every** test, including the slow tiers `check.sh` keeps apart; it was **not measured** [unverified]. The measured run used a filter built from the tier table, and the 20-line script that builds it was a scratch file in the spike report, not in this repository. Keep retries at 0 (the default): a flaky test is an item to track, not something to hide.
+
+**cargo-expand** shows what a macro generates. It needs the nightly toolchain (or `RUSTC_BOOTSTRAP`):
+
+```sh
+cargo install --locked cargo-expand
+cargo expand -p tadpole-core --lib types      # 2,116 lines from the four string_id! uses [measured]
+```
+
+It is useful when debugging a `macro_rules!`, not a daily need here [measured, spike section 2.7].
+
+### Cleanup of old `target/` folders: OPEN DECISION
+
+**Not decided; this is not a rule.** The seven existing worker folders hold about 21 GiB, and only deleting them gives that back. What a policy would need to settle:
+
+- **What to delete:** the whole `target/` of a finished worker session (`cargo clean` or removing the folder), or only `target/debug/incremental` (about 10 GiB of the 21 GiB, because of the hard links above [modeled, never run]).
+- **Who runs it:** the orchestrator when a session ends, or the owner by hand.
+- **Safety:** it must never touch a worktree with a live build, and it deletes build output only (the next build is slower; with a warm sccache a fresh build of this repository took 14 to 16 s of wall [measured]).
+
+Nothing has been deleted. A tool such as cargo-sweep (removes artifacts older than N days) exists but was not run [read, spike A6].
+
+### Not measured here
+
+An end-to-end rebuild with lld (the link replay gives the ceiling); `cargo test --release`; the edit loop on 2026-12-12 (the earlier spike's numbers stand); a remote or shared cache (not wanted); a second run of any figure above; any repository other than this one.
+
 ## Housekeeping
 
 - **Delete a finished worktree's `target/`** (`cargo clean` inside it, or remove the folder). That is where the space is.
@@ -99,6 +228,7 @@ A release profile; test builds (the earlier runs include them [prior]); a reposi
 ## Where this comes from
 
 - Cargo's own documentation for the two settings ([S119](sources.md)).
+- The worker settings section above: the sccache and settings spike and its three-checkout measurements, 2026-12-11 and 2026-12-12 ([S126](sources.md); the reports are kept outside Git).
 - The [spike report](gates/evidence/rust-build-sharing-spike.md) (2026-12-09, [S118](sources.md)): the new runs and the checks of outside tools. It also lists options not taken here (an opt-in Rust adapter that clones `target/`, an integration of sccache or Kache, a lease pool) with their effort and risks; those are proposals, not decisions, except where the status note at the top records an owner answer.
 - [SPIKE-RUST and RUST-TARGET-2](gates/evidence/rust-target.md) (2026-12-08): the first measurements and the shared-folder results.
 - [Build-output adapters](design/build-output-adapters.md) and the [owner's decision to park Rust sharing](brief.md) (#170).
