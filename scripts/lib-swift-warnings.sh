@@ -11,8 +11,9 @@
 
 # The number of warning sites on main when the ratchet started (2026-12-12, measured on a clean
 # build with Swift 6.3.3: 9; 4 of them were the `UILongList ==` isolation warning, fixed in the
-# same change, leaving 5). Lower it when you fix one. Never raise it to make a build pass.
-SWIFT_WARNING_BASELINE=5
+# same change, leaving 5). #712 removed the key modifier and two row callback warnings,
+# leaving two in SingleInstance.swift. Lower it when you fix one. Never raise it to make a build pass.
+SWIFT_WARNING_BASELINE=2
 
 # swift_warning_sites <build-log>: one distinct warning site per line.
 swift_warning_sites() {

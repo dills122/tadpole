@@ -161,7 +161,7 @@ public struct SpaceContentView: View {
 struct SpaceRowView: View, Equatable {
     let section: SpacePresentation.Section
     let isExpanded: Bool
-    let onToggle: () -> Void
+    let onToggle: @MainActor () -> Void
     let onScan: (String) -> Void
 
     /// The shortest a row is (the name line, the folders line and the padding), the list's first estimate.

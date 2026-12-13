@@ -19,8 +19,13 @@ final class UILongListTests: XCTestCase {
         XCTAssertEqual(UIListCursor.command(for: .return, modifiers: [.control]), .showMenu)
         XCTAssertEqual(UIListCursor.command(for: .rightArrow, modifiers: []), .expand)
         XCTAssertEqual(UIListCursor.command(for: .leftArrow, modifiers: []), .collapse)
-        // Arrow keys arrive with the function and numeric pad flags set; they are still plain arrows.
-        XCTAssertEqual(UIListCursor.command(for: .downArrow, modifiers: [.numericPad, .function]), .move(1))
+        // Replay an arrow's numeric pad + system function flags. SwiftUI's deprecated
+        // function flag is bit 6, outside EventModifiers.all [measured, Swift 6.3.3, #712].
+        let arrowFlags: EventModifiers = [.numericPad, EventModifiers(rawValue: 1 << 6)]
+        XCTAssertEqual(UIListCursor.command(for: .downArrow, modifiers: arrowFlags), .move(1))
+        XCTAssertEqual(UIListCursor.command(for: .return, modifiers: [.control, .capsLock, .numericPad]), .showMenu)
+        XCTAssertNil(UIListCursor.command(for: .return, modifiers: [.control, .shift]))
+        XCTAssertNil(UIListCursor.command(for: .rightArrow, modifiers: arrowFlags.union(.option)))
         // Anything with Command, Option or Shift goes on to the menus and the window (Tab, shortcuts).
         XCTAssertNil(UIListCursor.command(for: .downArrow, modifiers: [.command]))
         XCTAssertNil(UIListCursor.command(for: .space, modifiers: [.shift]))

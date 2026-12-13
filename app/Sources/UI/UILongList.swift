@@ -115,7 +115,8 @@ public enum UIListCursor {
 
     /// The command for a key the list received, or nil to let it go on (Tab, letters, shortcuts).
     public static func command(for key: KeyEquivalent, modifiers: EventModifiers) -> Command? {
-        let others = modifiers.subtracting([.numericPad, .function, .capsLock])
+        // Arrow keys can carry system flags. Only shortcut modifiers affect list commands.
+        let others = modifiers.intersection([.command, .option, .shift, .control])
         switch key {
         case .downArrow where others.isEmpty: return .move(1)
         case .upArrow where others.isEmpty: return .move(-1)
