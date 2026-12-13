@@ -510,12 +510,26 @@ pub fn create_and_attach_image(
     size_mib: u64,
     volname: &str,
 ) -> Result<(), VolumeError> {
+    create_and_attach_image_as(image, mount, size_mib, volname, "APFS")
+}
+
+/// [`create_and_attach_image`] with a file system of the caller's choice (`APFS`, `HFS+`, `ExFAT`), for tests of what
+/// the code does on a volume that cannot clone. `image` should end in `.sparseimage`: `hdiutil` adds that extension
+/// to a sparse image's name when it is missing, and the attach would then look for a file that is not there.
+pub fn create_and_attach_image_as(
+    image: &Path,
+    mount: &Path,
+    size_mib: u64,
+    volname: &str,
+    fs_name: &str,
+) -> Result<(), VolumeError> {
     create_and_attach_timed(
         "hdiutil",
         image,
         mount,
         size_mib,
         volname,
+        fs_name,
         CREATE_BUDGET,
         CREATE_PAUSE,
         &RealClock::new(),
@@ -545,6 +559,7 @@ fn create_and_attach_timed(
     mount: &Path,
     size_mib: u64,
     volname: &str,
+    fs_name: &str,
     budget: Duration,
     pause: Duration,
     clock: &dyn Clock,
@@ -560,7 +575,7 @@ fn create_and_attach_timed(
             "-size".as_ref(),
             size.as_ref(),
             "-fs".as_ref(),
-            "APFS".as_ref(),
+            fs_name.as_ref(),
             "-volname".as_ref(),
             volname.as_ref(),
             "-type".as_ref(),
@@ -701,6 +716,7 @@ impl IsolatedVolume {
             &mount,
             size_mib,
             "tadpole-oracle",
+            "APFS",
             budget,
             pause,
             clock,
