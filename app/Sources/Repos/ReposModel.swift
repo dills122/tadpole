@@ -106,7 +106,12 @@ public final class ReposModel {
         outcome = nil
         do {
             switch action {
-            case .enroll(let path):
+            case .enroll(let path, _):
+                if let error = await action.missingPickError() {
+                    outcome = .failed(error)
+                    isPerforming = false
+                    return
+                }
                 outcome = .done(RepoActionWording.success(try await actions.enroll(path: path)))
             case .pause(let repo):
                 outcome = .done(RepoActionWording.success(try await actions.pause(repoId: repo.id), paused: true))

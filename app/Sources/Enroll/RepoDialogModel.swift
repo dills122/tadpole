@@ -78,12 +78,23 @@ public final class RepoDialogModel {
     /// Enroll: validates the typed or chosen path, then moves to review. A path that cannot
     /// be absolute is refused here, before anything is sent.
     public func submitPath(_ raw: String) async {
+        await submitPath(.typed(raw))
+    }
+
+    public func submitPath(_ input: EnrollPath) async {
         guard case .choosingPath = phase else { return }
-        guard let path = EnrollPath.normalized(raw) else {
+        guard let action = input.action else {
             phase = .choosingPath(error: "Enter the full path of the folder, starting with / or ~.")
             return
         }
-        await review(.enroll(path: path), repo: nil)
+        let mine = session
+        let error = await action.missingPickError()
+        guard mine == session, case .choosingPath = phase else { return }
+        if let error {
+            phase = .choosingPath(error: error)
+            return
+        }
+        await review(action, repo: nil)
     }
 
     /// Pause, resume or remove from Tadpole, for a repository in the list.
@@ -144,7 +155,13 @@ public final class RepoDialogModel {
         let mine = session
         do {
             switch action {
-            case .enroll(let path):
+            case .enroll(let path, _):
+                let error = await action.missingPickError()
+                guard mine == session else { return }
+                if let error {
+                    finish(session: mine, .failed(error), coverage: [])
+                    return
+                }
                 let r = try await actions.enroll(path: path)
                 finish(session: mine, .done(RepoActionWording.success(r)), coverage: CoverageExplanation.repoLines(r.repo.counts))
             case .pause(let repo):

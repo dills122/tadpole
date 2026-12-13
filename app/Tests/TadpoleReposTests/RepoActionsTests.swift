@@ -252,6 +252,32 @@ final class RepoActionsTests: XCTestCase {
                        "acme-web was removed from Tadpole. 3 worktrees are no longer tracked. No file was deleted.")
     }
 
+    func testEditingAPickSwitchesToPastedPathRules() {
+        XCTAssertFalse(EnrollPath.typed("relative").canSubmit)
+        XCTAssertTrue(EnrollPath.typed("  ~/repo  ").canSubmit)
+        XCTAssertFalse(EnrollPath.picked("~/repo").canSubmit)
+        var input = EnrollPath.picked("/fixture/app ")
+        XCTAssertTrue(input.canSubmit)
+        input.text = "/fixture/app "
+        XCTAssertEqual(input.action, .enroll(path: "/fixture/app ", picked: true))
+        input.text = "  /fixture/app \n"
+        XCTAssertEqual(input.action, .enroll(path: "/fixture/app"))
+        input.text = "/fixture/app "
+        XCTAssertEqual(input.action, .enroll(path: "/fixture/app"))
+        XCTAssertEqual(EnrollPath.picked("/fixture/ lead").action, .enroll(path: "/fixture/ lead", picked: true))
+    }
+
+    func testInlineEnrollmentRejectsAMissingPickOnConfirm() async throws {
+        let performer = FakePerformer()
+        let model = try await loadedModel(performer)
+        let missing = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).path
+        model.request(try XCTUnwrap(EnrollPath.picked(missing).action))
+        await model.confirmPending()
+        XCTAssertTrue(performer.calls.isEmpty)
+        XCTAssertEqual(model.outcome?.isFailure, true)
+        XCTAssertFalse(model.isPerforming)
+    }
+
     func testEnrollPathNormalizing() {
         XCTAssertEqual(EnrollPath.normalized("  /a/b/../c  ", home: "/h"), "/a/c")
         XCTAssertEqual(EnrollPath.normalized("~/code/x", home: "/h"), "/h/code/x")

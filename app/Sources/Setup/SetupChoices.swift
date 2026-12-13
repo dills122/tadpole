@@ -19,11 +19,11 @@ public struct SetupChoices: Equatable, Sendable {
 
     public init() {}
 
-    /// Adds a path once; blank text is ignored.
+    /// Adds a path once; blank text is ignored. The path is kept exactly as the folder picker gave it: a folder whose
+    /// name ends in a space is a different folder from the one without the space.
     public mutating func add(repository path: String) {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !repositories.contains(trimmed) else { return }
-        repositories.append(trimmed)
+        guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !repositories.contains(path) else { return }
+        repositories.append(path)
     }
 
     public mutating func remove(repository path: String) { repositories.removeAll { $0 == path } }

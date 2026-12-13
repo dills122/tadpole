@@ -36,7 +36,7 @@ public struct ReposView: View {
     }
 
     @State private var enrolling = false
-    @State private var enrollPath = ""
+    @State private var enrollPath = EnrollPath.typed("")
 
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
@@ -73,15 +73,15 @@ public struct ReposView: View {
             if enrolling {
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     Text("Path of a Git repository").font(UIType.font(.callout)).foregroundStyle(UITextColor.hint)
-                    TextField("/Users/you/code/project", text: $enrollPath)
+                    TextField("/Users/you/code/project", text: $enrollPath.text)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(submitEnroll)
                     HStack(spacing: UISpacing.betweenRows) {
                         Button("Choose folder…", action: chooseFolder)
                         Spacer()
-                        Button("Cancel") { enrolling = false; enrollPath = "" }
+                        Button("Cancel") { enrolling = false; enrollPath = EnrollPath.typed("") }
                         Button("Continue", action: submitEnroll)
-                            .disabled(EnrollPath.normalized(enrollPath) == nil)
+                            .disabled(!enrollPath.canSubmit)
                     }
                 }
             } else {
@@ -91,10 +91,10 @@ public struct ReposView: View {
     }
 
     private func submitEnroll() {
-        guard let path = EnrollPath.normalized(enrollPath) else { return }
-        model.request(.enroll(path: path))
+        guard let action = enrollPath.action else { return }
+        model.request(action)
         enrolling = false
-        enrollPath = ""
+        enrollPath = EnrollPath.typed("")
     }
 
     private func chooseFolder() {
@@ -105,7 +105,7 @@ public struct ReposView: View {
         panel.allowsMultipleSelection = false
         panel.prompt = "Choose"
         panel.message = "Choose a folder inside a Git repository."
-        if panel.runModal() == .OK, let url = panel.url { enrollPath = url.path }
+        if panel.runModal() == .OK, let url = panel.url { enrollPath = .picked(url.path) }
         #endif
     }
 }

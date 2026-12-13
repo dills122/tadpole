@@ -45,6 +45,20 @@ final class SetupChoicesTests: XCTestCase {
         XCTAssertEqual(c.arguments(dryRun: true, appPath: nil), ["--json", "setup", "--dry-run", "--no-service"])
     }
 
+    func testPickedSiblingsStayDistinctInThePreviewAndTheRun() {
+        var c = SetupChoices()
+        c.add(repository: "/fixture/app ")
+        c.add(repository: "/fixture/app")
+        c.add(repository: "/fixture/app ")
+        XCTAssertEqual(c.repositories, ["/fixture/app ", "/fixture/app"])
+        for dryRun in [true, false] {
+            let args = c.arguments(dryRun: dryRun, appPath: nil)
+            XCTAssertEqual(args.indices.filter { args[$0] == "--repo" }.map { args[$0 + 1] }, c.repositories)
+        }
+        c.remove(repository: "/fixture/app")
+        XCTAssertEqual(c.repositories, ["/fixture/app "])
+    }
+
     func testAnEmptyOrDuplicateRepositoryIsNotSentTwice() {
         var c = SetupChoices()
         c.selfTest = false

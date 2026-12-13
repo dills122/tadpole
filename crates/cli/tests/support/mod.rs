@@ -69,6 +69,7 @@ struct Script {
     errors: HashMap<String, String>,
     /// method -> raw line to send back instead of any JSON
     raw: HashMap<String, String>,
+    track_enrollments: bool,
     seen: Vec<Value>,
 }
 
@@ -104,6 +105,12 @@ impl Daemon {
             .unwrap()
             .results
             .insert(method.into(), result);
+    }
+
+    /// For setup tests using ordinary repositories with a .git directory.
+    pub fn track_enrollments(&self) {
+        self.override_result("repos.list", json!({"repos": []}));
+        self.script.lock().unwrap().track_enrollments = true;
     }
 
     pub fn force_error(&self, method: &str, golden_name: &str) {
@@ -151,6 +158,13 @@ fn serve(stream: UnixStream, script: Arc<Mutex<Script>>) {
         let method = req["method"].as_str().unwrap().to_string();
         let id = req["id"].clone();
         let mut s = script.lock().unwrap();
+        if s.track_enrollments && method == "repos.enroll" {
+            let root = Path::new(req["params"]["path"].as_str().unwrap());
+            s.results.get_mut("repos.list").unwrap()["repos"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"common_dir": root.join(".git")}));
+        }
         s.seen.push(req);
         let reply = if let Some(raw) = s.raw.get(&method) {
             raw.clone()
