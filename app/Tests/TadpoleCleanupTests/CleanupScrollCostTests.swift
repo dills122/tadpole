@@ -11,7 +11,7 @@ import TadpoleUI
 ///
 /// Deterministic checks run on every pull request: scrolling builds no AppKit views per row, each row that scrolls in
 /// runs its body about once, and a poll that changes one row runs one row body. The CPU-time budgets run only in a
-/// release build with `TADPOLE_SCROLL_BUDGETS=1` (the nightly macOS job); see `ScrollBudget`.
+/// release build with `TADPOLE_SCROLL_BUDGETS=1` (manual pre-release check, `scripts/check.sh scroll`); see `ScrollBudget`.
 @MainActor
 final class CleanupScrollCostTests: XCTestCase {
     func loaded(_ n: Int) async throws -> CleanupModel {
@@ -95,7 +95,7 @@ final class CleanupScrollCostTests: XCTestCase {
         XCTAssertEqual(counter.rowBodies - before, 1, "a click redraws the clicked row")
     }
 
-    /// Release build, `TADPOLE_SCROLL_BUDGETS=1` only (nightly): a 40 pt frame fits a 120 Hz frame.
+    /// Manual pre-release check (`scripts/check.sh scroll`): a 40 pt frame fits a 120 Hz frame.
     func testScrollingFitsTheFrameBudget() async throws {
         try XCTSkipUnless(ScrollBudget.timingEnabled, "CPU-time budgets run in a release build with TADPOLE_SCROLL_BUDGETS=1")
         for n in ScrollBudget.rowCounts {
@@ -126,7 +126,7 @@ final class CleanupScrollCostTests: XCTestCase {
         return cost
     }
 
-    /// Release build, `TADPOLE_SCROLL_BUDGETS=1` only (nightly): a poll's main-thread share fits a 60 Hz frame at 2,000
+    /// Manual pre-release check (`scripts/check.sh scroll`): a poll's main-thread share fits a 60 Hz frame at 2,000
     /// rows (before #698 the whole presentation was rebuilt on the main actor: 150 ms at 2,000 rows).
     func testAPollWhileTheListIsOnScreenFitsAFrame() async throws {
         if ScrollBudget.printsReports { for n in ScrollBudget.rowCounts { _ = try await pollCost(n) } }

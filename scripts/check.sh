@@ -13,6 +13,7 @@
 #                                 `all` is every tier (measure included). Clippy runs when `fast`
 #                                 is among them.
 #   scripts/check.sh swift        swift build (with the warnings ratchet), then swift test (app/)
+#   scripts/check.sh scroll       manual pre-release scroll budgets on macOS (outside all and fast)
 #   scripts/check.sh tiers        check that every test runs in exactly one tier, and that every
 #                                 library and binary is in the table (a missing one fails)
 #   scripts/check.sh pick-tiers <base> <head>
@@ -400,6 +401,11 @@ slow) step_rust slow ;;
 fmt) step_fmt ;;
 rust) step_rust "$@" ;;
 swift) step_swift ;;
+scroll)
+    # Q8: manual only. A local probe's row override can silently leave the budget loops empty.
+    run_step "release scroll budgets (app/)" env -u TADPOLE_SCROLL_ROWS TADPOLE_SCROLL_BUDGETS=1 \
+        swift test --package-path "$ROOT/app" -c release -Xswiftc -enable-testing --filter ScrollCost
+    ;;
 tiers)
     if [ -z "${CHECK_TIERS_ARTIFACTS:-}" ]; then
         run_step "cargo test --workspace --no-run" cargo test --workspace --no-run
@@ -413,7 +419,7 @@ pick-tiers)
     exit 0
     ;;
 *)
-    echo "usage: scripts/check.sh [all|fast|slow|fmt|rust [tier...]|swift|tiers|pick-tiers <base> <head>]" >&2
+    echo "usage: scripts/check.sh [all|fast|slow|fmt|rust [tier...]|swift|scroll|tiers|pick-tiers <base> <head>]" >&2
     exit 2
     ;;
 esac

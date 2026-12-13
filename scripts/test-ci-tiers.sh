@@ -145,6 +145,26 @@ tiers_gate "an unlisted library" fail "pkg-b lib" \
     "pkg-a lib /x /x/lib" "pkg-a bin:tool /x /x/tool" "pkg-b lib /y /y/lib"
 tiers_gate "no targets at all (cargo gave nothing)" fail "" ""
 
+# Check the manual scroll command without running Swift or measuring performance in CI (#711).
+# A distinct exit code proves the command both enabled the budgets and surfaced a failing test.
+cat >"$SCRATCH/swift" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[[ "$1" == test && "$*" == *" -c release "* && "$*" == *" -Xswiftc -enable-testing "* ]]
+[[ "$*" == *" --filter ScrollCost" && "${TADPOLE_SCROLL_BUDGETS:-}" == 1 && -z "${TADPOLE_SCROLL_ROWS+x}" ]]
+exit 42
+STUB
+chmod +x "$SCRATCH/swift" || exit 2
+scroll_status=0
+PATH="$SCRATCH:$PATH" TADPOLE_SCROLL_BUDGETS=0 TADPOLE_SCROLL_ROWS=bogus \
+    "$CHECK" scroll >"$SCRATCH/scroll.log" 2>&1 || scroll_status=$?
+if [ "$scroll_status" -eq 42 ]; then
+    echo "ok   scroll enables the release budgets with standard rows and propagates failure"
+else
+    echo "FAIL scroll command returned $scroll_status, expected the test double's exit 42"
+    FAILS=$((FAILS + 1))
+fi
+
 # The Swift warnings ratchet (scripts/lib-swift-warnings.sh, swift-arch WP6). It lives in this script because
 # this one already runs in the `changes` CI job; a separate script would run nowhere.
 # shellcheck source=lib-swift-warnings.sh

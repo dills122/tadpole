@@ -52,7 +52,7 @@ final class OverviewScrollCostTests: XCTestCase {
         }
     }
 
-    /// Release build, `TADPOLE_SCROLL_BUDGETS=1` only (nightly).
+    /// Manual pre-release check (`scripts/check.sh scroll`).
     func testScrollingFitsTheFrameBudget() throws {
         try XCTSkipUnless(ScrollBudget.timingEnabled, "CPU-time budgets run in a release build with TADPOLE_SCROLL_BUDGETS=1")
         for n in ScrollBudget.rowCounts {
