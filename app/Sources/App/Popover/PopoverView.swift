@@ -61,14 +61,11 @@ public struct MenuBarContentView: View {
         }
     }
 
-    /// "Review cleanup": one repository opens on its cleanup; several open the chooser.
+    /// "Review cleanup": one repository opens on its cleanup; several open the chooser (issue #724). The model picks the
+    /// screen first, and changes nothing while a sheet is up in the window; the window then only comes forward.
     private func reviewCleanup() {
-        let rows = model.repos.presentation.groups.flatMap(\.rows)
-        if rows.count == 1, let only = rows.first {
-            openInWindow(.cleanup, repoId: only.id)
-        } else {
-            openInWindow(.cleanup)
-        }
+        model.reviewCleanupFromPopover()
+        openInWindow(nil)
     }
 
     // MARK: Body

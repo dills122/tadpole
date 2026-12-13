@@ -234,6 +234,21 @@ public final class AppModel {
         return await workspace.openRepository(repoId, section: target)
     }
 
+    /// The popover's "Review cleanup" (issue #724): one repository opens on its Cleanup; several open the repository
+    /// chooser on Cleanup, never the Cleanup of a repository the window still holds from before (the row's count covers
+    /// every repository). Decided before anything changes: with a sheet up (a cleanup review waiting for the person's
+    /// answer, a dialog…) or a cleanup removal holding the window, nothing is closed and the window keeps its screen and
+    /// its sheet; the popover then only brings it forward (swift audit B4 re-audit F1, the same rule as W1). Returns
+    /// whether the screen changed.
+    @discardableResult
+    public func reviewCleanupFromPopover() -> Bool {
+        personAsked()
+        guard !anySheetOpen, !workspace.navigationLocked else { return false }
+        let rows = repos.presentation.groups.flatMap(\.rows)
+        if rows.count == 1, let only = rows.first { return workspace.navigateToRepository(only.id, section: .cleanup) }
+        return workspace.navigateToChooser(for: .cleanup)
+    }
+
     /// A person asked for something the window shows (a section, a repository, Refresh), from the window or from the
     /// popover just before it opens the window: a window is showing or about to be, whatever `WindowLifecycle` saw. So
     /// the window's reads run; they never stay paused under a person's click (fails open, FIX-WINDOW-REOPEN). Closing

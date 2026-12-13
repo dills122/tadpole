@@ -178,6 +178,21 @@ public final class WindowWorkspace {
         return true
     }
 
+    /// Opens a repository section on its repository chooser, even when a repository was open before (issue #724: the
+    /// popover's "Review cleanup" with several repositories must not land on the last one's Cleanup). Refused, and
+    /// nothing closed, while `navigationLocked`. It does not know about sheets: the caller gates on them first
+    /// (`AppModel.reviewCleanupFromPopover`), since closing the repository screens drops a cleanup review that is up.
+    @discardableResult
+    public func navigateToChooser(for target: MainSection) -> Bool {
+        guard !navigationLocked else { return false }
+        if target.needsRepository, worktrees != nil {
+            worktrees?.dispose()
+            worktrees = nil
+            closeRepoScreens()
+        }
+        return navigate(to: target)
+    }
+
     @discardableResult
     public func open(section target: MainSection) async -> Bool {
         guard navigate(to: target) else { return false }
