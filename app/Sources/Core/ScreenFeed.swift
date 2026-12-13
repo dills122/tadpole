@@ -64,6 +64,10 @@ public final class ScreenFeed<Value: Sendable> {
     public private(set) var state = LoadState<Value>()
 
     @ObservationIgnored private var newest = NewestAnswer()
+    /// The ticket of the newest read, whether that read is still running, and who waits for it to end (#754).
+    @ObservationIgnored private var latestTicket = 0
+    @ObservationIgnored private var newestIsRunning = false
+    @ObservationIgnored private var waitersForNewest: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private let tasks = FeedTasks()
     @ObservationIgnored private var coalescer: RefreshCoalescer?
     /// How a burst of events is waited out. Tests replace it, so that no clock is involved.
@@ -87,7 +91,34 @@ public final class ScreenFeed<Value: Sendable> {
     /// Starts a read. Call before the first `await`; check `accepts` after the last one, on the success and the
     /// failure path.
     @discardableResult
-    public func begin() -> Int { newest.begin() }
+    public func begin() -> Int {
+        let ticket = newest.begin()
+        latestTicket = ticket
+        newestIsRunning = true
+        return ticket
+    }
+
+    /// The read for `ticket` is over: applied, failed, cancelled or dropped. When it was the newest read, whoever waits
+    /// in `untilNewestReadEnds()` is released. A model that uses that wait calls this on every way out of its read.
+    public func ended(_ ticket: Int) {
+        guard ticket == latestTicket else { return }
+        releaseWaiters()
+    }
+
+    /// Returns when the newest read has ended, at once when none is running. A read that a newer one replaced calls
+    /// this before it returns, so `await refresh()` still means "the list is current when I come back": an event's
+    /// read can start while a dialog's read is in flight, and the dialog's answer is the one that gets dropped (#754).
+    public func untilNewestReadEnds() async {
+        guard newestIsRunning else { return }
+        await withCheckedContinuation { waitersForNewest.append($0) }
+    }
+
+    private func releaseWaiters() {
+        newestIsRunning = false
+        let waiting = waitersForNewest
+        waitersForNewest = []
+        for waiter in waiting { waiter.resume() }
+    }
 
     /// True while `ticket` is the newest read and the feed has not been stopped.
     public func accepts(_ ticket: Int) -> Bool { newest.accepts(ticket) }
@@ -183,6 +214,7 @@ public final class ScreenFeed<Value: Sendable> {
     /// `refusingLaterReads: false` drops only what is on the way and lets a later read apply (Cleanup keeps this).
     public func pause(refusingLaterReads: Bool = true) {
         newest.stop()
+        releaseWaiters()
         if !refusingLaterReads { newest.resume() }
         endObservation()
     }
