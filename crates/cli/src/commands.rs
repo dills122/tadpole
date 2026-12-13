@@ -1537,10 +1537,8 @@ mod unfinished_tests {
         std::fs::create_dir_all(&ops).unwrap();
         // A running process owns it (a start time in the far future cannot be
         // "recycled").
-        let mut child = std::process::Command::new("/bin/sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
+        let child =
+            crate::test_child::TestChild::spawn(std::process::Command::new("/bin/sleep").arg("30"));
         let live = format!("{:x}-ffffffffffffffffffff-0", child.id());
         std::fs::write(
             ops.join(&live),
@@ -1548,8 +1546,7 @@ mod unfinished_tests {
         )
         .unwrap();
         let c = unfinished_check(&[repo(tmp.path())]);
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(child);
         assert_eq!(c.status, "pass", "{}", c.detail);
     }
 

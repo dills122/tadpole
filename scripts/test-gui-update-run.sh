@@ -9,7 +9,15 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=lib-safe-tmp.sh
 . "$HERE/scripts/lib-safe-tmp.sh"
 T="$(safe_tmp_dir guirun-test /tmp)" || exit 2
-trap 'safe_rm_rf "$T" >/dev/null 2>&1' EXIT
+held=""
+cleanup() {
+    if [ -n "$held" ]; then
+        rm -f "$R/state/hold"
+        wait "$held" 2>/dev/null
+    fi
+    safe_rm_rf "$T" >/dev/null 2>&1
+}
+trap cleanup EXIT
 PY="$(command -v python3)" || { echo "python3 required" >&2; exit 2; }
 LIB="$HERE/scripts/lib-gui-update-run.py"
 PASS=0; FAIL=0
@@ -92,14 +100,15 @@ out="$(HOME="$R/home" bash "$STUB" --json setup --app /x --yes)"
 [ "$(printf '%s' "$out" | json_get 'd["outcome"]')" = "done" ] && ok "stub: real run without hold is done" || bad "stub: real run output $out"
 [ "$(plutil -extract version raw -o - "$R/home/.tadpole/install.json")" = 9.0.0-guirun.1 ] && ok "stub: real run writes this bundle's version" || bad "stub: install.json not updated"
 : >"$R/state/hold"
-HOME="$R/home" bash "$STUB" --json setup --yes >"$T/held.out" 2>&1 &
+HOME="$R/home" "$PY" -I "$HERE/scripts/check-children.py" --timeout 15 bash "$STUB" --json setup --yes >"$T/held.out" 2>&1 &
 held=$!
 n=0; while [ ! -f "$R/state/setup-running" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
 if [ -f "$R/state/setup-running" ] && kill -0 "$held" 2>/dev/null; then ok "stub: held run keeps running while the hold file exists"; else bad "stub: held run did not hold"; fi
 rm -f "$R/state/hold"
 n=0; while kill -0 "$held" 2>/dev/null && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
 if ! kill -0 "$held" 2>/dev/null && [ ! -f "$R/state/setup-running" ] && grep -q '"outcome":"done"' "$T/held.out"; then ok "stub: held run finishes after busy off"; else bad "stub: held run did not finish"; kill "$held" 2>/dev/null; fi
-wait "$held" 2>/dev/null
+wait "$held" 2>/dev/null || bad "held setup failed or left children"
+held=""
 check "stub log records hold start and end" grep -q "hold-end" "$R/state/stub.log"
 
 # ---------- Info.plist rewrite ----------

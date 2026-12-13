@@ -28,12 +28,10 @@ refuses() { # refuses <description> <command...>: must exit non-zero
 # refuses_fast <description> <command...>: must exit non-zero, and must not hang (a watchdog kills
 # it after about five seconds; the time is not asserted, only that it ended).
 refuses_fast() {
-    local d="$1" pid i rc; shift
-    "$@" >/dev/null 2>&1 &
-    pid=$!
-    for i in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-    if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; bad "$d (it hung)"; return; fi
-    wait "$pid"; rc=$?
+    local d="$1" rc; shift
+    python3 -I "$ROOT/scripts/check-children.py" --timeout 5 "$@" >/dev/null 2>&1
+    rc=$?
+    if [ "$rc" = 124 ]; then bad "$d (it hung)"; return; fi
     if [ "$rc" = 2 ]; then ok "$d"; else bad "$d (exit $rc, want 2)"; fi
 }
 

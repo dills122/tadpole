@@ -12,7 +12,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 T="$(safe_tmp_dir uicheck-test /tmp)" || exit 2
 T="$(cd "$T" && pwd -P)"
 SLEEPER=""
-trap '[ -n "$SLEEPER" ] && kill "$SLEEPER" 2>/dev/null; safe_rm_rf "$T" >/dev/null 2>&1' EXIT
+stop_sleeper() {
+    if [ -n "$SLEEPER" ]; then
+        kill "$SLEEPER" 2>/dev/null
+        wait "$SLEEPER" 2>/dev/null
+        SLEEPER=""
+    fi
+}
+trap 'stop_sleeper; safe_rm_rf "$T" >/dev/null 2>&1' EXIT
 PY="$(command -v python3)" || { echo "python3 required" >&2; exit 2; }
 UILIB="$HERE/scripts/lib-gui-ui-check.py"
 GLIB="$HERE/scripts/lib-gui-update-run.py"
@@ -141,11 +148,12 @@ printf '%6d /bin/bash %s/bin/tadpoled\n' "$SLEEPER" "$R" >"$T/ps-table"
 check "service-down stops the root's daemon" bash -c '. "$1"; TMP_PARENT="$2"; cmd_scenario service-down >/dev/null' _ "$SCRIPT" "$T"
 wait "$SLEEPER" 2>/dev/null
 if kill -0 "$SLEEPER" 2>/dev/null; then bad "the scratch daemon still runs"; else ok "the scratch daemon is gone"; fi
+SLEEPER=""
 "$R/bin/tadpoled" & SLEEPER=$!
 printf '%s\n' "$SLEEPER" >"$R/state/daemon.pid"
 printf '%6d /bin/bash /somewhere/else/tadpoled\n' "$SLEEPER" >"$T/ps-table"
 check "service-down leaves a pid that is not a process of the root" bash -c '. "$1"; TMP_PARENT="$2"; cmd_scenario service-down >/dev/null 2>&1; kill -0 "$3"' _ "$SCRIPT" "$T" "$SLEEPER"
-kill "$SLEEPER" 2>/dev/null; SLEEPER=""
+stop_sleeper
 
 # ---------- record ----------
 printf 'item\tanswer\tnote\ttime\n' >"$EVID/results.tsv"

@@ -12,8 +12,29 @@ pub mod types;
 pub const CRATE_NAME: &str = "tadpole-core";
 
 #[cfg(test)]
+#[path = "../../test_child.rs"]
+mod test_child;
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panicking_fixture_reaps_its_child() {
+        let child =
+            test_child::TestChild::spawn(std::process::Command::new("/bin/sleep").arg("30"));
+        let pid = child.id() as i32;
+        let result = std::panic::catch_unwind(move || {
+            let _child = child;
+            panic!("fixture failed");
+        });
+        assert!(result.is_err());
+        // SAFETY: signal zero checks existence without signalling the process.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
 
     #[test]
     fn crate_name_is_stable() {

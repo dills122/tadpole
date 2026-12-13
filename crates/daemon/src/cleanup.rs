@@ -921,11 +921,11 @@ mod tests {
         let at_risk = fx.merged(&main, "risk");
         fx.git(&at_risk, &["checkout", "-q", "--detach"]);
         let held = fx.merged(&main, "held");
-        let mut holder = std::process::Command::new("sleep")
-            .arg("120")
-            .current_dir(&held)
-            .spawn()
-            .unwrap();
+        let holder = crate::test_child::TestChild::spawn(
+            std::process::Command::new("sleep")
+                .arg("120")
+                .current_dir(&held),
+        );
         // Files made just now must be older than the settle period.
         std::thread::sleep(Duration::from_millis(2200));
 
@@ -940,8 +940,7 @@ mod tests {
             item(&main, &at_risk),
             item(&main, &held),
         ]);
-        let _ = holder.kill();
-        let _ = holder.wait();
+        drop(holder);
 
         let offered: Vec<&Path> = offer
             .ready
