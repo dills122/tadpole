@@ -120,14 +120,15 @@ final class BuildAdviceTests: XCTestCase {
         XCTAssertTrue(asked.allSatisfy { $0.hasSuffix("/.cargo/config.toml") || $0.hasSuffix("/.cargo/config") }, "\(asked)")
     }
 
-    func testLoaderReadsAHomeOutsideTheWorktreesAncestorsAndPrefersConfigToml() {
+    func testLoaderReadsAHomeOutsideTheWorktreesAncestorsAndPrefersTheExtensionlessConfigLikeCargo() {
         let files = [
             "/elsewhere/.cargo/config.toml": "[build]\ntarget-dir = \"new\"\n",
             "/elsewhere/.cargo/config": "[build]\ntarget-dir = \"old\"\n",
         ]
         let loaded = CargoConfigLoader.load(worktreePath: wt, homePath: "/elsewhere") { files[$0] }
         XCTAssertEqual(loaded.map(\.baseDir), ["/elsewhere"])
-        XCTAssertEqual(loaded.first?.keys.targetDir, "new")
+        // Cargo reads `.cargo/config` when both files exist (and warns), swift-audit C1 D17; this test used to expect "new".
+        XCTAssertEqual(loaded.first?.keys.targetDir, "old")
     }
 
     func testLoaderSkipsFilesWithNoKeysSoAnUnreadableOrInvalidFileIsHarmless() {

@@ -11,15 +11,20 @@ public struct DirectoryStats: Equatable, Sendable {
     public let logicalBytes: Int
     public let allocatedBytes: Int
     public let hardLinkedFiles: Int
-    /// The walk stopped at a limit, so these are lower bounds.
+    /// A limit or a failed read makes these counts lower bounds.
     public let truncated: Bool
+    let hadReadFailure: Bool
 
-    public init(files: Int, logicalBytes: Int, allocatedBytes: Int, hardLinkedFiles: Int, truncated: Bool) {
+    public init(
+        files: Int, logicalBytes: Int, allocatedBytes: Int, hardLinkedFiles: Int,
+        truncated: Bool, hadReadFailure: Bool = false
+    ) {
         self.files = files
         self.logicalBytes = logicalBytes
         self.allocatedBytes = allocatedBytes
         self.hardLinkedFiles = hardLinkedFiles
-        self.truncated = truncated
+        self.truncated = truncated || hadReadFailure
+        self.hadReadFailure = hadReadFailure
     }
 
     public var linkEvidence: LinkEvidence { .from(files: files, hardLinked: hardLinkedFiles) }
@@ -195,6 +200,7 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         let root = URL(fileURLWithPath: worktreePath)
         var directories: [IgnoredDirectory] = []
         var loose = Accumulator()
+        var looseLimited = false
         for p in paths {
             if p.hasSuffix("/") {
                 let name = String(p.dropLast())
@@ -204,12 +210,14 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
                     directories.append(IgnoredDirectory(
                         name: name, stats: walk(root.appendingPathComponent(name).path, &budget)))
                 }
-            } else if !budget.exhausted, budget.spend(), let s = lstatInfo(root.appendingPathComponent(p).path) {
+            } else {
+                guard !budget.exhausted, budget.spend() else { looseLimited = true; continue }
+                guard let s = lstatInfo(root.appendingPathComponent(p).path) else { loose.hadReadFailure = true; continue }
                 loose.add(s)
             }
         }
         directories.sort { ($0.stats?.logicalBytes ?? -1) > ($1.stats?.logicalBytes ?? -1) }
-        let looseStats: DirectoryStats? = loose.files > 0 ? loose.stats(truncated: budget.exhausted) : nil
+        let looseStats = loose.files > 0 || loose.hadReadFailure || looseLimited ? loose.stats(truncated: looseLimited) : nil
         let seen = evidence(root)
         let build = BuildEvidence.gather(
             worktreePath: worktreePath, rootNames: seen.rootNames,
@@ -246,6 +254,7 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
 
     struct Accumulator {
         var files = 0, logical = 0, allocated = 0, linked = 0
+        var hadReadFailure = false
         mutating func add(_ s: stat) {
             files += 1
             logical += Int(s.st_size)
@@ -255,7 +264,7 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         func stats(truncated: Bool) -> DirectoryStats {
             DirectoryStats(
                 files: files, logicalBytes: logical, allocatedBytes: allocated,
-                hardLinkedFiles: linked, truncated: truncated)
+                hardLinkedFiles: linked, truncated: truncated, hadReadFailure: hadReadFailure)
         }
     }
 
@@ -266,24 +275,28 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
 
     static func walk(_ top: String, _ budget: inout Budget) -> DirectoryStats {
         var acc = Accumulator()
-        var truncated = false
         var stack = [top]
         while let dir = stack.popLast() {
-            guard let d = opendir(dir) else { continue }
+            // A failed read makes the count partial. Only the budget can stop the rest of the walk.
+            guard let d = opendir(dir) else { acc.hadReadFailure = true; continue }
             defer { closedir(d) }
-            while let entry = readdir(d) {
+            while true {
+                errno = 0
+                guard let entry = readdir(d) else {
+                    if errno != 0 { acc.hadReadFailure = true }
+                    break
+                }
                 let name = withUnsafePointer(to: &entry.pointee.d_name) {
                     $0.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX) + 1) { String(cString: $0) }
                 }
                 if name == "." || name == ".." { continue }
-                guard budget.spend() else { truncated = true; break }
+                guard budget.spend() else { return acc.stats(truncated: true) }
                 let path = dir + "/" + name
-                guard let s = lstatInfo(path) else { continue }
+                guard let s = lstatInfo(path) else { acc.hadReadFailure = true; continue }
                 if (s.st_mode & S_IFMT) == S_IFDIR { stack.append(path) } else { acc.add(s) }
             }
-            if truncated { break }
         }
-        return acc.stats(truncated: truncated)
+        return acc.stats(truncated: false)
     }
 
     static func evidence(_ root: URL) -> PackageManagerEvidence {

@@ -101,12 +101,12 @@ public enum CargoTargetSharing {
     /// the nearest file that sets a key decides it. Only a plain path gives a verdict: a `~`
     /// path or a `{template}` is no verdict (never a warning). The environment is not read.
     public static func isShared(worktreePath: String, configs: [CargoConfigFile]) -> Bool {
-        let root = standardize(worktreePath)
+        let root = resolved(worktreePath)
         func outside(_ pick: (CargoBuildKeys) -> String?) -> Bool {
             guard let file = configs.first(where: { pick($0.keys) != nil }), let value = pick(file.keys) else { return false }
             if value.hasPrefix("~") || value.contains("{") { return false }
-            let resolved = standardize(value.hasPrefix("/") ? value : file.baseDir + "/" + value)
-            return !(resolved == root || resolved.hasPrefix(root + "/"))
+            let target = resolved(value.hasPrefix("/") ? value : file.baseDir + "/" + value)
+            return !(target == root || target.hasPrefix(root + "/"))
         }
         return outside(\.targetDir) || outside(\.buildDir)
     }
@@ -114,9 +114,26 @@ public enum CargoTargetSharing {
     static func standardize(_ path: String) -> String {
         URL(fileURLWithPath: path).standardized.path
     }
+
+    /// Cargo may not have created the output yet. Resolve the deepest existing ancestor
+    /// so a missing suffix doesn't hide a link in the worktree or the output path.
+    private static func resolved(_ path: String) -> String {
+        var ancestor = path as NSString
+        var suffix: [String] = []
+        while true {
+            if let real = realpath(ancestor as String, nil) {
+                defer { free(real) }
+                let base = String(cString: real)
+                return suffix.isEmpty ? base : standardize(base + "/" + suffix.reversed().joined(separator: "/"))
+            }
+            guard errno == ENOENT, ancestor.length > 1 else { return standardize(path) }
+            suffix.append(ancestor.lastPathComponent)
+            ancestor = ancestor.deletingLastPathComponent as NSString
+        }
+    }
 }
 
-/// Reads `.cargo/config.toml` (or the older `.cargo/config`) in the worktree, each parent
+/// Reads `.cargo/config` (falling back to `.cargo/config.toml`) in the worktree, each parent
 /// folder and the home folder, as Cargo looks for them. Read only; a missing, unreadable or
 /// invalid file is skipped.
 public enum CargoConfigLoader {
@@ -139,7 +156,8 @@ public enum CargoConfigLoader {
         var out: [CargoConfigFile] = []
         for d in dirs {
             let prefix = (d == "/" ? "" : d) + "/.cargo/"
-            for name in ["config.toml", "config"] {
+            // Cargo reads the older extensionless file when both are there (and warns about it).
+            for name in ["config", "config.toml"] {
                 guard let text = read(prefix + name) else { continue }
                 let keys = CargoConfigParser.parse(text)
                 if keys != CargoBuildKeys() { out.append(CargoConfigFile(baseDir: d, keys: keys)) }
