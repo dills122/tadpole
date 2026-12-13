@@ -488,7 +488,7 @@ pub struct RealEnroller<'a> {
     pub client: &'a crate::client::Client,
 }
 
-fn git_out(git: &Path, dir: &Path, args: &[&str]) -> Result<String, String> {
+fn git_out(git: &Path, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = Command::new(git)
         .arg("-C")
         .arg(dir)
@@ -498,17 +498,22 @@ fn git_out(git: &Path, dir: &Path, args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|e| format!("cannot run Git: {e}"))?;
     if out.status.success() {
-        // rev-parse writes the path verbatim followed by one LF. Trimming any
-        // more (or replacing undecodable bytes) could select another repository.
-        let mut text = String::from_utf8(out.stdout)
-            .map_err(|_| "Git returned a path that is not valid UTF-8".to_string())?;
-        if text.ends_with('\n') {
-            text.pop();
-        }
-        Ok(text)
+        Ok(out.stdout)
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
+}
+
+fn git_path(git: &Path, dir: &Path, flag: &str) -> Result<PathBuf, String> {
+    let mut bytes = git_out(git, dir, &["rev-parse", "--path-format=absolute", flag])?;
+    // rev-parse writes the path verbatim followed by one LF. Trimming any
+    // more (or replacing undecodable bytes) could select another repository.
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    String::from_utf8(bytes)
+        .map(PathBuf::from)
+        .map_err(|_| "Git returned a path that is not valid UTF-8".to_string())
 }
 
 /// Free bytes on the volume holding `path`, from `df -k` (the "Available" column).
@@ -565,16 +570,12 @@ impl Enroller for RealEnroller<'_> {
     fn inspect(&self, git: &Path, path: &Path) -> Result<RepoFacts, String> {
         use tadpole_core::deps::clone::{FsOps, SysOps};
         // A missing selection must fail at -C, even inside another repository.
-        let root = PathBuf::from(git_out(git, path, &["rev-parse", "--show-toplevel"])?);
-        let common = PathBuf::from(git_out(
-            git,
-            &root,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?);
+        let root = git_path(git, path, "--show-toplevel")?;
+        let common = git_path(git, &root, "--git-common-dir")?;
         let worktrees = git_out(git, &root, &["worktree", "list", "--porcelain"])
-            .map(|t| {
-                t.lines()
-                    .filter(|l| l.starts_with("worktree "))
+            .map(|out| {
+                out.split(|&b| b == b'\n')
+                    .filter(|line| line.starts_with(b"worktree "))
                     .count()
                     .saturating_sub(1)
             })

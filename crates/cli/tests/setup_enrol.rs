@@ -320,3 +320,30 @@ fn setup_compares_the_exact_git_common_directory() {
     assert_eq!(run.code, 0, "{}", run.stdout);
     assert!(run.stdout.contains("already enrolled"), "{}", run.stdout);
 }
+
+#[test]
+fn an_unreadable_worktree_name_does_not_hide_the_worktree_count() {
+    let home = Home::new();
+    let repo = make_repo(home.path(), "app");
+    // A stale worktree record lets Git report a non-UTF-8 path even on APFS.
+    let record = repo.join(".git/worktrees/linked");
+    std::fs::create_dir_all(&record).unwrap();
+    let mut gitdir = repo.as_os_str().as_encoded_bytes().to_vec();
+    gitdir.extend_from_slice(b"/missing-\xff/.git\n");
+    std::fs::write(record.join("gitdir"), gitdir).unwrap();
+    std::fs::write(record.join("commondir"), "../..\n").unwrap();
+    std::fs::write(record.join("HEAD"), "ref: refs/heads/linked\n").unwrap();
+    let run = home.run(
+        &home.path().join("dead.sock"),
+        &["--dry-run", "--json", "--repo", repo.to_str().unwrap()],
+    );
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    let report = run.json();
+    let step = report["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "enrol")
+        .unwrap();
+    assert_eq!(step["data"]["repos"][0]["worktrees"], 1);
+}
