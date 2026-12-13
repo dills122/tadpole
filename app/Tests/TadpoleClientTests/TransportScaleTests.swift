@@ -226,6 +226,36 @@ final class TransportScaleTests: XCTestCase {
         await client.stop()
     }
 
+    func testCancellingABlockedReadPreservesAQueuedRemoval() async throws {
+        let daemon = try TestDaemon()
+        daemon.stallReads(after: "events.subscribe")
+        try daemon.start()
+        defer { daemon.stop() }
+        let timer = ManualTimer()
+        let client = DaemonClient(socketPath: daemon.path, policy: Self.fast, timer: timer.arm)
+        await client.start()
+        _ = try await connected(client)
+        let before = timer.count
+        let read = Task { try await client.cleanupCandidates(repoId: String(repeating: "a", count: 600_000)) }
+        try await timer.waitForCount(before + 1)
+        let removal = Task { try await client.worktreesRemove(worktreeId: "wt_1", dryRun: false) }
+        try await timer.waitForCount(before + 2)
+
+        read.cancel()
+        do {
+            _ = try await read.value
+            XCTFail("expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        daemon.releaseStall()
+        await Wait.finishes("the queued removal gets its own reply") {
+            do { _ = try await removal.value }
+            catch { XCTFail("cancelling the read interrupted the removal: \(error)") }
+        }
+        await client.stop()
+    }
+
     /// A read is cancelled while its own write still waits for the daemon (the daemon reads nothing, so the 600 KB request
     /// does not fit the socket buffers). The cancel frees the read and nothing else: the connection, and with it every
     /// other request in flight, stays up. The unfinished write is still bounded: the timer for it closes the connection
@@ -262,6 +292,7 @@ final class TransportScaleTests: XCTestCase {
         XCTAssertTrue(client.state.isConnected, "a cancelled read does not take the connection with it: \(client.state)")
 
         // The write is still stuck when its own timer fires: only then is the connection given up.
+        XCTAssertEqual(timer.count, armedBefore + 2)
         await timer.fire(at: armedBefore + 1)
         await Wait.finishes("the stuck write ended the connection") {
             for await state in client.stateUpdates() where !state.isConnected { break }
