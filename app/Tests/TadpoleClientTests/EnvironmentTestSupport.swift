@@ -22,11 +22,12 @@ extension AppModel {
     convenience init(
         client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore = MemoryFirstLaunchStore(),
         reposSource: ReposSource? = nil, setup: SetupModel = .unavailable, workGuard: WorkGuard = WorkGuard(),
-        launchers: LaunchersModel = .unavailable
+        launchers: LaunchersModel = .unavailable, shimProbe: ShimProbe? = nil
     ) {
         var environment = AppEnvironment.daemonBacked(
             client: client, registrar: registrar, firstLaunch: firstLaunch, workGuard: workGuard, setup: setup, launchers: launchers)
         if let reposSource { environment.reposSource = reposSource }
+        if let shimProbe { environment.shimProbe = shimProbe }
         self.init(environment: environment)
     }
 }
