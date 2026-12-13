@@ -40,4 +40,23 @@ final class ProcessPoolTests: XCTestCase {
         XCTAssertEqual(runs.count, siblings)
         XCTAssertTrue(runs.allSatisfy { if case .exited(0, _) = $0 { true } else { false } }, "\(runs)")
     }
+
+    /// A task cancelled before the command starts does not run it, and the answer is not a success: the toggle must not
+    /// read "done" for a command that never ran.
+    func testACancelledRunNeverStartsAndIsNotASuccess() async throws {
+        let program = dir.appendingPathComponent("tadpole")
+        let marker = dir.appendingPathComponent("ran").path
+        try "#!/bin/sh\ntouch \"\(marker)\"\n".write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        let path = program.path
+        let run = Task { () async -> CLILoginItem.CommandRun in
+            while !Task.isCancelled { await Task.yield() }
+            return await CLILoginItem.run(cli: path, arguments: ["app", "install-login"])
+        }
+        run.cancel()
+        let result = await run.value
+        guard case .couldNotStart = result else { return XCTFail("\(result)") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "the command must not run")
+        XCTAssertNotNil(CLILoginItem.failureMessage(result), "so the toggle reports a failure")
+    }
 }

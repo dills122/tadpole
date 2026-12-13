@@ -44,6 +44,8 @@ public struct ProcessSetupRunner: SetupRunner {
     let program: URL
     let home: String
     let workingDirectory: URL
+    /// Tests give it a runner whose timer they watch.
+    let runner: ProgramRunner
 
     /// `workingDirectory` is where the program starts. It is never a repository: setup reads the folder it starts in
     /// when no repository is named, so the app starts it in an empty temporary folder.
@@ -51,40 +53,41 @@ public struct ProcessSetupRunner: SetupRunner {
         self.program = program
         self.home = home
         self.workingDirectory = workingDirectory
+        self.runner = ProgramRunner()
+    }
+
+    init(program: URL, home: String, workingDirectory: URL, runner: ProgramRunner) {
+        self.program = program
+        self.home = home
+        self.workingDirectory = workingDirectory
+        self.runner = runner
     }
 
     public func run(arguments: [String]) async throws -> SetupRunOutput {
         guard FileManager.default.isExecutableFile(atPath: program.path) else { throw SetupRunError.programMissing }
-        let program = program, home = home, directory = workingDirectory
-        return try await BlockingWork.runThrowing { () throws -> SetupRunOutput in
-            let process = Process()
-            process.executableURL = program
-            process.arguments = arguments
-            process.currentDirectoryURL = directory
-            // A small, fixed environment: the person's HOME and a plain PATH, so setup reads the same shell and Git
-            // a Terminal would, and nothing odd leaks in. SHELL lets it pick the right shell file for the PATH line.
-            var environment = ["HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
-            if let shell = ProcessInfo.processInfo.environment["SHELL"] { environment["SHELL"] = shell }
-            process.environment = environment
-            // Standard output comes through a pipe that is read to the end; standard error goes to a temporary file, so
-            // neither can fill up and stall the program, and no second reader thread is needed.
-            let out = Pipe()
-            let errFile = FileManager.default.temporaryDirectory.appendingPathComponent("tadpole-setup-\(UUID().uuidString).err")
-            guard FileManager.default.createFile(atPath: errFile.path, contents: nil),
-                  let errHandle = try? FileHandle(forWritingTo: errFile)
-            else { throw SetupRunError.couldNotStart }
-            defer { try? FileManager.default.removeItem(at: errFile) }
-            process.standardOutput = out
-            process.standardError = errHandle
-            do { try process.run() } catch {
-                try? errHandle.close()
-                throw SetupRunError.programMissing
-            }
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            try? errHandle.close()
-            let errText = (try? Data(contentsOf: errFile)).map { String(decoding: $0, as: UTF8.self) } ?? ""
-            return SetupRunOutput(exitCode: process.terminationStatus, stdout: String(decoding: data, as: UTF8.self), stderr: errText)
+        // A small, fixed environment: the person's HOME and a plain PATH, so setup reads the same shell and Git
+        // a Terminal would, and nothing odd leaks in. SHELL lets it pick the right shell file for the PATH line.
+        var environment = ["HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        if let shell = ProcessInfo.processInfo.environment["SHELL"] { environment["SHELL"] = shell }
+        // `.leaveRunning`: the helper is never ended by the app, and there is no time limit here: the model owns "stop
+        // waiting" (#662, ADR-4.3) and keeps waiting for the helper's real answer behind it. The helper may be between
+        // two writes, and a wait that gave up would turn into a false "nothing was changed".
+        let request = ProgramRunner.Request(
+            program: program, arguments: arguments, environment: environment, limit: .leaveRunning,
+            workingDirectory: workingDirectory, stdoutLimit: 8 * 1024 * 1024,
+            stderrLimit: 1024 * 1024)
+        let output: ProgramRunner.Output
+        do {
+            // An unstructured task: the helper's wait is never cancelled from here, as before (the model resumes its
+            // own wait instead of cancelling this one).
+            let runner = self.runner
+            output = try await Task { try await runner.run(request) }.value
+        } catch is ProgramRunner.StartFailure {
+            throw SetupRunError.programMissing
         }
+        guard output.outcome == .exited else { throw SetupRunError.couldNotStart }
+        return SetupRunOutput(
+            exitCode: output.status, stdout: String(decoding: output.stdout, as: UTF8.self),
+            stderr: String(decoding: output.stderr, as: UTF8.self))
     }
 }
