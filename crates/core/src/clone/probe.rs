@@ -190,8 +190,10 @@ mod tests {
             let mount = dir.path().join("mnt");
             fs::create_dir(&mount).unwrap();
             // The shared helper asks again when `hdiutil` says "Resource busy" and runs one create at a time (#457).
-            tadpole_conformance::physical::create_and_attach_image_as(&img, &mount, 16, "tpprobe", fs_name)
-                .unwrap_or_else(|e| panic!("{fs_name} image: {e}"));
+            tadpole_conformance::physical::create_and_attach_image_as(
+                &img, &mount, 16, "tpprobe", fs_name,
+            )
+            .unwrap_or_else(|e| panic!("{fs_name} image: {e}"));
             Image { mount, _dir: dir }
         }
 

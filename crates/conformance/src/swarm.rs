@@ -1585,8 +1585,14 @@ fn judge_s3(
             h.max_missing,
             ms(h.first),
             ms(h.last),
-            h.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-            if h.claim.is_empty() { String::new() } else { format!(", inspect said {}", h.claim) }
+            h.path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            if h.claim.is_empty() {
+                String::new()
+            } else {
+                format!(", inspect said {}", h.claim)
+            }
         ));
     }
 
@@ -3181,7 +3187,8 @@ mod tests {
     /// volume stays, and the mount point stays the same.
     #[test]
     fn remount_keeps_the_volume_contents_and_the_mount_point() {
-        let Some(vol) = IsolatedVolume::create_or_skip("remount_keeps_the_volume_contents", 64) else {
+        let Some(vol) = IsolatedVolume::create_or_skip("remount_keeps_the_volume_contents", 64)
+        else {
             return;
         };
         let file = vol.mount_path().join("kept.txt");
@@ -3379,8 +3386,14 @@ mod tests {
             .iter()
             .find(|h| h.via == "unflagged")
             .expect("an unflagged sighting");
-        assert!(!h.claim.is_empty(), "an unflagged sighting records the claim");
-        assert!(said.contains(&*h.path.file_name().unwrap().to_string_lossy()), "{said}");
+        assert!(
+            !h.claim.is_empty(),
+            "an unflagged sighting records the claim"
+        );
+        assert!(
+            said.contains(&*h.path.file_name().unwrap().to_string_lossy()),
+            "{said}"
+        );
     }
 
     /// Plain Git, then every tracked file replaced by a hard link to the main
