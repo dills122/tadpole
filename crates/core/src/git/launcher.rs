@@ -199,6 +199,24 @@ mod tests {
         }
     }
 
+    /// `path` expressed relative to the test process's cwd, climbing to `/` first.
+    fn relative_to_cwd(path: &Path) -> PathBuf {
+        let cwd = std::env::current_dir().unwrap();
+        let mut rel = PathBuf::new();
+        for _ in 0..cwd.ancestors().count() - 1 {
+            rel.push("..");
+        }
+        rel.push(path.strip_prefix("/").unwrap());
+        rel
+    }
+
+    fn script(tmp: &TempDir, name: &str, body: &str) -> PathBuf {
+        let p = tmp.path().join(name);
+        fs::write(&p, body).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
     #[test]
     fn launcher_present_and_xcode_select_valid_uses_the_real_binary() {
         let w = world();
@@ -289,6 +307,49 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_developer_dir_that_exists_is_still_refused() {
+        let w = world();
+        let rel = relative_to_cwd(&w.dev);
+        assert!(!rel.is_absolute());
+        assert_eq!(
+            resolve_with(&w.launcher, &w.launcher, &fake(&rel)),
+            w.launcher
+        );
+    }
+
+    #[test]
+    fn an_absolute_developer_dir_without_contents_is_refused() {
+        let w = world();
+        let dev = w._tmp.path().join("Developer");
+        exe(&dev.join("usr/bin/git"), 0o755);
+        assert_eq!(
+            resolve_with(&w.launcher, &w.launcher, &fake(&dev)),
+            w.launcher
+        );
+    }
+
+    #[test]
+    fn a_directory_named_git_is_refused() {
+        let w = world();
+        let git = w.dev.join("usr/bin/git");
+        fs::remove_file(&git).unwrap();
+        fs::create_dir(&git).unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            resolve_with(&w.launcher, &w.launcher, &fake(&w.dev)),
+            w.launcher
+        );
+    }
+
+    #[test]
+    fn any_execute_bit_on_the_candidate_is_enough() {
+        let w = world();
+        let git = w.dev.join("usr/bin/git");
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o655)).unwrap();
+        assert_eq!(resolve_with(&w.launcher, &w.launcher, &fake(&w.dev)), git);
+    }
+
+    #[test]
     fn a_developer_dir_that_resolves_back_to_the_launcher_is_refused() {
         let w = world();
         let dev = w.launcher.parent().unwrap().join("loop/Contents/Developer");
@@ -316,6 +377,27 @@ mod tests {
         assert!(same_version(&a, &b));
         assert!(!same_version(&a, &c));
         assert!(!same_version(&a, &tmp.path().join("missing")));
+    }
+
+    #[test]
+    fn a_non_zero_exit_is_not_the_same_version() {
+        let tmp = TempDir::new().unwrap();
+        let ok = script(&tmp, "ok", "#!/bin/sh\necho 'git version 2.50.1'\n");
+        let failing = script(
+            &tmp,
+            "failing",
+            "#!/bin/sh\necho 'git version 2.50.1'\nexit 1\n",
+        );
+        assert!(same_version(&ok, &ok));
+        assert!(!same_version(&ok, &failing));
+    }
+
+    #[test]
+    fn two_silent_successful_scripts_are_not_the_same_version() {
+        let tmp = TempDir::new().unwrap();
+        let a = script(&tmp, "a", "#!/bin/sh\nexit 0\n");
+        let b = script(&tmp, "b", "#!/bin/sh\nexit 0\n");
+        assert!(!same_version(&a, &b));
     }
 
     /// On this machine the launcher and the resolved binary print the same
