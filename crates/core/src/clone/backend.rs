@@ -88,13 +88,13 @@
 //!   inventory (the same scan as item 4.1), the main checkout included as the
 //!   clones' source: files at any path, tracked or untracked, and the kernel's
 //!   clone attributes. Blocks that a copy at another path, or outside the
-//!   scanned worktrees, shares are shared, not private. A scan that cannot finish (the
-//!   root is gone, over the file budget, I/O) charges no bytes to the view. A
-//!   non-empty file whose extents cannot be mapped is counted in the report's
-//!   `unmeasurable` slot (files, and `st_blocks * 512` as an upper bound, a
-//!   hard-linked file once). It is in no other number: not shared, not private,
-//!   not reclaimable. Zero-length files are exactly zero bytes and are not in
-//!   the slot. Bytes whose sharing no kernel signal could check
+//!   scanned worktrees, shares are shared, not private. A scan that cannot
+//!   finish (the root is gone, over the file budget, I/O) is an error, never a
+//!   zero report. A non-empty file whose extents cannot be mapped is counted in
+//!   the report's `unmeasurable` slot (files, and `st_blocks * 512` as an upper
+//!   bound, a hard-linked file once). It is in no other number: not shared, not
+//!   private, not reclaimable. Zero-length files are exactly zero bytes and are
+//!   not in the slot. Bytes whose sharing no kernel signal could check
 //!   (`uncertain_bytes`) are in no number either; the frozen report has no slot
 //!   for them, and they are never counted as reclaimable.
 //!
@@ -664,16 +664,17 @@ impl CloneBackend {
                 root: view.path.clone(),
             });
         }
-        // The daemon's item 4.1 bound keeps one call finite. A scan that does not
-        // finish charges no bytes to the view: the frozen report has no
-        // not-measured state, and a zero reclaim never overclaims. Clone views
-        // live on APFS, where the kernel clone signals are available, so
-        // `uncertain_bytes` is empty; it has no slot and is never reclaimable.
+        // The daemon's item 4.1 bound keeps one call finite. An incomplete scan
+        // (missing root, over the budget, I/O) is a failure, not a zero report:
+        // the numbers are unknown, and the caller must not read them as "nothing
+        // is private or reclaimable". Clone views live on APFS, where the kernel
+        // clone signals are available, so `uncertain_bytes` is empty; it has no
+        // slot in the frozen report and is never counted as reclaimable.
         let opts = space_measure::MeasureOptions {
             max_files: MAX_MEASURE_FILES,
             background_io: false,
         };
-        match space_measure::measure(&trees, &opts).get(&view_id) {
+        match space_measure::measure(&trees, &opts).remove(&view_id) {
             Some(space_measure::SpaceState::Measured(m)) => Ok((
                 m.shared_bytes,
                 m.private_bytes,
@@ -682,8 +683,25 @@ impl CloneBackend {
                     allocated_upper_bound_bytes: m.unmeasurable_upper_bound_bytes,
                 },
             )),
-            _ => Ok((0, 0, Unmeasurable::default())),
+            Some(space_measure::SpaceState::NotMeasured(why)) => Err(BackendError::Internal(
+                format!("space scan did not finish: {}", not_measured_text(&why)),
+            )),
+            None => Err(BackendError::Internal(
+                "space scan reported nothing for the view".to_owned(),
+            )),
         }
+    }
+}
+
+/// A [`space_measure::NotMeasured`] reason in words, for the error `measure`
+/// returns when the scan did not finish. It carries no paths or file contents.
+fn not_measured_text(why: &space_measure::NotMeasured) -> String {
+    match why {
+        space_measure::NotMeasured::Missing => "the worktree root is missing".to_owned(),
+        space_measure::NotMeasured::TooLarge { limit } => {
+            format!("the scan would visit more than {limit} files")
+        }
+        space_measure::NotMeasured::Failed(text) => text.clone(),
     }
 }
 

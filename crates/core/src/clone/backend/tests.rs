@@ -1110,6 +1110,38 @@ fn blocks_shared_with_an_unmappable_sibling_at_another_path_are_not_private() {
     );
 }
 
+/// #512 F8 review: an incomplete scan (here: an unreadable directory in a
+/// sibling) is an error, not a zero report. Zero bytes would claim nothing is
+/// private or reclaimable, which is not known.
+#[test]
+fn an_incomplete_space_scan_is_an_error_not_a_zero_report() {
+    let fx = Fx::new("measure-aborted");
+    let b = fx.backend();
+    let v1 = created(
+        b.create(&fx.detached("m1"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let v2 = created(
+        b.create(&fx.detached("m2"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let closed = v2.path.join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::write(closed.join("x.txt"), b"x").unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let inspect = b.inspect(&v1);
+    let estimate = b.estimate_reclaim(&v1);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        inspect.is_err(),
+        "inspect must not report a zero scan: {inspect:?}"
+    );
+    assert!(
+        estimate.is_err(),
+        "estimate_reclaim must not report a zero scan: {estimate:?}"
+    );
+}
+
 #[test]
 fn git_stderr_is_summarised_on_one_bounded_line() {
     assert_eq!(stderr_summary(""), "Git printed nothing");
