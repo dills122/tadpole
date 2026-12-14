@@ -286,7 +286,7 @@ fn inspect(home: &Path, file: &Path, line: &str, evidence: &mut Evidence) -> Act
         }
     }
     match matches {
-        1 => Action::Present,
+        1 if !conflict => Action::Present,
         0 if !conflict => Action::Append,
         _ => Action::Blocked("Review existing Tadpole references."),
     }

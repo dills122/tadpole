@@ -128,3 +128,26 @@ fn exact_line_is_recognized_without_exposing_file_contents() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).unwrap();
     assert!(matches!(row(h, &s, Shell::Zsh).action, Action::Blocked(_)));
 }
+
+#[test]
+fn an_exact_line_does_not_hide_a_conflicting_reference_in_either_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let sources = fixture(home);
+    let file = home.join(".zprofile");
+    let line = Shell::Zsh.line();
+    for body in [
+        format!("{line}\nexport PATH=\"/usr/bin:$PATH\" # added by Tadpole\n"),
+        format!("export PATH=\"$HOME/.tadpole/shimbin:$PATH\"\r\n{line}"),
+    ] {
+        fs::write(&file, &body).unwrap();
+        let mut out = Output::ok(json!({}), String::new());
+        render(&mut out, &[row(home, &sources, Shell::Zsh)]);
+        let preview = &out.json["shell_inventory"][0];
+        assert_eq!(preview["action"], "blocked");
+        let warning = preview["blocker"].as_str().unwrap();
+        assert!(warning.contains("existing Tadpole references"));
+        assert!(out.text.contains(warning));
+        assert_eq!(fs::read_to_string(&file).unwrap(), body);
+    }
+}
