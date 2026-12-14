@@ -652,17 +652,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let clock = ManualClock::at(T0 + 20 * DAY);
         let policy = InactivityPolicy::default();
-        // Zero settle and the system policy: the fresh temp directory is idle, so the
-        // caller's record decides the verdict.
-        let idle_policy = IdlePolicy::IgnoreUnreadableOtherUidOrSystem;
-        let a = assess_worktree_with_settle_and_policy(
-            dir.path(),
-            Some(T0),
-            &policy,
-            &clock,
-            Duration::ZERO,
-            idle_policy,
-        );
+        // A deterministic idle detector: the verdict comes from the caller's record
+        // alone, with no dependence on the host process table.
+        let a = assess_worktree_with_detector(dir.path(), Some(T0), &policy, &clock, |_| Idle::Yes);
         match a {
             Activity::Inactive {
                 inactive_days,
@@ -673,14 +665,7 @@ mod tests {
             }
             other => panic!("expected Inactive, got {other:?}"),
         }
-        let a = assess_worktree_with_settle_and_policy(
-            dir.path(),
-            None,
-            &policy,
-            &clock,
-            Duration::ZERO,
-            idle_policy,
-        );
+        let a = assess_worktree_with_detector(dir.path(), None, &policy, &clock, |_| Idle::Yes);
         assert_eq!(a, Activity::Unknown(UnknownCause::NoRecord));
     }
 }
