@@ -2158,6 +2158,75 @@ fn release_keeps_the_worktree_usable_with_plain_git() {
     ));
 }
 
+/// #512 F7: `release` journals an `Intent` and then removes the managed marker. When
+/// the HEAD check failed after that, the marker was gone and the Intent was never
+/// closed, so `recover` reported the operation as needing attention forever. HEAD is
+/// checked first now: on doubt the worktree stays managed and the Intent is closed.
+#[test]
+fn a_release_whose_head_is_unreadable_stays_managed_and_closes_its_intent() {
+    let fx = Fx::new("release-head");
+    let b = fx.backend();
+    let v = created(
+        b.create(&fx.branch("rel", "rel-branch"), &CreateOptions::default())
+            .unwrap(),
+    );
+    // Leave HEAD naming a missing branch. Git refuses `branch -D` for a branch a
+    // worktree has checked out, so delete the ref underneath it.
+    fx.g(&fx.main, &["update-ref", "-d", "refs/heads/rel-branch"]);
+    assert_eq!(fx.git().rev_parse(&v.path, "HEAD").unwrap(), None);
+
+    assert!(matches!(b.release(&v), Err(BackendError::Internal(_))));
+    // Fail closed: the release did not happen, so the worktree is still managed.
+    assert_eq!(b.inspect(&v).unwrap().coverage, Coverage::Managed);
+    let text = fx.journal_text();
+    assert!(
+        text.lines().last().unwrap().ends_with("\trelease\tundone"),
+        "{text}"
+    );
+    let report = b.recover(&b.journal(&fx.repo_id()).unwrap()).unwrap();
+    assert!(report.needs_attention.is_empty(), "{report:?}");
+    assert_eq!(report.rolled_back.len(), 1, "{report:?}");
+    let settled = b.recover_repo(&fx.repo_id()).unwrap();
+    assert!(settled.handled.is_empty(), "{settled:?}");
+
+    // Once HEAD can be read again, the same release completes.
+    fx.g(
+        &fx.main,
+        &["update-ref", "refs/heads/rel-branch", fx.commit.as_str()],
+    );
+    assert!(b.release(&v).is_ok());
+}
+
+/// #512 F7 review: `remove_marker` is not atomic. When it takes the current marker away
+/// and then fails on the legacy one, management is gone or unknown, so the operation must
+/// keep needing attention instead of being closed as undone.
+#[test]
+fn a_release_that_partly_removed_the_markers_keeps_needing_attention() {
+    let fx = Fx::new("release-partial-marker");
+    let b = fx.backend();
+    let v = created(
+        b.create(&fx.branch("rel", "rel-branch"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let admin = admin_dir(&v.path, &fx.common_dir()).unwrap();
+    // A directory at the legacy marker path makes the second unlink fail after the
+    // current marker is already gone.
+    fs::create_dir_all(admin.join(LEGACY_MARKER)).unwrap();
+
+    assert!(matches!(b.release(&v), Err(BackendError::Io { .. })));
+    // No managed marker remains, so the view is no longer ours and release cannot be
+    // retried. Only the open Intent keeps the partial release visible.
+    assert!(matches!(
+        b.inspect(&v),
+        Err(BackendError::ViewNotFound { .. })
+    ));
+    let text = fx.journal_text();
+    assert!(!text.contains("\trelease\tundone"), "{text}");
+    let report = b.recover(&b.journal(&fx.repo_id()).unwrap()).unwrap();
+    assert_eq!(report.needs_attention.len(), 1, "{report:?}");
+    assert!(report.rolled_back.is_empty(), "{report:?}");
+}
+
 #[test]
 fn estimate_reclaim_is_the_private_bytes_of_the_view() {
     let fx = Fx::new("reclaim");
