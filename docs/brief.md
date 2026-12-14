@@ -833,3 +833,7 @@ The owner answered all eight questions on [multi-shell setup](design/multi-shell
 8. **Passive by default.** Discovery stays passive. Verification may launch a shell only with an explicit probe flag and a warning.
 
 The [proposed CLI names and mechanics](design/multi-shell-setup.md#proposed-interfaces) remain design choices. This entry changes no frozen contract.
+
+## 2026-12-14 Owner decision: SECURITY.md reporting route [S129]
+
+Decided 2026-12-14 by the owner, relayed by the coordinating orchestrator (session treepool-1) in a message kept outside Git; no public URL. In [SECURITY.md](../SECURITY.md), GitHub private vulnerability reporting is the only reporting route: publish no email address, remove the owner contact placeholder and its OWNER comment, and state that the form is enabled (Security tab, **Report a vulnerability**, or https://github.com/dills122/tadpole/security/advisories/new). The page no longer offers the issue-based fallback or a private channel through an issue, and the trust page's section 6 matches it. This changes no product behavior or authorization elsewhere.
