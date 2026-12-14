@@ -112,7 +112,8 @@ impl CliError {
             }
             Self::NotAnswering { seconds } => format!(
                 "The Tadpole service is not answering (no reply within {seconds} seconds).\n\
-                 Run `tadpole doctor` to check it. If it is stuck, restart the service with \
+                 It may be busy with a large repository.\n\
+                 Run `tadpole doctor` to check it. If this keeps happening, restart the service with \
                  `tadpole service stop && tadpole service start`."
             ),
             Self::Protocol(m) => format!(
@@ -187,13 +188,18 @@ mod tests {
         assert_eq!(e.kind(), "protocol");
         let human = e.human();
         assert!(
-            human.contains("The Tadpole service is not answering"),
+            human.contains("The Tadpole service is not answering (no reply within 5 seconds)."),
             "{human}"
         );
-        assert!(human.contains("no reply within 5 seconds"), "{human}");
+        assert!(
+            human.contains("It may be busy with a large repository."),
+            "{human}"
+        );
         assert!(human.contains("`tadpole doctor`"), "{human}");
         assert!(
-            human.contains("`tadpole service stop && tadpole service start`"),
+            human.contains(
+                "If this keeps happening, restart the service with `tadpole service stop && tadpole service start`."
+            ),
             "{human}"
         );
         let doc = e.json();

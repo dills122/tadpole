@@ -82,13 +82,18 @@ fn hung_service_fails_status_at_the_short_timeout_with_plain_words() {
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     let text = run.stderr;
     assert!(
-        text.contains("service is not answering"),
+        text.contains("The Tadpole service is not answering (no reply within 5 seconds)."),
         "expected plain words: {text}"
     );
-    assert!(text.contains("no reply within 5 seconds"), "{text}");
+    assert!(
+        text.contains("It may be busy with a large repository."),
+        "{text}"
+    );
     assert!(text.contains("`tadpole doctor`"), "{text}");
     assert!(
-        text.contains("`tadpole service stop && tadpole service start`"),
+        text.contains(
+            "If this keeps happening, restart the service with `tadpole service stop && tadpole service start`."
+        ),
         "{text}"
     );
     assert!(!text.contains("no answer within 30 seconds"), "{text}");
@@ -104,8 +109,14 @@ fn hung_service_json_status_is_a_protocol_failure() {
     assert_eq!(doc["error"]["kind"], "protocol");
     assert_eq!(doc["error"]["exit_code"], 1);
     let message = doc["error"]["message"].as_str().unwrap_or_default();
-    assert!(message.contains("service is not answering"), "{message}");
-    assert!(message.contains("no reply within 5 seconds"), "{message}");
+    assert!(
+        message.contains("The Tadpole service is not answering (no reply within 5 seconds)."),
+        "{message}"
+    );
+    assert!(
+        message.contains("It may be busy with a large repository."),
+        "{message}"
+    );
 }
 
 #[test]
@@ -118,8 +129,14 @@ fn hung_service_doctor_reports_the_service_check_failed() {
     assert_eq!(doc["checks"][0]["name"], "service");
     assert_eq!(doc["checks"][0]["status"], "fail");
     let detail = doc["checks"][0]["detail"].as_str().unwrap_or_default();
-    assert!(detail.contains("service is not answering"), "{detail}");
-    assert!(detail.contains("no reply within 5 seconds"), "{detail}");
+    assert!(
+        detail.contains("The Tadpole service is not answering (no reply within 5 seconds)."),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("It may be busy with a large repository."),
+        "{detail}"
+    );
 }
 
 #[test]

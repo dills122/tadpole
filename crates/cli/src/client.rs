@@ -260,11 +260,19 @@ mod tests {
         assert!(waited < REPLY_TIMEOUT, "waited {waited:?}: {err:?}");
         assert_eq!(err, CliError::NotAnswering { seconds: 5 });
         let human = err.human();
-        assert!(human.contains("service is not answering"), "{human}");
-        assert!(human.contains("no reply within 5 seconds"), "{human}");
+        assert!(
+            human.contains("The Tadpole service is not answering (no reply within 5 seconds)."),
+            "{human}"
+        );
+        assert!(
+            human.contains("It may be busy with a large repository."),
+            "{human}"
+        );
         assert!(human.contains("`tadpole doctor`"), "{human}");
         assert!(
-            human.contains("`tadpole service stop && tadpole service start`"),
+            human.contains(
+                "If this keeps happening, restart the service with `tadpole service stop && tadpole service start`."
+            ),
             "{human}"
         );
         assert_eq!(err.exit_code(), exit::FAILURE);
