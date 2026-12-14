@@ -160,6 +160,8 @@ Plain `cargo test --workspace` is unchanged and still runs every test: nothing i
 
 ## Jobs
 
+The existing `changes` job runs [the worker build wrapper self-test](../scripts/test-heavy.sh) through `scripts/test-ci-tiers.sh`. It uses disposable locks and small commands to check contention, exit codes and signal cleanup without running a build.
+
 | Job | Runner | Does | Runs when |
 | --- | --- | --- | --- |
 | `changes` | ubuntu | Runs `scripts/test-ci-changes.sh`, `scripts/test-ci-tiers.sh`, `scripts/test-ci-retry.sh` and `scripts/test-ci-flake-report.sh`, sets the `mac` output (see "The flow"), classifies the diff with `scripts/ci-changes.sh` into three flags (`code`, `rust`, `swift`), and picks the test tiers with `scripts/check.sh pick-tiers`. | always |

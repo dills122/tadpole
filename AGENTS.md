@@ -10,6 +10,8 @@ Swarm authorization (owner, 2026-12-06 [S87]): an autonomous implementation swar
 
 Standards (approved by the owner 2026-12-09): see [docs/standards/README.md](docs/standards/README.md) for the core tenets, the Swift and macOS guide and the PR review checklist. The [review checklist](docs/standards/review-checklist.md) is required reading for every worker and is checked on every PR.
 
+**Before a heavy build or test** (owner, 2026-12-13 [S127]), use `scripts/heavy.sh scripts/check.sh fast` or prefix the heavy command with `scripts/heavy.sh`. On the 10-core Mac allow at most two heavy runs across workers with at most two Cargo jobs each. When busy, coordinate `TADPOLE_HEAVY_SLOTS=1` across workers. Defer other heavy runs during heavy Swift suites, measurements or thermal pressure. See the [worker build rule and measurements](docs/rust-build-output.md#worker-build-limit).
+
 ## AI Central guidance (imported 2026-12-10)
 
 The existing project rules above, dated owner decisions in [the brief](docs/brief.md),
