@@ -18,15 +18,22 @@
 //!    and [`decide`] answers. `Delegate` is returned as
 //!    [`CreateOutcome::Delegate`] with a typed [`DelegateReason`]; nothing was
 //!    created and the caller runs plain Git. So are "no checkout to share with",
-//!    "volume cannot clone" and "start point moved".
-//! 2. **Register** with `git worktree add --no-checkout` under the
-//!    per-repository lock (an `flock` on `<common>/tadpole/lock`, so it holds
-//!    across threads and processes). The branch name and path are re-checked
-//!    under the lock: one of several racing requests wins, the rest get
-//!    `BranchInUse` or `PathExists`. An operation record is written first, so a
-//!    registered but unfinished worktree is never chosen as a clone source.
+//!    "volume cannot clone" and a typed "start point moved". A request with no
+//!    typed start point that finds `HEAD` moved during registration retries
+//!    once by commit id, which cannot move (#736).
+//! 2. **Register** with `git worktree add --no-checkout --lock --reason
+//!    initializing` under the per-repository lock (an `flock` on
+//!    `<common>/tadpole/lock`, so it holds across threads and processes). The
+//!    branch name and path are re-checked under the lock: one of several racing
+//!    requests wins, the rest get `BranchInUse` or `PathExists`. An operation
+//!    record (anchored on the parent volume and target commit) is written first,
+//!    so a registered but unfinished worktree is never chosen as a clone source.
 //!    Registration also leaves what plain Git's own `reset --hard` leaves
 //!    (`ORIG_HEAD`, the first `HEAD` reflog line), by a soft reset.
+//!    A registration started by name (a typed start point, or an implicit `HEAD`)
+//!    whose HEAD is not the target is taken back (`undo_registration`) and
+//!    returns `StartMoved` (delegated for a typed start point, retried once by
+//!    commit id otherwise). A mismatch on a by-id registration is a failure.
 //!    The new worktree keeps plain Git's guards of a half-made worktree until
 //!    `finish` (#629): Git's `locked` file (`--lock --reason initializing`) and
 //!    an `index.lock` the operation takes as soon as Git returns, so no
@@ -39,19 +46,21 @@
 //! 4. **Publish** the staged trees and files into the worktree by moving them
 //!    with `renameatx_np(RENAME_EXCL)`, which fails instead of replacing a name
 //!    that already exists. Nothing existing is overwritten.
-//! 5. **Fill and refresh.** Git reads the tree into the worktree's index,
-//!    writes every path we did not publish (`checkout-index -f`), and refreshes
-//!    the index (`update-index --refresh`, on a private copy that then replaces
-//!    the index, since the operation holds `index.lock`). We never write the
-//!    index ourselves.
+//! 5. **Fill and refresh.** Git builds the index from the tree (`read-tree`
+//!    into a private file, published with an exclusive hard link), writes every
+//!    path we did not publish with `checkout-index -z --stdin` (only names that
+//!    collide inside this run are re-written with `-f`), and refreshes the index
+//!    (`update-index -q --refresh` on a private copy that replaces the index only
+//!    on exit 0 or 1, since the operation holds `index.lock`). Tadpole never
+//!    writes index contents.
 //! 6. **Finish.** The operation's `index.lock` and Git's `locked` go (for a
 //!    hidden build `locked` goes just before `git worktree move`, which refuses
 //!    a locked worktree). A marker in the worktree's Git admin directory says
-//!    the view is managed. Then the journal says `finish` is `Done`, and only then is the
-//!    operation record removed (staging went after publishing). Success is
-//!    returned only now; once the marker is durable, a failure of the last two
-//!    acts no longer makes the creation fail, because the tree is complete and
-//!    recovery closes what is left from the marker (#509, #511).
+//!    the view is managed. Then `finish` is journaled `Done` and the operation
+//!    record is removed (staging went after publishing). Success is returned
+//!    only now; once the marker is durable, a failure of the journal append or
+//!    record removal no longer makes the creation fail, because the tree is
+//!    complete and recovery closes what is left from the marker (#509, #511).
 //!
 //! Case-only and Unicode-normalization collisions inside the tree are found by
 //! the volume itself (two spellings that resolve to one inode in staging).
