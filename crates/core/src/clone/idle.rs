@@ -54,6 +54,7 @@
 //! Nothing here reads file contents. Only paths and ids are inspected; the result carries
 //! pids and no paths.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
 use std::fs;
@@ -62,6 +63,7 @@ use std::mem::{size_of, zeroed};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Whether a worktree is idle.
@@ -159,6 +161,33 @@ pub fn is_idle_with_policy(worktree: &Path, settle: Duration, policy: IdlePolicy
     is_idle_with(worktree, settle, &LibprocSource, SystemTime::now(), policy)
 }
 
+/// One finite batch of background previews. The first check that gets past the
+/// settle window captures the process table. Later checks still walk their own
+/// worktree and apply their own policy. Never reuse this for a removal decision.
+#[derive(Default)]
+pub struct IdleBatch {
+    snapshot: OnceLock<ProcessSnapshot>,
+}
+
+impl IdleBatch {
+    pub fn check(&self, worktree: &Path, settle: Duration, policy: IdlePolicy) -> Idle {
+        self.check_with(worktree, settle, policy, &LibprocSource)
+    }
+
+    fn check_with(
+        &self,
+        worktree: &Path,
+        settle: Duration,
+        policy: IdlePolicy,
+        source: &dyn ProcessSource,
+    ) -> Idle {
+        assess(worktree, settle, SystemTime::now(), policy, || {
+            self.snapshot
+                .get_or_init(|| ProcessSnapshot::capture(source))
+        })
+    }
+}
+
 /// Why a process could not be described.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProcError {
@@ -191,11 +220,76 @@ trait ProcessSource {
     /// `Ok(None)`: the process has no resolvable working directory.
     fn cwd(&self, pid: i32) -> Result<Option<VnodePath>, ProcError>;
     /// Paths of the process's open vnode descriptors.
-    fn open_files(&self, pid: i32) -> Result<Vec<VnodePath>, ProcError>;
+    fn open_files(&self, pid: i32) -> Result<Cow<'_, [VnodePath]>, ProcError>;
     fn owner(&self, pid: i32) -> Result<Owner, ProcError>;
     /// The process's executable path (`proc_pidpath`).
     fn exe_path(&self, pid: i32) -> Result<PathBuf, ProcError>;
     fn self_uid(&self) -> u32;
+}
+
+/// Retain errors as well as paths, in the original PID order so the same busy
+/// reason wins. The potentially large descriptor lists are borrowed on replay.
+struct ProcessSnapshot {
+    pids: Result<Vec<i32>, ProcError>,
+    entries: HashMap<i32, ProcessEntry>,
+    uid: u32,
+}
+
+struct ProcessEntry {
+    cwd: Result<Option<VnodePath>, ProcError>,
+    files: Result<Vec<VnodePath>, ProcError>,
+    owner: Result<Owner, ProcError>,
+    exe: Result<PathBuf, ProcError>,
+}
+
+impl ProcessSnapshot {
+    fn capture(source: &dyn ProcessSource) -> Self {
+        let pids = source.pids();
+        let mut entries = HashMap::new();
+        if let Ok(ids) = &pids {
+            for &pid in ids.iter().filter(|&&pid| pid > 0) {
+                entries.insert(
+                    pid,
+                    ProcessEntry {
+                        cwd: source.cwd(pid),
+                        files: source.open_files(pid).map(Cow::into_owned),
+                        owner: source.owner(pid),
+                        exe: source.exe_path(pid),
+                    },
+                );
+            }
+        }
+        Self {
+            pids,
+            entries,
+            uid: source.self_uid(),
+        }
+    }
+}
+
+impl ProcessSource for ProcessSnapshot {
+    fn pids(&self) -> Result<Vec<i32>, ProcError> {
+        self.pids.clone()
+    }
+    fn cwd(&self, pid: i32) -> Result<Option<VnodePath>, ProcError> {
+        self.entries[&pid].cwd.clone()
+    }
+    fn open_files(&self, pid: i32) -> Result<Cow<'_, [VnodePath]>, ProcError> {
+        self.entries[&pid]
+            .files
+            .as_deref()
+            .map(Cow::Borrowed)
+            .map_err(|&e| e)
+    }
+    fn owner(&self, pid: i32) -> Result<Owner, ProcError> {
+        self.entries[&pid].owner
+    }
+    fn exe_path(&self, pid: i32) -> Result<PathBuf, ProcError> {
+        self.entries[&pid].exe.clone()
+    }
+    fn self_uid(&self) -> u32 {
+        self.uid
+    }
 }
 
 fn is_idle_with(
@@ -204,6 +298,16 @@ fn is_idle_with(
     procs: &dyn ProcessSource,
     now: SystemTime,
     policy: IdlePolicy,
+) -> Idle {
+    assess(worktree, settle, now, policy, || procs)
+}
+
+fn assess<'a>(
+    worktree: &Path,
+    settle: Duration,
+    now: SystemTime,
+    policy: IdlePolicy,
+    processes: impl FnOnce() -> &'a dyn ProcessSource,
 ) -> Idle {
     let root = match fs::canonicalize(worktree) {
         Ok(r) => r,
@@ -230,7 +334,7 @@ fn is_idle_with(
         root_id: (root_meta.dev(), root_meta.ino()),
         cache: HashMap::new(),
     };
-    match scan_processes(procs, &mut matcher, policy) {
+    match scan_processes(processes(), &mut matcher, policy) {
         Ok(Some(busy)) => return Idle::No(busy),
         Ok(None) => {}
         Err(r) => note(&mut incomplete, r),
@@ -356,7 +460,7 @@ fn scan_processes(
         }
         match procs.open_files(pid) {
             Ok(files) => {
-                for v in &files {
+                for v in files.iter() {
                     match matcher.classify(v) {
                         Verdict::Inside => return Ok(Some(Busy::OpenFile { pid })),
                         Verdict::Undetermined(r) => {
@@ -667,7 +771,7 @@ impl ProcessSource for LibprocSource {
         unsafe { libc::geteuid() }
     }
 
-    fn open_files(&self, pid: i32) -> Result<Vec<VnodePath>, ProcError> {
+    fn open_files(&self, pid: i32) -> Result<Cow<'_, [VnodePath]>, ProcError> {
         let fds = list_fds(pid)?;
         let mut out = Vec::new();
         for fd in fds
@@ -702,7 +806,7 @@ impl ProcessSource for LibprocSource {
                 });
             }
         }
-        Ok(out)
+        Ok(Cow::Owned(out))
     }
 }
 
@@ -811,6 +915,8 @@ mod tests {
     /// Scripted process table. Anything not listed is "gone".
     #[derive(Default)]
     struct Fake {
+        lists: std::cell::Cell<usize>,
+        file_reads: std::cell::Cell<usize>,
         procs: HashMap<i32, FakeProc>,
         list_fails: bool,
         owners: HashMap<i32, Result<Owner, ProcError>>,
@@ -838,6 +944,7 @@ mod tests {
     }
     impl ProcessSource for Fake {
         fn pids(&self) -> Result<Vec<i32>, ProcError> {
+            self.lists.set(self.lists.get() + 1);
             if self.list_fails {
                 return Err(ProcError::Failed);
             }
@@ -849,9 +956,10 @@ mod tests {
                 None => Err(ProcError::Gone),
             }
         }
-        fn open_files(&self, pid: i32) -> Result<Vec<VnodePath>, ProcError> {
+        fn open_files(&self, pid: i32) -> Result<Cow<'_, [VnodePath]>, ProcError> {
+            self.file_reads.set(self.file_reads.get() + 1);
             match self.procs.get(&pid) {
-                Some(p) => p.files.clone().unwrap_or(Ok(vec![])),
+                Some(p) => p.files.clone().unwrap_or(Ok(vec![])).map(Cow::Owned),
                 None => Err(ProcError::Gone),
             }
         }
@@ -1139,6 +1247,25 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_snapshot_stays_unknown_until_the_next_batch() {
+        let (_tmp, wt, _) = worktree();
+        let mut f = Fake {
+            list_fails: true,
+            ..Default::default()
+        };
+        let batch = IdleBatch::default();
+        let unknown = Idle::Unknown(UnknownReason::Other);
+        assert_eq!(batch.check_with(&wt, OLD, IdlePolicy::Strict, &f), unknown);
+        f.list_fails = false;
+        assert_eq!(batch.check_with(&wt, OLD, LENIENT, &f), unknown);
+        assert_eq!(f.lists.get(), 1);
+        assert_eq!(
+            IdleBatch::default().check_with(&wt, OLD, LENIENT, &f),
+            Idle::Yes
+        );
+    }
+
+    #[test]
     fn a_definite_busy_beats_an_unreadable_process() {
         let (_tmp, wt, _file) = worktree();
         let mut f = Fake::default();
@@ -1207,6 +1334,48 @@ mod tests {
         f
     }
     const LENIENT: IdlePolicy = IdlePolicy::IgnoreUnreadableOtherUid;
+
+    #[test]
+    fn one_process_snapshot_per_batch_but_each_root_and_policy_is_checked() {
+        let (_a, a, _) = worktree();
+        let (_b, b, file) = worktree();
+        let (_c, c, _) = worktree();
+        let held = FakeProc {
+            cwd: Some(Ok(Some(vp(&a)))),
+            files: Some(Ok(vec![vp(&file)])),
+        };
+        let mut f = table(vec![(1, held, Ok(uid(ME))), (2, proc_denied(), Ok(uid(0)))]);
+        {
+            let batch = IdleBatch::default();
+            assert_eq!(
+                batch.check_with(&a, Duration::from_secs(3600), IdlePolicy::Strict, &f),
+                Idle::No(Busy::RecentChange)
+            );
+            assert_eq!(f.lists.get(), 0);
+            let check_batch = |wt: &Path, policy| batch.check_with(wt, OLD, policy, &f);
+            assert_eq!(
+                check_batch(&a, IdlePolicy::Strict),
+                Idle::No(Busy::Cwd { pid: 1 })
+            );
+            assert_eq!(
+                check_batch(&b, LENIENT),
+                Idle::No(Busy::OpenFile { pid: 1 })
+            );
+            assert_eq!(
+                check_batch(&c, IdlePolicy::Strict),
+                Idle::Unknown(UnknownReason::Permission)
+            );
+            assert_eq!(check_batch(&c, LENIENT), Idle::Yes);
+            assert_eq!(f.lists.get(), 1);
+            assert_eq!(f.file_reads.get(), 2);
+        }
+        f.procs.clear();
+        assert_eq!(
+            IdleBatch::default().check_with(&a, OLD, IdlePolicy::Strict, &f),
+            Idle::Yes
+        );
+        assert_eq!(f.lists.get(), 2);
+    }
 
     #[test]
     fn the_default_policy_is_strict() {

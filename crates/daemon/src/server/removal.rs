@@ -84,7 +84,7 @@
 //! it only through its existing fields: `blockers` is `[]`, `local_data` is all zero and
 //! `commits_at_risk` is `0`. The app writes the sentence from those (follow-up for the app).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -93,7 +93,7 @@ use serde_json::{json, Map, Value};
 use tadpole_core::classify::activity::{InactivityPolicy, SystemClock};
 use tadpole_core::classify::groups::{Classification, Group, LocalItem, Protection, Reason};
 use tadpole_core::classify::merge::{MergeAssessment, Note, TargetSpec};
-use tadpole_core::clone::idle::{Busy, Idle, IdlePolicy};
+use tadpole_core::clone::idle::{Busy, Idle, IdleBatch, IdlePolicy};
 use tadpole_core::git::{Git, StatusCode, StatusEntry, StatusOptions, UntrackedMode};
 use tadpole_core::types::RepoId;
 
@@ -125,7 +125,7 @@ pub type IdleFn = Arc<dyn Fn(&Path, Duration, IdlePolicy) -> Idle + Send + Sync>
 pub struct RemovalEnv {
     /// Run Git with a scrubbed environment and this `HOME`. For tests.
     pub git_home: Option<PathBuf>,
-    /// Replace the idle detector. For tests.
+    /// Replace the idle detector for a batch of previews or a test.
     pub idle: Option<IdleFn>,
 }
 
@@ -189,6 +189,8 @@ impl Default for RemovalState {
 #[derive(Default)]
 struct Looks {
     repos: HashMap<String, LookQueue>,
+    #[cfg(test)]
+    batches: usize,
 }
 
 /// One repository's background looks: the pending jobs, the paths queued or running (one
@@ -197,7 +199,7 @@ struct Looks {
 /// screens ask, and a slow repository never holds up the looks of another.
 #[derive(Default)]
 struct LookQueue {
-    pending: VecDeque<LookJob>,
+    pending: Vec<LookJob>,
     queued: HashSet<PathBuf>,
     running: bool,
 }
@@ -869,31 +871,38 @@ impl LookWorker {
     fn run(self) {
         let _alive = Alive(Arc::clone(&self.looks), self.repo.clone());
         loop {
-            let job = {
+            // Bound the snapshot's lifetime even when new jobs keep arriving.
+            // Paths stay in queued until finish, including while in this batch.
+            let jobs = {
                 let mut looks = lock(&self.looks);
                 let q = looks.repos.entry(self.repo.clone()).or_default();
-                match q.pending.pop_front() {
-                    Some(job) => job,
-                    None => {
-                        q.running = false;
-                        return;
-                    }
+                if q.pending.is_empty() {
+                    q.running = false;
+                    return;
                 }
+                std::mem::take(&mut q.pending)
             };
-            self.one(&job);
+            #[cfg(test)]
+            {
+                lock(&self.looks).batches += 1;
+            }
+            let mut env = self.env.clone();
+            env.idle.get_or_insert_with(|| {
+                let batch = IdleBatch::default();
+                Arc::new(move |path, settle, policy| batch.check(path, settle, policy))
+            });
+            for job in jobs {
+                let after = take_look(
+                    &env,
+                    &self.own,
+                    &job.repo,
+                    &job.w,
+                    &job.settings,
+                    now_secs(),
+                );
+                self.finish(&job, after);
+            }
         }
-    }
-
-    fn one(&self, job: &LookJob) {
-        let after = take_look(
-            &self.env,
-            &self.own,
-            &job.repo,
-            &job.w,
-            &job.settings,
-            now_secs(),
-        );
-        self.finish(job, after);
     }
 
     /// Record the outcome of one look. A look that could not be taken (Git failing for the
@@ -1213,12 +1222,12 @@ impl Server {
         if current.is_none() {
             if let Some(at) = failed_at {
                 if at.elapsed() >= self.removal.retry_failed {
-                    self.queue_look(repo, w, settings);
+                    self.queue_looks(repo, std::slice::from_ref(w), settings);
                 }
                 return serve();
             }
         }
-        self.queue_look(repo, w, settings);
+        self.queue_looks(repo, std::slice::from_ref(w), settings);
         if current.is_some() {
             return serve(); // stale, and being refreshed
         }
@@ -1278,6 +1287,11 @@ impl Server {
         *lock(&self.removal.settled.0)
     }
 
+    #[cfg(test)]
+    pub(super) fn look_batches(&self) -> usize {
+        lock(&self.removal.looks).batches
+    }
+
     /// Tests: block until at least `at_least` background looks have finished (see
     /// [`Server::looks_finished`]). It waits on the worker's own signal, not a clock; the
     /// guard only turns a lost signal into a failure that says so.
@@ -1312,20 +1326,21 @@ impl Server {
         }
     }
 
-    /// Ask the background worker for a fresh look at `w`, unless one is already waiting or
-    /// running for it. Starts the worker if it is not alive.
-    fn queue_look(&self, repo: &RepoRecord, w: &WorktreeRecord, settings: &Settings) {
+    /// Enqueue a repository's rows together so the worker sees the whole batch.
+    /// Skip any path that is already waiting or running.
+    fn queue_looks(&self, repo: &RepoRecord, rows: &[WorktreeRecord], settings: &Settings) {
         let mut looks = lock(&self.removal.looks);
         let q = looks.repos.entry(repo.id.as_str().to_owned()).or_default();
-        if !q.queued.insert(w.path.clone()) {
-            return;
+        for w in rows {
+            if q.queued.insert(w.path.clone()) {
+                q.pending.push(LookJob {
+                    repo: repo.clone(),
+                    w: w.clone(),
+                    settings: settings.clone(),
+                });
+            }
         }
-        q.pending.push_back(LookJob {
-            repo: repo.clone(),
-            w: w.clone(),
-            settings: settings.clone(),
-        });
-        if q.running {
+        if q.running || q.pending.is_empty() {
             return;
         }
         q.running = true;
@@ -1359,9 +1374,7 @@ impl Server {
                 .collect()
         };
         for (repo, settings, rows) in &work {
-            for w in rows {
-                self.queue_look(repo, w, settings);
-            }
+            self.queue_looks(repo, rows, settings);
         }
     }
 
