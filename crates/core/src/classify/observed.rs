@@ -147,11 +147,18 @@ mod tests {
         /// Raw git with author and committer date `secs`. Reflog entries take the
         /// committer date, so a repository built at `OLD` is old throughout.
         fn g_at(&self, cwd: &Path, args: &[&str], secs: i64) {
+            self.g_dated(cwd, args, secs, secs);
+        }
+
+        /// Raw git with separate author and committer dates, so commit time and
+        /// reflog time can be told apart.
+        fn g_dated(&self, cwd: &Path, args: &[&str], author: i64, committer: i64) {
             use crate::git::testutil::{checked, git_cmd_undated};
-            let date = format!("{secs} +0000");
             let mut cmd = git_cmd_undated(&self.root.join("home"), cwd, args);
-            cmd.env("GIT_AUTHOR_DATE", &date)
-                .env("GIT_COMMITTER_DATE", &date);
+            let author = format!("{author} +0000");
+            let committer = format!("{committer} +0000");
+            cmd.env("GIT_AUTHOR_DATE", &author)
+                .env("GIT_COMMITTER_DATE", &committer);
             checked(cmd, args);
         }
 
@@ -177,6 +184,10 @@ mod tests {
             .unwrap()
             .set_modified(at)
             .unwrap();
+    }
+
+    fn unix_secs(time: SystemTime) -> i64 {
+        i64::try_from(time.duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap()
     }
 
     #[test]
@@ -214,5 +225,132 @@ mod tests {
         fs::create_dir_all(&plain).unwrap();
         assert_eq!(last_observed(&fx.git(), &plain), None);
         assert_eq!(last_observed(&fx.git(), &fx.root.join("missing")), None);
+    }
+
+    // O2: the HEAD reflog time is a source of its own, newer than the commit author.
+    #[test]
+    fn the_head_reflog_beats_an_older_commit_author() {
+        let fx = Fx::new();
+        let repo = fx.old_repo();
+        fx.g(&repo, &["branch", "other"]);
+        fx.g_dated(&repo, &["checkout", "-q", "other"], OLD, OLD + 4000);
+        set_mtime(&repo.join("a.txt"), OLD);
+        set_mtime(&repo.join(".git/index"), OLD);
+        assert_eq!(last_observed(&fx.git(), &repo), Some(OLD + 4000));
+    }
+
+    // O3: the newest commit author time is a source of its own, newer than the reflog.
+    #[test]
+    fn the_newest_commit_author_time_beats_an_older_reflog() {
+        let fx = Fx::new();
+        let repo = fx.old_repo();
+        fs::write(repo.join("b.txt"), "b\n").unwrap();
+        fx.g(&repo, &["add", "-A"]);
+        fx.g_dated(
+            &repo,
+            &["commit", "-q", "-m", "future author"],
+            OLD + 5000,
+            OLD,
+        );
+        set_mtime(&repo.join("a.txt"), OLD);
+        set_mtime(&repo.join("b.txt"), OLD);
+        set_mtime(&repo.join(".git/index"), OLD);
+        assert_eq!(last_observed(&fx.git(), &repo), Some(OLD + 5000));
+    }
+
+    // O4: only the newest of two HEAD reflog entries is read.
+    #[test]
+    fn only_the_newest_head_reflog_entry_is_read() {
+        let fx = Fx::new();
+        let repo = fx.old_repo();
+        fx.g(&repo, &["branch", "other"]);
+        fx.g_dated(&repo, &["checkout", "-q", "other"], OLD, OLD + 4000);
+        set_mtime(&repo.join("a.txt"), OLD);
+        set_mtime(&repo.join(".git/index"), OLD);
+        // HEAD reflog now has OLD (first commit) and OLD + 4000 (checkout other).
+        assert_eq!(last_observed(&fx.git(), &repo), Some(OLD + 4000));
+    }
+
+    // O5: a linked worktree's index lives under the common git dir, not <wt>/.git/index.
+    #[test]
+    fn a_linked_worktree_reads_its_index_from_the_common_git_dir() {
+        let fx = Fx::new();
+        let repo = fx.old_repo();
+        let linked = fx.root.join("linked");
+        fx.g(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                linked.to_str().unwrap(),
+                "-b",
+                "wt",
+            ],
+        );
+        set_mtime(&linked.join("a.txt"), OLD);
+        let index = repo.join(".git/worktrees/linked/index");
+        assert!(index.is_file(), "linked worktree index missing");
+        set_mtime(&index, OLD + 900);
+        assert_eq!(last_observed(&fx.git(), &linked), Some(OLD + 900));
+    }
+
+    // O6: a tracked dangling symlink contributes its own lstat time, not nothing.
+    #[test]
+    fn a_tracked_dangling_symlink_uses_its_own_lstat_time() {
+        let fx = Fx::new();
+        let repo = fx.old_repo();
+        let link = repo.join("dangling");
+        std::os::unix::fs::symlink("missing-target", &link).unwrap();
+        fx.g(&repo, &["add", "-A"]);
+        fx.g(&repo, &["commit", "-q", "-m", "symlink"]);
+        set_mtime(&repo.join("a.txt"), OLD);
+        set_mtime(&repo.join(".git/index"), OLD);
+        let link_time = unix_secs(fs::symlink_metadata(&link).unwrap().modified().unwrap());
+        assert!(link_time > OLD);
+        assert_eq!(last_observed(&fx.git(), &repo), Some(link_time));
+    }
+
+    // O6: a tracked symlink does not take its target's newer mtime.
+    #[test]
+    fn a_tracked_symlink_does_not_inherit_its_targets_time() {
+        let fx = Fx::new();
+        let repo = fx.old_repo();
+        let target = fx.root.join("outside-target");
+        fs::write(&target, "outside\n").unwrap();
+        let link = repo.join("link");
+        std::os::unix::fs::symlink("../outside-target", &link).unwrap();
+        fx.g(&repo, &["add", "-A"]);
+        fx.g(&repo, &["commit", "-q", "-m", "symlink"]);
+        set_mtime(&repo.join("a.txt"), OLD);
+        set_mtime(&repo.join(".git/index"), OLD);
+        let link_time = unix_secs(fs::symlink_metadata(&link).unwrap().modified().unwrap());
+        set_mtime(&target, link_time + 1000);
+        assert_eq!(last_observed(&fx.git(), &repo), Some(link_time));
+    }
+
+    // O7: the tracked-file sample is bounded by SAMPLE_FILES and strided.
+    #[test]
+    fn the_tracked_file_sample_is_strided_and_bounded() {
+        let fx = Fx::new();
+        let repo = fx.root.join("big");
+        fs::create_dir_all(&repo).unwrap();
+        fx.g(&repo, &["init", "-q", "-b", "main"]);
+        for i in 0..300 {
+            fs::write(repo.join(format!("f{i:03}")), "x\n").unwrap();
+        }
+        fx.g(&repo, &["add", "-A"]);
+        fx.g(&repo, &["commit", "-q", "-m", "many"]);
+        for i in 0..300 {
+            set_mtime(&repo.join(format!("f{i:03}")), OLD);
+        }
+        set_mtime(&repo.join(".git/index"), OLD);
+        // 300 files -> step 2, sampling indices 0, 2, ..., 298; index 299 is skipped.
+        set_mtime(&repo.join("f299"), OLD + 5000);
+        assert_eq!(last_observed(&fx.git(), &repo), Some(OLD));
+        // A sampled path (index 0) is still seen.
+        set_mtime(&repo.join("f299"), OLD);
+        set_mtime(&repo.join("f000"), OLD + 700);
+        assert_eq!(last_observed(&fx.git(), &repo), Some(OLD + 700));
     }
 }
