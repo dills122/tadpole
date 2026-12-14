@@ -79,7 +79,11 @@ public struct LauncherSheetView: View {
     public init(model: LaunchersModel) { self.model = model }
 
     public var body: some View {
-        if let sheet = model.sheet {
+        if let sheet = model.sheet, let shells = model.shells {
+            UISheet(shells.spec(title: sheet.title), perform: { model.sheetPerform($0) }) {
+                ShellChecklistView(model: shells)
+            }
+        } else if let sheet = model.sheet {
             UISheet(sheet.spec, perform: { model.sheetPerform($0) }) {
                 VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
                     switch sheet.phase {

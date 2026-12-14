@@ -6,6 +6,8 @@ public struct SetupChoices: Equatable, Sendable {
     /// Add one line to the shell file. Starts as No: the owner's rule is that a file of the person's own is
     /// changed only after a preview and a Yes (review checklist 2.6).
     public var addPathLine = false
+    /// Selections are carried into a separate review. Never translate them into --add-path-line.
+    var shellFiles: Set<String> = []
     /// Start the service now. Approved default: yes.
     public var startService = true
     /// Start the service at every login. Approved default: yes.

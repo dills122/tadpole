@@ -16,7 +16,9 @@ public struct SetupSheetView: View {
                 if let problem = model.problem {
                     InlineBanner(tone: .critical, message: problem)
                 }
-                if model.showsStopWaitingConfirmation {
+                if let shells = model.shells {
+                    ShellChecklistView(model: shells)
+                } else if model.showsStopWaitingConfirmation {
                     Sentence(SetupWaitWording.confirmation)
                 } else if let notice = model.waitingNotice {
                     InlineBanner(tone: .neutral, message: notice)
@@ -24,7 +26,14 @@ public struct SetupSheetView: View {
                     switch model.screen {
                     case .welcome: WelcomeScreen(intro: model.welcomeIntro)
                     case .plan: PlanScreen(model: model)
-                    case .pathLine: PathLineScreen(model: model)
+                    case .pathLine:
+                        if model.supportsShells {
+                            ShellCandidateList(model: model)
+                        } else if model.usesLegacyShell {
+                            PathLineScreen(model: model)
+                        } else {
+                            Explanation("This helper uses a different shell plan version. Review the files in Terminal.")
+                        }
                     case .questions: QuestionsScreen(model: model)
                     case .repositories: RepositoriesScreen(model: model)
                     case .review: ReviewScreen(model: model)
@@ -167,6 +176,36 @@ private struct PlanScreen: View {
     }
 }
 
+private struct ShellCandidateList: View {
+    let model: SetupModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            Sentence("Each line affects every program that reads the file. You’ll review the files again after setup before anything is added.")
+            ForEach(model.shellCandidates) { item in
+                VStack(alignment: .leading, spacing: UISpacing.scale[1]) {
+                    if item.canChoose, let file = item.file {
+                        Toggle("Review \(item.shell) · \(file)", isOn: Binding(
+                            get: { model.choices.shellFiles.contains(item.shell) },
+                            set: { selected in
+                                if selected { model.choices.shellFiles.insert(item.shell) }
+                                else { model.choices.shellFiles.remove(item.shell) }
+                            }
+                        ))
+                        .toggleStyle(.checkbox)
+                    } else {
+                        Sentence(item.shell)
+                        if let file = item.file { CodeText(file) }
+                    }
+                    Explanation(item.detail)
+                    if let line = item.line { CodeText(line) }
+                }
+            }
+            Explanation("Leave boxes unchecked to manage files yourself. Uninstall only removes exact lines Tadpole added.")
+        }
+    }
+}
+
 private struct PathLineScreen: View {
     @Bindable var model: SetupModel
     var body: some View {
@@ -262,6 +301,13 @@ private struct ReviewScreen: View {
                     Explanation(SetupStrings.reviewRepositoriesNote.text)
                 }
             }
+            if !model.proposedFiles.isEmpty {
+                UISection("Separate shell review after setup") {
+                    ForEach(model.proposedFiles) { item in
+                        if let file = item.file { CodeText(file) }
+                    }
+                }
+            }
             StepList(rows: model.reviewRows)
         }
     }
@@ -289,6 +335,10 @@ private struct ResultScreen: View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let summary = model.summary {
                 InlineBanner(tone: summary.needsAttention ? .caution : .good, message: summary.body)
+                if model.supportsShells && !summary.needsAttention {
+                    Explanation("Your shell choices still need confirmation. Open new windows after making changes.")
+                    Button("Review shells…") { Task { await model.reviewShells() } }
+                }
                 // When something did not work the steps come first: they say what and how to fix it. After a good run
                 // what to do next comes first and the steps are the record underneath.
                 if summary.needsAttention { steps(summary) }
@@ -302,7 +352,7 @@ private struct ResultScreen: View {
                         }
                     }
                 }
-                if !model.pathLineAdded, let line = model.pathLineOffer.line {
+                if model.usesLegacyShell, !model.pathLineAdded, let line = model.pathLineOffer.line {
                     UISection(SetupStrings.leftOutLineTitle.text) {
                         Explanation(SetupStrings.leftOutLineBody.text)
                         CodeText(line, label: SetupStrings.a11yPathLine.text)

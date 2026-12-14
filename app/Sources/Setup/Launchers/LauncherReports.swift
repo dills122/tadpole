@@ -96,12 +96,16 @@ public struct LauncherList: Decodable, Equatable, Sendable {
     public let launchers: [LauncherItem]
     public let foundNotSupported: [LauncherItem]
 
+    let shellPlanVersion: Int?
+
     enum CodingKeys: String, CodingKey {
+        case shellPlanVersion = "shell_plan_version"
         case serviceRunning = "service_running", launchers, foundNotSupported = "found_not_supported"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        shellPlanVersion = c.contains(.shellPlanVersion) ? (try? c.decode(Int.self, forKey: .shellPlanVersion)) ?? 0 : nil
         serviceRunning = (try? c.decode(Bool.self, forKey: .serviceRunning)) ?? false
         launchers = try c.decode([LauncherItem].self, forKey: .launchers)
         foundNotSupported = (try? c.decode([LauncherItem].self, forKey: .foundNotSupported)) ?? []

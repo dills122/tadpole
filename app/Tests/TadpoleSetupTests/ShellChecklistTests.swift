@@ -1,0 +1,144 @@
+import XCTest
+@testable import TadpoleSetup
+
+@MainActor
+final class ShellChecklistTests: XCTestCase {
+    static let token = String(repeating: "d", count: 64)
+
+    static func preview(target: String = "/home/.zprofile", linked: Bool = false) -> SetupRunOutput {
+        let text = """
+        {"shell_plan_version":1,"dry_run":true,"outcome":"preview",
+         "shell_plan":{"fingerprint":"\(token)","relaunch":"Open a new window.",
+          "rows":[{"shell":"zsh","file":"/home/.zprofile","line":"export PATH","action":"append",
+          "target":"\(target)","is_symlink":\(linked),"scope":"Login zsh","origin":"none","setup":false,"launchers":[]}]}}
+        """
+        return SetupRunOutput(exitCode: 0, stdout: text, stderr: "")
+    }
+
+    func testNewLauncherNeedsSelectionAndDedicatedApprovalOnce() async throws {
+        let list = SetupRunOutput(exitCode: 0, stdout: #"{"shell_plan_version":1,"launchers":[]}"#, stderr: "")
+        let result = SetupRunOutput(exitCode: 4, stdout: """
+        {"dry_run":false,"outcome":"stopped","results":[{"file":"/home/.zprofile","status":"review"}]}
+        """, stderr: "")
+        let runner = FakeRunner([.success(list), .success(Self.preview()), .success(Self.preview()), .success(result)])
+        let launcher = LaunchersModel(runner: runner)
+        await launcher.refresh()
+        await launcher.begin(.setUp, id: "cursor")
+        let model = try XCTUnwrap(launcher.shells)
+        XCTAssertTrue(model.selected.isEmpty)
+        await model.load(review: true)
+        await model.apply()
+        XCTAssertEqual(runner.calls.count, 2)
+        let row = try XCTUnwrap(model.rows.first)
+        model.select(row, enabled: true)
+        await model.load(review: true)
+        XCTAssertEqual(model.phase, .reviewing)
+        XCTAssertEqual(runner.calls.last, ["launchers", "setup", "cursor", "--shell", "zsh", "--json", "--shell-plan", "--dry-run"])
+        XCTAssertFalse(model.spec(title: "Test").buttons.contains { $0.answersReturn })
+        await model.apply()
+        await model.apply()
+        XCTAssertEqual(runner.calls.count, 4)
+        XCTAssertEqual(runner.calls.last, ["launchers", "setup", "cursor", "--shell", "zsh", "--json", "--apply-shell-plan", Self.token])
+        XCTAssertTrue(model.message.contains("/home/.zprofile — review"))
+        XCTAssertTrue(launcher.close())
+    }
+
+    func testReviewRemainsAvailableForWiredAndWaitingPrograms() throws {
+        let text = Fixture.text("launchers-list").replacingOccurrences(of: #""schema": 1"#, with: #""schema": 1, "shell_plan_version": 1"#)
+        let list = try JSONDecoder().decode(LauncherList.self, from: Data(text.utf8))
+        let rows = LaunchersPresentation.make(list: list, showAll: true).rows
+        let wired = try XCTUnwrap(rows.first { $0.id == "orchestrator" })
+        XCTAssertEqual(wired.actions, [.reviewShells, .undo])
+        XCTAssertTrue(wired.detail.contains("last 7 days"))
+        let waiting = try XCTUnwrap(rows.first { $0.id == "claude_cli" })
+        XCTAssertEqual(waiting.actions, [.reviewShells])
+        XCTAssertTrue(waiting.detail.contains("No worktree creation seen"))
+        XCTAssertEqual(rows.first { $0.id == "codex_cli" }?.actions, [])
+        XCTAssertEqual(rows.first { $0.id == "cursor" }?.actions, [])
+        XCTAssertEqual(rows.first { $0.id == "codex_desktop" }?.actions, [.checkAgain, .reviewShells, .undo])
+    }
+
+    func testChangedTargetsAndLinksNeverReachApply() async throws {
+        let runner = FakeRunner([.success(Self.preview()), .success(Self.preview(target: "/changed")),
+                                 .success(Self.preview(linked: true))])
+        let model = ShellChecklist(runner: runner)
+        await model.load()
+        model.select(try XCTUnwrap(model.rows.first), enabled: true)
+        await model.load(review: true)
+        XCTAssertEqual(model.phase, .finished)
+        await model.apply()
+        await model.load()
+        model.select(try XCTUnwrap(model.rows.first), enabled: true)
+        XCTAssertTrue(model.selected.isEmpty)
+        await model.apply()
+        XCTAssertTrue(runner.calls.allSatisfy { $0.contains("--dry-run") })
+    }
+
+    func testFirstSetupInstallsBeforeAskingForFreshShellConsent() async throws {
+        let plan = #"{"shell_plan_version":1,"dry_run":true,"outcome":"would_change","steps":[]}"#
+        let runner = FakeRunner([
+            .success(SetupRunOutput(exitCode: 0, stdout: plan, stderr: "")),
+            .success(SetupRunOutput(exitCode: 0, stdout: Fixture.text("dryrun-default"), stderr: "")),
+            .success(SetupRunOutput(exitCode: 0, stdout: Fixture.text("run-done"), stderr: "")),
+            .success(Self.preview()),
+        ])
+        let model = SetupModel(runner: runner, picker: FakePicker(), clipboard: FakeClipboard(), appPath: nil, need: .firstTime)
+        model.open()
+        model.choices.addPathLine = true
+        for _ in 0..<5 { await model.next() }
+        XCTAssertTrue(model.supportsShells)
+        await model.setUp()
+        XCTAssertEqual(model.screen, .result)
+        XCTAssertFalse(runner.calls.dropFirst().contains { $0.contains("--add-path-line") })
+        await model.reviewShells()
+        let shells = try XCTUnwrap(model.shells)
+        XCTAssertEqual(shells.phase, .choosing)
+        XCTAssertTrue(shells.selected.isEmpty)
+        XCTAssertEqual(runner.calls.last, ["setup", "--shells", "all", "--json", "--shell-plan", "--dry-run"])
+        XCTAssertTrue(model.close())
+        XCTAssertNil(model.shells)
+    }
+
+    func testBlockedProfileDoesNotBlockTheOtherSteps() async {
+        let blocked = """
+        {"shell_plan_version":1,"dry_run":true,"outcome":"refused","steps":[
+          {"n":6,"id":"path-line","status":"refused","detail":"Managed file."}]}
+        """
+        let safe = #"{"shell_plan_version":1,"dry_run":true,"outcome":"would_change","steps":[]}"#
+        let runner = FakeRunner([
+            .success(SetupRunOutput(exitCode: 4, stdout: blocked, stderr: "")),
+            .success(SetupRunOutput(exitCode: 0, stdout: safe, stderr: "")),
+        ])
+        let model = SetupModel(runner: runner, picker: FakePicker(), clipboard: FakeClipboard(), appPath: nil, need: .firstTime)
+        model.open()
+        await model.next()
+        XCTAssertTrue(model.canContinue)
+        XCTAssertEqual(runner.calls.count, 2)
+        XCTAssertTrue(runner.calls.allSatisfy { $0.contains("--dry-run") })
+        XCTAssertFalse(runner.calls.last?.contains("--add-path-line") ?? true)
+    }
+
+    func testUnknownHelperCannotFallBackToSingleFileApproval() async {
+        let list = SetupRunOutput(exitCode: 0, stdout: #"{"shell_plan_version":2,"launchers":[]}"#, stderr: "")
+        let runner = FakeRunner([.success(list)])
+        let launcher = LaunchersModel(runner: runner)
+        await launcher.refresh()
+        await launcher.begin(.setUp, id: "cursor")
+        await launcher.confirm()
+        XCTAssertNil(launcher.shells)
+        XCTAssertEqual(runner.calls.count, 1)
+    }
+
+    func testClosedChecklistDropsLateAnswer() async {
+        let runner = GatedRunner(answer: Self.preview())
+        let model = ShellChecklist(runner: runner)
+        let loading = Task { await model.load() }
+        var entered = runner.enteredStream.makeAsyncIterator()
+        _ = await entered.next()
+        model.cancel()
+        runner.release()
+        await loading.value
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertEqual(model.phase, .finished)
+    }
+}

@@ -40,6 +40,16 @@ final class LaunchersViewRenderTests: XCTestCase {
         .success(SetupRunOutput(exitCode: 0, stdout: Fixture.text(fixture), stderr: ""))
     }
 
+    func testShellChecklistDrawsWithoutOrderingAWindow() async throws {
+        let preview = ShellChecklistTests.preview()
+        let model = ShellChecklist(runner: FakeRunner([.success(preview), .success(preview)]))
+        await model.load()
+        shoot(ShellChecklistView(model: model), "shell-options", width: 452)
+        model.select(try XCTUnwrap(model.rows.first), enabled: true)
+        await model.load(review: true)
+        shoot(ShellChecklistView(model: model), "shell-review", width: 452)
+    }
+
     func testTheSectionDraws() async {
         let model = LaunchersModel(runner: FakeRunner([output("launchers-list")]))
         await model.refresh()
