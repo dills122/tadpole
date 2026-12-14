@@ -130,15 +130,16 @@ public final class ReposModel {
 
     public func refresh() async {
         let ticket = feed.begin()
+        defer { feed.ended(ticket) }
         do {
             let loaded = try await source.load()
-            guard feed.accepts(ticket) else { return }
+            guard feed.accepts(ticket) else { return await feed.untilNewestReadEnds() }
             listVersion += 1
             feed.succeeded(loaded, at: refreshDate())
         } catch is CancellationError {
             return  // a cancelled read is not a failure: nothing to show (ADR-4)
         } catch {
-            guard feed.accepts(ticket) else { return }
+            guard feed.accepts(ticket) else { return await feed.untilNewestReadEnds() }
             feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
         }
     }

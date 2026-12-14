@@ -6,6 +6,7 @@ import TadpoleClient
 @testable import TadpoleEnroll
 @testable import TadpoleRepos
 @testable import TadpoleRemove
+import TadpoleSettings
 @testable import TadpoleCleanup
 import TadpoleUI
 @testable import TadpoleWorktrees
@@ -41,7 +42,7 @@ final class UIPolishRenderTests: XCTestCase {
     /// never depends on the machine's own PATH. It lives in a temporary root unique to this test
     /// invocation, which is the only thing teardown removes (concurrent runs from other worktrees
     /// and anything else in the temp directory are untouched).
-    private var savedPath: String?
+    private var shimProbe: PathShimProbe?
     private var tempRoot: URL?
     /// Windows made for drawing stay alive until the test ends: an AppKit table view released in an
     /// autorelease pool after its window is gone crashed the test (EXC_BAD_ACCESS in objc_release).
@@ -60,15 +61,14 @@ final class UIPolishRenderTests: XCTestCase {
                                        attributes: [.posixPermissions: 0o755])
         FileManager.default.createFile(atPath: shim.appendingPathComponent("git-shim.conf").path, contents: Data())
         tempRoot = root
-        savedPath = ProcessInfo.processInfo.environment["PATH"]
-        setenv("PATH", shim.path + ":/usr/bin:/bin", 1)
+        // The probe is given this PATH; the process's own PATH is never changed (#465 F3).
+        shimProbe = PathShimProbe(path: shim.path + ":/usr/bin:/bin")
     }
 
     override func tearDown() async throws {
         UserDefaults.standard.removeObject(forKey: "tadpole.worktrees.sort")
         for w in windows { w.contentView = nil; w.orderOut(nil) }
         windows = []
-        if let savedPath { setenv("PATH", savedPath, 1) }
         // Only the directory this invocation made: under the temp directory and with its own unique name.
         if let tempRoot,
            tempRoot.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL,
@@ -76,6 +76,14 @@ final class UIPolishRenderTests: XCTestCase {
             try? FileManager.default.removeItem(at: tempRoot)
         }
         tempRoot = nil
+    }
+
+    /// #465 F3: the shim directory is given to the Settings probe, not put on the PATH of the whole test process, where
+    /// every other test running in it (and every child it starts) would see it.
+    func testTheProcessPathNeverHoldsTheShimDirectory() throws {
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        XCTAssertFalse(path.contains("tadpole-polish-"), path)
+        guard case .first = try XCTUnwrap(shimProbe).check() else { return XCTFail("the probe is not given the shim directory") }
     }
 
     static var outDir: URL? {
@@ -88,7 +96,7 @@ final class UIPolishRenderTests: XCTestCase {
         let client = DaemonClient(
             socketPath: daemon.path,
             policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
-        let model = AppModel(client: client, registrar: NoLaunchd())
+        let model = AppModel(client: client, registrar: NoLaunchd(), shimProbe: shimProbe)
         model.start()
         try await waitFor("the model's first load") { model.repos.hasLoaded && model.status != nil }
         return (model, daemon)
@@ -209,7 +217,7 @@ final class UIPolishRenderTests: XCTestCase {
         let dead = AppModel(
             client: DaemonClient(socketPath: NSTemporaryDirectory() + "tp-none-\(UInt32.random(in: 0..<999_999))/s.sock",
                                  policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))),
-            registrar: NoLaunchd())
+            registrar: NoLaunchd(), shimProbe: shimProbe)
         dead.start()
         try await waitFor("the first connection attempt to fail") {
             if case .daemonDown = dead.connection { return true }
@@ -249,7 +257,7 @@ final class UIPolishRenderTests: XCTestCase {
         let dead = AppModel(
             client: DaemonClient(socketPath: NSTemporaryDirectory() + "tp-none-\(UInt32.random(in: 0..<999_999))/s.sock",
                                  policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))),
-            registrar: NoLaunchd())
+            registrar: NoLaunchd(), shimProbe: shimProbe)
         dead.start()
         try await waitFor("the first connection attempt to fail") {
             if case .daemonDown = dead.connection { return true }

@@ -535,6 +535,11 @@ exit 1
         ))
         .is_err());
         drop(listener);
+        // Dropping the listener does not close it while a concurrent test's fork still holds the descriptor
+        // (macOS cannot mark a new socket close-on-exec atomically; see `stale_socket`). The probe then sees a live
+        // holder, and was right to. Build the stale fixture the way the other tests do: until refusal proves it.
+        fs::remove_file(&socket).unwrap();
+        drop(stale_socket(&socket, false));
         probe(&socket, None, |socket| {
             holders(socket, Instant::now() + LIMIT)
         })

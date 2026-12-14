@@ -39,6 +39,9 @@ public struct AppEnvironment {
     public var spaceSource: WorktreesSource
     public var cleanup: CleanupPerformer
     public var settings: SettingsPerformer
+    /// Where the Settings page looks for the Git shim. The real one reads this process's PATH; a test passes its own
+    /// instead of changing the PATH of the whole test process (#465 F3).
+    public var shimProbe: ShimProbe = PathShimProbe()
 
     /// Every adapter reads and writes through `client`. `loginItem`, `setup`, `aboutSource` and `launchers` default to the
     /// stand-ins that say they are not available (tests, previews); `main` passes the real ones.
