@@ -812,7 +812,14 @@ impl StorageBackend for CloneBackend {
             ));
         }
         if let Err(e) = remove_marker(&l.admin) {
-            close_undone()?;
+            // `remove_marker` is not atomic: it can take the current marker away and
+            // then fail on the legacy one. Close the Intent only when a marker is
+            // provably still there (management retained); otherwise the worktree may
+            // now be unmanaged and release cannot be retried, so leave the Intent open
+            // and let `recover` keep the partial release needing attention (#512 F7).
+            if existing_marker(&l.admin).is_some() {
+                close_undone()?;
+            }
             return Err(BackendError::Io {
                 kind: e.kind(),
                 context: "remove managed marker".into(),
