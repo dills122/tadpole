@@ -365,7 +365,7 @@ Filed on dills122/tadpole with `release` and P0 or P1. Existing issues are linke
 | 5 | [#347](https://github.com/dills122/tadpole/issues/347) | First-run setup screen | L | P1 | `app/Sources/Setup/` | #335 to #338, #341 | wording review |
 | 5 | [#348](https://github.com/dills122/tadpole/issues/348) | About, Check for updates link, Finish updating banner | S | P1 | `app/Sources/Settings/` (About) | #340, #342 | credit wording ([#297](https://github.com/dills122/tadpole/issues/297)) |
 | 6 | [#349](https://github.com/dills122/tadpole/issues/349) | `docs/install.md`, README quick start, screenshots | M | P1 | `docs/install.md`, `docs/install/`, README quick start | #338, #345, #347 | screenshots need a real Mac |
-| 7 | [#351](https://github.com/dills122/tadpole/issues/351) | Clean-account walkthrough of the first image | S (human, about an hour) | P1 | `docs/usability/install-click-check.md` | #345, #347 | **yes** |
+| 7 | [#351](https://github.com/dills122/tadpole/issues/351) | Clean-account walkthrough of the first image | S (human, about an hour) | P1 | docs/usability/install-click-check.md (planned, not written) | #345, #347 | **yes** |
 | any time after #345 | [#352](https://github.com/dills122/tadpole/issues/352) | Owner steps: environment, secrets, tag, publish click | S (owner) | P0 | none | #345 (code); the checklist itself can start now | **all** ([owner checklist](../release/owner-signing-checklist.md)) |
 | tracker | [#353](https://github.com/dills122/tadpole/issues/353) | Build order tracker | n/a | P0 | none | n/a | n/a |
 
