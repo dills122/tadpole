@@ -43,6 +43,30 @@ Handed to plain Git: nothing recorded.
 
 The one `managed` worktree is this one. The 7 `missed` are the older plain-Git worktrees; the `unmanaged` one is the main checkout. The `orchestrator` launcher reads `managed`; this was the one unproven link ([dogfood prep, restart condition 3](dogfood-prep-1.md#when-it-is-safe-for-the-owner-to-restart-agent-orchestrator)). It is proven for this worker's `PATH` (Orchestrator's own `git worktree add` took the clone path); the `claude_cli`, `codex_desktop` and `plain_terminal` launchers were not exercised.
 
+## Later counterexample: a `start_point_moved` delegation (2026-12-13, read-only) [measured]
+
+This trial's one creation took the clone path. A later read-only check found the case where
+the same Orchestrator form does not take it: the shim sees the request and hands it to plain
+Git.
+
+- In the treepool repository's shim spool ([format](../gates/evidence/shim-spool.md)), 7 of
+  the 355 Orchestrator `worktree add` requests the shim recorded as `created` or `delegated`
+  since 2026-12-08 (348 plus 7) are `delegated` with `reason` `start_point_moved`, all on
+  2026-12-08 to 2026-12-11: about 2%.
+- One is the worktree of [#645](https://github.com/dills122/tadpole/issues/645). Its
+  delegated line is stamped 2026-12-11T01:32:27Z, the repository journal has the matching
+  `register intent` / `register undone`, and the `origin/main` reflog shows a concurrent
+  fetch fast-forwarding the named start point to the session's base commit in the same
+  second. The shim took its registration back and plain Git (`/usr/bin/git`) created the
+  worktree; its admin directory has no `treepool-managed` marker, so `doctor` reported
+  `missed coverage` for it.
+- Intermittent, not a bypass: on 2026-12-13 all 15 Orchestrator worktrees in treepool read
+  `managed` in `tadpole inventory`, each with the marker and a `created` spool line.
+
+For this page: the PASS above stands — the shim was reached and this trial's worktree was
+`managed`. "Missed coverage" can also mean "the shim saw the creation and handed it to plain
+Git by design (fail open)", not only "the launcher bypassed the shim".
+
 ## Behavior against plain Git [measured]
 
 All commands: [`commands.txt`](data/README.md). Compared with a plain-Git worktree of the same repository (`treepool-136`, made before the shim was on `PATH`) where noted.
