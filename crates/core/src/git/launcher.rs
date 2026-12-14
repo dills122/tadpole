@@ -126,13 +126,20 @@ pub fn resolve_unverified(program: &Path) -> PathBuf {
 pub fn default_git() -> &'static Path {
     static CACHE: OnceLock<PathBuf> = OnceLock::new();
     CACHE.get_or_init(|| {
-        let launcher = Path::new(DEFAULT_GIT_PROGRAM);
-        let resolved = resolve_unverified(launcher);
-        if resolved != launcher && !same_version(launcher, &resolved) {
-            return launcher.to_path_buf();
-        }
-        resolved
+        default_git_with(Path::new(DEFAULT_GIT_PROGRAM), &SystemProbe, same_version)
     })
+}
+
+fn default_git_with(
+    launcher: &Path,
+    probe: &dyn Probe,
+    same: impl Fn(&Path, &Path) -> bool,
+) -> PathBuf {
+    let resolved = resolve_with(launcher, launcher, probe);
+    if resolved != launcher && !same(launcher, &resolved) {
+        return launcher.to_path_buf();
+    }
+    resolved
 }
 
 /// `program` as Tadpole should spawn it: the cached resolution for the
@@ -398,6 +405,18 @@ mod tests {
         let a = script(&tmp, "a", "#!/bin/sh\nexit 0\n");
         let b = script(&tmp, "b", "#!/bin/sh\nexit 0\n");
         assert!(!same_version(&a, &b));
+    }
+
+    #[test]
+    fn default_git_falls_back_to_the_launcher_when_versions_differ() {
+        let w = world();
+        let resolved = w.dev.join("usr/bin/git");
+        let probe = fake(&w.dev);
+        assert_eq!(
+            default_git_with(&w.launcher, &probe, |_, _| false),
+            w.launcher
+        );
+        assert_eq!(default_git_with(&w.launcher, &probe, |_, _| true), resolved);
     }
 
     /// On this machine the launcher and the resolved binary print the same
