@@ -30,8 +30,10 @@
 //!    so a registered but unfinished worktree is never chosen as a clone source.
 //!    Registration also leaves what plain Git's own `reset --hard` leaves
 //!    (`ORIG_HEAD`, the first `HEAD` reflog line), by a soft reset.
-//!    A registration whose HEAD is not the target is taken back (`undo_registration`)
-//!    and a typed start point is delegated.
+//!    A registration started by name (a typed start point, or an implicit `HEAD`)
+//!    whose HEAD is not the target is taken back (`undo_registration`) and
+//!    returns `StartMoved` (delegated for a typed start point, retried once by
+//!    commit id otherwise). A mismatch on a by-id registration is a failure.
 //!    The new worktree keeps plain Git's guards of a half-made worktree until
 //!    `finish` (#629): Git's `locked` file (`--lock --reason initializing`) and
 //!    an `index.lock` the operation takes as soon as Git returns, so no
