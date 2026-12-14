@@ -4,9 +4,12 @@
 //! form in an **enabled** repository it calls `CloneBackend::create`, with the
 //! backend's own journal, per-repository lock, signal handling and early-writer
 //! rules. Everything else, and anything it is unsure about, is
-//! `Dispatch::Passthrough` **before any mutation**: the shim then runs the
-//! pinned Git with the original arguments, so Git's own output and exit status
-//! are exactly what the caller would have had.
+//! `Dispatch::Passthrough`: the shim then runs the pinned Git with the original
+//! arguments, so Git's own output and exit status are exactly what the caller
+//! would have had. A pass-through request changes nothing itself; on the handled
+//! path, after the read-only gates and before `create`, `settle_unfinished` runs
+//! first and can finish or take back an earlier half-made worktree in the
+//! repository (#634).
 //!
 //! The decision (D2: in-process, daemon-optional) needs no daemon. The daemon
 //! (item 2.2b) only writes the enabled marker.
@@ -40,8 +43,9 @@
 //!   the shim prints Git's lines in English only, so a translated Git words
 //!   them itself (audit C F12, tenet 1);
 //! - a bare repository, a repository Git cannot read, a commit-ish that does
-//!   not name a commit, a path with `.`/`..` components or a trailing `/`,
-//!   arguments that are not UTF-8;
+//!   not name a commit, a path with a trailing or doubled slash, a `.` component
+//!   or a `..` that cannot be resolved, a non-UTF-8 start point, branch name or
+//!   automatic branch name;
 //! - a start point that names a local branch while `branch.autoSetupMerge` is
 //!   set, an ambiguous name, or a remote-tracking branch in a case whose
 //!   "set up to track" line this shim does not word: `branch.autoSetupMerge`
