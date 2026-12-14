@@ -818,3 +818,18 @@ These were set in the Orchestrator **project configuration** (outside this repos
 ## 2026-12-13 Owner decision: worker build limit [S127]
 
 The owner adopted the [worker build limit](rust-build-output.md#worker-build-limit) and [slot wrapper](../scripts/heavy.sh) for [#227](https://github.com/dills122/tadpole/issues/227) ([S127](sources.md)). On the 10-core Mac, allow at most two simultaneous heavy builds or tests across workers with at most two Cargo jobs each. Drop to one when busy. Defer other heavy work during heavy Swift suites, measurements or thermal pressure. The [2026-12-12 local sccache decision](#2026-12-12-owner-decision-rust-build-settings-for-worker-sessions-s126) stands. Keep a separate `target/` per worktree.
+
+## 2026-12-13 Owner decisions on multi-shell setup [S128]
+
+The owner answered all eight questions on [multi-shell setup](design/multi-shell-setup.md) on 2026-12-13 ([S128](sources.md), [#767](https://github.com/dills122/tadpole/issues/767)). These decisions guide future work. The existing single-file implementation remains in place.
+
+1. **Amend install decision 2 of 2026-12-08 and clarify launcher L1 of 2026-12-09.** Setup and Launcher Setup may offer one reversible PATH line per explicitly selected zsh, bash or fish startup file. Show each path, target and exact line first. Default every new edit to No. A launcher may rely on several lines. Track ownership and dependencies per file. Remove only an exact owned line once no retained claim requires it. Discovery and updates grant no consent. The user controls relaunch. L2–L8 and the earlier trial boundaries stand.
+2. **Suggestions.** Recommend the supported login shell, macOS zsh and supported shells with specific startup evidence. Start unchecked. Bash with only a shared `.profile` is optional.
+3. **Targets.** Keep login profiles and fish `config.fish`. Exclude interactive-only files and fish `conf.d`.
+4. **Links.** Safe in-home links require terminal confirmation. For managed, redirected or ambiguous targets give copy-only guidance.
+5. **Bulk apply supersedes the proposal’s review-only bulk selectors.** `--shells detected` and `--shells all` produce a plan by default. Allow an explicit opt-in to apply the selected plan without per-file prompts. Plain `--yes` cannot authorize multi-file edits. Preserve existing unambiguous single-shell commands and the safeguards above.
+6. **Migration.** Use versioned records, ship a compatible reader first and require review before removing a legacy line of uncertain origin.
+7. **Doctor.** No warning merely for an unconfigured shell. Add a separate opt-in shell/environment mode covering per-shell Git order, line presence, mixed reach, competing Git, `path_helper` reordering and `ZDOTDIR` or XDG redirects.
+8. **Passive by default.** Discovery stays passive. Verification may launch a shell only with an explicit probe flag and a warning.
+
+The [proposed CLI names and mechanics](design/multi-shell-setup.md#proposed-interfaces) remain design choices. This entry changes no frozen contract.
