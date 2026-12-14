@@ -176,6 +176,14 @@ mod tests {
             detail: "no socket file".into(),
         };
         assert_eq!(pause_not_running.exit_code(), exit::NOT_RUNNING);
+        let socket_denied = CliError::SocketDenied {
+            socket: "/s".into(),
+        };
+        assert_eq!(socket_denied.exit_code(), exit::NOT_RUNNING);
+        assert_eq!(socket_denied.kind(), "socket_denied");
+        let doc = socket_denied.json();
+        assert_eq!(doc["error"]["kind"], "socket_denied");
+        assert_eq!(doc["error"]["exit_code"], exit::NOT_RUNNING);
         assert_eq!(refused.exit_code(), exit::REFUSED);
         assert_eq!(CliError::Usage("x".into()).exit_code(), exit::USAGE);
         assert_eq!(CliError::Protocol("x".into()).exit_code(), exit::FAILURE);
