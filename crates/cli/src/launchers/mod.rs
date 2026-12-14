@@ -718,3 +718,32 @@ pub fn verify_with(
         .collect();
     Ok(report::verify(&rows, &scan, seen.is_some(), &wired(host)))
 }
+
+pub(crate) fn shell_operation(
+    host: &dyn Host,
+    name: &str,
+    undo: bool,
+) -> Result<(crate::setup::shell_inventory::write::Operation, String), CliError> {
+    use crate::setup::shell_inventory::write::Operation;
+    if undo && name == "all" {
+        return Ok((Operation::Undo(name.into()), String::new()));
+    }
+    let entry = catalog::find(name).ok_or_else(|| {
+        CliError::Usage("Choose a supported launcher from tadpole launchers list.".into())
+    })?;
+    if undo {
+        return Ok((Operation::Undo(entry.id.into()), String::new()));
+    }
+    let mut scan = Scan::installed_only(host);
+    scan.procs = host.processes();
+    let row = scan.row(entry, None, false);
+    if !entry.supported || matches!(row.install, Install::NotInstalled | Install::InsideApp(_)) {
+        return Err(CliError::Usage(
+            "Choose a supported installed program outside other apps.".into(),
+        ));
+    }
+    Ok((
+        Operation::Launcher(entry.id.into(), row.running),
+        wire::relaunch(entry, row.running),
+    ))
+}

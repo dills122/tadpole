@@ -831,11 +831,21 @@ fn run_selected(
             }
         }
         let before = ctx.manifest.clone();
-        let outcome = step
-            .apply(ctx)
+        let journaled = step.id() == "path-line" && before.records.is_some();
+        let apply = if step.id() == "path-line"
+            && (lines[n].data.is_none() || lines[n].data != step.data(ctx))
+        {
+            Err(Problem {
+                what: "The shell target changed since preview.".into(),
+                fix: "Review the shell plan again.".into(),
+            })
+        } else {
+            step.apply(ctx)
+        };
+        let outcome = apply
             .and_then(|done| step.verify(ctx).map(|()| done))
             .and_then(|done| {
-                if ctx.manifest_on_disk && step.id() != "manifest" {
+                if !journaled && ctx.manifest_on_disk && step.id() != "manifest" {
                     let path = ctx.manifest_path().expect("manifest is on disk");
                     ctx.manifest.save(&path).map_err(|e| Problem {
                         what: format!("Cannot update {}: {e}.", ctx.tilde(&path)),
@@ -855,8 +865,11 @@ fn run_selected(
             }
             Err(p) => {
                 // The failed step is not recorded: put the record back as it was.
-                ctx.manifest = before;
-                if ctx.manifest_on_disk {
+                // A durable PATH intent is the recovery authority even on failure.
+                if !journaled {
+                    ctx.manifest = before;
+                }
+                if !journaled && ctx.manifest_on_disk {
                     if let Some(path) = ctx.manifest_path() {
                         let _ = ctx.manifest.save(&path);
                     }
@@ -939,7 +952,7 @@ fn finish(ctx: &Ctx<'_>, out: Output, only_mode: bool) -> Output {
 /// hidden), and what to do now. Exit codes stay those of setup's own steps.
 fn with_epilogue(ctx: &Ctx<'_>, mut out: Output) -> Output {
     let (doctor, code) = ctx.enroller.doctor();
-    let now = enrol::what_now(ctx.manifest.path_line.is_some());
+    let now = enrol::what_now(!ctx.manifest.shell_records().lines.is_empty());
     out.text.push_str("\n\nDoctor:\n");
     out.text.push_str(doctor.trim_end());
     if code != 0 {

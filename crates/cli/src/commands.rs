@@ -474,7 +474,7 @@ pub fn status(client: &Client) -> Result<Output, CliError> {
     let result = client.call("diagnostics.status", json!({}))?;
     let mut text = render::status(&crate::launchers::hide_not_installed(
         &result,
-        &crate::launchers::RealHost,
+        &crate::launchers::RealHost::PASSIVE,
     ));
     if let Some(e) = service_epochs(client) {
         text.push('\n');
@@ -1004,6 +1004,7 @@ pub fn doctor(
             });
             let shim = dir.map(|d| d.join("git"));
             checks.extend(crate::install_permissions::checks(home, shim.as_deref()));
+            checks.extend(crate::setup::shell_inventory::write::doctor(home));
         }
         let code = if code == exit::OK && checks.iter().any(|c| c.status != "pass") {
             exit::ATTENTION
@@ -1473,7 +1474,7 @@ pub fn coverage(client: &Client) -> Result<Output, CliError> {
     // The text leaves out programs that are not installed; `--json` is the service's answer as it is.
     let text = render::coverage_report(&crate::launchers::hide_not_installed(
         &result,
-        &crate::launchers::RealHost,
+        &crate::launchers::RealHost::PASSIVE,
     ));
     Ok(Output::ok(result, text))
 }

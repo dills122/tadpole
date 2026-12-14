@@ -315,7 +315,7 @@ struct ShimPlan {
 }
 
 /// `real_git` from a `git-shim.conf` text, as the shim reads it.
-fn conf_pin(text: &str) -> Option<String> {
+pub(super) fn conf_pin(text: &str) -> Option<String> {
     let mut found = None;
     for line in text.lines() {
         let line = line.trim();

@@ -13,13 +13,15 @@ use super::path_line::Shell;
 use crate::commands::Output;
 use crate::error::CliError;
 
-#[derive(Debug, PartialEq, Eq)]
+pub(crate) mod write;
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Selection {
     All,
     Detected,
     Named(Vec<Shell>),
 }
 
+#[derive(Clone)]
 struct Sources {
     account: Option<PathBuf>,
     inherited: Option<PathBuf>,
@@ -55,6 +57,10 @@ fn account_shell() -> Option<PathBuf> {
 
 impl Sources {
     fn current() -> Self {
+        // Unit tests use fake homes. Redirect scenarios supply their own Sources.
+        #[cfg(test)]
+        let env_path = |_: &str| None::<PathBuf>;
+        #[cfg(not(test))]
         let env_path = |key| {
             std::env::var_os(key)
                 .filter(|s| !s.is_empty())
@@ -254,6 +260,10 @@ fn inspect(home: &Path, file: &Path, line: &str, evidence: &mut Evidence) -> Act
     if read.is_err() || bytes.len() as u64 > LIMIT {
         return Action::Blocked("File unreadable or larger than 1 MiB.");
     }
+    classify(&bytes, line)
+}
+
+fn classify(bytes: &[u8], line: &str) -> Action {
     // A header is a reason to stop, never proof that the remaining files are unmanaged.
     for part in bytes.split(|b| *b == b'\n').take(20) {
         let header = String::from_utf8_lossy(part).to_ascii_lowercase();
@@ -454,6 +464,7 @@ fn render(out: &mut Output, rows: &[Row]) {
             out.text.push_str(&format!("    {}\n", safe(fact)));
         }
     }
+    out.json["shell_plan_version"] = json!(1);
     out.json["shell_inventory"] = Value::Array(rows.iter().map(Row::json).collect());
 }
 

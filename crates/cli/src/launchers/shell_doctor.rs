@@ -17,7 +17,7 @@ use crate::setup::{
 mod tests;
 
 pub(crate) fn run(probe: Option<Shell>) -> Result<Output, CliError> {
-    let home = RealHost.home();
+    let home = RealHost::PASSIVE.home();
     if !home.is_absolute() {
         return Err(CliError::Usage(
             "Shell diagnostics need an absolute HOME.".into(),
@@ -28,7 +28,7 @@ pub(crate) fn run(probe: Option<Shell>) -> Result<Output, CliError> {
         Err(_) => PathRead::Unavailable("No readable PATH".into()),
     };
     let mut out = report(
-        &RealHost,
+        &RealHost::PASSIVE,
         current,
         shell_inventory::profiles(&home),
         probe,
