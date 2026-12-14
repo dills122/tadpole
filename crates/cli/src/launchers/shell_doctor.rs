@@ -167,17 +167,13 @@ fn launcher_counts(scan: &mut Scan<'_>, text: &mut String) -> Vec<Value> {
                 }
             }
         }
-        let reach = if inspected.is_empty() {
-            "unseen"
-        } else if readable == 0 {
-            "unreadable"
-        } else if hits == 0 {
-            "none"
-        } else if hits == readable {
-            "all"
-        } else {
-            "mixed"
-        };
+        let reach = super::ProcessReach {
+            inspected: inspected.len(),
+            readable,
+            shim_first: hits,
+        }
+        .kind()
+        .word();
         let unreadable = inspected.len() - readable;
         text.push_str(&format!(
             "  {}  {reach}  {hits}/{readable} readable processes find the shim path first, {unreadable} unknown\n",
