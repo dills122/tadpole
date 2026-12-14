@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 import TadpoleClient
 @testable import TadpoleWorktrees
+import TadpoleTestSupport
 
 /// UI-4 (docs/design/app-ui.md 4.6.3): the pure table behaviour. Sort is stable and puts what is not
 /// measured last in either direction, the default order is Cleanup group then oldest activity,
@@ -17,9 +18,7 @@ final class WorktreeTableQueryTests: XCTestCase {
         privateBytes: Int = 100, shared: Int = 0, reclaim: Int = 0, files: Int = 0, lastObserved: String? = "2026-12-01T00:00:00Z",
         merge: String = "included", protections: [String] = [], head: String? = nil
     ) throws -> Worktree {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        let data = try Data(contentsOf: url.appendingPathComponent("api/golden/worktrees.list.response.json"))
+        let data = try Data(contentsOf: goldenURL("worktrees.list.response.json"))
         let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         var w = try XCTUnwrap(((doc["result"] as? [String: Any])?["worktrees"] as? [[String: Any]])?[1])
         w["id"] = id

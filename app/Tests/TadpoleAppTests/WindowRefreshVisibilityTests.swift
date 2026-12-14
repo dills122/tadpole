@@ -14,7 +14,7 @@ private final class VisibilityWorktreesSource: WorktreesSource, @unchecked Senda
     private var count = 0
     private var list: [Worktree]
     init() throws {
-        let result: WorktreesListResult = try goldenResult("worktrees.list")
+        let result: WorktreesListResult = try golden("worktrees.list")
         list = result.worktrees
     }
     var loads: Int { lock.withLock { count } }

@@ -15,10 +15,10 @@ final class WindowLiveStateTests: XCTestCase {
         var settingsReads: Int { lock.withLock { _settings } }
         func settings() async throws -> SettingsGetResult {
             lock.withLock { _settings += 1 }
-            return try goldenResult("settings.get")
+            return try golden("settings.get")
         }
-        func repos() async throws -> [Repo] { (try goldenResult("repos.list") as ReposListResult).repos }
-        func set(_ app: AppSettingsPatch) async throws -> SettingsView { try goldenResult("settings.set") }
+        func repos() async throws -> [Repo] { (try golden("repos.list") as ReposListResult).repos }
+        func set(_ app: AppSettingsPatch) async throws -> SettingsView { try golden("settings.set") }
     }
 
     private func workspace(_ performer: SettingsPerformer) -> WindowWorkspace {
@@ -54,7 +54,7 @@ final class WindowLiveStateTests: XCTestCase {
     }
 
     func testTheWindowTellsTheOpenCleanupWhenTheServiceIsLostAndTheNextReadMakesItCurrent() async throws {
-        let list: CandidatesResult = try goldenResult("cleanup.candidates")
+        let list: CandidatesResult = try golden("cleanup.candidates")
         let workspace = WindowWorkspace(
             client: DaemonClient(socketPath: "/tmp/made-up-live-state-cleanup.sock"),
             cleanupPerformer: ScriptedCleanupPerformer(lists: [list]))

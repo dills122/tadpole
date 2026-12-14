@@ -51,7 +51,7 @@ final class RepoOpenBlankTests: XCTestCase {
             case .many(let n): count = n
             default: count = 1
             }
-            let list: WorktreesListResult = try goldenResult("worktrees.list") { r in
+            let list: WorktreesListResult = try golden("worktrees.list") { r in
                 var main = (r["worktrees"] as! [[String: Any]])[0]
                 main["repo_id"] = RepoOpenBlankTests.repoId
                 main["path"] = "/Users/dev/solo"
@@ -76,7 +76,7 @@ final class RepoOpenBlankTests: XCTestCase {
     /// The Overview's list: the one repository, with the counts the daemon gave it.
     private struct SoloRepos: ReposSource {
         func load() async throws -> ReposListResult {
-            let list: ReposListResult = try goldenResult("repos.list") { r in
+            let list: ReposListResult = try golden("repos.list") { r in
                 var repo = (r["repos"] as! [[String: Any]])[0]
                 repo["id"] = RepoOpenBlankTests.repoId
                 repo["display_name"] = "solo"

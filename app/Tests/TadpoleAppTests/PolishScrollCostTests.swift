@@ -15,7 +15,7 @@ final class PolishScrollCostTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["TADPOLE_SCROLL_COST"] == "1" else {
             throw XCTSkip("Opt-in release scroll-cost probe; no window is shown")
         }
-        let list: WorktreesListResult = try goldenResult("worktrees.list") { r in
+        let list: WorktreesListResult = try golden("worktrees.list") { r in
             let rows = r["worktrees"] as! [[String: Any]]
             r["worktrees"] = (0..<200).map { i in
                 var row = rows[i % rows.count]
@@ -25,7 +25,7 @@ final class PolishScrollCostTests: XCTestCase {
         }
         let table = WorktreeTableState(store: MemoryWorktreeSortStore())
         table.setRows(list.worktrees.map { WorktreeTableRow.make($0, home: "/made-up") })
-        let candidates: CandidatesResult = try goldenResult("cleanup.candidates") { result in
+        let candidates: CandidatesResult = try golden("cleanup.candidates") { result in
             let originals = result["candidates"] as! [[String: Any]]
             result["candidates"] = (0..<200).map { i in
                 var candidate = originals[i % originals.count]

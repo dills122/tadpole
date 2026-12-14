@@ -1,16 +1,8 @@
-import XCTest
 import TadpoleTestSupport
 import TadpoleApp
 import TadpoleClient
 
 /// Shared by the wiring tests that start an `AppModel` against the golden-serving `TestDaemon`.
-
-/// A launch-agent registrar that fails the test if anything tries to change the real login item.
-final class NoLaunchd: LaunchAgentRegistrar, @unchecked Sendable {
-    func status() -> LaunchAgentStatus { .notFound }
-    func register() throws { XCTFail("tests must never register") }
-    func unregister() throws { XCTFail("tests must never unregister") }
-}
 
 /// Starts `daemon`, connects a model with the fast reconnect policy and waits until the
 /// repository list has loaded (and, with `waitForStatus`, the daemon status too).

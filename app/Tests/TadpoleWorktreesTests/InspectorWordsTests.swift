@@ -2,17 +2,16 @@ import XCTest
 import TadpoleClient
 import TadpoleCore
 @testable import TadpoleWorktrees
+import TadpoleTestSupport
 
 /// Issue #598: the inspector's values use the words of the table and its chips (docs/design/app-ui.md 4.4), and the
 /// service's own words stay available behind a Details line, as in Cleanup. `WorktreesPresentation.Detail` strings
 /// are untouched (UI-4 tests, snapshots).
 final class InspectorWordsTests: XCTestCase {
     func golden() throws -> [Worktree] {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        return try TadpoleCoding.makeDecoder().decode(
+        try TadpoleCoding.makeDecoder().decode(
             RPCResponse<WorktreesListResult>.self,
-            from: Data(contentsOf: url.appendingPathComponent("api/golden/worktrees.list.response.json"))).result.worktrees
+            from: Data(contentsOf: goldenURL("worktrees.list.response.json"))).result.worktrees
     }
 
     func lines(_ index: Int) throws -> [String: String] {

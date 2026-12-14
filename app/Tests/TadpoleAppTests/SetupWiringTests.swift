@@ -2,6 +2,7 @@ import XCTest
 import TadpoleClient
 import TadpoleSettings
 import TadpoleSetup
+import TadpoleTestSupport
 @testable import TadpoleApp
 
 private struct NeverRuns: SetupRunner {

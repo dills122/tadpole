@@ -2,20 +2,15 @@ import Foundation
 import XCTest
 import TadpoleClient
 @testable import TadpoleWorktrees
+import TadpoleTestSupport
 
 /// Text snapshots of the repository worktree list, built from api/golden/worktrees.list.response.json
 /// and small mutations of it. Expected output lives in Snapshots/*.txt, authored from the
 /// first-release spec before the implementation existed.
 /// Re-record with TREEPOOL_RECORD_SNAPSHOTS=1 and read the diff before committing.
 final class WorktreesSnapshotTests: XCTestCase {
-    static var root: URL {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        return url
-    }
-
     func goldenWorktrees() throws -> [[String: Any]] {
-        let data = try Data(contentsOf: Self.root.appendingPathComponent("api/golden/worktrees.list.response.json"))
+        let data = try Data(contentsOf: goldenURL("worktrees.list.response.json"))
         let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         return try XCTUnwrap((doc["result"] as? [String: Any])?["worktrees"] as? [[String: Any]])
     }

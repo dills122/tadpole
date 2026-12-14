@@ -9,11 +9,9 @@ import TadpoleTestSupport
 @MainActor
 final class WorktreesTableContinuityTests: XCTestCase {
     private func state() throws -> WorktreeTableState {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
         let response = try TadpoleCoding.makeDecoder().decode(
             RPCResponse<WorktreesListResult>.self,
-            from: Data(contentsOf: url.appendingPathComponent("api/golden/worktrees.list.response.json")))
+            from: Data(contentsOf: goldenURL("worktrees.list.response.json")))
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         let template = try XCTUnwrap(

@@ -5,27 +5,20 @@ import TadpoleCore
 import TadpoleCleanup
 import TadpoleSpace
 import TadpoleRepos
+import TadpoleTestSupport
 @testable import TadpoleApp
 
-/// Golden JSON for `method`, optionally edited, decoded with the real client models.
+/// Kept while held drafts #745 still call it; forwards to the shared `golden` in `TadpoleTestSupport`.
 func goldenResult<R: Codable & Sendable>(_ method: String, from file: String = #filePath,
                                          edit: (inout [String: Any]) -> Void = { _ in }) throws -> R {
-    var root = URL(fileURLWithPath: file)
-    for _ in 0..<4 { root.deleteLastPathComponent() }
-    let data = try Data(contentsOf: root.appendingPathComponent("api/golden/\(method).response.json"))
-    var doc = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-    var result = doc["result"] as! [String: Any]
-    edit(&result)
-    doc["result"] = result
-    return try TadpoleCoding.makeDecoder().decode(
-        RPCResponse<R>.self, from: JSONSerialization.data(withJSONObject: doc)).result
+    try golden(method, edit: edit)
 }
 
 /// Serves `repos.list` from the golden file (or with no repositories), with no daemon.
 struct FakeReposSource: ReposSource {
     let empty: Bool
     func load() async throws -> ReposListResult {
-        let list: ReposListResult = try goldenResult("repos.list") { r in
+        let list: ReposListResult = try golden("repos.list") { r in
             if empty { r["repos"] = [] }
         }
         return list
@@ -53,7 +46,7 @@ final class GatedCleanupPerformer: CleanupPerformer, @unchecked Sendable {
 
     init(gateDryRun: Bool = false) { self.gateDryRun = gateDryRun }
 
-    func candidates(repoId: String?) async throws -> CandidatesResult { try goldenResult("cleanup.candidates") }
+    func candidates(repoId: String?) async throws -> CandidatesResult { try golden("cleanup.candidates") }
 
     func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
         if !dryRun || gateDryRun {
@@ -67,7 +60,7 @@ final class GatedCleanupPerformer: CleanupPerformer, @unchecked Sendable {
                 if resumeNow { c.resume() }
             }
         }
-        return try goldenResult("cleanup.remove") { r in
+        return try golden("cleanup.remove") { r in
             r["dry_run"] = dryRun
             r["skipped"] = []
             r["failed"] = []
@@ -82,12 +75,6 @@ final class GatedCleanupPerformer: CleanupPerformer, @unchecked Sendable {
         }
         c?.resume()
     }
-}
-
-final class NoLaunchd: LaunchAgentRegistrar, @unchecked Sendable {
-    func status() -> LaunchAgentStatus { .notFound }
-    func register() throws { XCTFail("tests must never register") }
-    func unregister() throws { XCTFail("tests must never unregister") }
 }
 
 /// A model with no daemon behind it (the socket does not exist), optionally with a fake
@@ -128,7 +115,7 @@ final class ScriptedCleanupPerformer: CleanupPerformer, @unchecked Sendable {
 
     func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
         if dryRun { lock.withLock { dryRuns += 1 } }
-        return try goldenResult("cleanup.remove") { r in
+        return try golden("cleanup.remove") { r in
             r["dry_run"] = dryRun
             r["skipped"] = []
             r["failed"] = []
