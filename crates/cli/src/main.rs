@@ -105,6 +105,7 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             let path = std::env::var_os("PATH");
             shim::install(dir, shim.as_deref(), path.as_deref())
         }
+        Command::ShellPreview(selection) => setup::shell_inventory::preview(selection),
         Command::Setup {
             dry_run,
             yes,
@@ -126,7 +127,13 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
                 dry_run: *dry_run,
                 yes: *yes,
             };
-            setup::run(&mut ctx, opts, std::io::stdin().is_terminal(), &mut ask)
+            let mut out = setup::run(&mut ctx, opts, std::io::stdin().is_terminal(), &mut ask)?;
+            if *dry_run && !flags.rollback && flags.only.is_empty() {
+                if let Some(home) = ctx.home.as_deref().filter(|p| p.is_absolute()) {
+                    setup::shell_inventory::append(&mut out, home, flags.shell.as_deref());
+                }
+            }
+            Ok(out)
         }
         Command::Uninstall {
             dry_run,

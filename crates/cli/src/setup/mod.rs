@@ -13,6 +13,7 @@ pub(crate) mod path_line;
 mod preflight;
 #[allow(dead_code)] // used by the `binaries` step and `tadpole uninstall`
 pub(crate) mod sha256;
+pub(crate) mod shell_inventory;
 mod steps_files;
 mod steps_service;
 mod stopped;

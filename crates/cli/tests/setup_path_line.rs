@@ -140,3 +140,97 @@ fn another_shell_is_not_edited() {
         assert!(!home.path().join(file).exists(), "{file}");
     }
 }
+
+#[test]
+fn shell_inventory_is_a_passive_plan_even_with_yes() {
+    let home = Home::new();
+    let bin = home.path().join("bin");
+    for name in ["zsh", "fish", "nu"] {
+        support::executable(&bin.join(name), "#!/bin/sh\n: > \"$HOME/executed\"\n");
+    }
+    std::fs::write(home.path().join(".zprofile"), "# private content\n").unwrap();
+    let before = support::listing(home.path());
+    let run = |args: &[&str]| {
+        tadpole_with(
+            &home.path().join("none.sock"),
+            args,
+            None,
+            &[
+                ("HOME", home.path().as_os_str()),
+                ("SHELL", bin.join("fish").as_os_str()),
+                ("PATH", bin.as_os_str()),
+                ("ZDOTDIR", home.path().as_os_str()),
+                ("XDG_CONFIG_HOME", home.path().join(".config").as_os_str()),
+            ],
+            None,
+        )
+    };
+    for args in [
+        &["setup", "--shells", "all", "--yes", "--json"][..],
+        &["setup", "--shells", "detected", "--dry-run", "--json"],
+        &[
+            "setup", "--shell", "zsh", "--shell", "fish", "--shell", "zsh", "--json",
+        ],
+    ] {
+        let out = run(args);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(!out.stdout.contains("private content"));
+        let plan: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(plan["dry_run"], true);
+        assert_eq!(plan["changed"], false);
+        let rows = plan["shell_inventory"].as_array().unwrap();
+        if args.contains(&"--shell") {
+            assert_eq!(rows.len(), 2);
+        } else {
+            assert!(rows
+                .iter()
+                .any(|r| r["shell"] == "nu" && r["action"] == "manual"));
+        }
+        for name in ["fish", "zsh"] {
+            let row = rows.iter().find(|r| r["shell"] == name).unwrap();
+            assert_eq!(row["detected"], true);
+            assert_eq!(row["selected"], false);
+            assert!(row["line"].as_str().unwrap().contains("# added by Tadpole"));
+        }
+        assert_eq!(support::listing(home.path()), before);
+    }
+    let text = run(&["setup", "--shell", "zsh", "--shell", "zsh", "--yes"]);
+    assert_eq!(text.code, 0);
+    assert_eq!(text.stdout.matches("# added by Tadpole").count(), 1);
+    assert!(text.stdout.contains(".zprofile"));
+    assert!(!text.stdout.contains("private content"));
+    assert!(text.stdout.contains("Nothing was changed."));
+    for args in [
+        &["setup", "--shell", "bad", "--shell", "zsh"][..],
+        &["setup", "--shells", "all", "--shell", "bash"],
+        &["setup", "--shells", "both"],
+        &["setup", "--shells", "all", "--add-path-line", "--yes"],
+        &[
+            "launchers",
+            "setup",
+            "x",
+            "--shell",
+            "zsh",
+            "--shell",
+            "fish",
+        ],
+        &["status", "--shells", "all"],
+    ] {
+        assert_eq!(run(args).code, 2, "{args:?}");
+    }
+    assert_eq!(support::listing(home.path()), before);
+}
+
+#[test]
+fn full_dry_run_includes_inventory_with_existing_steps() {
+    let home = Home::new();
+    let out = home.run(&["--dry-run", "--json"]);
+    let plan: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert!(plan["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == "path-line"));
+    assert!(plan["shell_inventory"].is_array());
+    assert!(!home.path().join(".tadpole").exists());
+}
