@@ -1,0 +1,812 @@
+//! A separate shell-only operation. Discovery and ordinary updates never enter the writer.
+use super::*;
+use crate::error::exit;
+use crate::setup::{
+    manifest::{
+        self,
+        records::{Origin, Records},
+        Manifest,
+    },
+    sha256, steps_files,
+};
+use file::Snapshot;
+use journal::{allowed, recover};
+mod file;
+mod journal;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Debug)]
+pub(crate) enum Operation {
+    Setup,
+    Launcher(String, bool),
+    Undo(String),
+    Uninstall(String),
+}
+
+impl Operation {
+    fn adding(&self) -> bool {
+        matches!(self, Self::Setup | Self::Launcher(..))
+    }
+}
+
+enum Consent<'a> {
+    Ask(&'a mut dyn FnMut(&str) -> Result<bool, CliError>),
+    Fingerprint(&'a str),
+}
+
+pub(crate) struct Choice {
+    shell: Shell,
+    file: PathBuf,
+    snapshot: Option<Snapshot>,
+    action: &'static str,
+    reason: Option<String>,
+}
+
+impl Choice {
+    fn json(&self, records: &Records) -> Value {
+        let name = self.file.to_string_lossy();
+        let claim = records.lines.get(name.as_ref());
+        let linked = self.snapshot.as_ref().is_some_and(|s| s.linked);
+        json!({"shell":self.shell.name(),"file":name,"line":self.shell.line(),"action":self.action,
+            "target":self.snapshot.as_ref().map(|s|&s.target),"is_symlink":linked,
+            "scope":match self.shell {Shell::Bash=>"Login bash and other programs reading this profile",Shell::Zsh=>"Login zsh after system initialization",Shell::Fish=>"Fish sessions reading config.fish"},
+            "origin":claim.map(|p|p.origin.name()).unwrap_or(if self.action=="reuse" {"external"} else {"none"}),
+            "setup":claim.is_some_and(|p|p.setup),"launchers":records.dependants(name.as_ref()),
+            "blocker":self.reason,"selected":false})
+    }
+
+    fn actionable(&self) -> bool {
+        !matches!(self.action, "blocked" | "unavailable" | "unchanged")
+    }
+
+    fn describe(&self, op: &Operation, records: &Records) -> String {
+        let j = self.json(records);
+        let undo=match op {
+            Operation::Setup=>"Setup keeps its claim until uninstall. Only an exact line Tadpole wrote can be removed.".to_string(),
+            Operation::Launcher(id,_)=>format!("Record a dependency for {id}. Undo with tadpole launchers undo {id}. Shared and setup lines stay. Relaunch it yourself."),
+            _=>"Drop the selected claims. Remove only an exact owned line with no remaining claims.".into()
+        };
+        let target = j["target"].as_str().unwrap_or("unknown");
+        let shown = self.file.to_string_lossy().replace(['\r', '\n'], "�");
+        format!(
+            "{} — {} {} (target {})\n  {}\n  {}. Origin {}. Setup claim {}. Launchers {}. {} {}",
+            self.shell.name(),
+            self.action,
+            shown,
+            target,
+            self.shell.line(),
+            j["scope"].as_str().unwrap_or_default(),
+            j["origin"].as_str().unwrap_or_default(),
+            j["setup"],
+            j["launchers"],
+            undo,
+            self.reason.as_deref().unwrap_or_default()
+        )
+        .chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' {
+                '�'
+            } else {
+                c
+            }
+        })
+        .collect()
+    }
+}
+
+struct Plan {
+    operation: Operation,
+    selection: Selection,
+    manifest: Manifest,
+    records: Records,
+    choices: Vec<Choice>,
+    fingerprint: String,
+}
+
+fn checked_shim(home: &Path, m: &Manifest) -> Result<(), String> {
+    let dir = home.join(".tadpole");
+    let conf = dir.join("shimbin/git-shim.conf");
+    let shim = dir.join("shimbin/git");
+    let why = "Run tadpole setup to repair the installed shim and real Git pin first.";
+    for file in [&shim, &conf] {
+        crate::install_permissions::validate(home, file)?;
+        if crate::install_permissions::needs_tightening(home, file)
+            || !fs::symlink_metadata(file).is_ok_and(|v| v.is_file() && v.nlink() == 1)
+        {
+            return Err(why.into());
+        }
+    }
+    let pin = fs::read_to_string(&conf)
+        .ok()
+        .and_then(|v| steps_files::conf_pin(&v))
+        .map(PathBuf::from)
+        .ok_or(why)?;
+    if !crate::setup::path_line::shim_placed(&dir, m)
+        || !m.files.iter().any(|v| {
+            Path::new(&v.path) == conf && Some(v.sha256.clone()) == steps_files::sha_of(&conf)
+        })
+        || !pin.is_absolute()
+        || !executable(&pin)
+        || pin
+            .parent()
+            .is_none_or(|p| p.join("git-shim.conf").exists())
+        || steps_files::sha_of(&pin).is_none_or(|hash| Some(hash) == steps_files::sha_of(&shim))
+    {
+        return Err(why.into());
+    }
+    Ok(())
+}
+
+fn compatible(home: &Path) -> Result<(), String> {
+    let previous = home.join(".tadpole/previous");
+    let why="Keep the current install record until a compatible rollback version is available. Add the line manually or update first.";
+    let installed = home.join(".tadpole/bin/tadpole");
+    crate::install_permissions::validate(home, &installed)?;
+    if !manifest::reads_shell_records(&installed) {
+        return Err("Update the installed Tadpole helper before changing the shell record.".into());
+    }
+    match fs::symlink_metadata(&previous) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(m) if m.is_dir() => {}
+        _ => return Err(why.into()),
+    }
+    for entry in fs::read_dir(previous).map_err(|_| why)? {
+        let p = entry.map_err(|_| why)?.path().join("bin/tadpole");
+        crate::install_permissions::validate(home, &p)?;
+        if !manifest::reads_shell_records(&p) {
+            return Err(why.into());
+        }
+    }
+    Ok(())
+}
+
+fn redirected(home: &Path, s: &Sources, shell: Shell) -> bool {
+    (shell == Shell::Zsh && s.zdotdir.as_ref().is_some_and(|p| p != home))
+        || (shell == Shell::Fish && s.xdg.as_ref().is_some_and(|p| *p != home.join(".config")))
+}
+
+fn choice(
+    home: &Path,
+    s: &Sources,
+    shell: Shell,
+    file: PathBuf,
+    detected: bool,
+    records: &Records,
+    op: &Operation,
+) -> Choice {
+    let mut choice = Choice {
+        shell,
+        file,
+        snapshot: None,
+        action: "blocked",
+        reason: None,
+    };
+    let check = || -> Result<(&'static str, Option<Snapshot>), String> {
+        let file = &choice.file;
+        let name = file.to_str().ok_or("Review non-UTF-8 paths manually.")?;
+        if !allowed(home, file) || name.chars().any(char::is_control) {
+            return Err("Unexpected startup file. Review it manually.".into());
+        }
+        let claim = records.lines.get(name);
+        if claim.is_some_and(|p| p.shell != Some(shell) || p.line != shell.line()) {
+            return Err("Conflicting record. Review it manually.".into());
+        }
+        if op.adding() && !detected {
+            return Ok(("unavailable", None));
+        }
+        if redirected(home, s, shell) {
+            return Err(
+                "Redirected startup file. Copy the line manually in the intended environment."
+                    .into(),
+            );
+        }
+        if shell == Shell::Bash && op.adding() {
+            for rel in [".bash_profile", ".bash_login", ".profile"] {
+                if home.join(rel) == *file {
+                    break;
+                }
+                if !matches!(fs::symlink_metadata(home.join(rel)),Err(e) if e.kind()==io::ErrorKind::NotFound)
+                {
+                    return Err("An earlier bash profile needs review.".into());
+                }
+            }
+        }
+        let snapshot = Snapshot::read(home, file)?;
+        if snapshot.linked
+            && allowed(
+                &home.canonicalize().map_err(|_| "Cannot resolve HOME.")?,
+                &snapshot.target,
+            )
+        {
+            return Err("This link points to another startup file. Review it manually.".into());
+        }
+        let action = if snapshot.identity.is_none() {
+            Action::Create
+        } else {
+            classify(&snapshot.body, shell.line())
+        };
+        if let Action::Blocked(why) = action {
+            return Err(why.into());
+        }
+        if claim.and_then(|c| c.placement.as_ref()).is_some_and(|p| {
+            Path::new(&p.target) != snapshot.target
+                || snapshot.identity != Some((p.device, p.inode))
+        }) {
+            return Err("The recorded target changed. Review it manually.".into());
+        }
+        if claim.is_some() && action != Action::Present {
+            return Err("A recorded PATH line changed. Review it manually.".into());
+        }
+        let dependants = records.dependants(name);
+        let action = match op {
+            Operation::Setup if claim.is_some_and(|c| c.setup) => "unchanged",
+            Operation::Launcher(id, _) if dependants.contains(&id.as_str()) => "unchanged",
+            Operation::Setup | Operation::Launcher(..) => {
+                if action == Action::Present {
+                    "reuse"
+                } else {
+                    action.name()
+                }
+            }
+            Operation::Undo(id)
+                if claim.is_some_and(|c| c.setup)
+                    || (id != "all" && dependants.iter().any(|d| d != id)) =>
+            {
+                "keep"
+            }
+            _ if claim.is_some_and(|c| c.origin == Origin::Tadpole) => "remove",
+            _ => "keep",
+        };
+        Ok((action, Some(snapshot)))
+    };
+    match check() {
+        Ok((action, snapshot)) => {
+            choice.action = action;
+            choice.snapshot = snapshot;
+        }
+        Err(why) => choice.reason = Some(why),
+    }
+    choice
+}
+
+impl Plan {
+    fn read(
+        home: &Path,
+        s: &Sources,
+        operation: Operation,
+        selection: Selection,
+    ) -> Result<Self, String> {
+        let path = home.join(".tadpole/install.json");
+        crate::install_permissions::validate(home, &path)?;
+        if crate::install_permissions::needs_tightening(home, &path) {
+            return Err("Run setup to repair the install record permissions first.".into());
+        }
+        let manifest = Manifest::load(&path)?
+            .ok_or("Run tadpole setup first, then preview the shell files again.")?;
+        if manifest.foreign_launchers().next().is_some() {
+            return Err("Use the newer Tadpole that set up these programs.".into());
+        }
+        let records = recover(home, &manifest)?;
+        if records.launchers.values().any(|d| d.unresolved.is_some()) {
+            return Err("An earlier launcher reference needs review.".into());
+        }
+        let mut choices = Vec::new();
+        let mut evidence = Vec::new();
+        if operation.adding() {
+            for row in rows(home, s, &selection) {
+                let Some(shell) = Shell::from_name(&row.name) else {
+                    continue;
+                };
+                evidence.push(row.json());
+                if let Some(file) = row.file {
+                    choices.push(choice(
+                        home,
+                        s,
+                        shell,
+                        file,
+                        !row.evidence.binaries.is_empty(),
+                        &records,
+                        &operation,
+                    ));
+                }
+            }
+        } else {
+            for (name, line) in &records.lines {
+                let shell = line
+                    .shell
+                    .ok_or("An earlier shell file needs manual review.")?;
+                if matches!(&selection,Selection::Named(names) if !names.contains(&shell)) {
+                    continue;
+                }
+                if let Operation::Undo(id) = &operation {
+                    if !records
+                        .dependants(name)
+                        .iter()
+                        .any(|d| id == "all" || d == id)
+                    {
+                        continue;
+                    }
+                }
+                choices.push(choice(
+                    home,
+                    s,
+                    shell,
+                    name.into(),
+                    true,
+                    &records,
+                    &operation,
+                ));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for c in &choices {
+            if let Some(snap) = &c.snapshot {
+                if !seen.insert(&snap.target)
+                    || records.lines.iter().any(|(n, l)| {
+                        Path::new(n) != c.file
+                            && l.placement
+                                .as_ref()
+                                .is_some_and(|p| Path::new(&p.target) == snap.target)
+                    })
+                {
+                    return Err("Two startup paths share a target. Review them manually.".into());
+                }
+            }
+        }
+        let state = choices
+            .iter()
+            .map(|c| {
+                json!([
+                    c.json(&records),
+                    c.snapshot.as_ref().map(Snapshot::signature)
+                ])
+            })
+            .collect::<Vec<_>>();
+        let revision = steps_files::sha_of(&path).ok_or("Cannot read the install record.")?;
+        // SAFETY: geteuid takes no arguments.
+        let uid = unsafe { libc::geteuid() };
+        let fingerprint = sha256::hex(
+            json!([
+                format!("{operation:?}"),
+                format!("{selection:?}"),
+                home,
+                uid,
+                s.account,
+                s.inherited,
+                s.zdotdir,
+                s.xdg,
+                revision,
+                evidence,
+                state
+            ])
+            .to_string()
+            .as_bytes(),
+        );
+        Ok(Self {
+            operation,
+            selection,
+            manifest,
+            records,
+            choices,
+            fingerprint,
+        })
+    }
+
+    #[cfg(test)]
+    fn apply(&self, home: &Path, s: &Sources, consent: Consent<'_>) -> Result<Vec<String>, String> {
+        self.execute(
+            home,
+            consent,
+            || Ok((s.clone(), self.operation.clone())),
+            &mut BTreeMap::new(),
+        )
+    }
+
+    fn execute(
+        &self,
+        home: &Path,
+        consent: Consent<'_>,
+        refresh: impl FnOnce() -> Result<(Sources, Operation), String>,
+        status: &mut BTreeMap<PathBuf, &'static str>,
+    ) -> Result<Vec<String>, String> {
+        for c in &self.choices {
+            status.insert(
+                c.file.clone(),
+                if c.actionable() {
+                    "untouched"
+                } else {
+                    c.action
+                },
+            );
+        }
+        let mut accepted = Vec::new();
+        match consent {
+            Consent::Fingerprint(fp) => {
+                if fp != self.fingerprint {
+                    return Err("The shell plan changed. Preview it again.".into());
+                }
+                if self.choices.iter().any(|c| {
+                    c.action == "blocked"
+                        || (c.action == "unavailable"
+                            && matches!(self.selection, Selection::Named(_)))
+                        || c.snapshot.as_ref().is_some_and(|v| v.linked)
+                }) {
+                    return Err("A target needs review. Select safe files separately and confirm links in a terminal.".into());
+                }
+                accepted.extend(self.choices.iter().filter(|c| c.actionable()));
+            }
+            Consent::Ask(ask) => {
+                for c in self.choices.iter().filter(|c| c.actionable()) {
+                    status.insert(c.file.clone(), "declined");
+                    if ask(&format!(
+                        "{}\nProceed with this file? [y/N] ",
+                        c.describe(&self.operation, &self.records)
+                    ))
+                    .map_err(|e| e.human())?
+                    {
+                        if c.snapshot.as_ref().is_some_and(|v| v.linked)
+                            && !ask("Edit the resolved link target shown above? [y/N] ")
+                                .map_err(|e| e.human())?
+                        {
+                            continue;
+                        }
+                        status.insert(c.file.clone(), "untouched");
+                        accepted.push(c);
+                    }
+                }
+            }
+        }
+        if accepted.is_empty()
+            && self
+                .manifest
+                .records
+                .as_ref()
+                .is_none_or(|v| v.pending.is_none())
+        {
+            return Ok(vec![]);
+        }
+        let _lock = manifest::lock(home)?;
+        let (current_sources, operation) = refresh()?;
+        let current = Self::read(home, &current_sources, operation, self.selection.clone())?;
+        if current.fingerprint != self.fingerprint || current.manifest != self.manifest {
+            return Err("The plan changed. Review the new preview.".into());
+        }
+        if self.operation.adding() {
+            checked_shim(home, &self.manifest)?;
+        }
+        compatible(home)?;
+        let mut m = current.manifest;
+        journal::migrate(home, &mut m, current.records)?;
+        let mut done = Vec::new();
+        for (i, c) in accepted.iter().enumerate() {
+            let result = if self.operation.adding() {
+                if c.shell.file(home) != c.file {
+                    Err("Another profile takes precedence. Preview the plan again.".into())
+                } else {
+                    checked_shim(home, &m)
+                }
+            } else {
+                Ok(())
+            }
+            .and_then(|_| journal::apply(home, &mut m, c, &self.operation, i));
+            if let Err(reason) = result {
+                status.insert(c.file.clone(), "review");
+                let untouched = accepted[i + 1..]
+                    .iter()
+                    .map(|r| r.shell.name())
+                    .collect::<Vec<_>>();
+                return Err(format!("Completed {done:?}. Check {} before retrying. {reason} Untouched {untouched:?}.",c.shell.name()));
+            }
+            status.insert(c.file.clone(), "done");
+            done.push(c.shell.name().to_owned());
+        }
+        Ok(done)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Request {
+    pub selection: Selection,
+    pub launcher: Option<String>,
+    pub undo: bool,
+    pub fingerprint: Option<String>,
+    pub prompt: bool,
+    pub grant_single: bool,
+}
+
+impl Request {
+    pub fn run(
+        &self,
+        interactive: bool,
+        ask: &mut dyn FnMut(&str) -> Result<bool, CliError>,
+    ) -> Result<Output, CliError> {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| CliError::Usage("Shell plans need an absolute HOME.".into()))?;
+        let s = Sources::current();
+        let resolve = || match &self.launcher {
+            Some(id) => crate::launchers::shell_operation(
+                &crate::launchers::RealHost::PASSIVE,
+                id,
+                self.undo,
+            ),
+            None => Ok((Operation::Setup, String::new())),
+        };
+        let (operation, note) = resolve()?;
+        let prompt = self.prompt && interactive;
+        let mut out = if self.undo {
+            Output::ok(
+                json!({"outcome":"preview","steps":[],"changed":false,"dry_run":true}),
+                String::new(),
+            )
+        } else {
+            preview(&self.selection)?
+        };
+        out.json["shell_plan_version"] = json!(1);
+        let plan = match Plan::read(&home, &s, operation, self.selection.clone()) {
+            Ok(p) => p,
+            Err(why) => {
+                out.json["blocker"] = json!(why);
+                out.text.push_str(&format!("\n{why}"));
+                if self.fingerprint.is_some() || prompt || self.undo || self.grant_single {
+                    out.code = exit::REFUSED;
+                    out.json["outcome"] = json!("refused");
+                }
+                return Ok(out);
+            }
+        };
+        let details = plan
+            .choices
+            .iter()
+            .map(|c| c.describe(&plan.operation, &plan.records))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let plan_text=format!("Shell plan for this account\n{details}\n{note}\nApply with the same selection and --apply-shell-plan {}. Older helpers cannot change the new record.\n",plan.fingerprint);
+        out.json["shell_plan"] = json!({"fingerprint":plan.fingerprint,"rows":plan.choices.iter().map(|c|c.json(&plan.records)).collect::<Vec<_>>(),"relaunch":note});
+        if let Some(text) = out.text.strip_suffix("Nothing was changed.") {
+            out.text = text.to_owned();
+        }
+        out.text.push_str(&plan_text);
+        let consent = if self.grant_single
+            && matches!(&self.selection,Selection::Named(v) if v.len()==1)
+            && plan.choices.len() == 1
+            && !self.undo
+        {
+            Consent::Fingerprint(&plan.fingerprint)
+        } else if let Some(fp) = &self.fingerprint {
+            Consent::Fingerprint(fp)
+        } else if prompt {
+            eprintln!("{plan_text}");
+            Consent::Ask(ask)
+        } else {
+            out.text.push_str("Nothing was changed.");
+            return Ok(out);
+        };
+        out.json["dry_run"] = json!(false);
+        let mut status = BTreeMap::new();
+        let result = plan.execute(
+            &home,
+            consent,
+            || Ok((Sources::current(), resolve().map_err(|e| e.human())?.0)),
+            &mut status,
+        );
+        out.json["results"] =
+            json!(plan.choices.iter().map(|c|json!({
+            "shell":c.shell.name(), "file":c.file, "action":c.action, "status":status[&c.file]
+        })).collect::<Vec<_>>());
+        match result {
+            Ok(done) => {
+                out.json["changed"] = json!(
+                    !done.is_empty()
+                        || plan
+                            .manifest
+                            .records
+                            .as_ref()
+                            .is_some_and(|m| m.pending.is_some())
+                );
+                out.json["outcome"] = json!(if done.is_empty() {
+                    "nothing_to_do"
+                } else {
+                    "done"
+                });
+                out.json["completed"] = json!(done);
+                out.text
+                    .push_str(&format!("Completed: {}.", done.join(", ")));
+            }
+            Err(why) => {
+                out.code = exit::REFUSED;
+                out.text.push_str(&why);
+                out.json["reason"] = json!(why);
+                out.json["changed"] = json!(
+                    Manifest::load(&home.join(".tadpole/install.json"))
+                        .ok()
+                        .flatten()
+                        .as_ref()
+                        != Some(&plan.manifest)
+                );
+                out.json["outcome"] = json!("stopped");
+            }
+        }
+        Ok(out)
+    }
+}
+
+pub(crate) struct Removal {
+    choice: Choice,
+    pub detail: String,
+    pub linked: bool,
+}
+
+impl Removal {
+    pub fn run(&self, home: &Path, m: &mut Manifest) -> Result<bool, String> {
+        journal::apply(
+            home,
+            m,
+            &self.choice,
+            &Operation::Uninstall("all".into()),
+            0,
+        )?;
+        Ok(self.choice.action == "remove")
+    }
+}
+
+pub(crate) fn removals(home: &Path, m: &Manifest) -> Result<Vec<Removal>, String> {
+    crate::install_permissions::validate(home, &home.join(".tadpole/install.json"))?;
+    let records = m.records.as_ref().ok_or("No shell records.")?;
+    if records.pending.is_some() || records.launchers.values().any(|d| d.unresolved.is_some()) {
+        return Err("A PATH change needs review. Preview the shell plan and resolve it before uninstalling.".into());
+    }
+    let sources = Sources::current();
+    let op = Operation::Uninstall("all".into());
+    let mut result = Vec::new();
+    for (file, line) in records.lines.iter().rev() {
+        let shell = line
+            .shell
+            .ok_or("An old PATH line needs manual review first.")?;
+        let c = choice(home, &sources, shell, file.into(), true, records, &op);
+        if let Some(why) = &c.reason {
+            return Err(format!("Review {file} first. {why}"));
+        }
+        let linked = c.snapshot.as_ref().is_some_and(|p| p.linked) && c.action == "remove";
+        let detail = c.describe(&op, records);
+        result.push(Removal {
+            choice: c,
+            detail,
+            linked,
+        });
+    }
+    Ok(result)
+}
+
+/// An older record has no target identity. Do not follow a link to undo it.
+pub(crate) fn legacy_removal(
+    home: &Path,
+    file: &Path,
+    line: &str,
+) -> Result<Option<String>, String> {
+    let shell = if file == home.join(".zprofile") {
+        Shell::Zsh
+    } else if file == home.join(".config/fish/config.fish") {
+        Shell::Fish
+    } else {
+        Shell::Bash
+    };
+    const OLD_POSIX: &str = r#"export PATH="$HOME/.tadpole/shimbin:$PATH" # added by Tadpole"#;
+    if !allowed(home, file) || (line != shell.line() && (shell == Shell::Fish || line != OLD_POSIX))
+    {
+        return Err("Review this earlier shell record manually.".into());
+    }
+    let snapshot = Snapshot::read(home, file)?;
+    if !snapshot
+        .body
+        .split(|b| *b == b'\n')
+        .any(|l| l.strip_suffix(b"\r").unwrap_or(l) == line.as_bytes())
+    {
+        return Ok(None);
+    }
+    let sources = Sources::current();
+    if snapshot.linked
+        || redirected(home, &sources, shell)
+        || classify(&snapshot.body, line) != Action::Present
+    {
+        return Err("Review this earlier PATH line manually before removing it.".into());
+    }
+    Ok(Some(sha256::hex(
+        snapshot.signature().to_string().as_bytes(),
+    )))
+}
+
+/// Only recorded selections are actionable in ordinary doctor. No shells run.
+pub(crate) fn doctor(home: &Path) -> Vec<crate::commands::Check> {
+    use crate::commands::Check;
+    let Ok(Some(m)) = Manifest::load(&home.join(".tadpole/install.json")) else {
+        return vec![];
+    };
+    let records = m.shell_records();
+    let mut checks = Vec::new();
+    if records.pending.is_some() {
+        checks.push(Check::warn(
+            "shell-file",
+            "An interrupted PATH change needs review. Run tadpole setup --shells all.".into(),
+        ));
+    }
+    let sources = Sources::current();
+    for (file, line) in &records.lines {
+        let Some(shell) = line.shell else { continue };
+        let c = choice(
+            home,
+            &sources,
+            shell,
+            file.into(),
+            true,
+            &records,
+            &Operation::Setup,
+        );
+        if c.reason.is_some() || shell.file(home) != Path::new(file) {
+            checks.push(Check::warn("shell-file",format!("Review the recorded {} PATH line. {} Run tadpole setup --shell-plan --shell {}.",shell.name(),c.reason.as_deref().unwrap_or("Another login profile takes precedence."),shell.name())));
+        }
+    }
+    checks
+}
+
+/// The normal setup engine already owns the manifest lock. Never take it twice.
+pub(crate) fn single(home: &Path, m: &Manifest, shell: Shell) -> Result<Choice, String> {
+    if m.foreign_launchers().next().is_some()
+        || m.records.as_ref().is_some_and(|r| {
+            r.pending.is_some() || r.launchers.values().any(|v| v.unresolved.is_some())
+        })
+    {
+        return Err("An earlier PATH change needs review. Preview the shell plan first.".into());
+    }
+    // The legacy path checks its singleton record separately. It must also
+    // support retry after the old launcher saved its claim before appending.
+    let records = m.records.clone().unwrap_or_default();
+    let c = choice(
+        home,
+        &Sources::current(),
+        shell,
+        shell.file(home),
+        true,
+        &records,
+        &Operation::Setup,
+    );
+    if let Some(why) = c.reason {
+        return Err(why);
+    }
+    Ok(c)
+}
+
+impl Choice {
+    pub(crate) fn review(&self) -> Value {
+        let snapshot = self.snapshot.as_ref().expect("reviewed choice");
+        json!({"file":self.file,"line":self.shell.line(),"shell":self.shell.name(),
+            "is_symlink":snapshot.linked,"link_target":snapshot.linked.then_some(&snapshot.target),
+            "present":matches!(self.action,"reuse"|"unchanged"),
+            "review":sha256::hex(snapshot.signature().to_string().as_bytes())})
+    }
+
+    pub(crate) fn check_step(&self, add: bool) -> crate::setup::Check {
+        use crate::setup::Check;
+        let detail=format!("{} {} in {}. This affects every program reading the file. Uninstall removes only Tadpole's own line.",self.action,self.shell.line(),self.file.display());
+        if self.action == "unchanged" {
+            Check::Done(detail)
+        } else if !add {
+            Check::Skip(detail)
+        } else {
+            Check::Todo(detail)
+        }
+    }
+
+    pub(crate) fn apply_step(&self, home: &Path, m: &mut Manifest) -> Result<String, String> {
+        checked_shim(home, m)?;
+        compatible(home)?;
+        journal::apply(home, m, self, &Operation::Setup, 0)?;
+        Ok(format!(
+            "Recorded the {} PATH line in {}.",
+            self.shell.name(),
+            self.file.display()
+        ))
+    }
+}

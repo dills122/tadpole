@@ -47,7 +47,12 @@ pub trait Host {
 }
 
 /// The real Mac.
-pub struct RealHost;
+pub struct RealHost {
+    pub probe_login: bool,
+}
+impl RealHost {
+    pub const PASSIVE: Self = Self { probe_login: false };
+}
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -175,12 +180,25 @@ impl Host for RealHost {
     }
 
     fn login_shell_path(&self, interactive: bool) -> PathRead {
+        if !self.probe_login {
+            return PathRead::Unavailable(
+                "not probed. Use launchers verify with --probe-login-shell to run startup code"
+                    .into(),
+            );
+        }
         let Some(shell) = std::env::var_os("SHELL")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
         else {
             return PathRead::Unavailable("$SHELL is not set".into());
         };
+        if !shell.is_absolute() {
+            return PathRead::Unavailable("the login shell path is not absolute".into());
+        }
+        eprintln!(
+            "Warning: probing {} runs your shell startup code.",
+            shell.display()
+        );
         let name = shell
             .file_name()
             .and_then(|n| n.to_str())

@@ -9,6 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::manifest::PathLine as Recorded;
+use super::shell_inventory::write::single;
 use super::steps_files;
 use super::{Check, Consent, Ctx, Problem, Step};
 
@@ -133,7 +134,7 @@ pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, St
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Removal::NotFound),
         Err(e) => return Err(format!("Cannot read {}: {e}.", file.display())),
     };
-    if !lines_of(&bytes).any(|l| l == line.as_bytes()) {
+    if lines_of(&bytes).filter(|l| *l == line.as_bytes()).count() != 1 {
         return Ok(Removal::NotFound);
     }
     let kept: Vec<u8> = bytes
@@ -242,15 +243,6 @@ pub(crate) fn shim_placed(install_dir: &Path, manifest: &super::manifest::Manife
     file_ok && sha.is_some() && recorded == sha.as_deref()
 }
 
-/// Where `file` leads when it is a symbolic link, or `None` when it is not one. A line is added
-/// through a link only after it is shown and confirmed in a terminal.
-pub(crate) fn link_target(file: &Path) -> Option<PathBuf> {
-    fs::symlink_metadata(file)
-        .ok()
-        .filter(|m| m.file_type().is_symlink())
-        .map(|_| file.canonicalize().unwrap_or_else(|_| file.to_path_buf()))
-}
-
 pub struct PathLine;
 
 impl PathLine {
@@ -266,17 +258,6 @@ impl Step for PathLine {
         "path-line"
     }
     fn check(&self, ctx: &Ctx<'_>) -> Check {
-        if ctx.manifest.records.is_some() {
-            let reason = super::manifest::NEEDS_WRITER.to_owned();
-            return if ctx.flags.add_path_line {
-                Check::Refuse(Problem {
-                    what: reason,
-                    fix: "Run setup with a newer Tadpole.".into(),
-                })
-            } else {
-                Check::Skip(reason)
-            };
-        }
         let (shell, file) = match PathLine::target(ctx) {
             Ok(t) => t,
             Err(name) => {
@@ -291,9 +272,34 @@ impl Step for PathLine {
                 ));
             }
         };
+        let home = ctx.home.as_deref().expect("target needs HOME");
+        let review = match single(home, &ctx.manifest, shell) {
+            Ok(c) if ctx.manifest.records.is_some() => {
+                return c.check_step(ctx.flags.add_path_line)
+            }
+            Ok(c) => c.review(),
+            Err(what) if ctx.flags.add_path_line => {
+                return Check::Refuse(Problem {
+                    what,
+                    fix: "Review the shell files manually.".into(),
+                })
+            }
+            Err(why) => return Check::Skip(why),
+        };
         let line = shell.line();
         let recorded = ctx.manifest.path_line.as_ref();
-        if has_line(&file, line)
+        if recorded.is_some_and(|r| r.line != line || Path::new(&r.file) != file) {
+            let note="A different PATH line is recorded. Use setup --shell-plan with the intended --shell to keep the earlier undo record.";
+            return if ctx.flags.add_path_line {
+                Check::Refuse(Problem {
+                    what: note.into(),
+                    fix: "Preview the shell plan before applying it.".into(),
+                })
+            } else {
+                Check::Skip(note.into())
+            };
+        }
+        if review["present"] == true
             && recorded.is_some_and(|r| r.line == line && Path::new(&r.file) == file)
         {
             // `tadpole launchers setup` added it, and the person now asks setup for it too
@@ -306,7 +312,7 @@ impl Step for PathLine {
             }
             return Check::Done(format!("the line is in {}", ctx.tilde(&file)));
         }
-        if has_line(&file, line) {
+        if review["present"] == true {
             return Check::Todo(format!(
                 "note the line already in {} in the record (nothing is written to it)",
                 ctx.tilde(&file)
@@ -315,29 +321,25 @@ impl Step for PathLine {
         Check::Todo(format!("add one line to {}: {line}", ctx.tilde(&file)))
     }
     fn data(&self, ctx: &Ctx<'_>) -> Option<serde_json::Value> {
-        if ctx.manifest.records.is_some() {
-            return None;
-        }
-        let (shell, file) = PathLine::target(ctx).ok()?;
-        let link = link_target(&file);
-        Some(serde_json::json!({
-            "file": file.display().to_string(),
-            "line": shell.line(),
-            "shell": shell.name(),
-            "is_symlink": link.is_some(),
-            "link_target": link.map(|t| t.display().to_string()),
-            "present": has_line(&file, shell.line()),
-        }))
+        let (shell, _) = PathLine::target(ctx).ok()?;
+        Some(
+            single(ctx.home.as_deref()?, &ctx.manifest, shell)
+                .ok()?
+                .review(),
+        )
     }
     fn consent(&self, ctx: &Ctx<'_>) -> Consent {
         let Ok((shell, file)) = PathLine::target(ctx) else {
             return Consent::Default;
         };
-        if has_line(&file, shell.line()) {
+        let Some(review) = self.data(ctx) else {
+            return Consent::Default;
+        };
+        if review["present"] == true {
             return Consent::Default; // nothing is written to the file
         }
         let shown = ctx.tilde(&file);
-        let link = link_target(&file);
+        let link = review["link_target"].as_str().map(PathBuf::from);
         let link_note = link
             .as_ref()
             .map(|t| {
@@ -366,6 +368,15 @@ impl Step for PathLine {
             what: "Cannot tell which shell file to edit.".into(),
             fix: "Pass `--shell zsh`, `bash` or `fish`.".into(),
         })?;
+        if ctx.manifest.records.is_some() {
+            let home = ctx.home.as_deref().expect("target needs HOME");
+            return single(home, &ctx.manifest, shell)
+                .and_then(|c| c.apply_step(home, &mut ctx.manifest))
+                .map_err(|what| Problem {
+                    what,
+                    fix: "Review the shell plan again.".into(),
+                });
+        }
         let line = shell.line();
         // Did setup create the file for the line (#516)? A file that was already there, or a
         // line only noted, is never "created", so uninstall never removes such a file.
@@ -387,6 +398,12 @@ impl Step for PathLine {
             })?;
             (true, created)
         };
+        ctx.manifest.appended = wrote
+            || ctx.manifest.path_line.as_ref().is_some_and(|p| {
+                p.file == file.to_string_lossy()
+                    && p.line == line
+                    && (ctx.manifest.appended || p.by_launchers)
+            });
         ctx.manifest.path_line = Some(Recorded {
             file: file.display().to_string(),
             line: line.to_string(),
@@ -405,6 +422,9 @@ impl Step for PathLine {
         })
     }
     fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem> {
+        if ctx.manifest.records.is_some() {
+            return Ok(()); // journal::apply checked both the resulting file and the saved record
+        }
         match &ctx.manifest.path_line {
             Some(r) if has_line(Path::new(&r.file), &r.line) => Ok(()),
             _ => Err(Problem {

@@ -1,7 +1,7 @@
 use super::*;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
-fn fixture(home: &Path) -> Sources {
+pub(super) fn fixture(home: &Path) -> Sources {
     let bin = home.join("bin");
     fs::create_dir(&bin).unwrap();
     for name in ["fish", "zsh", "bash", "nu"] {

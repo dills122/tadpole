@@ -239,7 +239,8 @@ fn a_line_already_there_is_only_recorded_and_the_file_is_not_touched() {
     let body = format!("# mine\n{ZSH_LINE}\nalias g=git\n");
     fs::write(&zprofile, &body).unwrap();
     let fake = claude_desktop(home.path());
-    // `--yes` without `--add-path-line` is enough: nothing is added to the shell file.
+    // S128: accepting defaults alone cannot add a launcher dependency.
+    let before = install_bytes(home.path());
     let out = setup(
         &fake,
         "claude_desktop",
@@ -248,6 +249,10 @@ fn a_line_already_there_is_only_recorded_and_the_file_is_not_touched() {
             ..WireOptions::default()
         },
     );
+    assert_eq!(out.json["outcome"], "skipped");
+    assert_eq!(install_bytes(home.path()), before);
+    assert_eq!(fs::read_to_string(&zprofile).unwrap(), body);
+    let out = setup(&fake, "claude_desktop", app_yes());
     assert_eq!(out.json["outcome"], "done", "{}", out.text);
     assert_eq!(
         statuses(&out),
@@ -837,9 +842,9 @@ fn without_a_known_shell_the_recorded_line_is_reused() {
 }
 
 #[test]
-fn the_record_is_written_before_the_line_and_put_back_when_the_line_fails() {
+fn a_directory_in_place_of_the_profile_stops_before_recording() {
     let home = set_up_home();
-    // A folder where the shell file should be: appending to it fails after the record is saved.
+    // A folder where the shell file should be must fail during preflight.
     fs::create_dir(home.path().join(".zprofile")).unwrap();
     let fake = claude_desktop(home.path());
     let before = install_bytes(home.path());
@@ -851,10 +856,9 @@ fn the_record_is_written_before_the_line_and_put_back_when_the_line_fails() {
         .collect();
     assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
     assert_eq!(out.code, exit::FAILURE);
-    assert_eq!(
-        renames.len(),
-        2,
-        "the record first, then the record put back: {renames:?}"
+    assert!(
+        renames.is_empty(),
+        "preflight changed the record: {renames:?}"
     );
     assert_eq!(install_bytes(home.path()), before);
 }

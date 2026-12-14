@@ -82,6 +82,9 @@ pub struct Manifest {
     pub files: Vec<FileEntry>,
     pub path_line: Option<PathLine>,
     pub records: Option<Records>,
+    /// Only a successful v1 append provides this evidence. Older setup could
+    /// merely note an existing line, without writing anything.
+    pub appended: bool,
     pub agents: Vec<AgentEntry>,
     pub app_path: Option<String>,
     /// Repositories setup itself enrolled (not ones the user had already enrolled), by path.
@@ -105,6 +108,7 @@ impl Manifest {
             files: Vec::new(),
             path_line: None,
             records: None,
+            appended: false,
             agents: Vec::new(),
             app_path: None,
             repos: Vec::new(),
@@ -145,6 +149,9 @@ impl Manifest {
                 .chain(self.foreign.iter().map(|(id, v)| (id.clone(), v.clone())))
                 .collect::<serde_json::Map<String, Value>>(),
         });
+        if self.appended && self.path_line.is_some() {
+            doc["path_line"]["appended"] = json!(true);
+        }
         if let Some(records) = &self.records {
             doc["shell_records"] = records.json();
         }
@@ -262,6 +269,7 @@ impl Manifest {
             _ => return Err("its shell records do not match the layout".into()),
         };
         let manifest = Manifest {
+            appended: doc["path_line"]["appended"] == true,
             records,
             version: text_field("version")?,
             created_at: text_field("created_at")?,

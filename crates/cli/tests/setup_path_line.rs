@@ -33,7 +33,11 @@ impl Home {
             &self.path().join("none.sock"),
             &line,
             None,
-            &[("HOME", self.path().as_os_str() as &OsStr)],
+            &[
+                ("HOME", self.path().as_os_str() as &OsStr),
+                ("ZDOTDIR", self.path().as_os_str()),
+                ("XDG_CONFIG_HOME", self.path().join(".config").as_os_str()),
+            ],
             None,
         )
     }
@@ -233,4 +237,107 @@ fn full_dry_run_includes_inventory_with_existing_steps() {
         .any(|s| s["id"] == "path-line"));
     assert!(plan["shell_inventory"].is_array());
     assert!(!home.path().join(".tadpole").exists());
+}
+
+#[test]
+fn an_explicit_plan_rechecks_both_files_before_writing_and_preserves_legacy_ownership() {
+    let home = Home::new();
+    let h = home.path();
+    support::executable(
+        &home.stubs.path().join("tadpole"),
+        "#!/bin/sh\n# Tadpole:install.json:shell-records:v2\n",
+    );
+    let install = home.run(&["--yes", "--shell", "bash"]);
+    assert_eq!(install.code, 0, "{}{}", install.stdout, install.stderr);
+    let z = h.join(".zprofile");
+    let bash = h.join(".profile");
+    let record = h.join(".tadpole/install.json");
+    std::fs::write(&bash, b"\xff# keep\r\n").unwrap();
+    let old = std::fs::read(&record).unwrap();
+    let run = |args: &[&str]| {
+        let mut flags = vec!["setup", "--shell", "zsh", "--shell", "bash", "--json"];
+        flags.extend_from_slice(args);
+        tadpole_with(
+            &h.join("none.sock"),
+            &flags,
+            None,
+            &[
+                ("HOME", h.as_os_str()),
+                ("ZDOTDIR", h.as_os_str()),
+                ("XDG_CONFIG_HOME", h.join(".config").as_os_str()),
+            ],
+            None,
+        )
+    };
+    let preview = || {
+        let out = run(&["--dry-run"]);
+        assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+        let j: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        j["shell_plan"]["fingerprint"]
+            .as_str()
+            .expect("fingerprint")
+            .to_owned()
+    };
+    let fp = preview();
+    let plain = run(&["--yes"]);
+    assert_eq!(plain.code, 0);
+    assert!(!z.exists());
+    assert_eq!(std::fs::read(&record).unwrap(), old);
+    std::fs::write(&z, b"PROFILE_SECRET_7491").unwrap();
+    let stale = run(&["--apply-shell-plan", &fp]);
+    assert_ne!(stale.code, 0);
+    assert_eq!(std::fs::read(&bash).unwrap(), b"\xff# keep\r\n");
+    assert_eq!(std::fs::read(&record).unwrap(), old);
+    let update = run(&["--apply-shell-plan", &preview()]);
+    assert_eq!(update.code, 0, "{}{}", update.stdout, update.stderr);
+    assert!(!update.stdout.contains("PROFILE_SECRET_7491"));
+    assert!(!update.stderr.contains("PROFILE_SECRET_7491"));
+    for path in [&z, &bash] {
+        let body = std::fs::read(path).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&body)
+                .matches("# added by Tadpole")
+                .count(),
+            1
+        );
+    }
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    assert_eq!(doc["schema"], 2);
+    assert_eq!(doc["shell_records"]["lines"].as_object().unwrap().len(), 2);
+    assert!(doc["shell_records"]["pending"].is_null());
+    assert!(!h.join(".bash_profile").exists());
+}
+
+#[test]
+fn single_setup_never_follows_a_redirect_even_with_a_grant() {
+    let home = Home::new();
+    let redirect = tempfile::tempdir().unwrap();
+    let out = tadpole_with(
+        &home.path().join("none.sock"),
+        &[
+            "setup",
+            "--from",
+            home.stubs.path().to_str().unwrap(),
+            "--no-service",
+            "--yes",
+            "--add-path-line",
+            "--shell",
+            "zsh",
+        ],
+        None,
+        &[
+            ("HOME", home.path().as_os_str()),
+            ("ZDOTDIR", redirect.path().as_os_str()),
+        ],
+        None,
+    );
+    assert_ne!(out.code, 0);
+    assert!(
+        out.stdout.contains("Redirected"),
+        "{}{}",
+        out.stdout,
+        out.stderr
+    );
+    assert!(!home.path().join(".zprofile").exists());
+    assert!(!redirect.path().join(".zprofile").exists());
 }

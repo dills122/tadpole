@@ -198,7 +198,8 @@ fn dependants(m: &Manifest) -> String {
 /// The recorded programs that are apps (they read the login shell's PATH when they open), by
 /// name, in the record's order.
 fn apps_wired(m: &Manifest) -> Vec<String> {
-    m.launchers
+    m.shell_records()
+        .launchers
         .keys()
         .filter(|id| crate::launchers::is_app(id))
         .map(|id| crate::launchers::display_name(id).to_string())
@@ -253,17 +254,31 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
     }
     if let Some(pl) = &m.path_line {
         let (file, line, created) = (PathBuf::from(&pl.file), pl.line.clone(), pl.created);
+        let uncertain = !m.appended && !pl.by_launchers && !pl.created;
         // The line and every launcher record that relies on it go together (audit G11): a stop
         // later in the run must not leave `launchers list` saying "wired" to a line that is gone.
         let drop_line = {
             let (file, line) = (pl.file.clone(), pl.line.clone());
             move |m: &mut Manifest| {
                 m.path_line = None;
+                m.appended = false;
                 m.launchers
                     .retain(|_, r| !(r.file == file && r.line == line));
             }
         };
-        out.push(Planned {
+        let review = crate::setup::shell_inventory::write::legacy_removal(&env.home, &file, &line);
+        if uncertain {
+            let note=format!("Leave {} for manual review. An older setup may only have noted a line already there.{}",tilde(&env.home,&file),dependants(m));
+            out.push(Planned {
+                id: "path-line",
+                plan: note.clone(),
+                run: Box::new(move |_, m| {
+                    drop_line(m);
+                    Ok(Done::Left(note.clone()))
+                }),
+            });
+        } else {
+            out.push(Planned {
             id: "path-line",
             plan: format!(
                 "remove the one line setup added to {} (only if it is still exactly that line){}{}",
@@ -271,7 +286,11 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
                 if created { ", and the file itself if setup created it and nothing else is in it" } else { "" },
                 dependants(m)
             ),
-            run: Box::new(move |env, m| match path_line::remove_line(&file, &line, created)? {
+            run: Box::new(move |env, m| {
+                let now=crate::setup::shell_inventory::write::legacy_removal(&env.home,&file,&line)?;
+                if review.as_ref().map_err(Clone::clone)? != &now {return Err("The startup file changed. Review it again.".into());}
+                let removal=if now.is_none(){Removal::NotFound}else{path_line::remove_line(&file,&line,created)?};
+            match removal {
                 Removal::Removed => {
                     drop_line(m);
                     Ok(Done::Removed(format!(
@@ -294,8 +313,10 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
                         tilde(&env.home, &file)
                     )))
                 }
+            }
             }),
         });
+        }
     }
     let has_app_agent = m.agents.iter().any(|a| a.label == APP_LABEL);
     if has_app_agent || m.app_path.is_some() {
@@ -507,14 +528,20 @@ pub fn run(
             })
         }
     };
-    if manifest.records.is_some() {
-        let why = crate::setup::manifest::NEEDS_WRITER;
-        return Ok(Output {
-            json: json!({"outcome":"refused","reason":why,"dry_run":opts.dry_run,"steps":[]}),
-            text: format!("Cannot uninstall. {why} Nothing was changed."),
-            code: exit::REFUSED,
-        });
-    }
+    let removals = if manifest.records.is_some() {
+        match crate::setup::shell_inventory::write::removals(&env.home, &manifest) {
+            Ok(v) => v,
+            Err(why) => {
+                return Ok(Output {
+                    json: json!({"outcome":"refused","reason":why,"dry_run":opts.dry_run,"steps":[]}),
+                    text: format!("Cannot uninstall. {why} Nothing was changed."),
+                    code: exit::REFUSED,
+                })
+            }
+        }
+    } else {
+        vec![]
+    };
     // #581 item 3: a program a newer Tadpole wired in a way this version does not know cannot be
     // undone here, and removing the record that lists it would leave it wired with no record.
     let newer: Vec<&str> = manifest
@@ -534,7 +561,26 @@ pub fn run(
             code: exit::REFUSED,
         });
     }
-    let planned = plan(env, &manifest, opts.purge);
+    let linked: Vec<_> = removals
+        .iter()
+        .filter(|r| r.linked)
+        .map(|r| r.detail.clone())
+        .collect();
+    let mut planned = plan(env, &manifest, opts.purge);
+    planned.splice(
+        0..0,
+        removals.into_iter().map(|r| Planned {
+            id: "path-line",
+            plan: r.detail.clone(),
+            run: Box::new(move |env, m| {
+                if r.run(&env.home, m)? {
+                    Ok(Done::Removed(r.detail.clone()))
+                } else {
+                    Ok(Done::Left(format!("Left for you. {}", r.detail)))
+                }
+            }),
+        }),
+    );
     let dirs = purge_dirs(&env.home);
     let heading = if opts.dry_run {
         "Tadpole uninstall (dry run: nothing will be changed)"
@@ -607,6 +653,24 @@ pub fn run(
         }
     }
 
+    for detail in linked {
+        if !interactive || opts.yes {
+            return Ok(Output {
+                json: doc(&lines, "refused", false),
+                text: render(
+                    &lines,
+                    "Run uninstall in a terminal without --yes to confirm the linked target.",
+                ),
+                code: exit::REFUSED,
+            });
+        }
+        if !ask(&format!("{detail}\nEdit this linked target? [y/N] "))? {
+            return Ok(Output::ok(
+                doc(&lines, "declined", false),
+                render(&lines, "Nothing was changed."),
+            ));
+        }
+    }
     // Apply under the record lock, from the record as it is now (#581 item 1, audit G2): a
     // `tadpole launchers setup` or `undo` (or another setup) may have written it while the
     // question was open. The plan shown is carried out only when the record is still the one it
@@ -1082,6 +1146,7 @@ mod tests {
         let rc = home.path().join(".zprofile");
         let line = "export PATH=\"$HOME/.tadpole/shimbin:$PATH\" # added by Tadpole";
         fs::write(&rc, format!("# mine\n{line}\nalias g=git\n")).unwrap();
+        m.appended = true;
         m.path_line = Some(PathLine {
             file: rc.display().to_string(),
             line: line.into(),
@@ -1659,6 +1724,32 @@ mod tests {
     }
 
     #[test]
+    fn uninstall_does_not_claim_a_marker_merely_noted_in_a_legacy_record() {
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        let file = home.path().join(".bash_profile");
+        let before = format!("# my choice\r\n{ZLINE}\n");
+        fs::write(&file, &before).unwrap();
+        m.path_line = Some(PathLine {
+            file: file.display().to_string(),
+            line: ZLINE.into(),
+            created: false,
+            by_launchers: false,
+        });
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let out = go(
+            home.path(),
+            &Fake::default(),
+            yes(),
+            false,
+            &mut |_| panic!(),
+        );
+        assert_eq!(out.code, exit::OK);
+        assert!(out.text.contains("manual review"));
+        assert_eq!(fs::read(&file).unwrap(), before.as_bytes());
+    }
+
+    #[test]
     fn an_emptied_bash_profile_that_hides_profile_is_said_and_kept_g9() {
         // Audit G9: alpha.1 always made ~/.bash_profile (#516) and recorded no `created`, so
         // uninstall cannot tell it made the file. It keeps it, and says what it does to bash.
@@ -1674,6 +1765,8 @@ mod tests {
             if let Some(o) = other {
                 fs::write(home.path().join(o), "export A=1\n").unwrap();
             }
+            // Proof of adding the line is separate from proof of creating the file.
+            m.appended = true;
             m.path_line = Some(PathLine {
                 file: rc.display().to_string(),
                 line: ZLINE.into(),

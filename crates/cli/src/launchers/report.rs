@@ -147,6 +147,7 @@ pub fn list(
             .map(|r| launcher_json(r, false, wired, &home))
             .collect(),
     );
+    doc["shell_plan_version"] = json!(1);
     doc["not_installed"] = Value::Array(absent.iter().map(|r| json!(r.entry.id)).collect());
 
     let mut lines = Vec::new();

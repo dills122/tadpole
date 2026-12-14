@@ -124,7 +124,7 @@ impl Records {
             .collect()
     }
 
-    pub(super) fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         let lines = self.lines.iter().map(|(file,p)| (file.clone(),json!({
             "shell": p.shell.map(Shell::name), "line":p.line, "created":p.created,
             "setup":p.setup, "origin":p.origin.name(),
@@ -151,7 +151,7 @@ impl Records {
 
     /// Require a lossless round trip. Extra safety fields, duplicate references,
     /// malformed booleans and unknown origins must never disappear on the next save.
-    pub(super) fn decode(value: &Value) -> Option<Self> {
+    pub(crate) fn decode(value: &Value) -> Option<Self> {
         let mut records = Self::default();
         for (file, p) in value["lines"].as_object()? {
             let line = p["line"].as_str()?.to_owned();
