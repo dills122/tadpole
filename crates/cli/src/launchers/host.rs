@@ -36,6 +36,9 @@ pub trait Host {
     fn lookup_dirs(&self) -> Vec<PathBuf>;
     /// Whether `path` is a file (or a link to one) the user could run.
     fn is_file(&self, path: &Path) -> bool;
+    fn executable(&self, path: &Path) -> bool {
+        self.is_file(path)
+    }
     /// The path with its symlinks resolved, or `None` when it cannot be.
     fn resolve(&self, path: &Path) -> Option<PathBuf>;
     /// Every process of this user, or `None` when the list cannot be read.
@@ -148,6 +151,10 @@ impl Host for RealHost {
         path.is_file()
     }
 
+    fn executable(&self, path: &Path) -> bool {
+        crate::setup::shell_inventory::executable(path)
+    }
+
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
         path.canonicalize().ok()
     }
@@ -212,25 +219,31 @@ impl Host for RealHost {
                 "the login shell `{name}` is not one Tadpole knows how to ask"
             ));
         }
-        // One variable only, between marks, so a prompt or a message the shell prints does not
-        // matter. `"$PATH"` is colon-joined in fish as well.
-        let script = format!("printf '%s' '{MARK_OPEN}'\"$PATH\"'>'");
-        let mut args: Vec<&std::ffi::OsStr> = vec!["-l".as_ref()];
-        if interactive {
-            args.push("-i".as_ref());
-        }
-        args.push("-c".as_ref());
-        args.push(script.as_ref());
-        let Some(out) = capture_path(&shell, &args, SHELL_TIMEOUT) else {
-            return PathRead::Unavailable(format!(
-                "the login shell `{name}` did not answer within {} seconds",
-                SHELL_TIMEOUT.as_secs()
-            ));
-        };
-        match path_from_marked(&String::from_utf8_lossy(&out)) {
-            Some(entries) => PathRead::Entries(entries),
-            None => PathRead::Unavailable(format!("the login shell `{name}` printed no PATH")),
-        }
+        probe_login(&shell, interactive)
+    }
+}
+
+/// Only call after choosing the executable and obtaining any required consent.
+pub(super) fn probe_login(shell: &Path, interactive: bool) -> PathRead {
+    let name = shell.file_name().unwrap_or_default().to_string_lossy();
+    // One variable only, between marks, so a prompt or a message the shell prints does not
+    // matter. `"$PATH"` is colon-joined in fish as well.
+    let script = format!("printf '%s' '{MARK_OPEN}'\"$PATH\"'>'");
+    let mut args: Vec<&std::ffi::OsStr> = vec!["-l".as_ref()];
+    if interactive {
+        args.push("-i".as_ref());
+    }
+    args.push("-c".as_ref());
+    args.push(script.as_ref());
+    let Some(out) = capture_path(shell, &args, SHELL_TIMEOUT) else {
+        return PathRead::Unavailable(format!(
+            "the login shell `{name}` did not answer within {} seconds",
+            SHELL_TIMEOUT.as_secs()
+        ));
+    };
+    match path_from_marked(&String::from_utf8_lossy(&out)) {
+        Some(entries) => PathRead::Entries(entries),
+        None => PathRead::Unavailable(format!("the login shell `{name}` printed no PATH")),
     }
 }
 
@@ -354,11 +367,8 @@ pub fn path_from_marked(text: &str) -> Option<Vec<String>> {
 }
 
 fn split_path(value: &str) -> Vec<String> {
-    value
-        .split(':')
-        .filter(|e| !e.is_empty())
-        .map(str::to_owned)
-        .collect()
+    // Empty components depend on the current directory of the sampled process.
+    value.split(':').map(str::to_owned).collect()
 }
 
 #[cfg(test)]

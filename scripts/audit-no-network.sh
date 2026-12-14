@@ -40,6 +40,8 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=lib-sparkle.sh
 . "$HERE/scripts/lib-sparkle.sh"
+# shellcheck source=lib-safe-tmp.sh
+. "$HERE/scripts/lib-safe-tmp.sh"
 ROOT=""
 APP_PATH=""
 while [ $# -gt 0 ]; do
@@ -97,15 +99,16 @@ rule1() {
     local label="no network crate in the dependency tree of the shipped programs"
     if ! command -v cargo >/dev/null 2>&1; then fail 1 "$label (cargo not found, so this could not be checked)"; return; fi
     if [ ! -f "$ROOT/Cargo.toml" ]; then fail 1 "$label (no Cargo.toml in the root)"; return; fi
-    local pkg tree found="" err
-    err="$(mktemp "${TMPDIR:-/tmp}/audit-tree.XXXXXX")" || { fail 1 "$label (could not make a scratch file)"; return; }
+    local pkg tree found="" err dir
+    dir="$(safe_tmp_dir audit-tree)" || { fail 1 "$label (could not make a scratch folder)"; return; }
+    err="$dir/err"
     for pkg in $SHIPPED_PACKAGES; do
         if ! tree="$(cargo tree --offline --manifest-path "$ROOT/Cargo.toml" -p "$pkg" -e normal --target all --prefix none -f '{p}' 2>"$err")"; then
-            fail 1 "$label (cargo tree failed for $pkg: $(head -n 1 "$err"))"; rm -f "$err"; return
+            fail 1 "$label (cargo tree failed for $pkg: $(head -n 1 "$err"))"; safe_rm_rf "$dir"; return
         fi
         found="$found$(printf '%s\n' "$tree" | awk '{print $1}' | sort -u | grep -Fx -e "$(printf '%s\n' "$DENY_CRATES" | tr ' ' '\n')" | sed "s|^|$pkg depends on |")"$'\n'
     done
-    rm -f "$err"
+    safe_rm_rf "$dir"
     found="$(printf '%s' "$found" | sed '/^$/d')"
     if [ -z "$found" ]; then pass 1 "$label"; else fail 1 "$label"; printf '%s\n' "$found" | sed 's|^|     |'; fi
 }

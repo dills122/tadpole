@@ -71,6 +71,7 @@ commands:
                        `launchers setup` added it and no other program set up still relies on it.
                        --expect-line says what the preview you agreed to showed for the line; the
                        run stops, changing nothing, when its own plan differs.
+  doctor --shells      Show Git order, shell files and launcher reach. No shell starts by default.
   doctor               Check the shim, the service and the repository markers; say what to fix.
     --shim-dir <dir>   Also check the shim installed in <dir> (default: look along PATH).
   trust                Print the facts about this Tadpole to check or paste into an issue: version,
@@ -376,6 +377,9 @@ pub enum Command {
     Trust {
         paths: bool,
     },
+    ShellDoctor {
+        probe: Option<Shell>,
+    },
     Doctor {
         shim_dir: Option<String>,
     },
@@ -482,11 +486,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut bulk = None;
     let mut fingerprint = None;
     let mut shell_plan = false;
+    let mut doctor_shells = false;
+    let mut probe_shell = None;
     // The first setup-only option given, to refuse it on any other command.
     let mut setup_given: Option<&'static str> = None;
     let mut help = false;
     let mut version = false;
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json = true,
@@ -545,14 +551,31 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 }
             }
             "--shells" => {
-                if bulk.is_some() {
+                if bulk.is_some() || doctor_shells {
                     return Err(CliError::Usage("Give --shells only once.".into()));
+                }
+                if !matches!(args.peek().map(String::as_str), Some("detected" | "all")) {
+                    doctor_shells = true;
+                    continue;
                 }
                 bulk = Some(match args.next().as_deref() {
                     Some("detected") => Selection::Detected,
                     Some("all") => Selection::All,
                     _ => return Err(CliError::Usage("--shells needs detected or all.".into())),
                 });
+            }
+            "--probe-shell" => {
+                if probe_shell.is_some() {
+                    return Err(CliError::Usage("Probe one shell at a time.".into()));
+                }
+                probe_shell = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(Shell::from_name)
+                        .ok_or_else(|| {
+                            CliError::Usage("--probe-shell needs zsh, bash or fish.".into())
+                        })?,
+                );
             }
             "--shell" => {
                 let name = args
@@ -679,6 +702,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             None => Ok(()),
         }
     };
+    if doctor_shells || probe_shell.is_some() {
+        if name != "doctor"
+            || !doctor_shells
+            || !rest.is_empty()
+            || shell_plan
+            || fingerprint.is_some()
+        {
+            return Err(CliError::Usage(
+                "Use doctor --shells [--probe-shell zsh|bash|fish] or setup --shells detected|all."
+                    .into(),
+            ));
+        }
+        only(&[])?;
+        return Ok(make(Command::ShellDoctor { probe: probe_shell }));
+    }
     if repeated
         || bulk.is_some()
         || fingerprint.is_some()
@@ -1608,6 +1646,35 @@ mod tests {
             assert!(p(&["launchers", sub]).is_err(), "{sub}");
         }
         assert!(p(&["status", "--all"]).is_err());
+    }
+
+    #[test]
+    fn shell_doctor_is_a_separate_opt_in() {
+        assert!(p(&["doctor", "--shells", "--json"]).is_ok());
+        assert!(p(&["doctor", "--shells", "--shell-plan"]).is_err());
+        assert!(p(&["doctor", "--shells", "--apply-shell-plan", &"a".repeat(64)]).is_err());
+        assert!(p(&["--shells", "doctor", "--probe-shell", "zsh"]).is_ok());
+        for args in [
+            &["doctor", "--probe-shell", "zsh"][..],
+            &["doctor", "--shells", "--probe-shell", "/tmp/zsh"],
+            &["doctor", "--shells", "--probe-shell", "tcsh"],
+            &[
+                "doctor",
+                "--shells",
+                "--probe-shell",
+                "bash",
+                "--probe-shell",
+                "fish",
+            ],
+            &["doctor", "--shells", "--shells"],
+            &["doctor", "--shells", "all"],
+            &["doctor", "--shells", "--yes"],
+            &["setup", "--shells"],
+            &["setup", "--shells", "all", "--probe-shell", "zsh"],
+            &["status", "--shells"],
+        ] {
+            assert!(p(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

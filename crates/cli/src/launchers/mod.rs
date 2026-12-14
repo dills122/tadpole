@@ -20,6 +20,7 @@
 mod catalog;
 mod host;
 mod report;
+pub(crate) mod shell_doctor;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -225,7 +226,7 @@ impl<'a> Scan<'a> {
             PathRead::Entries(entries) => {
                 let git_dir = entries
                     .iter()
-                    .find(|d| self.host.is_file(&Path::new(d).join("git")))
+                    .find(|d| !d.is_empty() && self.host.is_file(&Path::new(d).join("git")))
                     .cloned();
                 match git_dir {
                     Some(d) if self.same_dir(Path::new(&d), &self.shim_dir) => Reach::Shim,

@@ -24,6 +24,33 @@ fn row(home: &Path, s: &Sources, shell: Shell) -> Row {
 }
 
 #[test]
+fn shell_doctor_distinguishes_missing_lines_from_redirected_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let mut sources = fixture(home);
+    let file = home.join(".zprofile");
+    fs::write(&file, Shell::Zsh.line()).unwrap();
+    let profiles = profiles_from(home, &sources);
+    assert_eq!(profiles.len(), 3);
+    for profile in profiles {
+        assert_eq!(profile.present, Some(profile.shell == Shell::Zsh));
+        assert_eq!(profile.blocker, None);
+    }
+    sources.zdotdir = Some(home.join("alternate"));
+    sources.xdg = Some(home.join("other"));
+    for profile in profiles_from(home, &sources) {
+        let redirect = match profile.shell {
+            Shell::Zsh => "ZDOTDIR",
+            Shell::Fish => "XDG_CONFIG_HOME",
+            Shell::Bash => continue,
+        };
+        assert_eq!(profile.present, None);
+        assert!(profile.blocker.unwrap().contains(redirect));
+    }
+    assert_eq!(fs::read_to_string(file).unwrap(), Shell::Zsh.line());
+}
+
+#[test]
 fn account_wins_and_only_specific_files_recommend_bash() {
     let dir = tempfile::tempdir().unwrap();
     let h = dir.path();

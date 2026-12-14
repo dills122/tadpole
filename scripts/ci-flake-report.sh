@@ -20,6 +20,9 @@
 # (runner starvation is `ci-retry.yml`'s business), only `failure` is.
 set -u
 
+# shellcheck source=lib-safe-tmp.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib-safe-tmp.sh"
+
 earlier_failures() {
     local final="$1" earlier="$2"
     jq -rs --slurpfile final "$final" '
@@ -53,10 +56,13 @@ run_report() {
     local repo="$1" run="$2" sha="${3:-}" final attempt k jobs id name logs
     final="$(gh api "repos/$repo/actions/runs/$run" --jq '.run_attempt')" || return 0
     [ "${final:-1}" -gt 1 ] 2>/dev/null || return 0
-    jobs="$(mktemp)"
+    # REPORT_TMP is global on purpose: the EXIT trap runs after this function has returned.
+    REPORT_TMP="$(safe_tmp_dir flake-report)" || return 0
+    trap 'safe_rm_rf "${REPORT_TMP:-}" 2>/dev/null || true' EXIT
+    jobs="$REPORT_TMP/final.json"
     gh api --paginate "repos/$repo/actions/runs/$run/attempts/$final/jobs?per_page=100" >"$jobs" || return 0
     for ((k = 1; k < final; k++)); do
-        earlier="$(mktemp)"
+        earlier="$REPORT_TMP/earlier.$k.json"
         gh api --paginate "repos/$repo/actions/runs/$run/attempts/$k/jobs?per_page=100" >"$earlier" || continue
         while read -r name; do
             [ -n "$name" ] || continue
@@ -67,7 +73,7 @@ run_report() {
         done < <(earlier_failures "$jobs" "$earlier")
         rm -f "$earlier"
     done
-    rm -f "$jobs"
+    safe_rm_rf "$REPORT_TMP"
 }
 
 case "${1:-}" in

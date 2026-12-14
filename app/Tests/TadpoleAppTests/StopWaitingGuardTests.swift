@@ -23,15 +23,15 @@ final class StopWaitingGuardTests: XCTestCase {
         let run = Task { await setup.setUp() }
         await Wait.until("setup runner holds the run") { runner.entered }
         XCTAssertTrue(app.isBusyWithWork)
-        XCTAssertFalse(quit.request())
+        XCTAssertFalse(quit.request(source: .menu))
         XCTAssertEqual(sheets.closes, 0)
         clock.instant = clock.instant.advanced(by: .seconds(300))
         setup.requestStopWaiting()
-        XCTAssertFalse(quit.request(), "asking must not release the guard")
+        XCTAssertFalse(quit.request(source: .menu), "asking must not release the guard")
         setup.confirmStopWaiting()
         XCTAssertFalse(app.isBusyWithWork)
         XCTAssertNil(workGuard.answerQuit())
-        XCTAssertTrue(quit.request())
+        XCTAssertTrue(quit.request(source: .menu))
         XCTAssertEqual(terminations, 1)
         XCTAssertEqual(sheets.closes, 1)
         XCTAssertTrue(setup.hasActiveRun)
