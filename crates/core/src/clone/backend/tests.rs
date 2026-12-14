@@ -1014,11 +1014,12 @@ fn a_lone_register_intent_whose_marker_is_on_a_worktree_is_not_closed_as_rolled_
     assert_eq!(fx.journal_text(), text, "the journal is left as it is");
 }
 
-/// #512 F8: when no other copy of a file can be mapped (here: unreadable), nothing proves
-/// its blocks are this view's alone. The file is unmeasurable, not private, and not counted
-/// as reclaimable.
+/// #512 F8: when a sibling's copy cannot be mapped (here: unreadable), the kernel's
+/// clone signal still proves the view's blocks are held elsewhere. They are shared,
+/// not private, and not reclaimable. (The old per-path measure made the view's file
+/// unmeasurable; the E24 inventory reads the clone attributes instead.)
 #[test]
-fn a_file_whose_sibling_copies_cannot_be_mapped_is_unmeasurable_not_private() {
+fn a_file_whose_sibling_copies_cannot_be_mapped_is_shared_not_private() {
     let fx = Fx::new("measure-unmappable");
     let b = fx.backend();
     let v1 = created(
@@ -1044,11 +1045,101 @@ fn a_file_whose_sibling_copies_cannot_be_mapped_is_unmeasurable_not_private() {
     assert_eq!(after.private_bytes, 0, "{after:?}");
     assert_eq!(reclaim.reclaimable_bytes, 0, "{reclaim:?}");
     assert_eq!(
-        after.unmeasurable.files,
-        before.unmeasurable.files + 1,
-        "{after:?}"
+        after.shared_bytes, before.shared_bytes,
+        "the same bytes stay shared, now held by copies that cannot be mapped: {before:?} -> {after:?}"
     );
-    assert!(after.shared_bytes < before.shared_bytes, "{after:?}");
+    assert_eq!(
+        after.unmeasurable.files, before.unmeasurable.files,
+        "the view's own files stay measurable: {after:?}"
+    );
+}
+
+/// `clonefile(2)`: `dst` shares `src`'s blocks, creating `dst`'s parent. APFS only.
+fn clone_to(src: &Path, dst: &Path) {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let s = std::ffi::CString::new(src.as_os_str().as_bytes()).unwrap();
+    let d = std::ffi::CString::new(dst.as_os_str().as_bytes()).unwrap();
+    // SAFETY: both are valid NUL-terminated paths.
+    let rc = unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), 0) };
+    assert_eq!(rc, 0, "clonefile: {}", std::io::Error::last_os_error());
+}
+
+/// #512 F8: blocks a sibling's copy at a *different* repository path shares are
+/// shared, not private, even when that copy cannot be mapped. The old measure
+/// compared only the same relative path in each sibling, so this copy was
+/// invisible and the view's blocks were charged as private (and reclaimable).
+#[test]
+fn blocks_shared_with_an_unmappable_sibling_at_another_path_are_not_private() {
+    let fx = Fx::new("measure-other-path");
+    let b = fx.backend();
+    let v1 = created(
+        b.create(&fx.detached("m1"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let v2 = created(
+        b.create(&fx.detached("m2"), &CreateOptions::default())
+            .unwrap(),
+    );
+    // A new stream in v1, then a clone of it in v2 under another name: the only
+    // holder of these blocks in a sibling, and a different relative path.
+    let mine = v1.path.join("src/a.txt");
+    fs::write(&mine, noise(9, 70_000)).unwrap();
+    let before = b.inspect(&v1).unwrap();
+    assert!(before.private_bytes >= 70_000, "{before:?}");
+    let other = v2.path.join("src/b.txt");
+    fs::remove_file(&other).unwrap();
+    clone_to(&mine, &other);
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
+    let after = b.inspect(&v1);
+    let reclaim = b.estimate_reclaim(&v1);
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o644)).unwrap();
+    let (after, reclaim) = (after.unwrap(), reclaim.unwrap());
+    assert!(
+        after.private_bytes + 65_000 <= before.private_bytes,
+        "{before:?} -> {after:?}"
+    );
+    assert!(
+        after.shared_bytes >= before.shared_bytes + 65_000,
+        "{before:?} -> {after:?}"
+    );
+    assert_eq!(
+        reclaim.reclaimable_bytes, after.private_bytes,
+        "{reclaim:?}"
+    );
+}
+
+/// #512 F8 review: an incomplete scan (here: an unreadable directory in a
+/// sibling) is an error, not a zero report. Zero bytes would claim nothing is
+/// private or reclaimable, which is not known.
+#[test]
+fn an_incomplete_space_scan_is_an_error_not_a_zero_report() {
+    let fx = Fx::new("measure-aborted");
+    let b = fx.backend();
+    let v1 = created(
+        b.create(&fx.detached("m1"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let v2 = created(
+        b.create(&fx.detached("m2"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let closed = v2.path.join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::write(closed.join("x.txt"), b"x").unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let inspect = b.inspect(&v1);
+    let estimate = b.estimate_reclaim(&v1);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        inspect.is_err(),
+        "inspect must not report a zero scan: {inspect:?}"
+    );
+    assert!(
+        estimate.is_err(),
+        "estimate_reclaim must not report a zero scan: {estimate:?}"
+    );
 }
 
 #[test]
