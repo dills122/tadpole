@@ -217,7 +217,7 @@ feed_case() { # name, failure operation, error, recover?, mode, expected status,
     local name="$1" op="$2" err="$3" recover="$4" mode="$5" want="$6" attempts="$7" rc=0 n=0
     local c="$SB/case"
     rm -rf "$c"; mkdir -p "$c/tmp" "$c/scripts"; : >"$c/output"
-    cp "$ROOT/scripts/appcast-ci.sh" "$ROOT/scripts/lib-sparkle.sh" "$c/scripts/"
+    cp "$ROOT/scripts/appcast-ci.sh" "$ROOT/scripts/lib-sparkle.sh" "$ROOT/scripts/lib-safe-tmp.sh" "$c/scripts/"
     ( cd "$c" && env -i PATH="$FAKE:$PATH" HOME="$SB/home" TMPDIR="$c/tmp" CASE="$c" \
         REPO=o/r TAG=v0.1.0-alpha.9 GITHUB_SHA=abcdef GITHUB_OUTPUT="$c/output" \
         FAIL_OP="$op" ERROR="$err" RECOVER="$recover" MODE="$mode" \

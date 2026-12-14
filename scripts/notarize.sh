@@ -18,6 +18,9 @@
 # Needs macOS (xcrun notarytool and stapler, ditto, plutil) and the network (Apple's service).
 set -u
 
+# shellcheck source=lib-safe-tmp.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib-safe-tmp.sh"
+
 TARGET=""
 PROFILE=""
 KEY=""
@@ -57,8 +60,8 @@ else
     die "give --keychain-profile NAME, or --key FILE --key-id ID --issuer ID"
 fi
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/tadpole-notarize.XXXXXX")" || die "cannot make a scratch folder"
-trap 'rm -rf "$WORK"' EXIT
+WORK="$(safe_tmp_dir tadpole-notarize)" || die "cannot make a scratch folder"
+trap 'safe_rm_rf "$WORK"' EXIT
 case "$TARGET" in
     *.app) [ -d "$TARGET" ] || die "not a folder: $TARGET"; UPLOAD="$WORK/$(basename "$TARGET" .app).zip"
            ditto -c -k --keepParent "$TARGET" "$UPLOAD" || die "could not zip the app" ;;
