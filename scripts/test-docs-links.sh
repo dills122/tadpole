@@ -49,8 +49,11 @@ check_file() {
             continue
         fi
 
-        local nocode link target path anchor tfile
+        local nocode link target path anchor tfile links
         nocode="$(printf '%s' "$line" | sed 's/`[^`]*`//g')"
+        # A variable, not `done < <(...)`: bash 3.2 (macOS /bin/bash) corrupts its heap inside
+        # this per-line loop and aborts (exit 134) once a file passes about 125 lines (#759).
+        links="$(printf '%s\n' "$nocode" | grep -oE '\]\([^)]+\)' || true)"
         while IFS= read -r link; do
             [ -n "$link" ] || continue
             target="${link#](}"; target="${target%)}"; target="${target%% *}"
@@ -67,15 +70,17 @@ check_file() {
                     esac ;;
                 esac
             fi
-        done < <(printf '%s\n' "$nocode" | grep -oE '\]\([^)]+\)')
+        done <<<"$links"
 
-        local span cp
+        local span cp spans
+        spans="$(printf '%s\n' "$line" | grep -oE '`(crates|docs|scripts|app|api|vfs|\.github)/[^ `]*`' || true)"
         while IFS= read -r span; do
+            [ -n "$span" ] || continue
             cp="${span//\`/}"
             case "$cp" in *'*'* | *'<'* | *'>'* | *'{'* | *'}'*) continue ;; esac
             cp="$(printf '%s' "$cp" | sed -E 's/:[0-9].*$//; s|/+$||')"
             [ -e "$base/$cp" ] || problem "path in code does not exist: $cp"
-        done < <(printf '%s\n' "$line" | grep -oE '`(crates|docs|scripts|app|api|vfs|\.github)/[^ `]*`')
+        done <<<"$spans"
     done <"$file"
     return "$bad"
 }
@@ -123,6 +128,22 @@ See `crates/x/gone.rs`.'
 ```
 [a](missing.md) `crates/none.rs`
 ```'
+
+    # A file that is not one of the two default documents goes through the normal run, and is
+    # long enough that bash 3.2's heap corruption in the checker's per-line loops used to abort
+    # the whole check before its summary (#759).
+    long="$SB/docs/long.md"
+    {
+        printf '# Long\n\n[gone](gone-long.md)\n'
+        for ((n = 1; n <= 200; n++)); do printf 'line %s\n' "$n"; done
+    } >"$long"
+    out="$(bash "$ROOT/scripts/test-docs-links.sh" "$long" 2>&1)"; rc=$?
+    if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'gone-long.md'; then
+        ok "a non-default file is checked normally and its problem is reported"
+    else
+        bad "a non-default file is checked normally and its problem is reported (exit $rc)"
+        printf '%s\n' "$out" | sed 's/^/     /' >&2
+    fi
 
     if [ "$FAILS" -ne 0 ]; then echo "test-docs-links self-test: $FAILS failed" >&2; exit 1; fi
     echo "test-docs-links self-test: all passed"
