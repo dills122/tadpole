@@ -198,7 +198,8 @@ public enum RepoActionWording {
         guard let error = error as? ClientError else { return "Something went wrong. Try again." }
         switch error {
         case .rpc(let e):
-            if e.data.kind == "not_implemented" {
+            // An older service answers a method it does not have with "Unknown method.": say it plainly (#744 D8).
+            if e.data.kind == "not_implemented" || e.data.kind == "method_not_found" {
                 return "This version of the Tadpole service does not support that yet."
             }
             return e.message

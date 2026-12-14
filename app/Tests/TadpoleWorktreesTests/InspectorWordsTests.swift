@@ -2,17 +2,12 @@ import XCTest
 import TadpoleClient
 import TadpoleCore
 @testable import TadpoleWorktrees
-import TadpoleTestSupport
 
 /// Issue #598: the inspector's values use the words of the table and its chips (docs/design/app-ui.md 4.4), and the
 /// service's own words stay available behind a Details line, as in Cleanup. `WorktreesPresentation.Detail` strings
 /// are untouched (UI-4 tests, snapshots).
 final class InspectorWordsTests: XCTestCase {
-    func golden() throws -> [Worktree] {
-        try TadpoleCoding.makeDecoder().decode(
-            RPCResponse<WorktreesListResult>.self,
-            from: Data(contentsOf: goldenURL("worktrees.list.response.json"))).result.worktrees
-    }
+    func golden() throws -> [Worktree] { try goldenWorktreesForActivity(inUse: true) }
 
     func lines(_ index: Int) throws -> [String: String] {
         let row = WorktreeTableRow.make(try golden()[index])
@@ -38,6 +33,33 @@ final class InspectorWordsTests: XCTestCase {
         XCTAssertEqual(stale["activity"], PlainWords.lastActive(w.activity, current: false).text)
         let live = Dictionary(uniqueKeysWithValues: InspectorWords.lines(w, raw: [], current: true).map { ($0.label, $0.value) })
         XCTAssertEqual(live["activity"], "Active now")
+    }
+
+    @MainActor
+    func testSelectedInspectorAndTableUseTheSameAgeOnEachTick() throws {
+        let table = WorktreeTableState(store: MemoryWorktreeSortStore())
+        let rows = try goldenWorktreesForActivity(inUse: false).map { WorktreeTableRow.make($0) }
+        table.setRows(rows)
+        for row in rows.prefix(2) {
+            table.select(row.id)
+            let observed = try XCTUnwrap(row.activity.lastObserved.flatMap(PlainWords.date))
+            for current in [true, false] {
+                table.setActivityCurrent(current)
+                for hours in [0, 1, 47, 72] {
+                    let now = observed.addingTimeInterval(Double(hours * 3600))
+                    let age = PlainWords.lastActive(row.activity, now: now, current: current).text
+                    let inspected = try XCTUnwrap(table.selectedRow(at: now))
+                    let value = inspected.inspectorLines.first { $0.label == "activity" }?.value
+                    XCTAssertEqual(value, row.activity.state == .idle ? "Idle · " + age : age)
+                }
+            }
+        }
+    }
+
+    func testWithoutAnObservationTheInspectorUsesTheServiceCount() throws {
+        let data = Data(#"{"state":"active","inactive_days":10}"#.utf8)
+        let activity = try TadpoleCoding.makeDecoder().decode(Activity.self, from: data)
+        XCTAssertEqual(InspectorWords.activity(activity, current: false), "Last active 10 days ago")
     }
 
     func testAnIdleWorktreeIsWordedTheSameWhetherOrNotTheListIsCurrent() throws {

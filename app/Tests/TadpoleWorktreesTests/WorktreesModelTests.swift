@@ -31,6 +31,24 @@ final class FakeWorktreesSource: WorktreesSource, @unchecked Sendable {
 
 struct SourceDown: Error {}
 
+/// A real list carries inactive_days for recent activity, and no count for a worktree in use now.
+/// Change only a copy of the active rows when testing the latter.
+func goldenWorktreesForActivity(inUse: Bool) throws -> [Worktree] {
+    let data = try Data(contentsOf: goldenURL("worktrees.list.response.json"))
+    let rows = try TadpoleCoding.makeDecoder().decode(RPCResponse<WorktreesListResult>.self, from: data).result.worktrees
+    guard inUse else { return rows }
+    return try rows.map { row in
+        guard row.activity.state == .active else { return row }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(row)) as? [String: Any])
+        var activity = try XCTUnwrap(object["activity"] as? [String: Any])
+        activity["inactive_days"] = NSNull()
+        object["activity"] = activity
+        return try TadpoleCoding.makeDecoder().decode(Worktree.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+}
+
 @MainActor
 final class WorktreesModelTests: XCTestCase {
     func goldenWorktrees() throws -> [Worktree] {
@@ -83,7 +101,7 @@ final class WorktreesModelTests: XCTestCase {
 
     // Audit item IN (L3 in #726): the inspector's activity line follows the same connectivity as the table's Last active.
     func testTheInspectorSaysActiveAtLastLookWhileTheListMayBeOld() async throws {
-        let model = WorktreesModel(repoId: "repo_a1b2c3", source: FakeWorktreesSource([.success(try goldenWorktrees())]))
+        let model = WorktreesModel(repoId: "repo_a1b2c3", source: FakeWorktreesSource([.success(try goldenWorktreesForActivity(inUse: true))]))
         await model.refresh()
         let active = try XCTUnwrap(model.table.rows.first { $0.activity.state == .active })
         model.table.selection = active.id
@@ -99,7 +117,7 @@ final class WorktreesModelTests: XCTestCase {
 
     func testTheInspectorSaysActiveAtLastLookAfterAFailedRefreshToo() async throws {
         let model = WorktreesModel(
-            repoId: "r", source: FakeWorktreesSource([.success(try goldenWorktrees()), .failure(ClientError.timeout)]))
+            repoId: "r", source: FakeWorktreesSource([.success(try goldenWorktreesForActivity(inUse: true)), .failure(ClientError.timeout)]))
         await model.refresh()
         let active = try XCTUnwrap(model.table.rows.first { $0.activity.state == .active })
         model.table.selection = active.id

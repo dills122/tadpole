@@ -65,8 +65,8 @@ public struct SpacePresentation: Equatable, Sendable {
 
     public let notice: [String]
     public let sections: [Section]
-    /// Whether "Scan all" has anything to scan.
-    public var canScanAll: Bool { sections.contains(where: \.canScan) }
+    /// Whether "Scan all" has anything to scan and no scan is running.
+    public var canScanAll: Bool { !canStop && sections.contains(where: \.canScan) }
     /// Whether a scan is running, so "Stop" is on.
     public var canStop: Bool { sections.contains(where: \.isScanning) }
 

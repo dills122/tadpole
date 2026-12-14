@@ -226,7 +226,7 @@ public struct CleanupPresentation: Equatable, Sendable {
         var parts: [String] = []
         switch w.merge.state {
         case .included: parts.append("Merged into \(target(w))")
-        case .notConfirmed: parts.append("Not merged into \(target(w))")
+        case .notConfirmed: parts.append("Merge not confirmed against \(target(w))")
         case .unknown: parts.append("Can't tell if it is merged")
         }
         switch w.localChanges.state {
@@ -253,7 +253,7 @@ public struct CleanupPresentation: Equatable, Sendable {
         if r.contains(.localData) || w.localChanges.state == .changes { out.append("Has uncommitted changes") }
         if r.contains(.commitsAtRisk) { out.append("Has commits that exist nowhere else") }
         if r.contains(.recentlyActive) { out.append("Used recently") }
-        if r.contains(.integrationUnconfirmed) { out.append("Not merged into \(target(w))") }
+        if r.contains(.integrationUnconfirmed) { out.append("Merge not confirmed against \(target(w))") }
         if r.contains(.integrationUnknown) { out.append("Can't tell if it is merged") }
         if r.contains(.activityUnknown) { out.append("Can't tell when it was last used") }
         if r.contains(.unavailable) { out.append("Its folder cannot be reached") }

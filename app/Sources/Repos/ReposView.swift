@@ -58,7 +58,8 @@ public struct ReposView: View {
                 presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
                 loadErrorDetails: model.loadErrorDetails, onSelect: onSelect, onEnroll: model.canAct ? onEnroll : nil,
                 onRowAction: model.canAct
-                    ? (onRowRequest ?? { kind, id in model.request(kind, repoId: id) }) : nil)
+                    ? (onRowRequest ?? { kind, id in model.request(kind, repoId: id) }) : nil,
+                onRetry: { Task { await model.refresh() } })
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .updatedAt(model.lastUpdated)
@@ -119,11 +120,12 @@ public struct ReposListView: View {
     let onSelect: ((String) -> Void)?
     let onEnroll: (() -> Void)?
     let onRowAction: ((RepoActionKind, String) -> Void)?
+    let onRetry: (() -> Void)?
 
     public init(
         presentation: ReposPresentation, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil,
         onSelect: ((String) -> Void)? = nil, onEnroll: (() -> Void)? = nil,
-        onRowAction: ((RepoActionKind, String) -> Void)? = nil
+        onRowAction: ((RepoActionKind, String) -> Void)? = nil, onRetry: (() -> Void)? = nil
     ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
@@ -132,7 +134,19 @@ public struct ReposListView: View {
         self.onSelect = onSelect
         self.onEnroll = onEnroll
         self.onRowAction = onRowAction
+        self.onRetry = onRetry
     }
+
+    /// What the body shows: the one rule is `ListContent` in the shared kernel (issue #723; Space #669, Worktrees #526 F8).
+    static func content(hasLoaded: Bool, loadError: String?, isEmpty: Bool) -> ListContent {
+        ListContent.classify(hasLoaded: hasLoaded, loadError: loadError, isEmpty: isEmpty)
+    }
+
+    static func showsRefreshBanner(hasLoaded: Bool, loadError: String?) -> Bool {
+        ListContent.showsRefreshBanner(hasLoaded: hasLoaded, loadError: loadError)
+    }
+
+    static func failedMessage(_ reason: String) -> String { "Could not load the repositories: \(reason)" }
 
     /// Control-Return on the focused card: the same menu as its "…".
     private func showMenu(_ id: String, _ perform: @escaping (RepoActionKind, String) -> Void) {
@@ -142,18 +156,23 @@ public struct ReposListView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-            if let loadError {
+            if let loadError, Self.showsRefreshBanner(hasLoaded: hasLoaded, loadError: loadError) {
                 RefreshFailedBanner(loadError, details: loadErrorDetails)
             }
-            if !hasLoaded {
+            switch Self.content(hasLoaded: hasLoaded, loadError: loadError, isEmpty: presentation.isEmpty) {
+            case .loading:
                 CenteredLoading("Loading repositories")
-            } else if presentation.isEmpty {
+            case .failed(let reason):
+                InlineBanner(
+                    tone: .caution, message: Self.failedMessage(reason), details: loadErrorDetails,
+                    actionTitle: onRetry == nil ? nil : "Retry", action: onRetry)
+            case .empty:
                 // docs/design/app-ui.md 4.7: the empty state, with the one button that fixes it.
                 EmptyStateView(
                     symbol: "tray", title: "No repositories yet",
                     message: "Enroll a repository to start managing its worktrees.",
                     actionTitle: onEnroll == nil ? nil : "Enroll Repository…", action: onEnroll)
-            } else {
+            case .rows:
                 // The standard long list (issue #699): lazy, lean cards (the card opens on click, the "…" menu is built
                 // only when clicked, no AppKit view per card), one keyboard stop. Volume groups keep a section's gap.
                 UILongList(

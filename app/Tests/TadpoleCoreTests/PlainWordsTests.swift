@@ -50,6 +50,23 @@ final class PlainWordsTests: XCTestCase {
         XCTAssertNil(counted.date)
     }
 
+    // Issue #740: the service says `active` both for a worktree in use now (no `inactive_days`) and for one last used
+    // within the inactivity period (`inactive_days` is its age). The second shows its age, never "Active now".
+    func testActiveWithinTheThresholdShowsTheRealAgeNotActiveNow() throws {
+        let observed = ISO8601DateFormatter().string(from: now.addingTimeInterval(-86_400 * 10))
+        let recent = PlainWords.lastActive(try activity("active", observed: observed, days: 10), now: now)
+        XCTAssertEqual(recent.text, "10 days ago")
+        XCTAssertTrue(recent.help.hasPrefix("Last seen in use "), recent.help)
+        XCTAssertNotNil(recent.date)
+        // With no date the service's own count is the age.
+        XCTAssertEqual(PlainWords.lastActive(try activity("active", days: 10), now: now).text, "10 days ago")
+        XCTAssertEqual(PlainWords.lastActive(try activity("active", days: 0), now: now).text, "Today")
+        // A list that may be old does not change an age: it is not a present-tense claim.
+        XCTAssertEqual(PlainWords.lastActive(try activity("active", days: 10), now: now, current: false).text, "10 days ago")
+        // In use now (no count) is still the present-tense claim.
+        XCTAssertEqual(PlainWords.lastActive(try activity("active"), now: now).text, "Active now")
+    }
+
     // Issue #526 F7: "Active now" is a present-tense claim. From a list that may be out of date it is
     // worded as what Tadpole saw when it last looked (checklist 4.3).
     func testActiveFromAListThatMayBeOldSaysAtLastLookNotNow() throws {
@@ -87,6 +104,56 @@ final class PlainWordsTests: XCTestCase {
         XCTAssertEqual(s.text, "1.2 GB")
         XCTAssertEqual(s.bytes, 1_200_000_000)
         XCTAssertTrue(s.help.contains("only this worktree"), s.help)
+    }
+
+    /// #744 D21: a size with files left out says so, on hover, and is silent when every file was measured.
+    func testAMeasuredSizeSaysWhenSomeFilesCouldNotBeMeasured() throws {
+        let partial = PlainWords.size(try space(priv: 8_200, files: 3), measuring: false)
+        XCTAssertEqual(partial.text, "8.2 KB")
+        XCTAssertEqual(partial.bytes, 8_200)
+        XCTAssertTrue(partial.help.hasPrefix(PlainWords.measuredHelp), partial.help)
+        XCTAssertTrue(partial.help.hasSuffix("3 files could not be measured and are not counted, so the real size may be larger."))
+        XCTAssertTrue(PlainWords.size(try space(priv: 8_200, files: 1), measuring: false).help.contains("1 file could not be measured and is not counted"))
+        XCTAssertEqual(PlainWords.size(try space(priv: 8_200), measuring: false).help, PlainWords.measuredHelp)
+    }
+
+    /// #744 D15: "Yesterday" is the calendar day before today, not "between 24 and 48 hours".
+    func testYesterdayIsTheCalendarDayBeforeToday() throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let noonDec10 = try XCTUnwrap(PlainWords.date("2026-12-10T12:00:00Z"))
+        func age(_ from: Date, _ now: String) throws -> String {
+            PlainWords.relativeAge(from: from, now: try XCTUnwrap(PlainWords.date(now)), calendar: utc)
+        }
+        XCTAssertEqual(try age(noonDec10, "2026-12-12T11:00:00Z"), "2 days ago", "Dec 10 12:00 to Dec 12 11:00")
+        XCTAssertEqual(try age(noonDec10, "2026-12-11T13:00:00Z"), "Yesterday")
+        XCTAssertEqual(try age(noonDec10, "2026-12-11T23:00:00Z"), "Yesterday")
+        XCTAssertEqual(try age(noonDec10, "2026-12-12T12:00:00Z"), "2 days ago")
+        XCTAssertEqual(try age(noonDec10, "2026-12-13T11:00:00Z"), "2 days ago", "just under 3 days of elapsed time")
+    }
+
+    func testAgeDoesNotGoBackwardsWhenLeavingTheYesterdayWindow() throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let start = try XCTUnwrap(PlainWords.date("2026-12-10T23:45:00Z"))
+        for end in ["2026-12-13T00:15:00Z", "2026-12-13T00:45:00Z"] {
+            let now = try XCTUnwrap(PlainWords.date(end))
+            XCTAssertEqual(PlainWords.relativeAge(from: start, now: now, calendar: utc), "2 days ago")
+        }
+    }
+
+    func testYesterdayAcrossShortAndLongDays() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Toronto"))
+        func age(_ start: String, _ end: String) throws -> String {
+            PlainWords.relativeAge(from: try XCTUnwrap(PlainWords.date(start)),
+                                   now: try XCTUnwrap(PlainWords.date(end)), calendar: calendar)
+        }
+        // Noon to noon across the spring jump takes 23 hours.
+        XCTAssertEqual(try age("2026-03-07T17:00:00Z", "2026-03-08T16:00:00Z"), "Yesterday")
+        // The same November day can include both 00:15 EDT and 23:15 EST.
+        XCTAssertEqual(try age("2026-11-01T04:15:00Z", "2026-11-02T04:15:00Z"), "24 hours ago")
+        XCTAssertEqual(try age("2026-11-01T04:15:00Z", "2026-11-03T04:15:00Z"), "Yesterday")
     }
 
     func testSizeIsMeasuringOnlyWhileTheAppIsStillWaiting() throws {

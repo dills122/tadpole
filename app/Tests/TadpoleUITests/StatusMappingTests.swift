@@ -75,6 +75,10 @@ final class StatusMappingTests: XCTestCase {
 
     func testActivityRows() {
         check(StatusMapping.activity(.active), words: "Active now", symbol: nil, tone: .neutral, style: .plain)
+        // Issue #740: active with a count is last used that long ago, within the inactivity period.
+        check(StatusMapping.activity(.active, idleDays: 10), words: "Last active 10 days ago", symbol: nil, tone: .neutral, style: .plain)
+        check(StatusMapping.activity(.active, idleDays: 1), words: "Last active yesterday", symbol: nil, tone: .neutral, style: .plain)
+        check(StatusMapping.activity(.active, idleDays: 0), words: "Last active today", symbol: nil, tone: .neutral, style: .plain)
         check(StatusMapping.activity(.idle, idleDays: 12), words: "Idle 12 days", symbol: nil, tone: .neutral, style: .plain)
         check(StatusMapping.activity(.idle, idleDays: 1), words: "Idle 1 day", symbol: nil, tone: .neutral, style: .plain)
         check(StatusMapping.activity(.idle, idleDays: nil), words: "Idle", symbol: nil, tone: .neutral, style: .plain)

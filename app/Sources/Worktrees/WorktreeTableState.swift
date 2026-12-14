@@ -81,7 +81,13 @@ public final class WorktreeTableState {
     public var footer: String { WorktreeTableQuery.footer(all: rows, shown: visible) }
     public var hasOnlyTheMainCheckout: Bool { WorktreeTableQuery.hasOnlyTheMainCheckout(rows) }
     /// The selected row, as the inspector words it: while the list may be out of date, "Active at last look".
-    public var selectedRow: WorktreeTableRow? { selection.flatMap { id in rows.first { $0.id == id } }?.inspected(current: activityIsCurrent) }
+    public var selectedRow: WorktreeTableRow? { selectedRow(at: nil) }
+
+    /// Only the visible inspector needs a fresh age on each tick. Keep the full list cached.
+    func selectedRow(at now: Date?) -> WorktreeTableRow? {
+        selection.flatMap { id in rows.first { $0.id == id } }?.inspected(current: activityIsCurrent, now: now)
+    }
+
     /// The list is the service's latest answer over a live connection. Set by `WorktreesModel`; the table's Last active
     /// column gets the same fact from the view.
     public private(set) var activityIsCurrent = true

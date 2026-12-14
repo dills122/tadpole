@@ -245,6 +245,10 @@ public struct Activity: Codable, Sendable, Equatable {
     public let state: ActivityState
     public let lastObserved: String?
     public let inactiveDays: Int?
+
+    /// The service sends `active` for a worktree in use now (no `inactiveDays`) and also for one last used within
+    /// the inactivity period (`inactiveDays` says how long ago). The second is not "active now".
+    public var isWithinThreshold: Bool { state == .active && inactiveDays != nil }
 }
 
 public struct CleanupInfo: Codable, Sendable, Equatable {
