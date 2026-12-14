@@ -444,7 +444,7 @@ do_probe() {
   [ ! -e "$P/repo-x" ] && pass "the worktree folder is gone" || fail "the worktree folder is still there"
   ( cd "$P/repo" && "$T" release --purge --yes >/dev/null 2>&1 ) && pass "probe repository released (marker purged)" || warn "release of the probe repository failed; remove $P by hand after: tadpole release --purge"
   "$T" inventory --json | jq -e --arg p "$(cd "$P/repo" && pwd -P)" '[.repos[].primary_path] | index($p) | not' >/dev/null && pass "the probe repository is no longer enrolled" || fail "the probe repository is still enrolled"
-  rm -rf "$P"; PROBE_DIR=""; pass "probe directory removed"
+  safe_rm_rf "$P"; PROBE_DIR=""; pass "probe directory removed"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
