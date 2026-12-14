@@ -26,6 +26,9 @@ mod space_policy;
 mod space_report;
 mod spool;
 #[cfg(test)]
+#[path = "../../test_child.rs"]
+mod test_child;
+#[cfg(test)]
 mod testsupport;
 
 use std::path::PathBuf;

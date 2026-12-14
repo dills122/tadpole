@@ -1028,14 +1028,11 @@ mod tests {
             settle: Duration::ZERO,
             ..Settings::default()
         });
-        let mut child = Command::new("/bin/sleep")
-            .arg("30")
-            .current_dir(&wt)
-            .spawn()
-            .unwrap();
+        let child = crate::test_child::TestChild::spawn(
+            Command::new("/bin/sleep").arg("30").current_dir(&wt),
+        );
         let result = r.review(&req(&main, &wt));
-        child.kill().unwrap();
-        child.wait().unwrap();
+        drop(child);
         let reasons = blocked(result);
         assert!(reasons
             .iter()

@@ -89,19 +89,18 @@ fn a_removed_seed_folder_is_no_seed_and_is_made_again_from_a_source() {
 fn a_process_working_inside_the_source_is_a_running_install() {
     // The real idle detector, a real process whose working directory is inside the tree.
     let fx = Fx::new(false);
-    let mut child = std::process::Command::new("sleep")
-        .arg("30")
-        .current_dir(fx.source.join("node_modules/a"))
-        .spawn()
-        .unwrap();
+    let child = crate::test_child::TestChild::spawn(
+        std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(fx.source.join("node_modules/a")),
+    );
     let runner = TRunner::npm();
     let mut e = engine(&fx, &runner);
     e.idle = &SystemIdle;
     let new = fx.wt("wt1");
     let before = snap(&new);
     let o = e.run(&new, Some(&fx.source));
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
     assert_eq!(code_of(&o), "source_busy", "{o:?}");
     assert_eq!(snap(&new), before);
     assert!(fx

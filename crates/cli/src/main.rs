@@ -23,6 +23,9 @@ mod restart;
 mod service;
 mod setup;
 mod shim;
+#[cfg(test)]
+#[path = "../../test_child.rs"]
+mod test_child;
 mod trust;
 mod uninstall;
 

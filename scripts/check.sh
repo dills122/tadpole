@@ -59,6 +59,12 @@ run_step() {
     "$@"
 }
 
+run_test() {
+    local label="$1"
+    shift
+    run_step "$label" python3 -I "$ROOT/scripts/check-children.py" "$@"
+}
+
 cd "$ROOT"
 
 # ---------------------------------------------------------------------------
@@ -125,10 +131,10 @@ run_target() {
         done <<<"$ovr"
         if [ "${#skips[@]}" -eq 0 ]; then
             # shellcheck disable=SC2086
-            run_step "cargo test -p $pkg $flags   [$tier]" cargo test -p "$pkg" $flags
+            run_test "cargo test -p $pkg $flags   [$tier]" cargo test -p "$pkg" $flags
         else
             # shellcheck disable=SC2086
-            run_step "cargo test -p $pkg $flags   [$tier, $((${#skips[@]} / 2)) moved out]" \
+            run_test "cargo test -p $pkg $flags   [$tier, $((${#skips[@]} / 2)) moved out]" \
                 cargo test -p "$pkg" $flags -- --exact "${skips[@]}"
         fi
     else
@@ -142,7 +148,7 @@ run_target() {
             return 0
         fi
         # shellcheck disable=SC2086
-        run_step "cargo test -p $pkg $flags   [$tier, ${#names[@]} moved in]" \
+        run_test "cargo test -p $pkg $flags   [$tier, ${#names[@]} moved in]" \
             cargo test -p "$pkg" $flags -- --exact "${names[@]}"
     fi
 }
@@ -356,7 +362,7 @@ step_rust() {
     if [ "$want_fast" = 1 ]; then
         run_tier fast
         # Doc tests: none today; this keeps a future one from being skipped.
-        run_step "cargo test --workspace --doc" cargo test --workspace --doc
+        run_test "cargo test --workspace --doc" cargo test --workspace --doc
     fi
     if [ "$want_clone" = 1 ]; then run_tier clone; fi
     if [ "$want_extended" = 1 ]; then run_tier extended; fi
@@ -380,7 +386,7 @@ swift_build_with_ratchet() {
 
 step_swift() {
     run_step "swift build (app/) and the warnings ratchet" swift_build_with_ratchet
-    run_step "swift test (app/)" bash -c 'cd "$1/app" && swift test' _ "$ROOT"
+    run_test "swift test (app/)" bash -c 'cd "$1/app" && swift test' _ "$ROOT"
 }
 
 mode="${1:-all}"

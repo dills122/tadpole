@@ -80,7 +80,7 @@ impl Home {
         let exe = self.bundle().join("Contents/MacOS/TadpoleMenuBar");
         executable(
             &exe,
-            "#!/bin/sh\nsleep 30 &\npid=$!\ntrap 'kill $pid 2>/dev/null; exit 0' TERM\nwait\n",
+            "#!/bin/sh\nsleep 30 &\npid=$!\ntrap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null; exit 0' TERM\nwait\n",
         );
         let child = Command::new(&exe).stdin(Stdio::null()).spawn().unwrap();
         // pgrep reads the command line; give the exec a moment.
@@ -326,7 +326,7 @@ const FAKE_DAEMON: &str = "#!/bin/sh\n\
     echo \"$@\" > \"$(dirname \"$0\")/args\"\n\
     sleep 60 &\n\
     pid=$!\n\
-    trap 'kill $pid 2>/dev/null; exit 0' TERM\n\
+    trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null; exit 0' TERM\n\
     wait\n";
 
 struct StopOnDrop(PathBuf);

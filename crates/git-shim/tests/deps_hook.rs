@@ -13,6 +13,9 @@
 //! `deps_hook::set_test_options`. Everything is in disposable directories with a scrubbed
 //! environment and a private `HOME`; no package manager is installed or run.
 
+#[path = "../../test_child.rs"]
+mod test_child;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -1074,7 +1077,7 @@ fn sigint_during_the_hook_stops_the_package_manager_and_changes_nothing_git_show
     let off = twin.off.add_via("idle", Form::Origin, "n");
 
     let wt = twin.on.wt("n");
-    let child = twin.on.child("idle", Form::Origin, "n").spawn().unwrap();
+    let mut child = test_child::TestChild::spawn(&mut twin.on.child("idle", Form::Origin, "n"));
     let pid_file = twin.on.stubs_dir().join("hang.pid");
     wait_for("the stub npm to hang", Duration::from_secs(60), || {
         fs::read_to_string(&pid_file).is_ok_and(|t| !t.trim().is_empty())
@@ -1088,6 +1091,8 @@ fn sigint_during_the_hook_stops_the_package_manager_and_changes_nothing_git_show
     // SAFETY: a signal to the child this test started.
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     let started = Instant::now();
+    // Transfer ownership only when wait_with_output takes over reaping.
+    let child = child.0.take().unwrap();
     let on = twin.on.norm(collect(child.wait_with_output().unwrap()));
     assert!(
         started.elapsed() < Duration::from_secs(20),

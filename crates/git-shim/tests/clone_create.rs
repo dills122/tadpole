@@ -9,6 +9,8 @@
 //! be plain Git's, byte for byte, and leave nothing of ours behind.
 //!
 //! Disposable directories, a scrubbed environment and a private `HOME` only.
+#[path = "../../test_child.rs"]
+mod test_child;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -1292,20 +1294,20 @@ fn run_killed_at(n: u32, signal: libc::c_int) {
     let side = &twin.shim;
     wrapper_git(side, n, "");
     let wt = side.root.join("wt");
-    let mut child = Command::new(SHIM)
-        .current_dir(side.repo())
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", side.home())
-        .env("TADPOLE_GIT_SHIM_CONFIG", side.root.join("shim.conf"))
-        .args(["worktree", "add", "-b", "feat"])
-        .arg(&wt)
-        .arg(&side.head)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = test_child::TestChild::spawn(
+        Command::new(SHIM)
+            .current_dir(side.repo())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", side.home())
+            .env("TADPOLE_GIT_SHIM_CONFIG", side.root.join("shim.conf"))
+            .args(["worktree", "add", "-b", "feat"])
+            .arg(&wt)
+            .arg(&side.head)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
     wait_for(
         &format!("git call {n} to stall"),
         Duration::from_secs(60),
@@ -3266,19 +3268,19 @@ fn a_sigterm_to_the_shim_during_the_hook_stops_the_hook_and_leaves_nothing_to_re
     twin.enable();
     let side = &twin.shim;
     let wt = side.root.join("wt");
-    let mut child = base_command(SHIM, &side.repo(), &side.home())
-        .args([
-            "worktree",
-            "add",
-            "--detach",
-            wt.to_str().unwrap(),
-            &side.head,
-        ])
-        .env("TADPOLE_GIT_SHIM_CONFIG", side.root.join("shim.conf"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = test_child::TestChild::spawn(
+        base_command(SHIM, &side.repo(), &side.home())
+            .args([
+                "worktree",
+                "add",
+                "--detach",
+                wt.to_str().unwrap(),
+                &side.head,
+            ])
+            .env("TADPOLE_GIT_SHIM_CONFIG", side.root.join("shim.conf"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
     wait_for("the hook to start", Duration::from_secs(60), || {
         side.root.join("hook.pid").exists()
     });

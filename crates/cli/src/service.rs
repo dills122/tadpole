@@ -1310,16 +1310,15 @@ mod tests {
         // Junk.
         fs::write(&p.pid, "not a number").unwrap();
         assert!(clean_stale(&p).unwrap()[0].contains("no process number"));
-        // A live `tadpoled`: a script named tadpoled sleeping.
+        // A live `tadpoled`: a script named tadpoled waiting on our input pipe.
         let bin = t.path().join("tadpoled");
-        fs::write(&bin, "#!/bin/sh\nsleep 30\n").unwrap();
+        fs::write(&bin, "#!/bin/sh\nread line\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut live = Command::new(&bin).spawn().unwrap();
+        let live = crate::test_child::TestChild::spawn(Command::new(&bin).stdin(Stdio::piped()));
         fs::write(&p.pid, format!("{}\n", live.id())).unwrap();
         let cleaned = clean_stale(&p).unwrap();
-        let _ = live.kill();
-        let _ = live.wait();
+        drop(live);
         assert!(cleaned.is_empty(), "{cleaned:?}");
         assert!(p.pid.exists());
     }

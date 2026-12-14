@@ -230,7 +230,15 @@ fn capture_path(program: &Path, args: &[&std::ffi::OsStr], timeout: Duration) ->
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let mut stdout = child.stdout.take()?;
+    let stdout = child.stdout.take()?;
+    capture_output(child, stdout, timeout)
+}
+
+fn capture_output(
+    mut child: std::process::Child,
+    mut stdout: impl Read + Send + 'static,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
     // The reader ends only when every holder of the pipe has closed it, and a shell's rc file
     // may leave a background job that holds it. So the answer comes back over a channel and is
     // waited for only until the deadline; a reader left behind ends with the process.
@@ -341,13 +349,16 @@ mod tests {
 
     #[test]
     fn a_background_job_that_keeps_the_pipe_open_does_not_hang_the_read() {
-        // The shell exits at once; the orphan `sleep` still holds standard output. The answer is
-        // "nothing", reached without waiting for the orphan (it ends on its own a few seconds on).
-        let got = capture_path(
-            Path::new("/bin/sh"),
-            &["-c".as_ref(), "(sleep 5 &) ; echo hi".as_ref()],
-            Duration::from_millis(300),
-        );
+        // Keep a second writer open exactly as a background job would. Dropping
+        // it unblocks the reader on every path, without orphaning a real job.
+        let (reader, writer) = std::io::pipe().unwrap();
+        let child = Command::new("/bin/sh")
+            .args(["-c", "echo hi"])
+            .stdout(writer.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        let got = capture_output(child, reader, Duration::from_millis(300));
+        drop(writer);
         assert_eq!(got, None);
     }
 

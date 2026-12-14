@@ -1315,15 +1315,12 @@ mod tests {
             settle: Duration::ZERO, // so only the process can make it busy
             ..Settings::default()
         });
-        let mut child = Command::new("/bin/sleep")
-            .arg("30")
-            .current_dir(&wt)
-            .spawn()
-            .unwrap();
+        let child = crate::test_child::TestChild::spawn(
+            Command::new("/bin/sleep").arg("30").current_dir(&wt),
+        );
         let rq = req(&main, &wt);
         let preview = r.preview(&rq).unwrap();
-        child.kill().unwrap();
-        child.wait().unwrap();
+        drop(child);
         assert_eq!(preview.classification.group, Group::Current);
         assert!(preview
             .classification

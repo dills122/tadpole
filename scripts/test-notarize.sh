@@ -74,12 +74,10 @@ if run "$D/Tadpole-1.dmg"; then bad "no credentials is refused"; else ok "no cre
 if run "$D/Tadpole-1.dmg" --key "$D/key.p8" --key-id K; then bad "an API key without an issuer is refused"; else ok "an API key without an issuer is refused"; fi
 if run "$D/Tadpole-1.dmg" --keychain-profile p --key "$D/key.p8" --key-id K --issuer I; then bad "two credential kinds are refused"; else ok "two credential kinds are refused"; fi
 refuses_fast() {
-    local d="$1" pid rc; shift
-    PATH="$FAKEBIN:$PATH" "$@" >/dev/null 2>&1 &
-    pid=$!
-    for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-    if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; bad "$d (it hung)"; return; fi
-    wait "$pid"; rc=$?
+    local d="$1" rc; shift
+    PATH="$FAKEBIN:$PATH" python3 -I "$ROOT/scripts/check-children.py" --timeout 5 "$@" >/dev/null 2>&1
+    rc=$?
+    if [ "$rc" = 124 ]; then bad "$d (it hung)"; return; fi
     if [ "$rc" = 2 ]; then ok "$d"; else bad "$d (exit $rc, want 2)"; fi
 }
 refuses_fast "--keychain-profile with no value is refused" "$NOTARIZE" "$D/Tadpole-1.dmg" --keychain-profile

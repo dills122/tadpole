@@ -417,7 +417,7 @@ class HarnessTests(unittest.TestCase):
             fake.write_text("#!" + sys.executable + "\nimport pathlib,signal,time\np=pathlib.Path(" + repr(str(root)) + ")\ndef stop(*args):\n (p/'stopped').touch()\n raise SystemExit(0)\nsignal.signal(signal.SIGTERM,stop)\n(p/'ready').touch()\nwhile True: time.sleep(.05)\n")
             fake.chmod(0o700)
             env = dict(os.environ, PATH=str(root) + ":" + os.environ["PATH"])
-            child = subprocess.Popen(["/bin/bash", str(Path(__file__).with_name("rehearse-update.sh")), "--scratch-root", str(root)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            child = subprocess.Popen(["/bin/bash", str(Path(__file__).with_name("rehearse-update.sh")), "--scratch-root", str(root)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
             try:
                 for _ in range(100):
                     if (root / "ready").exists():
@@ -432,7 +432,10 @@ class HarnessTests(unittest.TestCase):
                 self.assertFalse(scratch.exists())
             finally:
                 if child.poll() is None:
-                    child.kill()
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                     child.communicate(timeout=5)
 
     def test_command_sandbox_refuses_write_outside_root(self):

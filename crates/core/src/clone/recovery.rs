@@ -2502,14 +2502,13 @@ mod tests {
     fn an_operation_whose_owner_is_still_running_is_left_alone() {
         let fx = Fx::new("s8-alive");
         let ctx = Ctx::of(&fx);
-        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
         // The process started before the operation did: it may be the owner.
         let op = fake_op(&ctx, &format!("{:x}-{:x}-0", sleeper.id(), now_nanos()));
         let b = ctx.backend(Publication::InPlace);
         let before = (ctx.journal_lines(), ctx.records());
         let r = b.recover_repo(&ctx.repo()).unwrap();
-        let _ = sleeper.kill();
-        let _ = sleeper.wait();
+        drop(sleeper);
         assert_eq!(
             r.handled,
             vec![Handled {
@@ -2529,14 +2528,13 @@ mod tests {
     fn a_recycled_process_id_is_not_an_owner() {
         let fx = Fx::new("s8-recycled");
         let ctx = Ctx::of(&fx);
-        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
         // The operation is older than the process that now holds its id.
         let op = fake_op(&ctx, &format!("{:x}-1-0", sleeper.id()));
         assert_eq!(owner_of(&op), Owner::Dead);
         let b = ctx.backend(Publication::InPlace);
         let r = b.recover_repo(&ctx.repo()).unwrap();
-        let _ = sleeper.kill();
-        let _ = sleeper.wait();
+        drop(sleeper);
         assert_eq!(r.report.rolled_back, vec![op], "{r:?}");
     }
 
@@ -2550,7 +2548,7 @@ mod tests {
         let common = ctx.common();
         crate::clone::journal::ensure_state_dirs(&common).unwrap();
         let ops = state_dir(&common).join("ops");
-        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
         // This process, not in the operation: dead. The sleeper started before: alive.
         let dead = ops.join(format!(".tmp-{:x}-{:x}-0", std::process::id(), now_nanos()));
         let live = ops.join(format!(".tmp-{:x}-{:x}-0", sleeper.id(), now_nanos()));
@@ -2560,8 +2558,7 @@ mod tests {
         let settled = b.settle_unfinished(&ctx.repo());
         let r = b.recover_repo(&ctx.repo());
         let live_kept = live.exists();
-        let _ = sleeper.kill();
-        let _ = sleeper.wait();
+        drop(sleeper);
         assert!(matches!(settled, Ok(None)), "{settled:?}");
         let r = r.unwrap();
         assert!(r.handled.is_empty(), "{r:?}");
@@ -2855,7 +2852,7 @@ mod tests {
         let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
         fs::write(&journal, &text[..cut]).unwrap();
         // A record of a live operation stays in `ops/`, so the folder is not empty.
-        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
         let live = fake_op(&ctx, &format!("{:x}-{:x}-0", sleeper.id(), now_nanos()));
         let before = ctx.journal_lines();
         let ops = ctx.common().join("tadpole/ops");
@@ -2863,8 +2860,7 @@ mod tests {
             let _guard = Unreadable::new(ops.clone());
             if fs::read_dir(&ops).is_ok() {
                 // Running as root: permissions do not apply, nothing to test.
-                let _ = sleeper.kill();
-                let _ = sleeper.wait();
+                drop(sleeper);
                 return;
             }
             assert!(scan_op_records(&ctx.common()).has_unknown());
@@ -2880,8 +2876,7 @@ mod tests {
             assert_eq!(ctx.journal_lines(), before, "nothing was closed");
         }
         let r = b.recover_repo(&ctx.repo()).unwrap();
-        let _ = sleeper.kill();
-        let _ = sleeper.wait();
+        drop(sleeper);
         assert!(r.report.completed.contains(&op), "{r:?}");
         assert!(r.report.needs_attention.contains(&live), "{r:?}");
     }
