@@ -334,6 +334,8 @@ pub mod testing {
     #[derive(Default)]
     pub struct FakeHost {
         pub calls: RefCell<Vec<String>>,
+        /// Every `print` query, as `domain/label`.
+        pub prints: RefCell<Vec<String>>,
         /// label -> pid (None = loaded but not running)
         pub loaded: RefCell<HashMap<String, Option<u32>>>,
         pub fail_bootstrap: RefCell<Option<String>>,
@@ -342,6 +344,9 @@ pub mod testing {
     impl FakeHost {
         pub fn calls(&self) -> Vec<String> {
             self.calls.borrow().clone()
+        }
+        pub fn prints(&self) -> Vec<String> {
+            self.prints.borrow().clone()
         }
         pub fn load(&self, label: &str, pid: Option<u32>) {
             self.loaded.borrow_mut().insert(label.into(), pid);
@@ -374,7 +379,8 @@ pub mod testing {
             self.loaded.borrow_mut().insert(label.into(), Some(4343));
             Ok(())
         }
-        fn print(&self, _domain: &str, label: &str) -> Option<LoadedJob> {
+        fn print(&self, domain: &str, label: &str) -> Option<LoadedJob> {
+            self.prints.borrow_mut().push(format!("{domain}/{label}"));
             self.loaded
                 .borrow()
                 .get(label)
