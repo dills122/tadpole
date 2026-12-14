@@ -544,6 +544,15 @@ fn leaves(home: &Path, purge: bool) -> Vec<String> {
         "your repositories and every worktree (they are ordinary files)".to_string(),
         "the Tadpole app, wherever you put it".to_string(),
     ];
+    v.push(format!(
+        "the app's own settings (first-launch flag, sort order, the update-check switch) in `{}`, and, once you have checked for updates, the update client's cache under `{}` and `{}` for that name; `tadpole uninstall`, even with `--purge`, does not remove the app's own files; delete them with the app if you want them gone",
+        tilde(
+            home,
+            &home.join("Library/Preferences/io.github.dills122.tadpole.plist")
+        ),
+        tilde(home, &home.join("Library/Caches")),
+        tilde(home, &home.join("Library/HTTPStorages")),
+    ));
     if purge {
         v.push(
             "the `.git/tadpole` folder of a repository setup enrolled where `release --purge` refused (it is listed above), and of every repository enrolled with `tadpole enroll` (setup has no record of those; run `tadpole release --purge <repo>` in each first, while the service is up)"
@@ -1422,6 +1431,21 @@ mod tests {
         let err = release_outcome(Ok(failed)).unwrap_err();
         assert!(err.contains("permission denied"), "{err}");
         assert!(release_outcome(Err(CliError::Local("nope".into()))).is_err());
+    }
+
+    #[test]
+    fn both_modes_of_leaves_name_the_apps_preferences_and_update_caches() {
+        let home = tempfile::tempdir().unwrap();
+        for purge in [false, true] {
+            let text = leaves(home.path(), purge).join("\n");
+            for path in [
+                "~/Library/Preferences/io.github.dills122.tadpole.plist",
+                "~/Library/Caches",
+                "~/Library/HTTPStorages",
+            ] {
+                assert!(text.contains(path), "purge={purge}: {path}\n{text}");
+            }
+        }
     }
 
     #[test]
