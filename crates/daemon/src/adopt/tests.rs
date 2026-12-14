@@ -498,6 +498,205 @@ fn the_value_names_each_reason_in_words() {
     assert_eq!(v["summary"]["candidates"], 1);
 }
 
+// ---- mutation-audit gaps (issue #854, A01-A07) ----------------------------
+
+#[test]
+fn a_worktree_of_an_unavailable_repository_is_not_a_candidate() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("repo");
+    let wt = sb.existing(&repo, "wt", "feature");
+    let mut reg = sb.registry();
+    let rec = sb.enroll(&mut reg, &repo);
+    sb.pass(&mut reg);
+
+    for availability in [Availability::Moved, Availability::VolumeOffline] {
+        let mut changed = rec.clone();
+        changed.availability = availability;
+        reg.upsert_repo(&changed).unwrap();
+
+        let all = detect(&reg).unwrap();
+        let f = finding_at(&all, &wt);
+        assert!(!f.candidate, "{availability:?}: {f:?}");
+        assert_eq!(
+            f.reasons,
+            vec![Reason::ReshareOff, Reason::RepoUnavailable],
+            "{availability:?}: {f:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pending_worktree_is_not_listed_as_existing_to_adopt() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("repo");
+    let wt = sb.existing(&repo, "wt", "feature");
+    let mut reg = sb.registry();
+    let rec = sb.enroll(&mut reg, &repo);
+    sb.pass(&mut reg);
+    let row = reg
+        .worktrees(&rec.id)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.path == wt)
+        .unwrap();
+    assert_eq!(row.path, wt);
+    // Pending means already being made through the service, so it is not an existing
+    // worktree to adopt.
+    reg.set_coverage(
+        &row.id,
+        Coverage::Pending {
+            reason: PendingReason::Settling,
+        },
+    )
+    .unwrap();
+
+    let all = detect(&reg).unwrap();
+    assert!(
+        all.iter().all(|f| f.worktree != row.id),
+        "pending row listed: {all:?}"
+    );
+}
+
+#[test]
+fn an_offline_or_unknown_presence_is_unreadable_not_missing() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("repo");
+    let wt = sb.existing(&repo, "wt", "feature");
+    let mut reg = sb.registry();
+    let rec = sb.enroll(&mut reg, &repo);
+    sb.pass(&mut reg);
+    let mut row = reg
+        .worktrees(&rec.id)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.path == wt)
+        .unwrap();
+    assert_eq!(row.presence, Presence::Present);
+
+    // The directory still exists, but Git last said the volume was offline or unknown.
+    for presence in [Presence::VolumeOffline, Presence::Unknown] {
+        row.presence = presence;
+        reg.upsert_worktree(&row).unwrap();
+
+        let all = detect(&reg).unwrap();
+        let f = finding_at(&all, &wt);
+        assert!(!f.candidate, "{presence:?}: {f:?}");
+        assert_eq!(
+            f.reasons,
+            vec![Reason::ReshareOff, Reason::StateUnreadable],
+            "{presence:?}: {f:?}"
+        );
+        assert!(
+            !f.reasons.contains(&Reason::NotPresent),
+            "{presence:?}: {f:?}"
+        );
+    }
+}
+
+#[test]
+fn a_present_row_whose_directory_vanished_is_not_present() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("repo");
+    let wt = sb.existing(&repo, "wt", "feature");
+    let mut reg = sb.registry();
+    sb.enroll(&mut reg, &repo);
+    sb.pass(&mut reg);
+    // Delete the directory behind the registry's back; no reconcile runs after this, so
+    // the row still says Present and only detect's stat can see it is gone.
+    fs::remove_dir_all(&wt).unwrap();
+
+    let all = detect(&reg).unwrap();
+    let f = finding_at(&all, &wt);
+    assert!(!f.candidate, "{f:?}");
+    assert_eq!(f.reasons, vec![Reason::ReshareOff, Reason::NotPresent]);
+}
+
+#[test]
+fn an_admin_id_that_is_not_a_single_component_is_unreadable() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("repo");
+    let wt = sb.existing(&repo, "wt", "feature");
+    let mut reg = sb.registry();
+    let rec = sb.enroll(&mut reg, &repo);
+    sb.pass(&mut reg);
+    let row = reg
+        .worktrees(&rec.id)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.path == wt)
+        .unwrap();
+
+    // Lock files that a `locked()` accepting any admin id would find by walking out of
+    // `worktrees/` (`../escape`) or down a nested path (`a/b`).
+    fs::create_dir_all(rec.common_dir.join("escape")).unwrap();
+    fs::write(rec.common_dir.join("escape/locked"), "").unwrap();
+    fs::create_dir_all(rec.common_dir.join("worktrees/a/b")).unwrap();
+    fs::write(rec.common_dir.join("worktrees/a/b/locked"), "").unwrap();
+
+    for admin_id in ["../escape", "a/b"] {
+        let mut forged = row.clone();
+        forged.admin_id = admin_id.to_owned();
+        reg.upsert_worktree(&forged).unwrap();
+
+        let all = detect(&reg).unwrap();
+        let f = finding_at(&all, &wt);
+        assert!(!f.candidate, "{admin_id}: {f:?}");
+        assert!(
+            f.reasons.contains(&Reason::StateUnreadable),
+            "{admin_id}: {f:?}"
+        );
+        assert!(!f.reasons.contains(&Reason::Locked), "{admin_id}: {f:?}");
+    }
+}
+
+#[test]
+fn the_summary_counts_only_candidates() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("repo");
+    let plain = sb.existing(&repo, "wt-plain", "plain");
+    let locked = sb.existing(&repo, "wt-locked", "locked");
+    sb.run(&repo, &["worktree", "lock", locked.to_str().unwrap()]);
+    let mut reg = sb.registry();
+    sb.enroll(&mut reg, &repo);
+    sb.pass(&mut reg);
+
+    let mut a = Adopter::new();
+    a.refresh(&reg).unwrap();
+    let all = a.findings();
+    assert!(finding_at(&all, &plain).candidate);
+    assert!(!finding_at(&all, &locked).candidate);
+    let v = a.to_value();
+    assert_eq!(v["summary"]["existing"], 2);
+    assert_eq!(v["summary"]["candidates"], 1);
+}
+
+#[test]
+fn an_admin_directory_that_cannot_be_stat_ed_is_unreadable() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("repo");
+    let wt = sb.existing(&repo, "wt", "feature");
+    let mut reg = sb.registry();
+    let rec = sb.enroll(&mut reg, &repo);
+    sb.pass(&mut reg);
+    let row = reg
+        .worktrees(&rec.id)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.path == wt)
+        .unwrap();
+    // Replace the admin directory with a regular file: stat(<admin>/locked) fails with
+    // ENOTDIR rather than NotFound, so the lock state is unknown, never "unlocked".
+    let admin = rec.common_dir.join("worktrees").join(&row.admin_id);
+    assert!(admin.is_dir());
+    fs::remove_dir_all(&admin).unwrap();
+    fs::write(&admin, "not a directory").unwrap();
+
+    let all = detect(&reg).unwrap();
+    let f = finding_at(&all, &wt);
+    assert!(!f.candidate, "{f:?}");
+    assert_eq!(f.reasons, vec![Reason::ReshareOff, Reason::StateUnreadable]);
+}
+
 #[test]
 fn the_module_never_calls_reshare_or_writes_files() {
     // A guard on the source: the report module may not reach for the re-share engine or
