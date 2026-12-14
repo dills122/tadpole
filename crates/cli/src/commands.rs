@@ -209,6 +209,15 @@ pub fn enroll(client: &Client, path: Option<&str>) -> Result<Output, CliError> {
 }
 
 pub fn pause(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
+    // No service means the marker cannot be paused, so the shim still takes over creates.
+    // Say that, not the general "plain Git keeps working" (#631 option 4).
+    pause_via_service(client, reference).map_err(|e| match e {
+        CliError::NotRunning { socket, detail } => CliError::NotRunningPause { socket, detail },
+        other => other,
+    })
+}
+
+fn pause_via_service(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
     let repo = resolve_repo(client, reference)?;
     let result = client.call("repos.pause", json!({ "repo_id": str_of(&repo, "id") }))?;
     let name = str_of(&repo, "display_name");
@@ -1298,8 +1307,10 @@ fn unfinished_check(repos: &[Value]) -> Check {
             lines.push(format!(
                 "{name}: creating {} did not finish (operation {}{}). Tadpole finishes it, \
                  or takes it back without touching anything of yours, the next time a worktree \
-                 is created in this repository or the service starts. To have it done now run \
-                 `tadpole service stop` and then `tadpole service start`",
+                 is created in this repository or the service starts. If it holds files Tadpole \
+                 did not write, it stays reported: remove them or restore them to what Git \
+                 committed, and the next creation or service restart finishes it. To have it \
+                 done now run `tadpole service stop` and then `tadpole service start`",
                 u.worktree.display(),
                 u.op_id,
                 u.cause
