@@ -329,7 +329,7 @@ struct CleanupRowView: View, Equatable {
     var showsDetails = false
     var now = Date()
     let onToggle: (String) -> Void
-    var onDetails: () -> Void = {}
+    var onDetails: @MainActor () -> Void = {}
 
     /// The shortest a row is (folder, path, the sentence and the padding at the body size), the list's first estimate
     /// for rows it has not measured yet.

@@ -284,7 +284,7 @@ check_tiers() {
 
 # Which test tiers a pull request needs, from the paths it changes. Prints
 # "fast" or "fast clone". The clone tier runs when the change touches the clone
-# path (crates/core/src/clone/, crates/core/src/git/, crates/git-shim/,
+# path (crates/core/src/clone/, crates/core/src/deps/, crates/core/src/git/, crates/git-shim/,
 # crates/conformance/), the frozen contract those suites exercise
 # (crates/core/src/backend.rs, types.rs), the parity cases they compile in
 # (docs/spikes/parity.py), or the tiering itself (this script, its table, the
@@ -307,7 +307,7 @@ pick_tiers() {
     fi
     while IFS= read -r path; do
         case "$path" in
-        crates/core/src/clone/* | crates/core/src/git/* | crates/git-shim/* | crates/conformance/*)
+        crates/core/src/clone/* | crates/core/src/deps/* | crates/core/src/git/* | crates/git-shim/* | crates/conformance/*)
             echo "fast clone"
             return 0
             ;;

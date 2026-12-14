@@ -33,9 +33,19 @@
 
 target tadpole-cli bin:tadpole fast
 
+target tadpole-cli test:cleanup fast
+
 target tadpole-cli test:commands fast
 
+target tadpole-cli test:install_permissions fast
+
+target tadpole-cli test:legacy_names fast
+
 target tadpole-cli test:not_running fast
+
+target tadpole-cli test:remove fast
+
+target tadpole-cli test:restart fast
 
 target tadpole-cli test:setup_core fast
 
@@ -46,6 +56,8 @@ target tadpole-cli test:setup_path_line fast
 target tadpole-cli test:setup_steps fast
 
 target tadpole-cli test:setup_upgrade fast
+
+target tadpole-cli test:trust fast
 
 target tadpole-cli test:uninstall fast
 
@@ -181,6 +193,8 @@ override measure space::measure::tests::clones_report_shared_and_private_equal_t
 override measure space::measure::tests::symlinks_are_not_followed_out_of_the_tree
 override measure space::measure::tests::trees_on_different_volumes_are_measured_separately
 
+target tadpole-core test:legacy_names fast
+
 target tadpole-daemon bin:tadpole-stub fast
 
 target tadpole-daemon bin:tadpoled fast
@@ -229,6 +243,17 @@ override fast the_spool_rotates_at_the_size_cap_and_keeps_two_files
 override fast the_start_point_that_sets_up_tracking_equals_plain_git
 
 target tadpole-git-shim test:conformance clone
+
+# #714: the slower worktree scenarios run in clone. These six checks took under 1 s each in isolation.
+target tadpole-git-shim test:deps_hook clone
+override fast a_path_entry_inside_the_repository_or_not_absolute_is_dropped
+override fast child_probe
+override fast the_child_harness_without_the_marker_is_the_plain_shim
+override fast the_hook_has_no_way_to_print_or_exit
+override fast the_marker_format_is_exact
+override fast the_marker_is_read_only_from_a_plain_file_of_at_most_16_bytes
+
+target tadpole-git-shim test:legacy_names fast
 
 target tadpole-git-shim test:shim clone
 override fast a_branch_that_exists_fails_exactly_like_real_git

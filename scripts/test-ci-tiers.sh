@@ -58,6 +58,7 @@ check() {
 
 echo "-- the clone path runs the clone tier"
 check "crates/core/src/clone/" "fast clone" 'echo x >>crates/core/src/clone/a.rs'
+check "crates/core/src/deps/ only" "fast clone" 'mkdir -p crates/core/src/deps/pm && echo x >crates/core/src/deps/pm/a.rs'
 check "crates/core/src/git/" "fast clone" 'echo x >>crates/core/src/git/a.rs'
 check "crates/git-shim/" "fast clone" 'echo x >>crates/git-shim/src/a.rs'
 check "crates/conformance/" "fast clone" 'echo x >>crates/conformance/tests/a.rs'
