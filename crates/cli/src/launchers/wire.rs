@@ -233,6 +233,12 @@ fn load(home: &Path) -> Result<Option<Manifest>, String> {
 /// Launcher entries a newer Tadpole wrote with a mechanism this build does not know (#581 item
 /// 3): the refusal and its fix, in plain words. This build never writes over or undoes them.
 fn newer_entries(m: &Manifest) -> Option<(String, String)> {
+    if m.records.is_some() {
+        return Some((
+            crate::setup::manifest::NEEDS_WRITER.into(),
+            "Run this command with a newer Tadpole.".into(),
+        ));
+    }
     let ids: Vec<&str> = m.foreign_launchers().map(display).collect();
     (!ids.is_empty()).then(|| {
         (

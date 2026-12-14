@@ -266,6 +266,17 @@ impl Step for PathLine {
         "path-line"
     }
     fn check(&self, ctx: &Ctx<'_>) -> Check {
+        if ctx.manifest.records.is_some() {
+            let reason = super::manifest::NEEDS_WRITER.to_owned();
+            return if ctx.flags.add_path_line {
+                Check::Refuse(Problem {
+                    what: reason,
+                    fix: "Run setup with a newer Tadpole.".into(),
+                })
+            } else {
+                Check::Skip(reason)
+            };
+        }
         let (shell, file) = match PathLine::target(ctx) {
             Ok(t) => t,
             Err(name) => {
@@ -304,6 +315,9 @@ impl Step for PathLine {
         Check::Todo(format!("add one line to {}: {line}", ctx.tilde(&file)))
     }
     fn data(&self, ctx: &Ctx<'_>) -> Option<serde_json::Value> {
+        if ctx.manifest.records.is_some() {
+            return None;
+        }
         let (shell, file) = PathLine::target(ctx).ok()?;
         let link = link_target(&file);
         Some(serde_json::json!({

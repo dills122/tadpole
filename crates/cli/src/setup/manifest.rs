@@ -10,8 +10,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-/// The manifest layout this build reads and writes.
-pub const SCHEMA: u64 = 1;
+pub mod records;
+use records::Records;
+
+const SCHEMA: u64 = 2;
+pub const NEEDS_WRITER: &str = "This installation records PATH lines by file. Use the Tadpole version that set them up to change or remove them.";
+
+/// Inspect the kept binary without running it. This deliberately distinct marker
+/// must also survive in the reader build used as a rollback destination.
+pub fn reads_shell_records(program: &Path) -> bool {
+    const MARKER: &[u8] = b"Tadpole:install.json:shell-records:v2";
+    fs::symlink_metadata(program).is_ok_and(|m| m.is_file())
+        && fs::read(program).is_ok_and(|bytes| bytes.windows(MARKER.len()).any(|w| w == MARKER))
+}
 
 /// The one launcher mechanism this build knows: a program relies on the PATH line.
 pub const PATH_LINE_MECHANISM: &str = "path_line";
@@ -66,6 +77,7 @@ pub struct Manifest {
     pub created_by: String,
     pub files: Vec<FileEntry>,
     pub path_line: Option<PathLine>,
+    pub records: Option<Records>,
     pub agents: Vec<AgentEntry>,
     pub app_path: Option<String>,
     /// Repositories setup itself enrolled (not ones the user had already enrolled), by path.
@@ -88,6 +100,7 @@ impl Manifest {
             created_by: format!("tadpole setup {version}"),
             files: Vec::new(),
             path_line: None,
+            records: None,
             agents: Vec::new(),
             app_path: None,
             repos: Vec::new(),
@@ -102,8 +115,8 @@ impl Manifest {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
-            "schema": SCHEMA,
+        let mut doc = json!({
+            "schema": if self.records.is_some() { SCHEMA } else { 1 },
             "version": self.version,
             "created_at": self.created_at,
             "created_by": self.created_by,
@@ -127,7 +140,11 @@ impl Manifest {
                 })))
                 .chain(self.foreign.iter().map(|(id, v)| (id.clone(), v.clone())))
                 .collect::<serde_json::Map<String, Value>>(),
-        })
+        });
+        if let Some(records) = &self.records {
+            doc["shell_records"] = records.json();
+        }
+        doc
     }
 
     /// Strict: a file that is not this layout is an error, never a guess.
@@ -135,7 +152,7 @@ impl Manifest {
         let doc: Value =
             serde_json::from_str(text).map_err(|e| format!("it is not valid JSON ({e})"))?;
         let schema = doc.get("schema").and_then(Value::as_u64);
-        if schema != Some(SCHEMA) {
+        if !matches!(schema, Some(1 | SCHEMA)) {
             return Err(match schema {
                 Some(n) if n > SCHEMA => {
                     format!("it was written by a newer Tadpole (layout {n}; this one reads layout {SCHEMA})")
@@ -229,7 +246,19 @@ impl Manifest {
             }
             Some(_) => return Err("its `launchers` entry is not a map".into()),
         }
-        Ok(Manifest {
+        let records = match (schema, doc.get("shell_records")) {
+            (Some(1), None) => None,
+            (Some(SCHEMA), Some(raw)) if path_line.is_none() && launchers.is_empty() => {
+                let records = Records::decode(raw).ok_or("its shell records need review")?;
+                if records.launchers.keys().any(|id| foreign.contains_key(id)) {
+                    return Err("a program has conflicting setup records".into());
+                }
+                Some(records)
+            }
+            _ => return Err("its shell records do not match the layout".into()),
+        };
+        let manifest = Manifest {
+            records,
             version: text_field("version")?,
             created_at: text_field("created_at")?,
             created_by: text_field("created_by")?,
@@ -253,7 +282,11 @@ impl Manifest {
                 .unwrap_or_default(),
             launchers,
             foreign,
-        })
+        };
+        if manifest.records.is_some() && manifest.to_json() != doc {
+            return Err("the install record contains fields this version cannot keep".into());
+        }
+        Ok(manifest)
     }
 
     /// Read the manifest at `path`. `Ok(None)` when there is none; `Err` (the reason, in plain
@@ -279,6 +312,9 @@ impl Manifest {
     /// renamed over the name, then the folder flushed (the helpers of `durable.rs`, #519). A
     /// crash leaves the old manifest or the new one, never half. An existing file keeps its mode.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if self.records.is_some() && (self.path_line.is_some() || !self.launchers.is_empty()) {
+            return Err(std::io::Error::other(NEEDS_WRITER));
+        }
         let dir = path
             .parent()
             .ok_or_else(|| std::io::Error::other("the manifest path has no folder"))?;
@@ -381,3 +417,6 @@ pub fn rfc3339_utc(t: SystemTime) -> String {
         rem % 60
     )
 }
+
+#[cfg(test)]
+mod records_tests;

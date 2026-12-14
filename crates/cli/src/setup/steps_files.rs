@@ -163,6 +163,15 @@ impl Binaries {
             if !is_executable_file(&src) {
                 return Err(missing_source(&from, &format!("`{name}` program")));
             }
+            if name == "tadpole"
+                && ctx.manifest.records.is_some()
+                && !super::manifest::reads_shell_records(&src)
+            {
+                return Err(problem(
+                    "This command cannot keep the recorded PATH lines.",
+                    "Choose a newer Tadpole build.",
+                ));
+            }
             pairs.push((src, bin.join(name)));
         }
         Ok(pairs)

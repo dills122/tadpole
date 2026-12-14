@@ -507,6 +507,14 @@ pub fn run(
             })
         }
     };
+    if manifest.records.is_some() {
+        let why = crate::setup::manifest::NEEDS_WRITER;
+        return Ok(Output {
+            json: json!({"outcome":"refused","reason":why,"dry_run":opts.dry_run,"steps":[]}),
+            text: format!("Cannot uninstall. {why} Nothing was changed."),
+            code: exit::REFUSED,
+        });
+    }
     // #581 item 3: a program a newer Tadpole wired in a way this version does not know cannot be
     // undone here, and removing the record that lists it would leave it wired with no record.
     let newer: Vec<&str> = manifest
@@ -869,6 +877,24 @@ mod tests {
             yes: true,
             ..Options::default()
         }
+    }
+
+    #[test]
+    fn pending_shell_records_block_uninstall_before_any_removal() {
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        let mut records = m.shell_records();
+        records.pending = Some(json!({"unknown": "future operation"}));
+        m.records = Some(records);
+        let path = home.path().join(".tadpole/install.json");
+        m.save(&path).unwrap();
+        let before = fs::read(&path).unwrap();
+        let fake = Fake::default();
+        let out = go(home.path(), &fake, yes(), false, &mut |_| panic!());
+        assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(fake.calls.borrow().is_empty());
+        assert!(home.path().join(".tadpole/shimbin/git").is_file());
     }
 
     #[test]

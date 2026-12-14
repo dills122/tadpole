@@ -5120,3 +5120,54 @@ fn rollback_stop_error_refuses_without_replacing_anything() {
     assert_eq!(bytes(&registry), b"newer live state");
     assert!(!kept_at_rollback(&s).exists());
 }
+
+#[test]
+fn rollback_refuses_a_helper_that_cannot_preserve_shell_records_before_stopping() {
+    let s = scratch();
+    let host = Fake::good();
+    verified_upgrade(&s, &host);
+    host.calls.borrow_mut().clear();
+    let dir = s.home.path().join(".tadpole");
+    let path = dir.join("install.json");
+    let mut m = Manifest::load(&path).unwrap().unwrap();
+    m.records = Some(m.shell_records());
+    m.save(&path).unwrap();
+    let before = bytes(&path);
+    let cli = bytes(&dir.join("bin/tadpole"));
+    for dry_run in [true, false] {
+        let mut c = ctx(&s, &host);
+        c.flags.rollback = true;
+        let out = setup_run(&mut c, Options { yes: true, dry_run });
+        assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+        assert!(out.text.contains("PATH"));
+        assert!(host.calls.borrow().is_empty());
+        assert_eq!(bytes(&path), before);
+        assert_eq!(bytes(&dir.join("bin/tadpole")), cli);
+    }
+}
+
+#[test]
+fn rollback_to_a_compatible_reader_preserves_shell_records() {
+    let s = scratch();
+    let host = Fake::good();
+    new_build(&s, "Tadpole:install.json:shell-records:v2");
+    let old = verified_upgrade(&s, &host);
+    let path = s.home.path().join(".tadpole/install.json");
+    launchers_setup_by_hand(s.home.path());
+    let mut m = Manifest::load(&path).unwrap().unwrap();
+    let records = m.shell_records();
+    m.records = Some(records.clone());
+    m.path_line = None;
+    m.launchers.clear();
+    m.save(&path).unwrap();
+    let mut c = ctx(&s, &host);
+    c.flags.rollback = true;
+    c.version = "1.3.0";
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_rolled_back_to(&s, &old);
+    assert_eq!(
+        Manifest::load(&path).unwrap().unwrap().records,
+        Some(records)
+    );
+}

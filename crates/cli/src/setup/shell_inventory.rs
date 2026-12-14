@@ -427,11 +427,48 @@ fn render(out: &mut Output, rows: &[Row]) {
     out.json["shell_inventory"] = Value::Array(rows.iter().map(Row::json).collect());
 }
 
+fn ownership(out: &mut Output, home: &Path) {
+    let records = match super::manifest::Manifest::load(&home.join(".tadpole/install.json")) {
+        Ok(Some(m)) => m.shell_records(),
+        Ok(None) => return,
+        Err(_) => {
+            out.text.push_str(
+                "Cannot verify who added the PATH lines. Review the install record first.\n",
+            );
+            out.json["ownership_unknown"] = json!(true);
+            return;
+        }
+    };
+    if let Some(rows) = out.json["shell_inventory"].as_array_mut() {
+        for row in rows {
+            let Some(file) = row["file"].as_str() else {
+                continue;
+            };
+            let Some(p) = records.lines.get(file) else {
+                continue;
+            };
+            if row["line"] == p.line {
+                row["ownership"] = json!({"origin": p.origin.name(), "setup":p.setup, "launchers":records.dependants(file)});
+            }
+        }
+    }
+    if records
+        .lines
+        .values()
+        .any(|p| p.origin == super::manifest::records::Origin::Legacy)
+    {
+        out.text.push_str(
+            "An older record cannot prove who added the line. Review it before removal.\n",
+        );
+    }
+}
+
 pub(crate) fn append(out: &mut Output, home: &Path, shell: Option<&str>) {
     let selection = shell
         .and_then(Shell::from_name)
         .map_or(Selection::All, |s| Selection::Named(vec![s]));
     render(out, &rows(home, &Sources::current(), &selection));
+    ownership(out, home);
 }
 
 pub(crate) fn preview(selection: &Selection) -> Result<Output, CliError> {
@@ -444,6 +481,7 @@ pub(crate) fn preview(selection: &Selection) -> Result<Output, CliError> {
         String::new(),
     );
     render(&mut out, &rows(&home, &Sources::current(), selection));
+    ownership(&mut out, &home);
     out.text.push_str("Nothing was changed.");
     Ok(out)
 }

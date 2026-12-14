@@ -1519,3 +1519,23 @@ fn a_shim_changed_while_setup_asks_stops_it_with_nothing_written_g4() {
     assert_eq!(install_bytes(home.path()), before);
     assert!(!home.path().join(".zprofile").exists());
 }
+
+#[test]
+fn singleton_launcher_commands_cannot_overwrite_pending_shell_records() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let mut m = record(home.path());
+    let mut records = m.shell_records();
+    records.pending = Some(serde_json::json!({"unknown": "future operation"}));
+    m.records = Some(records);
+    m.save(&home.path().join(".tadpole/install.json")).unwrap();
+    let before = install_bytes(home.path());
+    for out in [
+        setup(&fake, "claude_desktop", app_yes()),
+        undo(&fake, "all", app_yes()),
+    ] {
+        assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+        assert_eq!(install_bytes(home.path()), before);
+        assert!(!home.path().join(".zprofile").exists());
+    }
+}
