@@ -100,7 +100,7 @@ final class CleanupSheetScrollCostTests: XCTestCase {
         XCTAssertEqual(unspecified[2_000], unspecified[200], "2,000 lines size the sheet as 200 do")
     }
 
-    /// Release build, `TADPOLE_SCROLL_BUDGETS=1` only (nightly): a scroll frame fits 120 Hz and the sheet opens within
+    /// Manual pre-release check (`scripts/check.sh scroll`): a scroll frame fits 120 Hz and the sheet opens within
     /// a quarter of a second at 2,000 lines.
     func testLongSheetsFitTheFrameBudget() throws {
         try XCTSkipUnless(ScrollBudget.timingEnabled, "CPU-time budgets run in a release build with TADPOLE_SCROLL_BUDGETS=1")
