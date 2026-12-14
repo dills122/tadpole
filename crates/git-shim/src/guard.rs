@@ -6,7 +6,7 @@
 //! and executes the pinned Git directly. The value is a depth counter so a
 //! misconfigured chain of shims ends instead of looping: from [`MAX_DEPTH`] on
 //! the shim runs only a Git that is not a shim (fail open, audit C F10), and at
-//! [`HARD_LIMIT`] it refuses outright.
+//! [`HARD_LIMIT`] it tries only the fixed system Git.
 
 use std::ffi::{OsStr, OsString};
 
@@ -21,8 +21,8 @@ pub const LEGACY_MARKER_ENV: &str = "TREEPOOL_GIT_SHIM_ACTIVE"; // legacy-name: 
 /// first Git that is not a shim, or refuses when there is none.
 pub const MAX_DEPTH: u32 = 16;
 
-/// Nesting depth at which the shim refuses to run anything. Two different shim
-/// builds that each take the other for "not a shim" still end here.
+/// Nesting depth at which even unrecognised wrappers on PATH or in the pin
+/// are bypassed in favour of system Git.
 pub const HARD_LIMIT: u32 = 2 * MAX_DEPTH;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,14 +65,14 @@ impl Guard {
         self.depth >= MAX_DEPTH
     }
 
-    /// True at [`HARD_LIMIT`]: nothing runs.
+    /// True from [`HARD_LIMIT`] on, when only system Git is tried.
     pub fn at_hard_limit(&self) -> bool {
         self.depth >= HARD_LIMIT
     }
 
     /// Value to set for the Git this process executes.
     pub fn child_marker(&self) -> OsString {
-        OsString::from((self.depth + 1).to_string())
+        OsString::from(self.depth.saturating_add(1).to_string())
     }
 }
 
@@ -104,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn too_deep_is_refused() {
+    fn the_depth_limit_precedes_the_hard_limit() {
         let ok = Guard::from_marker(Some(OsStr::new("15")));
         assert!(!ok.too_deep());
         let deep = Guard::from_marker(Some(OsStr::new("16")));

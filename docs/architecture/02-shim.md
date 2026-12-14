@@ -13,7 +13,7 @@ All in `crates/git-shim/src/` (package `tadpole-git-shim`, binary `git`, `src/ma
 | File | Role |
 |---|---|
 | `entry.rs` | `run`, `run_args`: guard, pinned Git, signals, decision, `exec`, fail-open |
-| `guard.rs` | recursion guard: env `TADPOLE_GIT_SHIM_ACTIVE` as a depth counter, `MAX_DEPTH = 16` (from there only a Git that is not a shim runs), `HARD_LIMIT = 32` (refuse); also honours the pre-rename variable (`LEGACY_MARKER_ENV`) for one release |
+| `guard.rs` | recursion guard: env `TADPOLE_GIT_SHIM_ACTIVE` as a depth counter, `MAX_DEPTH = 16` (from there only a Git that is not a shim runs), `HARD_LIMIT = 32` (try only `/usr/bin/git` to break wrapper loops); also honours the pre-rename variable (`LEGACY_MARKER_ENV`) for one release |
 | `config.rs` | `git-shim.conf` beside the binary (or `TADPOLE_GIT_SHIM_CONFIG`): `real_git = <absolute path>` |
 | `fallback.rs` | fail-open search for "the next `git`" when there is no usable pin |
 | `parse.rs` | argument parser: `Parsed::{WorktreeAdd, Passthrough(Reason)}` |
@@ -32,7 +32,7 @@ Tests: `crates/git-shim/tests/` (`shim.rs`, `clone_create.rs`, `signals.rs`, `de
 - **Fail open.** `entry::pinned_git` requires a readable config, an absolute `real_git`, that it is runnable and that it is not the shim itself (`fallback::is_same_file`, device and inode). If any check fails, `fail_open` runs the next `git` on `PATH` that is not the shim (skipping the shim's own directory) and then `/usr/bin/git`. Only if none can start does it print a refusal and exit 127.
 - **Decide before mutating.** A handler may return `Dispatch::Passthrough` at any point before it changes anything; the same arguments then go to real Git.
 - **Trait seam.** `AddHandler` lets tests use `PassThrough` and lets the real handler be swapped without touching the parser.
-- **Lazy cost.** The shim runs on every `git` call of a launcher, so before deciding it only checks the guard, reads the config and parses arguments. Signal handlers are installed only when the form is supported (`entry.rs`). The enrolled marker is read only for a supported form. Apple's `/usr/bin/git` launcher (xcode-select) costs an extra process per call, so `tadpole_core::git::launcher::resolve_unverified` runs the real Git behind it when every check passes (`crates/core/src/git/launcher.rs`). That skip is used only for the Git calls a handler makes; a pass-through (and fail-open, nested or too-deep call) runs the pin as configured, so the launcher's environment (`SDKROOT`, `CPATH`, `LIBRARY_PATH`, `MANPATH`) reaches everything Git starts, as under plain Git (#630; `entry.rs`, `dispatch.rs::Pinned::spawn_git`).
+- **Lazy cost.** The shim runs on every `git` call of a launcher, so before deciding it only checks the guard, reads the config and parses arguments. Signal handlers are installed only when the form is supported (`entry.rs`). The enrolled marker is read only for a supported form. Apple's `/usr/bin/git` launcher (xcode-select) costs an extra process per call, so `tadpole_core::git::launcher::resolve_unverified` runs the real Git behind it when every check passes (`crates/core/src/git/launcher.rs`). That skip is used only for the Git calls a handler makes; a pass-through runs the selected Git directly, so the launcher's environment (`SDKROOT`, `CPATH`, `LIBRARY_PATH`, `MANPATH`) reaches everything Git starts, as under plain Git (#630; `entry.rs`, `dispatch.rs::Pinned::spawn_git`).
 - **Cooperative cancel.** `signals::install` returns an `Arc<AtomicBool>`, the same type as the clone engine's `CancelToken`. The handler only stores to atomics. After the handler returns, `die_if_signalled` re-raises the signal with the default action so the caller sees a signal exit.
 
 ## What is taken over, what passes through
@@ -78,7 +78,7 @@ Inside the handler (`handler.rs::attempt`) the next gates are, in order: UTF-8 s
 ```mermaid
 flowchart TD
   start(["git called"]) --> guard{"Guard depth<br/>over 15?"}
-  guard -- "yes" --> deep["exec first git that is not a shim<br/>(pin, PATH, /usr/bin/git);<br/>exit 126 only if none, or depth 32"]
+  guard -- "yes" --> deep["skip known shims and try the pin, PATH, then /usr/bin/git<br/>at depth 32 or higher try only /usr/bin/git<br/>exit 126 if no candidate runs"]
   guard -- "no" --> pin{"Valid pin in<br/>git-shim.conf?"}
   pin -- "no" --> open["fail open:<br/>exec next git on PATH<br/>then /usr/bin/git"]
   pin -- "yes" --> nested{"Nested call?<br/>marker set"}
