@@ -13,6 +13,8 @@ final class TestDaemon: @unchecked Sendable {
         case result([String: Any])
         /// A successful reply whose line is about `bytes` long, with `id` first as the real daemon writes it (WP5).
         case oversize(bytes: Int)
+        /// An error reply built by the test: the `error` object of the response, exactly as given.
+        case error([String: Any])
         case silence
         case drop  // close this connection without answering
     }
@@ -195,6 +197,10 @@ final class TestDaemon: @unchecked Sendable {
             out.append(Data(repeating: 0x61, count: bytes))
             out.append(Data(#""}}"#.utf8))
             write(fd, out)
+            return
+        case .error(let error):
+            let doc: [String: Any] = ["jsonrpc": "2.0", "id": obj["id"] as Any, "error": error]
+            if let out = try? JSONSerialization.data(withJSONObject: doc) { write(fd, out) }
             return
         default: return
         }

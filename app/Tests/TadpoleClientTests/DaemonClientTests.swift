@@ -177,6 +177,36 @@ final class DaemonClientTests: XCTestCase {
         daemon.stop()
     }
 
+    // swift-audit C1 item D13: an error reply that lacks `data` still ends its request at once, as an error, instead of
+    // being dropped and left to the timeout. Time is injected (a timer fired by hand); the second call's answer proves
+    // the first reply was read, because the daemon answers in order.
+    func testAnErrorReplyWithoutDataEndsItsRequestWithoutWaitingForTheTimeout() async throws {
+        let daemon = try TestDaemon { method in
+            method == "repos.pause" ? .error(["code": -32603, "message": "Something broke."]) : TestDaemon.defaultHandler(method)
+        }
+        try daemon.start()
+        let timer = ManualTimer()
+        let client = DaemonClient(socketPath: daemon.path, policy: Self.fast, requestTimeout: .seconds(30), timer: timer.arm)
+        await client.start()
+        _ = try await connected(client)
+        let armedBefore = timer.count
+        let call = Task { try await client.reposPause(repoId: "repo_zzzzzz") }
+        try await timer.waitForCount(armedBefore + 1)
+        _ = try await client.reposList()
+        await timer.fire(at: armedBefore)
+        do {
+            _ = try await call.value
+            XCTFail("expected an RPC error")
+        } catch ClientError.rpc(let e) {
+            XCTAssertEqual(e.code, -32603)
+            XCTAssertEqual(e.message, "Something broke.")
+        } catch {
+            XCTFail("the error reply was lost and the call timed out: \(error)")
+        }
+        await client.stop()
+        daemon.stop()
+    }
+
     func testServerNotificationsReachSubscribers() async throws {
         let daemon = try TestDaemon()
         try daemon.start()
