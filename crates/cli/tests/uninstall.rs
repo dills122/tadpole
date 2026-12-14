@@ -371,3 +371,46 @@ fn for_bash_setup_then_uninstall_never_leaves_a_startup_file_that_hides_another(
         );
     }
 }
+
+#[test]
+fn purge_preview_names_a_repository_enrolled_outside_setup() {
+    let home = Home::new();
+    assert_eq!(home.setup().code, 0);
+    let daemon = support::Daemon::start();
+    let cli = |args: &[&str]| {
+        tadpole_with(
+            &daemon.socket,
+            args,
+            Some(home.path()),
+            &[("HOME", home.path().as_os_str())],
+            None,
+        )
+    };
+    let mut fresh = support::golden("repos.enroll.response")["result"].clone();
+    fresh["already_enrolled"] = serde_json::json!(false);
+    fresh["repo"]["primary_path"] = serde_json::json!(home.path().canonicalize().unwrap());
+    fresh["repo"]["common_dir"] =
+        serde_json::json!(home.path().canonicalize().unwrap().join(".git"));
+    daemon.override_result("repos.enroll", fresh);
+    let enrolled = cli(&["enroll", ".", "--json"]);
+    assert_eq!(enrolled.code, 0, "{}", enrolled.stderr);
+    let doc = enrolled.json();
+    let repo = &doc["repo"];
+    daemon.override_result("repos.list", serde_json::json!({"repos":[repo]}));
+    let dry = cli(&["uninstall", "--purge", "--dry-run"]);
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert!(
+        dry.stdout.contains(repo["primary_path"].as_str().unwrap()),
+        "{}",
+        dry.stdout
+    );
+    assert!(
+        dry.stdout.contains(&format!(
+            "tadpole release --purge {}",
+            repo["id"].as_str().unwrap()
+        )),
+        "{}",
+        dry.stdout
+    );
+    assert!(!daemon.seen_methods().iter().any(|m| m == "repos.remove"));
+}

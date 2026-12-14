@@ -17,10 +17,8 @@
 //! - **Only what is recorded is undone.** The line goes only when `tadpole launchers setup` added
 //!   it and no other set-up program still relies on it, and only if it is still exactly that
 //!   line (`path_line::remove_line`). A line `tadpole setup` added stays for `tadpole uninstall`.
-//! - **Durable writes.** The line is appended and flushed (`path_line::append_line`); its removal
-//!   and the record are written to a temporary file, flushed, renamed and the folder flushed,
-//!   keeping the file's mode (`durable.rs`, #519). A step that fails is not recorded, and a line
-//!   added by a run whose record could not be written is taken out again.
+//! - **Durable writes.** Stage a flushed sibling, save the record, then publish the line.
+//!   Undo removes the line before dropping its record.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -254,6 +252,7 @@ fn newer_entries(m: &Manifest) -> Option<(String, String)> {
 
 /// Which file and which line this program would rely on, and whether the line is there.
 struct Target {
+    choice: crate::setup::shell_inventory::write::Choice,
     review: Value,
     file: PathBuf,
     line: String,
@@ -289,12 +288,14 @@ fn target(w: &Wire<'_>, home: &Path, m: &Manifest) -> Result<Target, NoTarget> {
             });
         }
     }
-    let review = single(home, m, shell).map_err(NoTarget::Unsafe)?.review();
+    let choice = single(home, m, shell).map_err(NoTarget::Unsafe)?;
+    let review = choice.review();
     let present = review["present"] == true;
     if Shell::from_name(&name).is_none() && !present {
         return Err(NoTarget::UnknownShell(name));
     }
     Ok(Target {
+        choice,
         file,
         line: shell.line().to_owned(),
         present,
@@ -710,13 +711,24 @@ pub fn setup(
         // the line. An interruption between the two leaves a record without its line, which a
         // retry completes and an undo settles (the line is then simply not found); never a line
         // that no record owns.
-        let created = std::fs::symlink_metadata(&t.file).is_err();
-        m.path_line = Some(PathLine {
-            file: t.file.display().to_string(),
-            line: t.line.clone(),
-            created,
-            by_launchers: true,
-        });
+        let staged = match now.choice.stage_line(&home, true) {
+            Ok(stage) => stage,
+            Err(why) => {
+                r.set(
+                    "path-line",
+                    Status::Failed,
+                    Some(format!("cannot write {shown}: {why}")),
+                );
+                r.set("record", Status::Skipped, Some("not recorded".into()));
+                return Ok(r.finish(
+                    "stopped",
+                    false,
+                    "Stopped. Check the file's permissions and try again.",
+                    exit::FAILURE,
+                ));
+            }
+        };
+        m.path_line = Some(staged.record.clone());
         m.launchers.insert(id.clone(), record);
         if let Err(e) = save_checked(&home, &m) {
             let _ = before_apply.save(&manifest_path(&home));
@@ -740,20 +752,19 @@ pub fn setup(
                 exit::FAILURE,
             ));
         }
-        let appended = path_line::append_line(&t.file, &t.line)
-            .map_err(|e| format!("cannot write {shown}: {}", plain(&e)))
-            .and_then(|()| {
-                if path_line::has_line(&t.file, &t.line) {
-                    Ok(())
-                } else {
-                    let _ = path_line::remove_line(&t.file, &t.line, created);
-                    Err(format!("the line does not read back from {shown}"))
-                }
-            });
-        if let Err(why) = appended {
-            // The line is not there: put the record back as it was.
-            let restored = before_apply.save(&manifest_path(&home)).is_ok();
+        if let Err((why, published)) = staged.publish(&home) {
+            // Keep the record if the rename succeeded but a later check failed.
             r.set("path-line", Status::Failed, Some(why));
+            if published {
+                r.set("record", Status::Done, Some("kept the undo record".into()));
+                return Ok(r.finish(
+                    "stopped",
+                    true,
+                    &format!("The startup file changed. Check it before retrying. To undo the change, run `tadpole launchers undo {id}`."),
+                    exit::FAILURE,
+                ));
+            }
+            let restored = before_apply.save(&manifest_path(&home)).is_ok();
             r.set(
                 "record",
                 if restored {
@@ -1092,7 +1103,12 @@ pub fn undo(
     // The line first: if it cannot be taken out, the record still lists it, so a retry (or
     // `tadpole uninstall`) can.
     if let (true, Some(pl)) = (plan.removes_from_file(), plan.ours.clone()) {
-        match path_line::remove_line(Path::new(&pl.file), &pl.line, pl.created) {
+        match path_line::remove_line(
+            Path::new(&pl.file),
+            &pl.line,
+            pl.created,
+            pl.added_newline.as_deref(),
+        ) {
             Ok(Removal::Removed) => {
                 r.set(
                     "path-line",
