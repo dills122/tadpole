@@ -24,6 +24,8 @@ pub enum CliError {
     Usage(String),
     /// No daemon at the socket. `detail` is the reason, for example "no socket file".
     NotRunning { socket: String, detail: String },
+    /// No daemon at the socket, from `pause`: the shim stays active in enrolled repositories.
+    NotRunningPause { socket: String, detail: String },
     /// The socket exists but this user may not use it.
     SocketDenied { socket: String },
     /// The daemon answered with a typed error.
@@ -42,7 +44,9 @@ impl CliError {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Usage(_) => exit::USAGE,
-            Self::NotRunning { .. } | Self::SocketDenied { .. } => exit::NOT_RUNNING,
+            Self::NotRunning { .. } | Self::NotRunningPause { .. } | Self::SocketDenied { .. } => {
+                exit::NOT_RUNNING
+            }
             Self::Refused { .. } => exit::REFUSED,
             Self::Protocol(_) | Self::Local(_) => exit::FAILURE,
         }
@@ -53,6 +57,7 @@ impl CliError {
         match self {
             Self::Usage(_) => "usage".into(),
             Self::NotRunning { .. } => "daemon_not_running".into(),
+            Self::NotRunningPause { .. } => "daemon_not_running_pause".into(),
             Self::SocketDenied { .. } => "socket_denied".into(),
             Self::Refused { kind, .. } => kind.clone(),
             Self::Protocol(_) => "protocol".into(),
@@ -67,6 +72,16 @@ impl CliError {
             Self::NotRunning { socket, detail } => format!(
                 "Tadpole is not running ({detail}).\n\
                  Nothing is wrong with your repositories: plain Git keeps working.\n\
+                 Start the Tadpole background service with `tadpole service start`, then run this again.\n\
+                 Looked for the service at {socket}."
+            ),
+            Self::NotRunningPause { socket, detail } => format!(
+                "Tadpole is not running ({detail}).\n\
+                 The shim is still active in enrolled repositories, so `git worktree add` there \
+                 still goes through Tadpole.\n\
+                 To use plain Git now, run the real Git by its absolute path (the `real git` line \
+                 of `tadpole doctor` names it, for example `/usr/bin/git`); `command git` does not \
+                 bypass the shim.\n\
                  Start the Tadpole background service with `tadpole service start`, then run this again.\n\
                  Looked for the service at {socket}."
             ),
@@ -147,6 +162,11 @@ mod tests {
             details: Value::Null,
         };
         assert_eq!(not_running.exit_code(), exit::NOT_RUNNING);
+        let pause_not_running = CliError::NotRunningPause {
+            socket: "/s".into(),
+            detail: "no socket file".into(),
+        };
+        assert_eq!(pause_not_running.exit_code(), exit::NOT_RUNNING);
         assert_eq!(refused.exit_code(), exit::REFUSED);
         assert_eq!(CliError::Usage("x".into()).exit_code(), exit::USAGE);
         assert_eq!(CliError::Protocol("x".into()).exit_code(), exit::FAILURE);

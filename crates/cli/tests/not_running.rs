@@ -14,7 +14,6 @@ fn missing_socket_is_explained_for_every_command() {
         &["status"][..],
         &["inventory"],
         &["enroll", "/tmp"],
-        &["pause", "x"],
         &["resume", "x"],
         &["release", "x"],
         &["doctor"],
@@ -28,6 +27,40 @@ fn missing_socket_is_explained_for_every_command() {
         assert!(text.contains("`tadpole service start`"), "{args:?}: {text}");
         assert!(!text.contains("tadpoled"), "{args:?}: {text}");
     }
+}
+
+#[test]
+fn pause_without_a_service_gets_the_pause_specific_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("none.sock");
+    // The machine-readable error says which guidance this command got, with the same exit code.
+    let pause = tadpole(&socket, &["--json", "pause", "x"], None);
+    assert_eq!(pause.code, 3, "{}{}", pause.stdout, pause.stderr);
+    let doc = pause.json();
+    assert_eq!(doc["error"]["kind"], "daemon_not_running_pause");
+    assert_eq!(doc["error"]["exit_code"], 3);
+    for args in [
+        &["--json", "status"][..],
+        &["--json", "inventory"],
+        &["--json", "resume", "x"],
+        &["--json", "release", "x"],
+    ] {
+        let run = tadpole(&socket, args, None);
+        assert_eq!(run.code, 3, "{args:?}: {}{}", run.stdout, run.stderr);
+        assert_eq!(
+            run.json()["error"]["kind"],
+            "daemon_not_running",
+            "{args:?}"
+        );
+    }
+    // The shim keeps taking over `git worktree add` until the service can pause it, so the
+    // pause text must not claim plain Git keeps working; it names the real Git route instead.
+    let text = tadpole(&socket, &["pause", "x"], None);
+    let text = format!("{}{}", text.stdout, text.stderr);
+    assert!(!text.contains("plain Git keeps working"), "{text}");
+    assert!(text.contains("still active"), "{text}");
+    assert!(text.contains("`tadpole doctor`"), "{text}");
+    assert!(text.contains("`tadpole service start`"), "{text}");
 }
 
 #[test]
