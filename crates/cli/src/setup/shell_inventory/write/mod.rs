@@ -781,7 +781,68 @@ pub(crate) fn single(home: &Path, m: &Manifest, shell: Shell) -> Result<Choice, 
     Ok(c)
 }
 
+/// Both manifest versions must put exactly the same bytes on disk.
+fn with_line(before: &[u8], line: &str) -> (Vec<u8>, bool) {
+    let mut body = before.to_vec();
+    let separator = !body.is_empty() && !body.ends_with(b"\n");
+    if separator {
+        body.push(b'\n');
+    }
+    body.extend_from_slice(line.as_bytes());
+    body.push(b'\n');
+    (body, separator)
+}
+
+/// A single-file change for a schema-1 installation. The caller saves the
+/// ownership record before publishing the already flushed sibling.
+pub(crate) struct Append<'a> {
+    pub record: manifest::PathLine,
+    stage: file::Stage,
+    before: &'a Snapshot,
+}
+
+impl Append<'_> {
+    pub(crate) fn publish(self, home: &Path) -> Result<(), (String, bool)> {
+        let file = Path::new(&self.record.file);
+        self.stage.publish_tracked(home, file, self.before)?;
+        if !crate::setup::path_line::has_line(file, &self.record.line) {
+            return Err((
+                format!("The line does not read back from {}.", file.display()),
+                true,
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Choice {
+    pub(crate) fn stage_line(&self, home: &Path, by_launchers: bool) -> Result<Append<'_>, String> {
+        let before = self
+            .snapshot
+            .as_ref()
+            .ok_or("Review the startup file again.")?;
+        if !matches!(self.action, "append" | "create") {
+            return Err("The startup file changed. Review it again.".into());
+        }
+        let line = self.shell.line();
+        let (body, separator) = with_line(&before.body, line);
+        if body.len() > 1024 * 1024 {
+            return Err("The startup file would be too large to check. Review it manually.".into());
+        }
+        let stage = file::Stage::new(home, &self.file, before, Some(&body))?;
+        Ok(Append {
+            record: manifest::PathLine {
+                file: self.file.display().to_string(),
+                line: line.into(),
+                created: before.identity.is_none(),
+                by_launchers,
+                added_newline: separator.then(|| sha256::hex(&before.body)),
+            },
+            before,
+            stage,
+        })
+    }
+
     pub(crate) fn review(&self) -> Value {
         let snapshot = self.snapshot.as_ref().expect("reviewed choice");
         json!({"file":self.file,"line":self.shell.line(),"shell":self.shell.name(),

@@ -235,6 +235,10 @@ pub trait Step {
     }
     /// Do it. Returns a short sentence on what was done.
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem>;
+    /// A step that writes a reviewed file must use the same snapshot it checks.
+    fn apply_reviewed(&self, ctx: &mut Ctx<'_>, _data: Option<&Value>) -> Result<String, Problem> {
+        self.apply(ctx)
+    }
     /// Read the result back.
     fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem>;
     /// Take back what `apply` did, as recorded in the manifest. Used by `tadpole uninstall`.
@@ -831,17 +835,9 @@ fn run_selected(
             }
         }
         let before = ctx.manifest.clone();
-        let journaled = step.id() == "path-line" && before.records.is_some();
-        let apply = if step.id() == "path-line"
-            && (lines[n].data.is_none() || lines[n].data != step.data(ctx))
-        {
-            Err(Problem {
-                what: "The shell target changed since preview.".into(),
-                fix: "Review the shell plan again.".into(),
-            })
-        } else {
-            step.apply(ctx)
-        };
+        // Both PATH writers persist ownership before publishing the shell file.
+        let journaled = step.id() == "path-line";
+        let apply = step.apply_reviewed(ctx, lines[n].data.as_ref());
         let outcome = apply
             .and_then(|done| step.verify(ctx).map(|()| done))
             .and_then(|done| {

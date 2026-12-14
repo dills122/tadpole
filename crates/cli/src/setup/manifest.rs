@@ -50,6 +50,9 @@ pub struct PathLine {
     /// removes the line only then, and only when no other set-up program still relies on it.
     /// Absent in older manifests: false.
     pub by_launchers: bool,
+    /// Digest of the file before we supplied a missing final newline. Older
+    /// records have no proof that the separator belongs to us.
+    pub added_newline: Option<String>,
 }
 
 /// One program `tadpole launchers setup` wired, and exactly how, so `tadpole launchers undo`
@@ -152,6 +155,14 @@ impl Manifest {
         if self.appended && self.path_line.is_some() {
             doc["path_line"]["appended"] = json!(true);
         }
+        if let Some(before) = self
+            .path_line
+            .as_ref()
+            .and_then(|p| p.added_newline.as_ref())
+        {
+            doc["path_line"]["added_newline"] = json!(true);
+            doc["path_line"]["before_sha256"] = json!(before);
+        }
         if let Some(records) = &self.records {
             doc["shell_records"] = records.json();
         }
@@ -216,6 +227,10 @@ impl Manifest {
                     line,
                     created,
                     by_launchers,
+                    added_newline: v["before_sha256"]
+                        .as_str()
+                        .filter(|_| v["added_newline"] == true)
+                        .map(str::to_owned),
                 })
             }
         };
