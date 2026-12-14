@@ -197,6 +197,14 @@ Safe to repeat: a step that is already done says `already done`, and a run that 
 
 The menu bar icon and window **[Screenshot S8]** come from the app; if the icon is hidden behind the notch, open Tadpole again and it opens its window.
 
+### Check which Git a shell can find
+
+Run `tadpole doctor --shells` for a separate report, even when the service is down. It lists executable Git paths in order, checks the startup files for the exact Tadpole line and counts readable launcher processes that find the shim path first. Add `--json` for structured output. An unused shell needs no fix. A mixed result means the readable processes disagree. It cannot tell which process created a worktree.
+
+The report starts no shell by default. A login shell can build a different PATH. For example, macOS `path_helper` can put system Git first. Check for a redirected configuration directory (`ZDOTDIR` or `XDG_CONFIG_HOME`) before relying on a file in its usual location.
+
+**Only if you trust your startup code**, run `tadpole doctor --shells --probe-shell zsh` to compare with a fresh non-interactive login shell. You can substitute `bash` or `fish`. The command warns before starting the shell because its startup files can run programs and change files. This samples executable lookup on PATH. Aliases, functions and programs using an absolute Git path can behave differently. Check `command -v git` in the actual creating shell when possible.
+
 ## 7. Using it with agents
 
 An agent (or an IDE) only gets a worktree that shares disk space when **its** `git` is the shim, which means the shim folder must be first on **that program's** `PATH`. Terminals read the PATH line. Programs started from the Dock or by launchd do not read shell files and see a minimal `PATH`, so they run the real Git. Plain Git still makes a correct worktree (the shim fails open), but Tadpole does not manage it. Give such a launcher its own `PATH` that starts with `~/.tadpole/shimbin`.

@@ -90,7 +90,7 @@ impl Sources {
     }
 }
 
-fn executable(path: &Path) -> bool {
+pub(crate) fn executable(path: &Path) -> bool {
     if !path.is_absolute() || !path.is_file() {
         return false;
     }
@@ -391,6 +391,36 @@ fn rows(home: &Path, sources: &Sources, selection: &Selection) -> Vec<Row> {
         });
     }
     rows
+}
+
+/// The facts doctor needs, without implying that an existing line is owned by setup.
+pub(crate) struct Profile {
+    pub shell: Shell,
+    pub file: PathBuf,
+    pub present: Option<bool>,
+    pub blocker: Option<&'static str>,
+}
+
+pub(crate) fn profiles(home: &Path) -> Vec<Profile> {
+    profiles_from(home, &Sources::current())
+}
+
+fn profiles_from(home: &Path, sources: &Sources) -> Vec<Profile> {
+    rows(home, sources, &Selection::All)
+        .into_iter()
+        .filter_map(|row| {
+            Some(Profile {
+                shell: Shell::from_name(&row.name)?,
+                file: row.file?,
+                present: match row.action {
+                    Action::Present => Some(true),
+                    Action::Create | Action::Append => Some(false),
+                    Action::Blocked(_) | Action::Manual => None,
+                },
+                blocker: row.action.reason(),
+            })
+        })
+        .collect()
 }
 
 fn render(out: &mut Output, rows: &[Row]) {

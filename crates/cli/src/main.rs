@@ -233,6 +233,7 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             let env = trust::Env::real(*paths)?;
             trust::run(&client, &env, &trust::RealTools)
         }
+        Command::ShellDoctor { probe } => launchers::shell_doctor::run(*probe),
         Command::Doctor { shim_dir } => {
             let path = std::env::var_os("PATH");
             let probe = restart::Probe {
