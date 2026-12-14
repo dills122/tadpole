@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::error::CliError;
+use crate::setup::{path_line::Shell, shell_inventory::Selection};
 
 pub const USAGE: &str = "\
 Tadpole command line (binary: tadpole)
@@ -93,6 +94,7 @@ commands:
     --repo <path>      Enrol this repository (repeat for more), after showing what it holds. --self-test
                        tries the whole path on a throwaway repository.
     --only <step>      Run only this step (repeat for more) and report only it. `tadpole setup --help` lists them.
+    --shells detected|all  Preview shell files only. Never installs or edits anything.
     --from <dir>, --app <path>, --git <path>, --shell zsh|bash|fish
                        Where the programs are, where Tadpole.app is, which real Git to pin, which
                        shell file gets the line. `tadpole setup --help` has the details.
@@ -201,6 +203,10 @@ or is a link (it is never overwritten).
   --app <path>       Where Tadpole.app is (default: the app this program is inside, else ~/.tadpole/Tadpole.app).
   --git <path>       The real Git for the shim to pin (default: the first real Git on PATH; kept once chosen).
   --shell <name>     zsh, bash or fish: which shell's file gets the PATH line (default: from $SHELL).
+                     Repeat to preview just those shells. Repeated names appear once.
+  --shells detected  Preview detected shells without running them. No setup steps run.
+  --shells all       Also show missing supported shells. Neither preview writes, even with --yes.
+                     Use --json for shell_inventory. Do not combine --shells and --shell.
 Undo: `tadpole uninstall`.";
 
 const UNINSTALL_HELP: &str = "\
@@ -396,6 +402,7 @@ pub enum Command {
         yes: bool,
         purge: bool,
     },
+    ShellPreview(Selection),
     Setup {
         dry_run: bool,
         yes: bool,
@@ -461,6 +468,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut paths = false;
     let mut all = false;
     let mut setup = crate::setup::Flags::default();
+    let mut named = Vec::new();
+    let mut repeated = false;
+    let mut bulk = None;
     // The first setup-only option given, to refuse it on any other command.
     let mut setup_given: Option<&'static str> = None;
     let mut help = false;
@@ -508,15 +518,41 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 setup.only.push(v);
                 setup_given.get_or_insert("--only");
             }
-            "--from" | "--app" | "--git" | "--shell" => {
+            "--shells" => {
+                if bulk.is_some() {
+                    return Err(CliError::Usage("Give --shells only once.".into()));
+                }
+                bulk = Some(match args.next().as_deref() {
+                    Some("detected") => Selection::Detected,
+                    Some("all") => Selection::All,
+                    _ => return Err(CliError::Usage("--shells needs detected or all.".into())),
+                });
+            }
+            "--shell" => {
+                let name = args
+                    .next()
+                    .ok_or_else(|| CliError::Usage("--shell needs a name.".into()))?;
+                let shell = Shell::from_name(&name).ok_or_else(|| {
+                    CliError::Usage(format!("Unknown shell {name}. Use zsh, bash or fish."))
+                })?;
+                if !named.contains(&shell) {
+                    named.push(shell);
+                }
+                if setup.shell.is_some() {
+                    // Even a repeated identical name must never enter the single-file writer.
+                    repeated = true;
+                }
+                setup.shell = Some(name);
+                setup_given.get_or_insert("--shell");
+            }
+            "--from" | "--app" | "--git" => {
                 let v = args
                     .next()
                     .ok_or_else(|| CliError::Usage(format!("{arg} needs a value.")))?;
                 let (name, slot): (&'static str, &mut Option<String>) = match arg.as_str() {
                     "--from" => ("--from", &mut setup.from),
                     "--app" => ("--app", &mut setup.app),
-                    "--git" => ("--git", &mut setup.git),
-                    _ => ("--shell", &mut setup.shell),
+                    _ => ("--git", &mut setup.git),
                 };
                 *slot = Some(v);
                 setup_given.get_or_insert(name);
@@ -614,6 +650,26 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             None => Ok(()),
         }
     };
+    if repeated || bulk.is_some() {
+        if name != "setup" || !rest.is_empty() {
+            return Err(CliError::Usage(
+                "Shell inventory is available only with setup.".into(),
+            ));
+        }
+        only(&["--dry-run", "--yes"])?;
+        if bulk.is_some() && !named.is_empty() {
+            return Err(CliError::Usage(
+                "Choose --shell or --shells, not both.".into(),
+            ));
+        }
+        setup.shell = None;
+        if setup != crate::setup::Flags::default() {
+            return Err(CliError::Usage("Shell inventory is preview only. Use the shell selectors alone or with --dry-run, --yes and --json.".into()));
+        }
+        return Ok(make(Command::ShellPreview(
+            bulk.unwrap_or(Selection::Named(named)),
+        )));
+    }
     let no_args = |command: Command, rest: &[String]| {
         only(&[])?;
         if rest.is_empty() {
@@ -717,13 +773,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 ));
             }
             setup.repos = repos_all.clone();
-            if let Some(shell) = &setup.shell {
-                if !matches!(shell.as_str(), "zsh" | "bash" | "fish") {
-                    return Err(CliError::Usage(format!(
-                        "`--shell {shell}` is not one setup edits. Use zsh, bash or fish, or leave it out and add the line to your shell file yourself."
-                    )));
-                }
-            }
             Ok(make(Command::Setup {
                 dry_run,
                 yes,
@@ -785,13 +834,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             }
             [sub, which] if sub == "setup" => {
                 only(&["--dry-run", "--yes"])?;
-                if let Some(shell) = &setup.shell {
-                    if !matches!(shell.as_str(), "zsh" | "bash" | "fish") {
-                        return Err(CliError::Usage(format!(
-                            "`--shell {shell}` is not one Tadpole edits. Use zsh, bash or fish."
-                        )));
-                    }
-                }
                 Ok(make(Command::LaunchersSetup {
                     name: which.clone(),
                     dry_run,
