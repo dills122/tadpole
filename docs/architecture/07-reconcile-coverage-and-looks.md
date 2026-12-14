@@ -29,7 +29,7 @@ Keep the registry true (reconcile), say honestly how far Tadpole manages each wo
 - **Evidence-only upgrades.** Reconcile never claims `Managed`; the coverage step does, and only on evidence (the `tadpole-managed` marker file the clone engine writes in the worktree's Git admin directory when creation finished).
 - **Stale-while-revalidate.** Read paths return the last known value immediately; an old or missing value is refreshed on a background worker and announced as an event when it changes.
 - **One worker per repository** for looks; **one scan at a time** for space; both run with no registry lock held.
-- **Memory-only counters.** The delegation ledger and launcher book live in memory; a restart rebuilds them: the first spool poll finds no cursor, reads `events.old.jsonl` and then `events.jsonl` from the start, and refills the 7-day window from whatever those files still hold (the current file is capped at 256 KiB and there is one rotated file, so a busy repository can lose older events). That can under-count and never over-claims. (The comment at `coverage.rs:70` still says a restart starts empty; it is stale.)
+- **Memory-only counters.** The delegation ledger and launcher book live in memory; a restart rebuilds them: the first spool poll finds no cursor, reads `events.old.jsonl` and then `events.jsonl` from the start, and refills the 7-day window from whatever those files still hold (the current file is capped at 256 KiB and there is one rotated file, so a busy repository can lose older events). That can under-count and never over-claims. (The module comment at `coverage.rs:74` still says a restart starts empty, and at `coverage.rs:54` that delegation counts are empty until the shim records them; both are stale.)
 
 ## Reconcile in steps
 
@@ -50,7 +50,7 @@ A **moved repository** is flagged `Availability::Moved`, never duplicated: recon
 
 ## Coverage classification
 
-`coverage::apply_pass` turns each worktree's `Origin` into the registry's `Coverage`. Evidence beats everything; a `FoundLater` worktree's classification is **sticky** so pausing or resuming does not rewrite history.
+`coverage::apply_pass` turns each worktree's `Origin` into the registry's `Coverage`. Evidence beats everything; a `FoundLater` worktree's classification is **sticky** so pausing or resuming does not rewrite history, except that a dated legacy finding still withdraws an earlier `Missed` as `Unmanaged`.
 
 | Origin seen by reconcile | Coverage | Why |
 |---|---|---|
@@ -59,19 +59,20 @@ A **moved repository** is flagged `Availability::Moved`, never duplicated: recon
 | `Primary` | `Unmanaged` | the main checkout is never created by the shim |
 | `FoundLater`, repository enabled | `Missed` | registered with Git, never seen going through the shim |
 | `FoundLater`, repository paused | `Unmanaged` | the repository was not meant to be intercepted |
-| `FoundLater`, created before the install date | `Unmanaged` | not Tadpole's to manage (owner spec 2026-12-08) |
-| `FoundLater`, marker unreadable | unchanged | cannot say whether it should have been intercepted |
+| `FoundLater`, created before the repository's cutoff | `Unmanaged` | not Tadpole's to manage: older than the later of the install date and the repository's enrollment date (`CreatedBeforeInstall` or `CreatedBeforeRepository`; owner spec 2026-12-08, #645) |
+| `FoundLater`, marker missing or unreadable | unchanged | cannot say whether it should have been intercepted |
 | `Unknown` | unchanged | no observation, no claim |
 
 ```mermaid
 stateDiagram-v2
   [*] --> Unknown: new row, no evidence yet
   Unknown --> Missed: found later, repo enabled
-  Unknown --> Unmanaged: found later and repo paused, or older than install date, or primary
+  Unknown --> Unmanaged: found later and repo paused, or older than the repository cutoff, or primary
   Unknown --> Pending: operation record, no marker
   Pending --> Managed: marker appears, creation finished
   Unknown --> Managed: marker seen
   Missed --> Managed: marker appears
+  Missed --> Unmanaged: created before the repository cutoff
   Unmanaged --> Managed: marker appears
   Managed --> [*]: worktree removed
   Missed --> [*]: worktree removed
@@ -83,7 +84,7 @@ Notes: a worktree whose directory is gone and was `Missed` is **reported** as `U
 
 ### Launchers and delegations
 
-- **`LauncherBook`:** four known launchers (`orchestrator`, `claude_cli`, `codex_desktop`, `plain_terminal`), each `Missed` until a shim hit from it is observed in the window. The launcher is derived from the spool line: an explicit label (`TADPOLE_LAUNCHER`), else the shim directory name, else the parent process name (`ao` or `ao-...` is the orchestrator; `zsh`, `bash`, `fish`, `sh`, `dash` are a plain terminal) (`spool.rs`).
+- **`LauncherBook`:** ten known launchers (`orchestrator`, `claude_cli`, `codex_desktop`, `plain_terminal`, then `claude_desktop`, `codex_cli`, `opencode`, `cursor`, `vscode`, `jetbrains`; the last six added 2026-12-09, owner answers L3/L8), each `Missed` until a shim hit from it is observed in the window. The launcher is derived from the spool line: an explicit label, else the shim directory name (both matched against the wire names), else the parent executable (`claude` is `claude_cli`, `codex` is `codex_cli`, `ao` or `ao-...` is `orchestrator`), else the parent app bundle name (ChatGPT, Claude, Agent Orchestrator, Cursor, Visual Studio Code, OpenCode, the JetBrains IDEs), else `zsh`, `bash`, `fish`, `sh` or `dash` for `plain_terminal` (`spool.rs`).
 - **`Ledger`:** counts of typed delegate reasons per repository over a trailing 7-day window (`WINDOW_SECS` = 604,800 s, half-open `(now - window, now]`; a future timestamp is clamped to now). The delegation rate is `delegated / (created + delegated)` over the same window. Requests refused before any work (a path that exists) are neither.
 
 ### Reading the spool
@@ -98,25 +99,25 @@ How it is served (`server/removal.rs`):
 
 1. `worktrees.list` and `repos.list` use `Look::Cached`: answer from the last `Glance` **at once, however old**. A `Glance` is current for `GLANCE_TTL` = 30 s; an older or missing one is queued for refresh.
 2. If nothing has ever been looked at, the call waits for the first looks, in all, until `FIRST_LOOK_WAIT` = 1 s, then answers without them; rows are marked not looked at yet (`needs_review` counted conservatively, the main checkout protected).
-3. Each repository has one `LookQueue` and at most one worker thread (`LookWorker`), so only one worktree of a repository is walked at a time and a slow repository never holds up another. One look per worktree path at a time (`queued`).
-4. A failed look (Git does not list the path, as for an unmounted volume) is left alone for `FAILED_LOOK_RETRY` = 10 s, so a screen refreshing on every event does not start a failing Git call each time.
-5. When a look changes what a client would see (`shown` compares the values without the look time), the worker publishes `events.worktreeChanged` with the changed fields; the client refetches.
+3. Each repository has one `LookQueue` and at most one worker thread (`LookWorker`), so only one worktree of a repository is walked at a time and a slow repository never holds up another. One look per worktree path at a time (`queued`). Each worker batch shares one captured process-table snapshot (`IdleBatch`, #764); `worktrees.inspect` and removal make a live libproc scan.
+4. A failed look (Git does not list the path, as for an unmounted volume) is left alone for `FAILED_LOOK_RETRY` = 10 s, so a screen refreshing on every event does not start a failing Git call each time. It drops the last good `Glance`, so lists show the worktree as not looked at.
+5. When a look changes what a client would see (`shown` compares the values without the look time, including a failed look that drops a good one), the worker publishes `events.worktreeChanged` with `fields: ["local_changes", "merge", "cleanup"]` and `events.repoChanged`; the client refetches.
 6. `Glance`s are kept up to a day so a screen can show a stale label while the new one is made. A recorded-activity change makes a look stale.
 7. At start `prewarm_looks` queues the first look of every worktree so the first screen finds them done or under way.
-8. **Removal and cleanup never use the cache.** They re-gather every input (piece 08). `worktrees.inspect` uses `Look::Fresh`.
+8. **Removal and cleanup execution never use the cache.** `worktrees.remove` and `worktrees.forceRemove` run the engines' fresh preview or review, and `cleanup.remove` re-runs `Cleaner::offer` fresh for a dry run and for any unshown entry before the engine rechecks the worktree (piece 08). `cleanup.candidates` (the Cleanup screen's list) uses the same cached look as `worktrees.list`. `worktrees.inspect` uses `Look::Fresh`.
 
-**Activity evidence.** The registry's `last_activity` column exists, but **nothing in the daemon writes it on `main`** (`grep` for `set_last_activity` finds no non-test caller) [verified]. The substitute is `classify::observed`: the newest of the worktree's `HEAD` reflog entry, the index mtime, the newest commit author time and the newest mtime in a bounded sample of tracked files, used only to push readiness away; the live idle detector decides "busy". Unknown is never read as inactive.
+**Activity evidence.** The registry's `last_activity` column exists, but **nothing in the daemon writes it on `main`** (`grep` for `set_last_activity` finds no non-test caller) [verified]. The substitute is `classify::observed`: the newest of the worktree's `HEAD` reflog entry, the index mtime, the newest commit author time and the newest mtime in a bounded sample of tracked files, used only to push readiness away; the idle detector decides "busy" (a shared batch snapshot for background looks, a live scan for inspect and removal). Unknown is never read as inactive.
 
 ## Volumes and offline handling
 
 - Each repository records its `volume_id` (device number). `repos.list` returns `volumes` from `statfs` of the nearest existing ancestor of the common directory: mount path, `online`, `apfs`, `free_bytes`. A volume that is not reachable is `online: false` with no free bytes; mount point is a best guess from `/Volumes/<name>`.
 - **Offline is never deletion.** `BackendError::VolumeOffline`, `Presence::VolumeOffline`, `Availability::VolumeOffline` and `Support::Unknown` are all "do nothing" signals. `collect.rs` returns `Keep::VolumeOffline`, and `Keep::RegistrationLost` when Git's own prune already dropped a registration while the path is missing on a removable volume (E13 [measured, Apple Git 2.50.1]).
-- **The E13 lock.** `Collector::guard` can lock a worktree on a removable or network volume so Git's `prune` cannot drop its registration while the volume is away; the lock reason starts with `LOCK_REASON`, only a lock with that prefix is ever unlocked by Tadpole, and a user's lock is never touched. The caller must say whether the volume is removable. `collect.rs` states the intent: with no volume-kind probe, an unsure caller passes `Removable`, which collects nothing for a missing path. The only daemon caller (`collect_removed` in `server/live.rs`) uses a path heuristic instead: `VolumeKind::Removable` when the repository's common directory starts with `/Volumes`, else `Internal`, so a repository outside `/Volumes` is treated as internal and its missing paths can be collected. Whether it is mounted comes from the repository's reach.
+- **The E13 lock.** `Collector::guard` can lock a worktree on a removable or network volume so Git's `prune` cannot drop its registration while the volume is away; the lock reason starts with `LOCK_REASON`, only a lock with that prefix is ever unlocked by Tadpole, and a user's lock is never touched. The caller must say whether the volume is removable. `collect.rs` states the intent: with no volume-kind probe, an unsure caller passes `Removable`, which collects nothing for a missing path. The lock half (`guard`, `unlock_own`) has no caller outside tests. The only daemon caller of collection (`collect_removed` in `server/live.rs`) uses a path heuristic for the volume kind instead: `VolumeKind::Removable` when the repository's common directory starts with `/Volumes`, else `Internal`, so a repository outside `/Volumes` is treated as internal and its missing paths can be collected. Whether it is mounted comes from the repository's reach.
 - **Attention** items (`events.attentionChanged`): `missed_coverage` per missed worktree (not for legacy worktrees or ones whose directory is gone), `daemon_trouble`, `low_space` (an online volume below the minimum the owner set; no minimum means never low), `volume_offline`, `repo_moved`. Unreadable free space is not reported.
 
 ## Scans
 
-- **Space scans** (`space_report.rs`, piece 08): one background scan at a time in the whole daemon, per repository, bounded to `MAX_FILES` = 200,000 files, results cached `CACHE_TTL` = 30 s; a scan that changes numbers announces `events.worktreeChanged` with `fields: ["space"]`.
+- **Space scans** (`space_report.rs`, piece 08): one background scan at a time in the whole daemon, per repository, bounded to `MAX_FILES` = 200,000 files (plus the Tier B seed allowance capped at `deps_report::DEP_FILES_CAP`), results cached `CACHE_TTL` = 30 s; a repository over the budget is "not measured" (all-zero) for every worktree and is rescanned on the next peek after the cache expires (no back-off; open issues #719 and #638); a scan that changes numbers announces `events.worktreeChanged` with `fields: ["space"]`.
 - **Adoption scan** (`adopt.rs`): after each pass it recomputes, from the registry and two `stat` facts, which existing worktrees could be shared if re-share were on. It writes nothing and calls no re-share. No RPC returns it (the frozen schema has no field); `Server::adoption_report` exists for tests and a future wire change.
 - **Ignored-file scan** for the Space screen runs in the app (`IgnoredScanner.swift`, piece 10), not in the daemon.
 
