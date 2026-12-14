@@ -105,6 +105,17 @@ use crate::spool;
 /// Largest marker the shim reads. `enabled\n` is 8 bytes.
 pub const MARKER_MAX_LEN: u64 = 16;
 
+// Test-only seam for the cancellation window: run once immediately before the
+// handler consults the cancel token. A unit test can deliver a cancellation
+// deterministically between the repository read and that check; a real signal
+// cannot be timed there. Only compiled for this crate's tests, so production
+// behaviour is unchanged.
+#[cfg(test)]
+thread_local! {
+    static BEFORE_CANCEL: std::cell::RefCell<Option<fn(&Context)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Exit status of a failure after work began, as Git's own `fatal:`.
 pub const EXIT_FATAL: u8 = 128;
 
@@ -362,6 +373,12 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     if !messages_in_english(&|name| std::env::var_os(name)) {
         return rec.decline("message_locale");
     }
+    #[cfg(test)]
+    BEFORE_CANCEL.with(|hook| {
+        if let Some(hook) = *hook.borrow() {
+            hook(ctx);
+        }
+    });
     if ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
         return rec.decline("cancelled");
     }
@@ -1385,5 +1402,44 @@ mod tests {
             repo_facts(&ctx, dir.path()),
             Some((PathBuf::from("/abs/common"), false))
         );
+    }
+
+    /// #573 H05: a cancellation delivered after the repository was read but before the
+    /// handler starts work declines as `cancelled`. `BEFORE_CANCEL` is this crate's
+    /// test-only seam; a real signal cannot be timed into this window.
+    #[test]
+    fn a_cancel_between_the_repository_read_and_the_check_declines() {
+        use std::sync::atomic::Ordering;
+
+        /// Clears the seam even if an assertion below panics.
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                BEFORE_CANCEL.with(|hook| *hook.borrow_mut() = None);
+            }
+        }
+        let _reset = Reset;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = enabled_repository(dir.path());
+        BEFORE_CANCEL.with(|hook| {
+            *hook.borrow_mut() = Some(|ctx: &Context| ctx.cancel.store(true, Ordering::SeqCst));
+        });
+        let ctx = handler_context(&repo, Path::new("/usr/bin/git"));
+        let add = WorktreeAdd {
+            path: OsString::from("wt"),
+            target: AddTarget::Detached {
+                commit: Some(OsString::from("HEAD")),
+            },
+            quiet: true,
+            lock: None,
+            track: false,
+        };
+        assert_eq!(CloneHandler.worktree_add(&ctx, &add), Dispatch::Passthrough);
+        assert_eq!(
+            ctx.report.get(),
+            Some(Outcome::Declined { why: "cancelled" })
+        );
+        assert!(!repo.join("wt").exists());
     }
 }
