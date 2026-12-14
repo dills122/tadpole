@@ -814,3 +814,7 @@ These were set in the Orchestrator **project configuration** (outside this repos
 - **The edit-loop tradeoff for the owner's own copy.** The settings make an edit-and-rebuild 2 to 3 times slower and remove debugger symbols, so they are for fresh worker worktrees; whether the owner sets them in their own long-lived checkout is the owner's choice, and the page says not to.
 - **nextest and cargo-expand** are written up as dev-only tools. A `check.sh` switch to nextest is a later, separate decision.
 - Unchanged: no shared `CARGO_TARGET_DIR` across worktrees, no compiler wrapper in `.cargo/config.toml` or CI, no lld.
+
+## 2026-12-13 Owner decision: worker build limit [S127]
+
+The owner adopted the [worker build limit](rust-build-output.md#worker-build-limit) and [slot wrapper](../scripts/heavy.sh) for [#227](https://github.com/dills122/tadpole/issues/227) ([S127](sources.md)). On the 10-core Mac, allow at most two simultaneous heavy builds or tests across workers with at most two Cargo jobs each. Drop to one when busy. Defer other heavy work during heavy Swift suites, measurements or thermal pressure. The [2026-12-12 local sccache decision](#2026-12-12-owner-decision-rust-build-settings-for-worker-sessions-s126) stands. Keep a separate `target/` per worktree.
