@@ -103,7 +103,7 @@ public final class SetupModel: MutatingFlow {
 
     func reviewShells() async {
         guard isOpen, screen == .result, supportsShells, !hasActiveRun, !isBusy,
-              shells == nil, result?.outcome == .done || result?.outcome == .nothingToDo else { return }
+              shells == nil, result?.outcome.installationReady == true else { return }
         let model = ShellChecklist(runner: runner)
         shells = model
         let proposed = proposedFiles
@@ -335,7 +335,9 @@ public final class SetupModel: MutatingFlow {
         return status == .done || status == .alreadyDone
     }
 
-    public var summary: SetupSummary? { result.map { SetupPresentation.summary($0, pathLineAdded: pathLineAdded) } }
+    public var summary: SetupSummary? {
+        result.map { SetupPresentation.summary($0, pathLineAdded: pathLineAdded, usesLegacyShell: usesLegacyShell) }
+    }
 
     // MARK: Finishing an update
 

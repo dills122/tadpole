@@ -93,6 +93,8 @@ public enum SetupStrings: String, CaseIterable, Sendable {
     // MARK: Result
     case resultDoneTitle = "Tadpole is set up"
     case resultNothingTitle = "Everything was already set up"
+    case resultSkippedTitle = "No installation changes needed"
+    case resultSkippedBody = "Setup made no changes. The list below shows which steps were left out."
     case resultStoppedTitle = "Setup stopped part of the way"
     case resultStoppedBody = "The steps that finished are kept. Fix the problem shown below, then press Run Setup Again. It skips what is already done."
     case resultRefusedTitle = "Setup cannot go ahead"

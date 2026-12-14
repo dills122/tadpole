@@ -99,6 +99,42 @@ final class ShellChecklistTests: XCTestCase {
         XCTAssertNil(model.shells)
     }
 
+    func testSkippedInstallationStillOffersReviewOfTheSelectedShell() async throws {
+        let plan = """
+        {"shell_plan_version":1,"dry_run":true,"outcome":"would_change","steps":[],
+         "shell_inventory":[{"shell":"zsh","detected":true,"file":"/home/.zprofile","line":"export PATH","action":"append"}]}
+        """
+        func skipped(dryRun: Bool) -> SetupRunOutput {
+            SetupRunOutput(exitCode: 0, stdout: """
+            {"dry_run":\(dryRun),"outcome":"skipped","changed":false,"steps":[
+              {"n":6,"id":"path-line","status":"skipped","detail":"Left out."}]}
+            """, stderr: "")
+        }
+        let runner = FakeRunner([
+            .success(SetupRunOutput(exitCode: 0, stdout: plan, stderr: "")),
+            .success(skipped(dryRun: true)), .success(skipped(dryRun: false)), .success(Self.preview()),
+        ])
+        let model = SetupModel(runner: runner, picker: FakePicker(), clipboard: FakeClipboard(), appPath: nil, need: .notNeeded)
+        model.open()
+        await model.next()
+        await model.next()
+        model.choices.shellFiles = ["zsh"]
+        model.choices.selfTest = false
+        for _ in 0..<3 { await model.next() }
+        XCTAssertEqual(model.screen, .review)
+        XCTAssertTrue(model.canContinue)
+        await model.setUp()
+        let summary = try XCTUnwrap(model.summary)
+        XCTAssertFalse(summary.needsAttention)
+        XCTAssertFalse(summary.whatNow.contains(SetupStrings.whatNowNoLine.text))
+        await model.reviewShells()
+        let shells = try XCTUnwrap(model.shells)
+        XCTAssertEqual(shells.phase, .choosing)
+        XCTAssertEqual(shells.selected, ["/home/.zprofile"])
+        XCTAssertFalse(runner.calls.dropFirst().contains { $0.contains("--self-test") || $0.contains("--add-path-line") })
+        XCTAssertEqual(runner.calls.last, ["setup", "--shells", "all", "--json", "--shell-plan", "--dry-run"])
+    }
+
     func testBlockedProfileDoesNotBlockTheOtherSteps() async {
         let blocked = """
         {"shell_plan_version":1,"dry_run":true,"outcome":"refused","steps":[

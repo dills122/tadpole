@@ -38,11 +38,15 @@ public struct SetupReport: Decodable, Equatable, Sendable {
 public enum SetupOutcome: String, Decodable, Equatable, Sendable {
     case wouldChange = "would_change"
     case nothingToDo = "nothing_to_do"
+    case skipped
     case refused
     case declined
     case done
     case stopped
     case unknown
+
+    /// With no pending work, the helper reports skipped when optional steps were left out.
+    var installationReady: Bool { self == .done || self == .nothingToDo || self == .skipped }
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)

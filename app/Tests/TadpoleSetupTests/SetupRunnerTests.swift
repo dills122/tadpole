@@ -42,6 +42,23 @@ final class SetupRunnerTests: XCTestCase {
                        "the program starts in the folder given, so setup never meets a repository the app happened to start in")
     }
 
+    func testShellRedirectsSurviveDiscoveryReviewAndApplyWithoutInheritingOtherSettings() async throws {
+        let program = try fakeProgram(body: #"printf '%s|' "$HOME" "$PATH" "$SHELL" "$ZDOTDIR" "$XDG_CONFIG_HOME" "$UNRELATED""#)
+        let runner = ProcessSetupRunner(
+            program: program, home: dir.path, workingDirectory: dir, runner: ProgramRunner(),
+            inherited: ["HOME": "/other", "PATH": "/other/bin", "SHELL": "/bin/fish",
+                        "ZDOTDIR": "custom zsh", "XDG_CONFIG_HOME": "custom fish", "UNRELATED": "omit"])
+        for arguments in [
+            ["--json", "setup", "--dry-run"],
+            ["setup", "--shells", "all", "--json", "--shell-plan", "--dry-run"],
+            ["launchers", "setup", "cursor", "--shell", "zsh", "--json", "--shell-plan", "--dry-run"],
+            ["launchers", "setup", "cursor", "--shell", "zsh", "--json", "--apply-shell-plan", "token"],
+        ] {
+            let output = try await runner.run(arguments: arguments)
+            XCTAssertEqual(output.stdout, "\(dir.path)|/usr/bin:/bin:/usr/sbin:/sbin|/bin/fish|custom zsh|custom fish||")
+        }
+    }
+
     func testAMissingProgramIsAnErrorNotACrash() async {
         let runner = ProcessSetupRunner(program: dir.appendingPathComponent("nope"), home: dir.path, workingDirectory: dir)
         do { _ = try await runner.run(arguments: []); XCTFail("should throw") } catch {
