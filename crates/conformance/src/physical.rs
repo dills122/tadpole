@@ -2448,6 +2448,105 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         assert!(other.join("vol.sparseimage").exists());
     }
 
+    /// How long a directory removal that answers `EBUSY` after a confirmed eject is retried
+    /// by [`release_orphan_retrying_busy`] (#806). [PROPOSED], not measured: a bounded few
+    /// seconds with short steps; any other failure still fails at once.
+    const BUSY_REMOVE_BUDGET: Duration = Duration::from_secs(5);
+    const BUSY_REMOVE_PAUSE: Duration = Duration::from_millis(100);
+
+    /// True only for the `Resource busy` (`EBUSY`, os error 16) that `release_orphan` reports
+    /// when `remove_dir_all` races the confirmed eject (#806). `release_orphan` formats the
+    /// error as `"<dir>: <io error>"`, so matching the io error's own display ties the check
+    /// to `libc::EBUSY` rather than to the directory's name.
+    fn is_busy_directory_removal(err: &str) -> bool {
+        err.ends_with(&std::io::Error::from_raw_os_error(libc::EBUSY).to_string())
+    }
+
+    /// Run a whole `release_orphan` call until it succeeds or fails with something other than
+    /// a busy directory removal (#806), waiting at most `budget` across retries. After a
+    /// confirmed eject the image is no longer in `hdiutil info`, so retrying the release
+    /// re-confirms the eject (a no-op) and retries only the directory removal. Any other
+    /// error is returned at once.
+    fn release_orphan_retrying_busy(
+        mut release: impl FnMut() -> Result<(), String>,
+        budget: Duration,
+        pause: Duration,
+        clock: &dyn Clock,
+    ) -> Result<(), String> {
+        let began = clock.now();
+        loop {
+            match release() {
+                Ok(()) => return Ok(()),
+                Err(e) if is_busy_directory_removal(&e) && clock.now() - began + pause < budget => {
+                    clock.wait(pause);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    #[test]
+    fn a_busy_directory_removal_is_retried_only_while_busy() {
+        let busy = format!(
+            "/tmp/tadpole-volume-1-0-1: {}",
+            std::io::Error::from_raw_os_error(libc::EBUSY)
+        );
+        // Two busy answers then success: both are retried and the release completes.
+        let clock = VirtualClock::new();
+        let mut tries = 0;
+        release_orphan_retrying_busy(
+            || {
+                tries += 1;
+                if tries <= 2 {
+                    Err(busy.clone())
+                } else {
+                    Ok(())
+                }
+            },
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+            &clock,
+        )
+        .unwrap();
+        assert_eq!(tries, 3);
+        assert_eq!(clock.waits(), 2);
+
+        // A directory that stays busy is retried only up to the budget, then fails.
+        let clock = VirtualClock::new();
+        let mut tries = 0;
+        let err = release_orphan_retrying_busy(
+            || {
+                tries += 1;
+                Err(busy.clone())
+            },
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+            &clock,
+        )
+        .unwrap_err();
+        assert!(err.contains("Resource busy"), "{err}");
+        assert_eq!(tries, 10, "one attempt per step until the budget is spent");
+        assert_eq!(clock.waits(), 9);
+
+        // Any other failure fails at once, without waiting.
+        let clock = VirtualClock::new();
+        let mut tries = 0;
+        let other = "/tmp/tadpole-volume-1-0-1: Permission denied (os error 13)".to_string();
+        let err = release_orphan_retrying_busy(
+            || {
+                tries += 1;
+                Err(other.clone())
+            },
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+            &clock,
+        )
+        .unwrap_err();
+        assert_eq!(err, other);
+        assert_eq!(tries, 1);
+        assert_eq!(clock.waits(), 0);
+    }
+
     /// The whole release path on a real image: an attached volume is ejected and its directory
     /// deleted. The image is named for THIS process, which is alive, so no sweep (this binary's
     /// or another test binary's) ever treats it as an orphan while it is attached: the release
@@ -2486,7 +2585,16 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             volume_images(&info).contains(&img),
             "the image is in hdiutil info"
         );
-        release_orphan(&img, &|i| eject_confirmed("hdiutil", i)).unwrap();
+        // On a busy runner the kernel can hold the directory busy for a moment after the
+        // eject is confirmed (#806: `remove_dir_all` -> `Resource busy (os error 16)`).
+        // Retry only that error, on a bounded clock; every other failure still fails at once.
+        release_orphan_retrying_busy(
+            || release_orphan(&img, &|i| eject_confirmed("hdiutil", i)),
+            BUSY_REMOVE_BUDGET,
+            BUSY_REMOVE_PAUSE,
+            &RealClock::new(),
+        )
+        .unwrap();
         assert!(!dir.exists(), "directory deleted");
         assert!(!image_attached(&image).unwrap(), "no longer attached");
     }
