@@ -30,6 +30,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=lib-sparkle.sh
 . "$HERE/scripts/lib-sparkle.sh"
+# shellcheck source=lib-safe-tmp.sh
+. "$HERE/scripts/lib-safe-tmp.sh"
 
 refuse() { echo "appcast-ci: nothing was committed. $*" >&2; exit 2; }
 CMD="${1:-}"; [ $# -gt 0 ] && shift
@@ -93,7 +95,9 @@ retry_read() {
 
 download_once() {
     # A failed extraction may leave files: every retry starts in a distinct empty directory.
-    FETCH_DOWNLOAD="$(mktemp -d "$FETCH_TMP/artifact.XXXXXX")" || return 1
+    FETCH_N=$((${FETCH_N:-0} + 1))
+    FETCH_DOWNLOAD="$FETCH_TMP/artifact.$FETCH_N"
+    mkdir "$FETCH_DOWNLOAD" || return 1
     gh run download "$RUN_ID" --repo "$REPO" --name sparkle-appcast --dir "$FETCH_DOWNLOAD"
 }
 
@@ -101,8 +105,8 @@ fetch() {
     local count f ver="${TAG#v}"
     [ -n "$REPO" ] && [ -n "${GITHUB_SHA:-}" ] || refuse "fetch needs --repo and GITHUB_SHA."
     tag_is_release_shaped || refuse "'$TAG' is not a version tag."
-    FETCH_TMP="$(mktemp -d "${TMPDIR:-/tmp}/appcast-fetch.XXXXXX")" || refuse "no scratch folder."
-    trap 'rm -rf "${FETCH_TMP:-}"' EXIT
+    FETCH_TMP="$(safe_tmp_dir appcast-fetch)" || refuse "no scratch folder."
+    trap 'safe_rm_rf "${FETCH_TMP:-}" || true' EXIT
     retry_read "$FETCH_TMP/runs.json" gh api \
         "repos/$REPO/actions/workflows/release.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=30" || return $?
     # Same-commit tags must never select one another's signing run (#636, R10).
@@ -164,10 +168,10 @@ check() (
     case "$("$ossl" version 2>/dev/null)" in "OpenSSL 3"*) ;; *) refuse "this openssl is not OpenSSL 3 (it cannot check an Ed25519 signature of a whole file)." ;; esac
     pub="$(sparkle_public_key "$HERE")"
     sparkle_key_is_real "$pub" || refuse "scripts/sparkle-public-key.txt holds only the placeholder."
-    local t; t="$(mktemp -d "${TMPDIR:-/tmp}/appcast-ci.XXXXXX")" || refuse "no scratch folder."
+    local t; t="$(safe_tmp_dir appcast-ci)" || refuse "no scratch folder."
     # The check runs in a subshell: this EXIT trap covers refuse/exit as well as success,
     # and cannot replace commit()'s own EXIT trap (#636, R8).
-    trap 'rm -rf "$t"' EXIT
+    trap 'safe_rm_rf "$t" || true' EXIT
     # A raw 32-byte Ed25519 public key in a SubjectPublicKeyInfo wrapper, which OpenSSL reads.
     { printf '%b' "$(printf '%s' 302a300506032b6570032100 | sed 's/../\\x&/g')"; printf '%s' "$pub" | "$ossl" base64 -d -A; } >"$t/pub.der" 2>/dev/null
     [ "$(filesize "$t/pub.der")" = 44 ] || refuse "the committed public key is not a 32-byte Ed25519 key."
@@ -188,9 +192,9 @@ commit() {
     for t in gh jq; do command -v "$t" >/dev/null 2>&1 || refuse "$t is not installed."; done
     new_build="$(sed -n 's/.*<sparkle:version>\([0-9][0-9]*\)<\/sparkle:version>.*/\1/p' "$appcast" | head -n 1)"
     # COMMIT_TMP is global on purpose: the EXIT trap runs after this function has returned, when a local is gone.
-    COMMIT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/appcast-ci.XXXXXX")" || refuse "no scratch folder."
+    COMMIT_TMP="$(safe_tmp_dir appcast-ci)" || refuse "no scratch folder."
     t="$COMMIT_TMP"
-    trap 'rm -rf "${COMMIT_TMP:-}"' EXIT
+    trap 'safe_rm_rf "${COMMIT_TMP:-}" || true' EXIT
     cur_sha=""
     if cur="$(gh api "repos/$repo/contents/appcast.xml?ref=$SPARKLE_SITE_BRANCH" 2>"$t/err")"; then
         cur_sha="$(printf '%s' "$cur" | jq -r '.sha // empty')"

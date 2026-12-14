@@ -8,8 +8,10 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPORT="$ROOT/scripts/ci-flake-report.sh"
 FAILS=0
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+# shellcheck source=lib-safe-tmp.sh
+. "$ROOT/scripts/lib-safe-tmp.sh"
+TMP="$(safe_tmp_dir flake-report-test)" || exit 2
+trap 'safe_rm_rf "$TMP"' EXIT
 
 page() { # page <name:conclusion>...
     local out="" j

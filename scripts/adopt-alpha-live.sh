@@ -28,6 +28,9 @@
 # The real repositories are only read (git status, worktree list, refs). The shim probes use a disposable repo under /tmp.
 set -u
 
+# shellcheck source=lib-safe-tmp.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib-safe-tmp.sh"
+
 H="${HOME:?}"
 TPD="$H/.tadpole"
 N="$H/Library/Application Support/Tadpole"
@@ -60,7 +63,7 @@ probe_cleanup() {
   local P="$PROBE_DIR" real
   [ -n "$P" ] || return 0
   PROBE_DIR=""
-  case "$P" in /tmp/tadpole-alpha-probe.?*) ;; *) echo "[WARN] not cleaning up unexpected probe dir '$P'"; return 0;; esac
+  case "$P" in */tadpole-alpha-probe.?*) ;; *) echo "[WARN] not cleaning up unexpected probe dir '$P'"; return 0;; esac
   [ -d "$P" ] || return 0
   if [ -d "$P/repo" ]; then
     "$GIT" -C "$P/repo" worktree remove --force "$P/repo-x" >/dev/null 2>&1
@@ -74,7 +77,7 @@ probe_cleanup() {
       return 0
     fi
   fi
-  rm -rf "$P" && echo "[ok]   probe directory removed"
+  safe_rm_rf "$P" && echo "[ok]   probe directory removed"
 }
 fail() {
   echo "[FAIL] $1"; FAILED=1
@@ -424,8 +427,8 @@ do_verify() {
 do_probe() {
   local P T="$TPD/bin/tadpole"
   step "VERIFY 7: the shim in a disposable repository (/tmp, never a real repository)"
-  P="$(mktemp -d /tmp/tadpole-alpha-probe.XXXXXX)" || fail "no temp dir"
-  case "$P" in /tmp/tadpole-alpha-probe.?*) ;; *) fail "unexpected temp dir $P";; esac
+  P="$(safe_tmp_dir tadpole-alpha-probe /tmp)" || fail "no temp dir"
+  case "$P" in */tadpole-alpha-probe.?*) ;; *) fail "unexpected temp dir $P";; esac
   PROBE_DIR="$P"
   "$GIT" init -q -b main "$P/seed" && ( cd "$P/seed" && echo hi > f && "$GIT" add f && "$GIT" -c user.email=t@example.invalid -c user.name=t commit -qm init ) || fail "probe seed repo failed"
   "$GIT" clone -q --bare "$P/seed" "$P/origin.git" && "$GIT" clone -q "$P/origin.git" "$P/repo" || fail "probe clone failed"
@@ -447,7 +450,7 @@ do_probe() {
 # ---------------------------------------------------------------------------------------------------------------------
 case "$MODE" in
   baseline)
-    B="${1:-$(mktemp -d /tmp/tadpole-baseline.XXXXXX)}"
+    if [ -n "${1:-}" ]; then B="$1"; else B="$(safe_tmp_dir tadpole-baseline /tmp)" || { echo "[FAIL] no temp dir"; exit 2; }; fi
     step "BASELINE (read only) into $B"
     do_baseline "$B" || { echo "[FAIL] baseline failed"; exit 1; }
     print_baseline "$B"; echo "baseline dir: $B"
@@ -477,7 +480,7 @@ case "$MODE" in
     chk "no git worktree add in flight" not pgrep -f 'git worktree add'
     chk "old service answers" "$TPD/bin/tadpole" status
     step "BASELINE (read only)"
-    B="$(mktemp -d /tmp/tadpole-baseline.XXXXXX)"; do_baseline "$B" || fail "baseline failed"; print_baseline "$B"; echo "baseline dir: $B"
+    B="$(safe_tmp_dir tadpole-baseline /tmp)" || fail "no temp dir"; do_baseline "$B" || fail "baseline failed"; print_baseline "$B"; echo "baseline dir: $B"
     grep -q '^\[look\] unfinished' "$B/doctor.txt" && fail "doctor lists an unfinished worktree creation; settle it first"
     [ "$(cat "$B/install-json.txt")" = no ] || fail "install.json already exists: this script is for the first adoption"
     step "STOP: tray, launchd agents, service (nothing is replaced yet)"
