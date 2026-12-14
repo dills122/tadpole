@@ -15,6 +15,8 @@ import TadpoleSettings
 ///   and nothing is closed;
 /// - allowed: the attached sheets are ended, then the app terminates. `applicationShouldTerminate` still answers last, from
 ///   the same guard, for any terminate that does not come through here.
+///
+/// Every decision is written once to the quit log (`QuitLogEntry`, #663), with where the quit came from.
 @MainActor
 public final class QuitRequest {
     /// The app's own, with the real sheets, alert and terminate. Built here only; tests build their own with fakes.
@@ -27,6 +29,10 @@ public final class QuitRequest {
     private let notice: QuitNotice
     private let terminate: @MainActor () -> Void
 
+    /// True while an allowed quit is terminating the app. The terminate asks `applicationShouldTerminate` for this same
+    /// quit; the delegate reads this so it neither decides nor logs it a second time.
+    public private(set) var isAnswering = false
+
     public init(workGuard: WorkGuard, sheets: AttachedSheets, notice: QuitNotice, terminate: @escaping @MainActor () -> Void) {
         self.workGuard = workGuard
         self.sheets = sheets
@@ -34,13 +40,16 @@ public final class QuitRequest {
         self.terminate = terminate
     }
 
-    /// True: the quit goes ahead. False: it was refused and the person was told why.
+    /// True: the quit goes ahead. False: it was refused and the person was told why. `source` is where the person (or the
+    /// sender) asked; it goes to the quit log as it is.
     @discardableResult
-    public func request() -> Bool {
-        if let sentence = workGuard.answerQuit() {
+    public func request(source: QuitSource) -> Bool {
+        if let sentence = workGuard.answerQuit(source: source) {
             notice.tellStillWorking(sentence)
             return false
         }
+        isAnswering = true
+        defer { isAnswering = false }
         sheets.closeAll()
         terminate()
         return true

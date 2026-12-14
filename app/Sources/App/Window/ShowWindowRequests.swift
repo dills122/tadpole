@@ -115,18 +115,20 @@ public final class TadpoleAppDelegate: NSObject, NSApplicationDelegate {
     /// osascript to stop with nothing changed. The sentence itself is shown after the answer, so the sender is not kept
     /// waiting on the alert.
     @objc func handleQuitEvent(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
-        if !quit.request() {
+        if !quit.request(source: .appleEvent) {
             reply.setParam(NSAppleEventDescriptor(int32: Int32(userCanceledErr)), forKeyword: keyErrorNumber)
         }
     }
 
     /// The last word on any terminate. Quit from the popover, the app menu and the quit Apple Event come through
-    /// `QuitRequest` first (which asks the same guard and closes the sheets); this answers anything else. The answer is no,
-    /// with one plain sentence, while a setup or a removal is running. A downloaded update waiting for the person's answer
-    /// is cancelled first and this one quit refused (Sparkle would install it on this quit, #546). Nothing is lost and the
-    /// person can quit again (`WorkGuard.answerQuit`).
+    /// `QuitRequest` first (which asks the same guard, logs the decision and closes the sheets); this answers anything else.
+    /// The answer is no, with one plain sentence, while a setup or a removal is running. A downloaded update waiting for the
+    /// person's answer is cancelled first and this one quit refused (Sparkle would install it on this quit, #546). Nothing is
+    /// lost and the person can quit again (`WorkGuard.answerQuit`).
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let sentence = workGuard.answerQuit() else { return .terminateNow }
+        // The terminate an allowed `QuitRequest` sends asks here again for the same quit: it was decided and logged there.
+        if quit.isAnswering { return .terminateNow }
+        guard let sentence = workGuard.answerQuit(source: .system) else { return .terminateNow }
         notice.tellStillWorking(sentence)
         return .terminateCancel
     }

@@ -217,7 +217,7 @@ public struct MenuBarContentView: View {
                 .keyboardShortcut(",")
             // Through the quit guard: a plain terminate is dropped while a sheet is open in the window.
             UIActionRow("Quit Tadpole", symbol: "power", tint: .secondary, hint: "⌘Q") {
-                QuitRequest.shared.request()
+                QuitRequest.shared.request(source: .popover)
             }
             .keyboardShortcut("q")
         }

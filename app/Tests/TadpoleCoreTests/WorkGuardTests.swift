@@ -440,4 +440,83 @@ final class WorkGuardTests: XCTestCase {
         g.update = .installing
         XCTAssertNil(g.answerQuit())
     }
+
+    // MARK: one log line per quit decision (#663)
+
+    /// Collects what the guard logs. The real log call is `QuitLogEntry.writeToSystemLog`.
+    @MainActor final class QuitLogBox {
+        private(set) var entries: [QuitLogEntry] = []
+        func add(_ entry: QuitLogEntry) { entries.append(entry) }
+    }
+
+    func makeLoggedGuard(_ box: QuitLogBox, busy: Bool = false, update: PendingUpdate = .none) -> WorkGuard {
+        let g = WorkGuard()
+        g.isBusy = { busy }
+        g.update = update
+        g.logQuit = { box.add($0) }
+        return g
+    }
+
+    func testAnAllowedQuitIsLoggedOnceWithItsSource() {
+        let box = QuitLogBox()
+        let g = makeLoggedGuard(box)
+        XCTAssertNil(g.answerQuit(source: .menu))
+        XCTAssertEqual(box.entries.map(\.text), ["quit: source=menu allowed=true reason=none"])
+    }
+
+    func testAQuitDuringWorkIsLoggedAsRefusedBusy() {
+        let box = QuitLogBox()
+        let g = makeLoggedGuard(box, busy: true)
+        XCTAssertEqual(g.answerQuit(source: .popover), WorkGuard.stillWorkingSentence)
+        XCTAssertEqual(box.entries.map(\.text), ["quit: source=popover allowed=false reason=busy"])
+    }
+
+    /// The update's own quit that meets work says so, and the log names the update's stage.
+    func testTheUpdatesQuitDuringWorkIsLoggedWithItsStage() {
+        let box = QuitLogBox()
+        let g = makeLoggedGuard(box, busy: true, update: .installing)
+        XCTAssertEqual(g.answerQuit(source: .appleEvent), WorkGuard.updateWaitsForWorkSentence)
+        XCTAssertEqual(
+            box.entries.map(\.text),
+            ["quit: source=apple_event allowed=false reason=update_installing_busy update=installing"])
+    }
+
+    /// The stage logged is the one the quit met, before the cancel the refusal performs.
+    func testAQuitWhileAnUpdateWaitsForAnAnswerLogsTheWaitingStage() {
+        let box = QuitLogBox()
+        let g = makeLoggedGuard(box, update: .awaitingAnswer)
+        g.cancelWaitingUpdate = { g.update = .none }
+        XCTAssertEqual(g.answerQuit(source: .appleEvent), WorkGuard.updateCancelledForQuitSentence)
+        XCTAssertEqual(g.update, .none, "the waiting update was cancelled")
+        XCTAssertEqual(
+            box.entries.map(\.text),
+            ["quit: source=apple_event allowed=false reason=update_awaiting_answer update=awaiting_answer"])
+    }
+
+    func testAQuitWhileAChosenUpdateIsHeldIsLoggedWithItsStage() {
+        let box = QuitLogBox()
+        let g = makeLoggedGuard(box, update: .heldForWork)
+        XCTAssertEqual(g.answerQuit(source: .appleEvent), WorkGuard.updateHeldQuitSentence)
+        XCTAssertEqual(
+            box.entries.map(\.text),
+            ["quit: source=apple_event allowed=false reason=update_held update=held_for_work"])
+    }
+
+    /// Internal asks that name no source (tests, the model's own checks) write nothing.
+    func testAQuitDecisionWithNoSourceIsNotLogged() {
+        let box = QuitLogBox()
+        let g = makeLoggedGuard(box, busy: true)
+        XCTAssertEqual(g.answerQuit(), WorkGuard.stillWorkingSentence)
+        XCTAssertTrue(box.entries.isEmpty)
+    }
+
+    /// The line is built from closed-set words only: no path, branch, worktree or sentence can reach the log.
+    func testTheQuitLogLineHoldsOnlyClosedSetWords() {
+        let entry = QuitLogEntry(source: .appleEvent, refusal: .updateInstallingBusy, update: .installing)
+        XCTAssertEqual(entry.text, "quit: source=apple_event allowed=false reason=update_installing_busy update=installing")
+        XCTAssertFalse(entry.text.contains("/"))
+        for word in ["setup", "removal", "Quit again", "Tadpole is still"] {
+            XCTAssertFalse(entry.text.contains(word), entry.text)
+        }
+    }
 }
