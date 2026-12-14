@@ -356,6 +356,10 @@ impl Stage {
             return Err(message(io::Error::last_os_error()));
         }
         self.owned = false;
+        #[cfg(test)]
+        if super::FAIL_DIR_SYNC.with(|fail| fail.replace(false)) {
+            return Err(message(io::ErrorKind::StorageFull.into()));
+        }
         self.dir.sync_all().map_err(message)
     }
 }

@@ -5276,3 +5276,28 @@ fn setup_cannot_append_in_place_when_staging_fails() {
     assert_eq!(bytes(&file), b"# mine");
     assert_eq!(bytes(&occupied), b"keep");
 }
+
+#[test]
+fn published_line_sync_failure_reports_change_in_only_mode() {
+    let s = scratch();
+    let host = Fake::good();
+    installed_without_the_line(&s, &host);
+    let mut c = with_shell(&s, &host, "zsh");
+    c.flags.only = only(&["path-line"]);
+    c.flags.add_path_line = true;
+    shell_inventory::write::FAIL_DIR_SYNC.with(|fail| fail.set(true));
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert_eq!(status_of(&out, "path-line"), "failed");
+    assert!(path_line::has_line(
+        &s.home.path().join(".zprofile"),
+        path_line::Shell::Zsh.line()
+    ));
+    assert!(
+        Manifest::load(&s.home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap()
+            .appended
+    );
+    assert_eq!(out.json["changed"], true, "{}", out.text);
+}

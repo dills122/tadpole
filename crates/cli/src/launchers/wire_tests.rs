@@ -548,6 +548,24 @@ fn undo_removes_exactly_what_setup_added_and_the_file_it_made() {
 }
 
 #[test]
+fn published_line_sync_failure_keeps_the_launcher_record_and_reports_change() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    crate::setup::shell_inventory::write::FAIL_DIR_SYNC.with(|fail| fail.set(true));
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert!(record(home.path()).launchers.contains_key("claude_desktop"));
+    assert!(fs::read_to_string(home.path().join(".zprofile"))
+        .unwrap()
+        .contains(ZSH_LINE));
+    assert_eq!(out.json["changed"], true, "{}", out.text);
+    assert!(!out.text.contains("could not be put back"));
+    let undo = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(undo.code, exit::OK, "{}", undo.text);
+    assert!(!home.path().join(".zprofile").exists());
+}
+
+#[test]
 fn undo_puts_a_users_file_back_byte_for_byte_and_keeps_its_mode() {
     let home = set_up_home();
     let zprofile = home.path().join(".zprofile");

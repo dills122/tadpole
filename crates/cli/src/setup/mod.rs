@@ -236,7 +236,13 @@ pub trait Step {
     /// Do it. Returns a short sentence on what was done.
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem>;
     /// A step that writes a reviewed file must use the same snapshot it checks.
-    fn apply_reviewed(&self, ctx: &mut Ctx<'_>, _data: Option<&Value>) -> Result<String, Problem> {
+    /// Mark the run changed if publication succeeds but a later check fails.
+    fn apply_reviewed(
+        &self,
+        ctx: &mut Ctx<'_>,
+        _data: Option<&Value>,
+        _changed: &mut bool,
+    ) -> Result<String, Problem> {
         self.apply(ctx)
     }
     /// Read the result back.
@@ -837,7 +843,7 @@ fn run_selected(
         let before = ctx.manifest.clone();
         // Both PATH writers persist ownership before publishing the shell file.
         let journaled = step.id() == "path-line";
-        let apply = step.apply_reviewed(ctx, lines[n].data.as_ref());
+        let apply = step.apply_reviewed(ctx, lines[n].data.as_ref(), &mut changed);
         let outcome = apply
             .and_then(|done| step.verify(ctx).map(|()| done))
             .and_then(|done| {

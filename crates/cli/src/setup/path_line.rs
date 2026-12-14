@@ -367,12 +367,13 @@ impl Step for PathLine {
         }
     }
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        self.apply_reviewed(ctx, self.data(ctx).as_ref())
+        self.apply_reviewed(ctx, self.data(ctx).as_ref(), &mut false)
     }
     fn apply_reviewed(
         &self,
         ctx: &mut Ctx<'_>,
         data: Option<&serde_json::Value>,
+        run_changed: &mut bool,
     ) -> Result<String, Problem> {
         let (shell, file) = PathLine::target(ctx).map_err(|_| Problem {
             what: "Cannot tell which shell file to edit.".into(),
@@ -435,16 +436,22 @@ impl Step for PathLine {
         let wrote = append.is_some();
         if let Some(staged) = append {
             if let Err((why, published)) = staged.publish(home) {
-                if !published {
-                    ctx.manifest.save(&path).map_err(|e| {
-                        problem(format!(
-                            "Cannot restore ~/.tadpole/install.json ({}).",
-                            plain(&e)
-                        ))
-                    })?;
+                if published {
+                    *run_changed = true;
+                    ctx.manifest = next;
+                    return Err(problem(format!(
+                        "{why} The startup file changed. Tadpole kept the undo record."
+                    )));
                 }
+                ctx.manifest.save(&path).map_err(|e| {
+                    problem(format!(
+                        "Cannot restore ~/.tadpole/install.json ({}).",
+                        plain(&e)
+                    ))
+                })?;
                 return Err(problem(why));
             }
+            *run_changed = true;
         }
         ctx.manifest = next;
         Ok(if wrote {

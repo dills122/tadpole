@@ -754,8 +754,17 @@ pub fn setup(
         }
         if let Err((why, published)) = staged.publish(&home) {
             // Keep the record if the rename succeeded but a later check failed.
-            let restored = !published && before_apply.save(&manifest_path(&home)).is_ok();
             r.set("path-line", Status::Failed, Some(why));
+            if published {
+                r.set("record", Status::Done, Some("kept the undo record".into()));
+                return Ok(r.finish(
+                    "stopped",
+                    true,
+                    &format!("The startup file changed. Check it before retrying. To undo the change, run `tadpole launchers undo {id}`."),
+                    exit::FAILURE,
+                ));
+            }
+            let restored = before_apply.save(&manifest_path(&home)).is_ok();
             r.set(
                 "record",
                 if restored {

@@ -12,6 +12,10 @@ use crate::setup::{
 use file::Snapshot;
 use journal::{allowed, recover};
 mod file;
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_DIR_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 mod journal;
 #[cfg(test)]
 mod tests;
