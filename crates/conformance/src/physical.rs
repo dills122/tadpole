@@ -1884,16 +1884,37 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             .unwrap();
         assert!(status.status.success(), "setup: detach by hand");
         assert!(!is_mount_point(&mount), "setup: it is gone");
-        // The same `release` that `Drop` runs, on a virtual clock: a detach that cannot
-        // succeed must not be retried (no waits at all), whatever the machine's speed.
+        // The detach phase must not retry a detach that cannot succeed: the same
+        // `detach_within` that `release` calls, on a virtual clock, returns at once
+        // without waiting (PR #90), whatever the machine's speed.
+        let detach_clock = VirtualClock::new();
+        detach_within(
+            "hdiutil",
+            &mount,
+            DETACH_BUDGET,
+            DETACH_PAUSE,
+            &is_mounted,
+            &detach_clock,
+        )
+        .expect("an already detached mount is detached");
+        assert_eq!(
+            detach_clock.waits(),
+            0,
+            "kept retrying a detach that cannot succeed"
+        );
+        // The same `release` that `Drop` runs, on a virtual clock. The image can stay
+        // listed in `hdiutil info` briefly after a manual detach (#792), so the
+        // eject-confirmation loop may wait a little; it must still succeed well under
+        // its ~80-wait budget, where a device that never lets go errors out.
         let clock = VirtualClock::new();
         let mut v = v;
         v.release("hdiutil", DETACH_BUDGET, DETACH_PAUSE, &is_mounted, &clock)
             .expect("an already detached volume is released");
-        assert_eq!(
-            clock.waits(),
-            0,
-            "kept retrying a detach that cannot succeed"
+        let budget_waits = (DETACH_BUDGET.as_millis() / DETACH_PAUSE.as_millis()) as usize;
+        assert!(
+            clock.waits() < budget_waits,
+            "release waited {} times, the whole eject budget is {budget_waits}",
+            clock.waits()
         );
         assert!(
             !dir.exists(),
