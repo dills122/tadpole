@@ -78,7 +78,17 @@ public struct LaunchersPresentation: Equatable, Sendable {
         }
     }
 
+    /// The state's sentence, then what #766 adds: mixed process reach and misses Tadpole never saw it make.
     static func detail(_ item: LauncherItem) -> String {
+        var parts = [stateDetail(item)]
+        if let reach = item.processReach, reach.isMixed {
+            parts.append(LauncherStrings.detailMixedReach.filled(["shim": "\(reach.shimFirst)", "readable": "\(reach.readable)"]))
+        }
+        if item.missesWithoutObservedCreation { parts.append(LauncherStrings.detailUnobservedMisses.text) }
+        return parts.joined(separator: " ")
+    }
+
+    static func stateDetail(_ item: LauncherItem) -> String {
         switch item.state {
         case .working: return LauncherStrings.detailWorking.text
         case .relaunchNeeded:
@@ -94,12 +104,15 @@ public struct LaunchersPresentation: Equatable, Sendable {
     }
 
     /// Set Up only for an installed, supported program that Tadpole did not set up and that is not already reaching
-    /// the shim; Undo only for what `launchers setup` recorded; Check Again while a relaunch is needed.
+    /// the shim, or whose reach is mixed or whose misses Tadpole never saw it make (#766, #767: review stays
+    /// available); Undo only for what `launchers setup` recorded; Check Again while a relaunch is needed.
     static func actions(_ item: LauncherItem) -> [LauncherAction] {
         var out: [LauncherAction] = []
         if item.state == .relaunchNeeded { out.append(.checkAgain) }
-        let canSetUp = item.supported && item.installed && item.wired == nil && item.installedAs != "inside_app"
-            && (item.state == .notSetUp || item.state == .unknown)
+        let eligible = item.supported && item.installed && item.installedAs != "inside_app"
+        let needsReview = item.processReach?.isMixed == true || item.missesWithoutObservedCreation
+        let canSetUp = eligible
+            && ((item.wired == nil && (item.state == .notSetUp || item.state == .unknown)) || needsReview)
         if canSetUp { out.append(.setUp) }
         if item.wired != nil { out.append(.undo) }
         return out
