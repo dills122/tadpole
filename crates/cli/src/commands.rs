@@ -1033,7 +1033,8 @@ pub fn doctor(
             e @ (CliError::NotRunning { .. }
             | CliError::SocketDenied { .. }
             | CliError::Refused { .. }
-            | CliError::Protocol(_)),
+            | CliError::Protocol(_)
+            | CliError::NotAnswering { .. }),
         ) => {
             // Not running keeps its own code; any other answer is something doctor found.
             let code = match e {
