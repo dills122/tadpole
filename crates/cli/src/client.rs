@@ -17,9 +17,30 @@ use crate::error::CliError;
 /// Wire version string. Must equal `x-version` in `api/schema.json`.
 pub const API_VERSION: &str = "tadpole/0";
 
-/// How long a reply may take. Enrollment scans the repository, so this is generous.
+/// Reply timeout for quick calls: status, registry-backed reads and pause. The daemon
+/// answers this from the registry and waits at most 1 s (`FIRST_LOOK_WAIT`) for first
+/// looks, so 5 s leaves a wide margin.
+const QUICK_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a slow or mutating reply may take. Enrollment scans the repository, removals
+/// run Git, and cleanup and settings update state, so this stays generous.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The reply timeout for `method`. Anything not known to be quick keeps [`REPLY_TIMEOUT`].
+///
+/// Quick: `diagnostics.status`, `repos.list`, `worktrees.list`, `settings.get` and
+/// `repos.pause` (a marker write). Slow or mutating: `repos.enroll` (scans the
+/// repository), `repos.resume` (runs Git and reconciles the registry), `repos.remove`,
+/// `worktrees.remove`, `cleanup.candidates`, `cleanup.remove`, `settings.set`, and any
+/// method added later.
+fn reply_timeout(method: &str) -> Duration {
+    match method {
+        "diagnostics.status" | "repos.list" | "worktrees.list" | "settings.get" | "repos.pause" => {
+            QUICK_TIMEOUT
+        }
+        _ => REPLY_TIMEOUT,
+    }
+}
 /// Longest reply line accepted, in bytes. Inventory of a large repository is big.
 const MAX_REPLY: u64 = 64 * 1024 * 1024;
 
@@ -51,20 +72,21 @@ impl Client {
             "method": method,
             "params": params,
         });
+        let timeout = reply_timeout(method);
         let stream = self.connect()?;
         stream
-            .set_read_timeout(Some(REPLY_TIMEOUT))
+            .set_read_timeout(Some(timeout))
             .and_then(|()| stream.set_write_timeout(Some(WRITE_TIMEOUT)))
             .map_err(|e| CliError::Local(format!("socket setup failed: {e}")))?;
         let mut write_half = &stream;
-        writeln!(write_half, "{request}").map_err(io_to_protocol)?;
+        writeln!(write_half, "{request}").map_err(|e| io_to_protocol(e, WRITE_TIMEOUT))?;
         let mut reader = BufReader::new(&stream);
         loop {
             let mut line = String::new();
             let read = (&mut reader)
                 .take(MAX_REPLY)
                 .read_line(&mut line)
-                .map_err(io_to_protocol)?;
+                .map_err(|e| io_to_protocol(e, timeout))?;
             if read == 0 {
                 return Err(CliError::Protocol(
                     "the service closed the connection without answering".into(),
@@ -98,12 +120,11 @@ impl Client {
     }
 }
 
-fn io_to_protocol(e: std::io::Error) -> CliError {
+fn io_to_protocol(e: std::io::Error, timeout: Duration) -> CliError {
     match e.kind() {
-        ErrorKind::WouldBlock | ErrorKind::TimedOut => CliError::Protocol(format!(
-            "no answer within {} seconds",
-            REPLY_TIMEOUT.as_secs()
-        )),
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => CliError::NotAnswering {
+            seconds: timeout.as_secs(),
+        },
         _ => CliError::Protocol(e.to_string()),
     }
 }
@@ -140,6 +161,128 @@ fn interpret(doc: Value) -> Result<Value, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::exit;
+    use std::io::ErrorKind;
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread::{self, JoinHandle};
+    use std::time::Instant;
+
+    /// A listener in a disposable temp dir that accepts connections and never answers.
+    /// Dropping it stops and joins the listener thread.
+    struct Hung {
+        _dir: tempfile::TempDir,
+        socket: PathBuf,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Hung {
+        fn start() -> Hung {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("hung.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&stop);
+            let thread = thread::spawn(move || {
+                let mut held: Vec<UnixStream> = Vec::new();
+                while !flag.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => held.push(stream),
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                drop(held);
+            });
+            Hung {
+                _dir: dir,
+                socket,
+                stop,
+                thread: Some(thread),
+            }
+        }
+    }
+
+    impl Drop for Hung {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[test]
+    fn quick_methods_get_the_short_timeout_and_slow_ones_keep_the_long() {
+        assert_eq!(QUICK_TIMEOUT, Duration::from_secs(5));
+        assert_eq!(REPLY_TIMEOUT, Duration::from_secs(30));
+        for method in [
+            "diagnostics.status",
+            "repos.list",
+            "worktrees.list",
+            "settings.get",
+            "repos.pause",
+        ] {
+            assert_eq!(reply_timeout(method), QUICK_TIMEOUT, "{method}");
+        }
+        for method in [
+            "repos.enroll",
+            "repos.resume",
+            "repos.remove",
+            "settings.set",
+            "worktrees.remove",
+            "worktrees.forceRemove",
+            "worktrees.inspect",
+            "cleanup.candidates",
+            "cleanup.remove",
+            "events.subscribe",
+            "deps.status",
+            "unknown.method",
+        ] {
+            assert_eq!(reply_timeout(method), REPLY_TIMEOUT, "{method}");
+        }
+        assert!(QUICK_TIMEOUT < REPLY_TIMEOUT);
+    }
+
+    #[test]
+    fn a_hung_service_fails_a_quick_call_at_the_short_timeout_with_plain_words() {
+        let service = Hung::start();
+        let client = Client::new(service.socket.clone());
+        let started = Instant::now();
+        let err = client.call("diagnostics.status", json!({})).unwrap_err();
+        let waited = started.elapsed();
+        // Finished well before the 30 s long timeout.
+        assert!(waited < REPLY_TIMEOUT, "waited {waited:?}: {err:?}");
+        assert_eq!(err, CliError::NotAnswering { seconds: 5 });
+        let human = err.human();
+        assert!(
+            human.contains("The Tadpole service is not answering (no reply within 5 seconds)."),
+            "{human}"
+        );
+        assert!(
+            human.contains("It may be busy with a large repository."),
+            "{human}"
+        );
+        assert!(human.contains("`tadpole doctor`"), "{human}");
+        assert!(
+            human.contains(
+                "If this keeps happening, restart the service with `tadpole service stop && tadpole service start`."
+            ),
+            "{human}"
+        );
+        assert_eq!(err.exit_code(), exit::FAILURE);
+        assert_eq!(err.kind(), "protocol");
+        let doc = err.json();
+        assert_eq!(doc["error"]["kind"], "protocol");
+        assert_eq!(doc["error"]["exit_code"], 1);
+        let message = doc["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("service is not answering"), "{message}");
+    }
 
     #[test]
     fn interpret_returns_the_result() {

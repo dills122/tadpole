@@ -34,7 +34,9 @@ pub enum CliError {
         message: String,
         details: Value,
     },
-    /// The daemon did not answer in time, or answered something unreadable.
+    /// The daemon accepted the connection but did not reply within the timeout.
+    NotAnswering { seconds: u64 },
+    /// The daemon answered something unreadable, or closed the connection early.
     Protocol(String),
     /// A local failure, for example the working directory is gone.
     Local(String),
@@ -48,7 +50,7 @@ impl CliError {
                 exit::NOT_RUNNING
             }
             Self::Refused { .. } => exit::REFUSED,
-            Self::Protocol(_) | Self::Local(_) => exit::FAILURE,
+            Self::Protocol(_) | Self::NotAnswering { .. } | Self::Local(_) => exit::FAILURE,
         }
     }
 
@@ -60,7 +62,8 @@ impl CliError {
             Self::NotRunningPause { .. } => "daemon_not_running_pause".into(),
             Self::SocketDenied { .. } => "socket_denied".into(),
             Self::Refused { kind, .. } => kind.clone(),
-            Self::Protocol(_) => "protocol".into(),
+            // A timeout was a `protocol` error before the dedicated variant; keep the name.
+            Self::NotAnswering { .. } | Self::Protocol(_) => "protocol".into(),
             Self::Local(_) => "local".into(),
         }
     }
@@ -107,6 +110,12 @@ impl CliError {
                 }
                 out
             }
+            Self::NotAnswering { seconds } => format!(
+                "The Tadpole service is not answering (no reply within {seconds} seconds).\n\
+                 It may be busy with a large repository.\n\
+                 Run `tadpole doctor` to check it. If this keeps happening, restart the service with \
+                 `tadpole service stop && tadpole service start`."
+            ),
             Self::Protocol(m) => format!(
                 "The Tadpole service did not answer as expected: {m}.\n\
                  Run `tadpole doctor` to check it."
@@ -170,5 +179,32 @@ mod tests {
         assert_eq!(refused.exit_code(), exit::REFUSED);
         assert_eq!(CliError::Usage("x".into()).exit_code(), exit::USAGE);
         assert_eq!(CliError::Protocol("x".into()).exit_code(), exit::FAILURE);
+    }
+
+    #[test]
+    fn a_reply_timeout_says_the_service_is_not_answering_and_what_to_do() {
+        let e = CliError::NotAnswering { seconds: 5 };
+        assert_eq!(e.exit_code(), exit::FAILURE);
+        assert_eq!(e.kind(), "protocol");
+        let human = e.human();
+        assert!(
+            human.contains("The Tadpole service is not answering (no reply within 5 seconds)."),
+            "{human}"
+        );
+        assert!(
+            human.contains("It may be busy with a large repository."),
+            "{human}"
+        );
+        assert!(human.contains("`tadpole doctor`"), "{human}");
+        assert!(
+            human.contains(
+                "If this keeps happening, restart the service with `tadpole service stop && tadpole service start`."
+            ),
+            "{human}"
+        );
+        let doc = e.json();
+        assert_eq!(doc["error"]["kind"], "protocol");
+        assert_eq!(doc["error"]["exit_code"], exit::FAILURE);
+        assert_eq!(doc["error"]["message"], human);
     }
 }
