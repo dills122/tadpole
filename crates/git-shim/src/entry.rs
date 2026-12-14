@@ -126,21 +126,20 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
     )
 }
 
-/// Past the depth limit (audit C F10): a deep hook or alias chain still gets
-/// plain Git, and a chain of shims still ends. Runs the first Git that is not a
-/// shim (not this file, not a byte copy of it, no shim config beside it): the
-/// pin, then `PATH`, then the fixed list. The child gets the next marker, so a
-/// shim it reaches again counts on. Refuses (exit 126) only at the hard limit
-/// or when every candidate is a shim. Off the hot path: only a too-deep marker
-/// gets here.
+/// Past the depth limit, skip identifiable shims and refuse (126) only if
+/// no remaining candidate can run. A high marker alone can be inherited (#634).
 fn too_deep(args: &[OsString], guard: &Guard) -> ExitCode {
-    if guard.at_hard_limit() {
-        return fail(EXIT_TOO_DEEP, TOO_DEEP);
-    }
     let exe = std::env::current_exe().ok();
     let exe = exe.as_deref();
-    let mut list: Vec<PathBuf> = exe.and_then(|e| pinned_git(e).ok()).into_iter().collect();
-    list.extend(fallback::candidates(exe, &list));
+    let list = if guard.at_hard_limit() {
+        // A wrapper or different shim build may have evaded identification.
+        // Break the cycle by bypassing both the pin and PATH for system Git.
+        fallback::candidates_with(None, exe, fallback::FIXED_FALLBACKS, &[])
+    } else {
+        let mut list: Vec<PathBuf> = exe.and_then(|e| pinned_git(e).ok()).into_iter().collect();
+        list.extend(fallback::candidates(exe, &list));
+        list
+    };
     let list = fallback::not_shims(list, exe);
     // `exec` returns only when it failed; on success this never comes back.
     fallback::try_each(&list, |git| {
