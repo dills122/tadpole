@@ -362,6 +362,7 @@ mod tests {
             normal.entries,
             vec![StatusEntry::Untracked { path: "d/".into() }]
         );
+        assert!(!normal.is_clean(), "an untracked file is not clean");
         let none = g
             .status(
                 &r.dir,
@@ -382,6 +383,79 @@ mod tests {
             )
             .unwrap();
         assert_eq!(every.entries.len(), 2);
+        assert!(!every.is_clean());
+    }
+
+    #[test]
+    fn ignored_only_repo_is_clean() {
+        let r = TestRepo::with_commit("st-ignored-only");
+        r.write(".gitignore", "*.log\n");
+        r.commit_all("ignore");
+        r.write("noise.log", "n\n");
+        let s = r
+            .git()
+            .status(
+                &r.dir,
+                StatusOptions {
+                    untracked: UntrackedMode::Normal,
+                    ignored: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            s.entries,
+            vec![StatusEntry::Ignored {
+                path: "noise.log".into()
+            }]
+        );
+        assert!(s.is_clean(), "ignored files do not make a repo dirty");
+    }
+
+    #[test]
+    fn type_change_reports_type_changed() {
+        let r = TestRepo::with_commit("st-typechange");
+        std::fs::remove_file(r.dir.join("README")).unwrap();
+        std::os::unix::fs::symlink("sp ace/f.txt", r.dir.join("README")).unwrap();
+        let s = r.git().status(&r.dir, StatusOptions::default()).unwrap();
+        assert!(
+            s.entries.contains(&StatusEntry::Changed {
+                index: StatusCode::Unmodified,
+                worktree: StatusCode::TypeChanged,
+                submodule: None,
+                path: "README".into(),
+            }),
+            "expected a type change entry, got {:?}",
+            s.entries
+        );
+    }
+
+    #[test]
+    fn deletions_report_deleted_in_worktree_and_index() {
+        let r = TestRepo::with_commit("st-delete");
+        std::fs::remove_file(r.dir.join("README")).unwrap();
+        let s = r.git().status(&r.dir, StatusOptions::default()).unwrap();
+        assert!(
+            s.entries.contains(&StatusEntry::Changed {
+                index: StatusCode::Unmodified,
+                worktree: StatusCode::Deleted,
+                submodule: None,
+                path: "README".into(),
+            }),
+            "expected a worktree deletion, got {:?}",
+            s.entries
+        );
+        r.g(&["add", "-u"]);
+        let s = r.git().status(&r.dir, StatusOptions::default()).unwrap();
+        assert!(
+            s.entries.contains(&StatusEntry::Changed {
+                index: StatusCode::Deleted,
+                worktree: StatusCode::Unmodified,
+                submodule: None,
+                path: "README".into(),
+            }),
+            "expected a staged deletion, got {:?}",
+            s.entries
+        );
     }
 
     #[test]
@@ -421,7 +495,10 @@ mod tests {
         let s = r.git().status(&r.dir, StatusOptions::default()).unwrap();
         assert!(matches!(
             s.entries.as_slice(),
-            [StatusEntry::Unmerged { path, .. }] if path == Path::new("README")
+            [StatusEntry::Unmerged { index, worktree, path }]
+                if path == Path::new("README")
+                    && *index == StatusCode::Other('U')
+                    && *worktree == StatusCode::Other('U')
         ));
     }
 
@@ -463,9 +540,74 @@ mod tests {
             } => {
                 assert_eq!(path, Path::new("vendor/lib"));
                 assert!(sm.commit_changed);
+                assert!(
+                    !sm.tracked_changes,
+                    "a clean nested repo has no tracked changes"
+                );
+                assert!(!sm.untracked_changes);
             }
             other => panic!("expected submodule change, got {other:?}"),
         }
+        // Dirty tracked content inside the nested repo sets the `M` sub flag.
+        std::fs::write(sub.join("x"), "changed\n").unwrap();
+        let s = r.git().status(&r.dir, StatusOptions::default()).unwrap();
+        match &s.entries[0] {
+            StatusEntry::Changed {
+                submodule: Some(sm),
+                ..
+            } => {
+                assert!(sm.tracked_changes, "a modified nested tracked file sets M");
+                assert!(!sm.untracked_changes);
+            }
+            other => panic!("expected submodule change, got {other:?}"),
+        }
+        // An untracked file inside the nested repo sets the `U` sub flag.
+        std::fs::write(sub.join("new"), "new\n").unwrap();
+        let s = r.git().status(&r.dir, StatusOptions::default()).unwrap();
+        match &s.entries[0] {
+            StatusEntry::Changed {
+                submodule: Some(sm),
+                ..
+            } => {
+                assert!(sm.tracked_changes);
+                assert!(sm.untracked_changes, "an untracked nested file sets U");
+            }
+            other => panic!("expected submodule change, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_status_rejects_unknown_record_tag() {
+        let err = parse_status(b"X mystery\0").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GitError::Parse {
+                    command: "status",
+                    ..
+                }
+            ),
+            "expected a parse error, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn parse_status_rejects_rename_without_original_path() {
+        let valid = b"2 R. N... 100644 100644 100644 aaa bbb R100 new\0old\0";
+        assert_eq!(parse_status(valid).unwrap().entries.len(), 1);
+        let mut out = valid.to_vec();
+        out.extend_from_slice(b"2 R. N... 100644 100644 100644 aaa bbb R100 lost\0");
+        let err = parse_status(&out).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GitError::Parse {
+                    command: "status",
+                    ..
+                }
+            ),
+            "expected a parse error, got {err:?}"
+        );
     }
 
     /// APFS refuses non-UTF-8 file names, so plant them straight in the index.
