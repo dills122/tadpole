@@ -704,15 +704,19 @@ fn added_events_are_sent_in_ascending_worktree_id_order() {
     server.reconcile_now();
     let (_conn, rx) = subscribe_live(&server, json!(["worktrees"]));
 
-    let _a = sb.linked(&main, "wts/added-a", "added-a");
-    let _b = sb.linked(&main, "wts/added-b", "added-b");
+    // Eight rows make an accidental ascending HashMap iteration order negligible
+    // (1/8!): removing `added.sort()` fails the order check almost surely.
+    for i in 0..8 {
+        let name = format!("added-{i}");
+        let _ = sb.linked(&main, &format!("wts/{name}"), &name);
+    }
     server.reconcile_now();
     let added: Vec<String> = sent_so_far(&rx)
         .into_iter()
         .filter(|n| n["method"] == "events.worktreeChanged" && n["params"]["change"] == "added")
         .map(|n| n["params"]["worktree_id"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(added.len(), 2, "both new worktrees were added: {added:?}");
+    assert_eq!(added.len(), 8, "all new worktrees were added: {added:?}");
     let mut sorted = added.clone();
     sorted.sort();
     assert_eq!(
