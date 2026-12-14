@@ -373,3 +373,43 @@ fn interrupted_removal_keeps_pending_proof_and_restores_exact_bytes_on_retry() {
         assert!(load(h).shell_records().lines.is_empty());
     }
 }
+
+#[test]
+fn a_missing_file_or_line_retires_claims_without_writing() {
+    for deleted in [true, false] {
+        for uninstall in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let h = home.path();
+            let s = installed(h);
+            let selection = Selection::Named(vec![Shell::Bash]);
+            let p = preview(
+                h,
+                &s,
+                Operation::Launcher("vscode".into(), false),
+                selection.clone(),
+            );
+            p.apply(h, &s, Consent::Fingerprint(&p.fingerprint))
+                .unwrap();
+            let rc = h.join(".bash_profile");
+            fs::remove_file(&rc).unwrap();
+            if !deleted {
+                fs::write(&rc, b"mine").unwrap();
+            }
+            let before = fs::read(&rc).ok();
+            if uninstall {
+                let mut m = load(h);
+                for action in removals(h, &m).unwrap() {
+                    assert!(!action.run(h, &mut m).unwrap());
+                }
+            } else {
+                let p = preview(h, &s, Operation::Undo("vscode".into()), selection);
+                assert_eq!(p.choices[0].action, "keep");
+                p.apply(h, &s, Consent::Fingerprint(&p.fingerprint))
+                    .unwrap();
+            }
+            assert_eq!(before, fs::read(&rc).ok());
+            assert!(load(h).shell_records().lines.is_empty());
+            assert!(load(h).shell_records().launchers.is_empty());
+        }
+    }
+}

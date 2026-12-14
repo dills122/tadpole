@@ -879,6 +879,9 @@ fn undo_plan(home: &Path, m: &Manifest, entry: Option<&Entry>) -> Option<UndoPla
 
 /// The path-line step of a plan, in words.
 fn undo_line_step(plan: &UndoPlan, line_shown: &str) -> (Status, String) {
+    if !plan.remove_line && plan.review.is_err() {
+        return (Status::Stays,format!("leave {line_shown} alone. Review the file manually. Only the program record changes."));
+    }
     if plan.remove_line && !plan.present {
         return (
             Status::AlreadyDone,
@@ -977,8 +980,10 @@ pub fn undo(
     let Some(plan) = undo_plan(&home, &m, entry) else {
         return Ok(nothing(r, ""));
     };
-    if let Err(why) = &plan.review {
-        return Ok(r.finish("stopped", false, why, exit::FAILURE));
+    if plan.remove_line {
+        if let Err(why) = &plan.review {
+            return Ok(r.finish("stopped", false, why, exit::FAILURE));
+        }
     }
     r.ids = plan.ids.clone();
     let names = |ids: &[String]| {

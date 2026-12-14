@@ -229,6 +229,11 @@ fn choice(
         if let Action::Blocked(why) = action {
             return Err(why.into());
         }
+        // Deleting the line or its file by hand has already accomplished
+        // the file part of undo. Retire only the requested claims.
+        if !op.adding() && matches!(action, Action::Append | Action::Create) {
+            return Ok(("keep", Some(snapshot)));
+        }
         if claim.and_then(|c| c.placement.as_ref()).is_some_and(|p| {
             Path::new(&p.target) != snapshot.target
                 || snapshot.identity != Some((p.device, p.inode))

@@ -267,8 +267,17 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
             }
         };
         let review = crate::setup::shell_inventory::write::legacy_removal(&env.home, &file, &line);
-        if uncertain {
-            let note=format!("Leave {} for manual review. An older setup may only have noted a line already there.{}",tilde(&env.home,&file),dependants(m));
+        if uncertain || review.is_err() {
+            let why = if uncertain {
+                "An older setup may only have noted a line already there."
+            } else {
+                "The earlier record cannot prove that this target is safe to edit."
+            };
+            let note = format!(
+                "Leave {} for manual review. {why}{}",
+                tilde(&env.home, &file),
+                dependants(m)
+            );
             out.push(Planned {
                 id: "path-line",
                 plan: note.clone(),
@@ -1720,6 +1729,32 @@ mod tests {
                 .unwrap();
             assert!(m.path_line.is_none(), "{m:?}");
             assert!(m.launchers.is_empty(), "line there: {line_there}: {m:?}");
+        }
+    }
+
+    #[test]
+    fn uninstall_leaves_a_legacy_link_for_review_without_blocking_other_steps() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        placed(h);
+        wired(h, &["vscode"]);
+        let file = h.join(".zprofile");
+        let real = h.join("actual");
+        fs::rename(&file, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        for dry_run in [true, false] {
+            let out = go(
+                h,
+                &Fake::default(),
+                Options { dry_run, ..yes() },
+                false,
+                &mut |_| panic!(),
+            );
+            assert_eq!(out.code, exit::OK, "{}", out.text);
+            assert!(out.text.contains("manual review"));
+            assert!(file.is_symlink());
+            assert_eq!(fs::read_to_string(&real).unwrap(), format!("{ZLINE}\n"));
+            assert_eq!(h.join(".tadpole/install.json").exists(), dry_run);
         }
     }
 

@@ -1599,3 +1599,23 @@ fn list_and_verify_keep_all_versioned_dependencies() {
         assert_eq!(install_bytes(home.path()), before);
     }
 }
+
+#[test]
+fn sharing_a_link_does_not_block_a_record_only_undo() {
+    let home = set_up_home();
+    let h = home.path();
+    let fake = claude_desktop(h);
+    setup(&fake, "claude_desktop", app_yes());
+    let rc = h.join(".zprofile");
+    let actual = h.join("real");
+    fs::rename(&rc, &actual).unwrap();
+    std::os::unix::fs::symlink(&actual, &rc).unwrap();
+    let mut m = record(h);
+    m.path_line.as_mut().unwrap().by_launchers = false;
+    m.save(&h.join(".tadpole/install.json")).unwrap();
+    let out = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert!(record(h).launchers.is_empty());
+    assert!(rc.is_symlink());
+    assert_eq!(fs::read_to_string(actual).unwrap(), format!("{ZSH_LINE}\n"));
+}
