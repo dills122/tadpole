@@ -793,19 +793,30 @@ impl StorageBackend for CloneBackend {
         let op = new_op_id();
         let journal = FileJournal::at(state_dir(&l.common).join("journal.log"));
         journal.append(&op, "release", JournalState::Intent)?;
-        remove_marker(&l.admin).map_err(|e| BackendError::Io {
-            kind: e.kind(),
-            context: "remove managed marker".into(),
-        })?;
-        // The worktree must still be sound for plain Git.
-        let head = self
-            .git
-            .rev_parse(&view.path, "HEAD")
-            .map_err(|e| map_git("verify HEAD after release", &e))?;
+        // The worktree must still be sound for plain Git, and it is checked before
+        // the managed marker goes. On doubt nothing is released and the `Intent` is
+        // closed as undone: leaving it open made `recover` report the operation as
+        // needing attention forever (#512 F7).
+        let close_undone = || journal.append(&op, "release", JournalState::Undone);
+        let head = match self.git.rev_parse(&view.path, "HEAD") {
+            Ok(head) => head,
+            Err(e) => {
+                close_undone()?;
+                return Err(map_git("verify HEAD before release", &e));
+            }
+        };
         if head.is_none() {
+            close_undone()?;
             return Err(BackendError::Internal(
-                "HEAD unreadable after release".into(),
+                "HEAD unreadable; the worktree stays managed".into(),
             ));
+        }
+        if let Err(e) = remove_marker(&l.admin) {
+            close_undone()?;
+            return Err(BackendError::Io {
+                kind: e.kind(),
+                context: "remove managed marker".into(),
+            });
         }
         journal.append(&op, "release", JournalState::Done)?;
         Ok(ReleaseReport::default())
