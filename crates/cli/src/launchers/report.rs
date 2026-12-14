@@ -10,7 +10,7 @@
 //! verify: { "schema": 1, "service_running": bool, "shim_dir": str, "launchers": [ Launcher with "tiers" ] }
 //! Launcher: { "id", "name", "supported": bool, "installed": bool, "installed_as": "app"|"command"|"app_and_command"|"inside_app"|"built_in"|null,
 //!             "running": bool, "state": str, "state_text": str, "relaunch_required": bool,
-//!             "wired": null | { "mechanism": "path_line", "file": str, "set_up_at": str, "relaunch_required": bool },
+//!             "wired": null | { "mechanism": "path_line", "file": str, "files": [str], "unresolved": str|null, "set_up_at": str, "relaunch_required": bool },
 //!                                               // what `launchers setup` recorded; null when it set nothing up
 //!             "seen_within_7_days": bool|null,  // null = the service did not answer
 //!             "tiers": [ { "tier": 1|2|3, "name": str, "result": "ok"|"look"|"unknown", "reason": str } ] }
@@ -27,7 +27,7 @@ use std::path::Path;
 use super::{home_short, Install, Row, Scan, State, Verdict};
 use crate::commands::Output;
 use crate::error::exit;
-use crate::setup::manifest::LauncherRecord;
+use crate::setup::manifest::{records::Dependency, PATH_LINE_MECHANISM};
 
 fn installed_as(install: &Install) -> Value {
     match install {
@@ -44,17 +44,31 @@ fn installed_as(install: &Install) -> Value {
 }
 
 /// What `launchers setup` recorded for each program, by id (empty when nothing was).
-pub type Wired = BTreeMap<String, LauncherRecord>;
+pub type Wired = BTreeMap<String, Dependency>;
 
 fn wired_json(r: &Row, wired: &Wired, home: &Path) -> Value {
     match wired.get(r.entry.id) {
         None => Value::Null,
-        Some(rec) => json!({
-            "mechanism": rec.mechanism,
-            "file": home_short(Path::new(&rec.file), home),
-            "set_up_at": rec.set_up_at,
-            "relaunch_required": rec.relaunch_required,
-        }),
+        Some(rec) => {
+            let files: Vec<_> = rec
+                .files
+                .iter()
+                .map(|f| home_short(Path::new(f), home))
+                .collect();
+            let unresolved = rec
+                .unresolved
+                .as_ref()
+                .map(|(f, _)| home_short(Path::new(f), home));
+            // Earlier app builds require the string field even for a set of files.
+            json!({
+                "mechanism": PATH_LINE_MECHANISM,
+                "file": unresolved.clone().unwrap_or_else(||files.join(", ")),
+                "files": files,
+                "unresolved": unresolved,
+                "set_up_at": rec.set_up_at,
+                "relaunch_required": rec.relaunch_required,
+            })
+        }
     }
 }
 

@@ -651,7 +651,7 @@ fn wired(host: &dyn Host) -> report::Wired {
     crate::setup::manifest::Manifest::load(&home.join(".tadpole/install.json"))
         .ok()
         .flatten()
-        .map(|m| m.launchers)
+        .map(|m| m.shell_records().launchers)
         .unwrap_or_default()
 }
 
