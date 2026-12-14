@@ -106,6 +106,36 @@ final class ReposRefreshOrderTests: XCTestCase {
         XCTAssertEqual(rows(m), 0, "nothing is published after stop")
     }
 
+    /// A read begun after `stop()` is dropped (`accepts` is false because of the stop, not because a newer read replaced
+    /// it). It must not wait for a newest read that is itself.
+    func testAReadBegunAfterStopReturnsInsteadOfWaitingOnItself() async throws {
+        let source = ScriptedReposSource([.init(result: .success(try answer(repos: 2)))])
+        let m = ReposModel(source: source, status: try .seededFromGolden())
+        m.stop()
+        await Wait.finishes("a refresh after stop") { await m.refresh() }
+        XCTAssertEqual(rows(m), 0, "nothing is published after stop")
+    }
+
+    /// A read that waits for the newest one is released when the newest was begun after a stop.
+    func testASupersededReadIsReleasedWhenTheNewestReadBeganAfterStop() async throws {
+        let first = Gate(), second = Gate()
+        let source = ScriptedReposSource([
+            .init(gate: first, result: .success(try answer(repos: 3))),
+            .init(gate: second, result: .success(try answer(repos: 1))),
+        ])
+        let m = ReposModel(source: source, status: try .seededFromGolden())
+        let older = Task { await m.refresh() }
+        await first.reached()
+        m.stop()
+        let newer = Task { await m.refresh() }
+        await second.reached()
+        first.open()
+        await Wait.finishes("the older read, while the newer one is still unanswered") { await older.value }
+        second.open()
+        await Wait.finishes("the newer read") { await newer.value }
+        XCTAssertEqual(rows(m), 0, "nothing is published after stop")
+    }
+
     /// The old read's timeout must not put a failure over a newer good answer.
     func testAnOlderFailureDoesNotMarkANewerGoodAnswerFailed() async throws {
         let gate = Gate()

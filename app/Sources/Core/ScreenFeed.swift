@@ -94,7 +94,8 @@ public final class ScreenFeed<Value: Sendable> {
     public func begin() -> Int {
         let ticket = newest.begin()
         latestTicket = ticket
-        newestIsRunning = true
+        // A read begun after `stop()` is dropped on arrival: nothing may wait for it, least of all itself.
+        newestIsRunning = !newest.isStopped
         return ticket
     }
 
@@ -109,7 +110,7 @@ public final class ScreenFeed<Value: Sendable> {
     /// this before it returns, so `await refresh()` still means "the list is current when I come back": an event's
     /// read can start while a dialog's read is in flight, and the dialog's answer is the one that gets dropped (#754).
     public func untilNewestReadEnds() async {
-        guard newestIsRunning else { return }
+        guard newestIsRunning, !newest.isStopped else { return }
         await withCheckedContinuation { waitersForNewest.append($0) }
     }
 
