@@ -2,6 +2,7 @@ import XCTest
 import TadpoleClient
 import TadpoleRepos
 @testable import TadpoleApp
+import TadpoleTestSupport
 
 /// The summary popover's presentation (item UI-2, docs/design/app-ui.md 4.6.1): grouped attention
 /// lines, the row cap, and the empty, loading, failed and service-down variants. Pure: no view, no
@@ -10,7 +11,7 @@ final class PopoverSummaryTests: XCTestCase {
     // MARK: Builders
 
     func status(_ items: [[String: Any]] = [], volumes: [[String: Any]]? = nil) throws -> StatusResult {
-        try goldenResult("diagnostics.status") { r in
+        try golden("diagnostics.status") { r in
             r["attention"] = items
             if let volumes { r["volumes"] = volumes }
         }
@@ -21,7 +22,7 @@ final class PopoverSummaryTests: XCTestCase {
     }
 
     func presentation(_ edit: (inout [String: Any]) -> Void = { _ in }, attention: [AttentionItem] = []) throws -> ReposPresentation {
-        let list: ReposListResult = try goldenResult("repos.list", edit: edit)
+        let list: ReposListResult = try golden("repos.list", edit: edit)
         return .make(list: list, attention: attention)
     }
 

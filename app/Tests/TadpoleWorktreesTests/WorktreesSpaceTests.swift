@@ -3,13 +3,12 @@ import XCTest
 import TadpoleClient
 @testable import TadpoleWorktrees
 import TadpoleUI
+import TadpoleTestSupport
 
 /// Space is shown as "unknown" whenever the daemon has not measured it, never as 0 B.
 final class WorktreesSpaceTests: XCTestCase {
     func worktrees(space: [String: Int], unmeasurable: (files: Int, upper: Int) = (0, 0)) throws -> [Worktree] {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        let data = try Data(contentsOf: url.appendingPathComponent("api/golden/worktrees.list.response.json"))
+        let data = try Data(contentsOf: goldenURL("worktrees.list.response.json"))
         var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         var result = try XCTUnwrap(doc["result"] as? [String: Any])
         var list = try XCTUnwrap(result["worktrees"] as? [[String: Any]])
@@ -78,9 +77,7 @@ final class WorktreesSpaceTests: XCTestCase {
     }
 
     func testGoldenListShowsTheDaemonsSpaceFields() throws {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        let data = try Data(contentsOf: url.appendingPathComponent("api/golden/worktrees.list.response.json"))
+        let data = try Data(contentsOf: goldenURL("worktrees.list.response.json"))
         let list = try TadpoleCoding.makeDecoder().decode(RPCResponse<WorktreesListResult>.self, from: data).result.worktrees
         let p = WorktreesPresentation.make(worktrees: list)
         XCTAssertEqual(p.rows.map(\.spaceText).first, "2.4 GB private, 0 B shared")

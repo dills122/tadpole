@@ -70,7 +70,7 @@ private final class GatedSetupRunner: SetupRunner, @unchecked Sendable {
 @MainActor private final class NoClipboard: ClipboardWriting { func write(_ text: String) {} }
 
 private func removeReply(dryRun: Bool, path: String? = nil) throws -> WorktreeRemoveResult {
-    try goldenResult("worktrees.remove") { r in
+    try golden("worktrees.remove") { r in
         r["dry_run"] = dryRun
         var p = r["preview"] as! [String: Any]
         p["local_data"] = ["staged_files": 0, "unstaged_files": 0, "untracked_files": 0, "ignored_files": 0]

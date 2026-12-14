@@ -8,7 +8,7 @@ import TadpoleRepos
 /// The golden repository list cut to its first repository.
 private struct OneRepoSource: ReposSource {
     func load() async throws -> ReposListResult {
-        try goldenResult("repos.list") { r in
+        try golden("repos.list") { r in
             r["repos"] = Array((r["repos"] as? [Any] ?? []).prefix(1))
         }
     }

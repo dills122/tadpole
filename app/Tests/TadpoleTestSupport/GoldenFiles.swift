@@ -4,12 +4,21 @@ import TadpoleClient
 // Test-only helpers shared by the test targets. Not a product, never linked into the app.
 // Kept under `app/Tests` so the source scans in the client tests also cover it.
 
+/// The repository root, found from this file's own location (`app/Tests/TadpoleTestSupport`),
+/// so it does not depend on which test target calls it.
+public func repoRoot() -> URL {
+    var root = URL(fileURLWithPath: #filePath)
+    for _ in 0..<4 { root.deleteLastPathComponent() }
+    return root
+}
+
+/// The shared golden files directory (`api/golden`).
+public var goldenDirectory: URL { repoRoot().appendingPathComponent("api/golden") }
+
 /// A file in `api/golden`, found from this file's own location (`app/Tests/TadpoleTestSupport`),
 /// so it does not depend on which test target calls it.
 public func goldenURL(_ name: String) -> URL {
-    var root = URL(fileURLWithPath: #filePath)
-    for _ in 0..<4 { root.deleteLastPathComponent() }
-    return root.appendingPathComponent("api/golden/\(name)")
+    goldenDirectory.appendingPathComponent(name)
 }
 
 /// The golden JSON for `method`, optionally edited, decoded with the real client models.

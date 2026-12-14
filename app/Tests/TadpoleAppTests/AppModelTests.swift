@@ -122,9 +122,7 @@ final class AppModelTests: XCTestCase {
 
 final class ConnectionBannerTests: XCTestCase {
     func status(registry: String) throws -> StatusResult {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { root.deleteLastPathComponent() }
-        let data = try Data(contentsOf: root.appendingPathComponent("api/golden/diagnostics.status.response.json"))
+        let data = try Data(contentsOf: goldenURL("diagnostics.status.response.json"))
         var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         var result = try XCTUnwrap(doc["result"] as? [String: Any])
         var reg = try XCTUnwrap(result["registry"] as? [String: Any])

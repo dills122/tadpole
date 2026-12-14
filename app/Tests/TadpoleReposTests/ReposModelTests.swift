@@ -48,23 +48,19 @@ final class HeldWindow {
 @MainActor
 final class ReposModelTests: XCTestCase {
     func stub() throws -> (list: ReposListResult, attention: [AttentionItem]) {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { root.deleteLastPathComponent() }
         let decoder = TadpoleCoding.makeDecoder()
         let list = try decoder.decode(
             RPCResponse<ReposListResult>.self,
-            from: Data(contentsOf: root.appendingPathComponent("api/golden/repos.list.response.json"))).result
+            from: Data(contentsOf: goldenURL("repos.list.response.json"))).result
         let status = try decoder.decode(
             RPCResponse<StatusResult>.self,
-            from: Data(contentsOf: root.appendingPathComponent("api/golden/diagnostics.status.response.json"))).result
+            from: Data(contentsOf: goldenURL("diagnostics.status.response.json"))).result
         return (list, status.attention)
     }
 
     func notification<P: Codable & Sendable>(_ type: P.Type, _ name: String) throws -> P {
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { root.deleteLastPathComponent() }
         return try TadpoleCoding.makeDecoder().decode(
-            RPCNotification<P>.self, from: Data(contentsOf: root.appendingPathComponent("api/golden/\(name)"))).params
+            RPCNotification<P>.self, from: Data(contentsOf: goldenURL(name))).params
     }
 
     /// Waits for the state itself, with no deadline (see `Wait`).
