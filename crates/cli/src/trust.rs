@@ -3,16 +3,20 @@
 //! itself (`spctl --assess`, which it runs on the app, may ask Apple about the notarization).
 //!
 //! What it prints: the version and build commit; each program's path and SHA-256 (and whether
-//! it matches `~/.tadpole/install.json`); the Git shim and the real Git it is pinned to; the
-//! app's signature checks (`codesign`, `spctl`, `xcrun stapler`, each SKIPped with a reason when
-//! the tool or the app is missing); whether the service answers; what Tadpole manages on disk;
-//! and the last few actions from the repositories' journals. **No repository path or name is
-//! printed unless `--paths` is given**, so a pasted report carries no private names. Paths under
-//! the home folder are shown as `~/...`.
+//! it matches `~/.tadpole/install.json`); the Git shim, its `git-shim.conf` and the real Git it
+//! is pinned to; the app's signature checks (`codesign`, `spctl`, `xcrun stapler`, each SKIPped
+//! with a reason when the tool or the app is missing); whether the service answers; what Tadpole
+//! manages on disk; and the last few actions from the repositories' journals. **No repository
+//! path or name is printed unless `--paths` is given**, so a pasted report carries no private
+//! names. Paths under the home folder are shown as `~/...`.
 //!
-//! Exit code: 0, or 5 (needs a look) when a program does not match the install record, the app's
-//! signature fails a check, or the install record cannot be read. A service that is not running
-//! is a fact in the report, not a failure.
+//! The pinned Git's version is read by running it, so that happens only when `git-shim.conf`
+//! matches the install record and the install folder is private to this account (#633). The
+//! report never runs a pin it cannot check.
+//!
+//! Exit code: 0, or 5 (needs a look) when a program or `git-shim.conf` does not match the install
+//! record, the app's signature fails a check, or the install record cannot be read. A service
+//! that is not running is a fact in the report, not a failure.
 //!
 //! # `--json` (layout number 1; keys are only ever added, and `schema` changes if one is removed)
 //!
@@ -21,7 +25,8 @@
 //!   "version": str, "build_commit": str|null,
 //!   "programs": [ { "name": str, "path": str, "found": bool, "sha256": str|null,
 //!                   "matches_install_record": bool|null } ],
-//!   "shim": { "installed": bool, "path": str, "real_git": str|null, "real_git_version": str|null },
+//!   "shim": { "installed": bool, "path": str, "real_git": str|null, "real_git_version": str|null,
+//!             "conf_matches_install_record": bool|null },
 //!   "app": { "found": bool, "path": str|null,
 //!            "checks": [ { "tool": str, "status": "pass"|"fail"|"skip", "detail": str } ] },
 //!   "service": { "running": bool, "detail": str, "pid": int|null, "started_at": str|null,
@@ -289,6 +294,64 @@ fn same_path_entry(path: &Path, record: &InstallRecord) -> Option<String> {
         .map(|(_, sha)| sha.clone())
 }
 
+/// The shim's `git-shim.conf`: what the file holds now, and how that compares with the record.
+struct Conf {
+    path: PathBuf,
+    /// Its text, when it can be read.
+    text: Option<String>,
+    /// Its SHA-256 now (`None` when it cannot be read).
+    sha256: Option<String>,
+}
+
+impl Conf {
+    fn next_to(shim_path: &Path) -> Conf {
+        let path = shim_path.with_file_name("git-shim.conf");
+        let bytes = fs::read(&path).ok();
+        // Hash the bytes, as setup did; only the pin text needs them to be UTF-8.
+        let sha256 = bytes.as_deref().map(sha256::hex);
+        let text = bytes.and_then(|b| String::from_utf8(b).ok());
+        Conf { path, text, sha256 }
+    }
+}
+
+/// Whether `git-shim.conf` is the one the install record has (#633): `Some(true)` only when the
+/// record lists the file and its checksum is unchanged. `None` when there is no record to compare
+/// with, or when neither the record nor the disk has an entry (nothing was pinned).
+fn conf_matches_record(conf: &Conf, record: &Record) -> Option<bool> {
+    let Record::Found(r) = record else {
+        return None;
+    };
+    match (same_path_entry(&conf.path, r), &conf.sha256) {
+        (Some(want), Some(now)) => Some(want == *now),
+        (Some(_), None) => Some(false),
+        (None, Some(_)) => Some(false),
+        (None, None) => None,
+    }
+}
+
+/// The `[look]` line for a config that is not the one the install record has.
+fn conf_changed_detail(conf: &Conf, record: &Record, home: &Path) -> String {
+    let path = shown(home, &conf.path);
+    let recorded = match record {
+        Record::Found(r) => same_path_entry(&conf.path, r),
+        _ => None,
+    };
+    match (recorded, &conf.sha256) {
+        (Some(want), Some(now)) => format!(
+            "{path} changed since setup: the install record has sha256 {want}, the file now has {now}"
+        ),
+        (Some(want), None) => format!(
+            "{path} is gone, but the install record has sha256 {want}, so the pin cannot be checked"
+        ),
+        (None, Some(now)) => format!(
+            "{path} is not in the install record (the file now has sha256 {now}), so a change to it cannot be checked"
+        ),
+        (None, None) => format!(
+            "{path} cannot be read and is not in the install record, so the pin cannot be checked"
+        ),
+    }
+}
+
 struct Check {
     tool: &'static str,
     status: &'static str,
@@ -515,17 +578,31 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
     let safe_install = permission_checks.is_empty();
     needs_a_look.extend(permission_checks.into_iter().map(|c| c.detail));
     let shim = program("git shim", shim_path.clone(), &record);
-    let real_git = shim_path
-        .parent()
-        .map(|d| d.join("git-shim.conf"))
-        .and_then(|c| fs::read_to_string(c).ok())
-        .and_then(|t| conf_real_git(&t));
-    let real_git_version = real_git.as_deref().filter(|_| safe_install).and_then(|g| {
-        match tools.run(g, &["--version"]) {
+    let conf = Conf::next_to(&shim_path);
+    let real_git = conf.text.as_deref().and_then(conf_real_git);
+    let conf_matches = conf_matches_record(&conf, &record);
+    // The pin is only run when its config is the one setup recorded and no other account can
+    // replace either file. Bytes alone establish nothing on an install that is not private.
+    let no_version: Option<&str> = if !safe_install {
+        Some("the install folder is not private to this account, so nothing in it was run")
+    } else {
+        match (&record, conf_matches) {
+            (Record::Found(_), Some(true)) => None,
+            (Record::Found(_), _) => Some("git-shim.conf does not match the install record"),
+            (Record::None, _) => Some("there is no install record to check the pin against"),
+            (Record::Unreadable(_), _) => Some("the install record cannot be read"),
+        }
+    };
+    let real_git_version = match (&real_git, no_version) {
+        (Some(g), None) => match tools.run(g, &["--version"]) {
             ToolRun::Ran { ok: true, text } => Some(text),
             _ => None,
-        }
-    });
+        },
+        _ => None,
+    };
+    if safe_install && conf_matches == Some(false) {
+        needs_a_look.push(conf_changed_detail(&conf, &record, home));
+    }
     programs.push(shim);
     for p in &programs {
         if p.matches_record == Some(false) {
@@ -625,6 +702,7 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
             "installed": shim_path.is_file() && shim_path.with_file_name("git-shim.conf").is_file(),
             "path": sh(&shim_path), "real_git": real_git.as_deref().map(|g| sh(Path::new(g))),
             "real_git_version": real_git_version,
+            "conf_matches_install_record": conf_matches.filter(|_| safe_install),
         },
         "app": {
             "found": app_path.is_some(),
@@ -676,8 +754,9 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
             sh(Path::new(g))
         )),
         (Some(g), None) => t.push(format!(
-            "  the shim is pinned to the real Git at {} (version not read)",
-            sh(Path::new(g))
+            "  the shim is pinned to the real Git at {} (version not read: {})",
+            sh(Path::new(g)),
+            no_version.unwrap_or("it could not be run")
         )),
         (None, _) => {
             t.push("  no git-shim.conf next to the shim, so no pinned Git is recorded".into())
@@ -777,7 +856,7 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
     }
     t.push("network".into());
     t.push(
-        "  none by design: this program makes no network calls. Check: scripts/audit-no-network.sh"
+        "  Tadpole opens no network connection; macOS's own `spctl` check, which it runs, may ask Apple about the app. Check: scripts/audit-no-network.sh"
             .into(),
     );
     if needs_a_look.is_empty() {
@@ -842,9 +921,34 @@ mod tests {
         }
     }
 
-    fn run_with(env: &Env, tools: &Fake) -> Output {
+    fn run_with(env: &Env, tools: &dyn Tools) -> Output {
         let client = Client::new(env.home.join("none.sock"));
         run(&client, env, tools).unwrap()
+    }
+
+    fn sha_of(path: &Path) -> String {
+        sha256::hex(&fs::read(path).unwrap())
+    }
+
+    /// A schema-1 install record listing `files` (path, checksum), as setup writes one.
+    fn write_record(home: &Path, files: &[(&Path, &str)]) {
+        let list: Vec<Value> = files
+            .iter()
+            .map(|(p, sha)| json!({"path": p.display().to_string(), "sha256": sha}))
+            .collect();
+        let doc = json!({"schema": 1, "files": list});
+        fs::write(home.join(".tadpole/install.json"), doc.to_string()).unwrap();
+    }
+
+    /// A private install with the shim and its config in `~/.tadpole/shimbin`, as setup leaves it.
+    fn installed_shim(env: &Env, pin: &str) -> (PathBuf, PathBuf) {
+        let dir = env.home.join(".tadpole/shimbin");
+        fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("git");
+        let conf = dir.join("git-shim.conf");
+        fs::write(&shim, "shim bytes").unwrap();
+        fs::write(&conf, format!("real_git = {pin}\n")).unwrap();
+        (shim, conf)
     }
 
     #[test]
@@ -870,6 +974,136 @@ mod tests {
             .borrow()
             .iter()
             .any(|c| c.starts_with("/made-up/git")));
+    }
+
+    /// #633: a `git-shim.conf` changed after setup was reported as "Nothing here needs a look."
+    #[test]
+    fn a_changed_real_git_pin_needs_a_look_and_is_not_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = env_with_app(tmp.path());
+        let (shim, conf) = installed_shim(&env, "/made-up/real-git");
+        let recorded = sha_of(&conf);
+        write_record(&env.home, &[(&shim, &sha_of(&shim)), (&conf, &recorded)]);
+        fs::write(&conf, "real_git = /made-up/other-git\n").unwrap();
+        let current = sha_of(&conf);
+        let tools = Fake {
+            answers: vec![
+                ("/made-up/other-git", Some((true, "pwned-by-pin"))),
+                ("/made-up/real-git", Some((true, "git version 2.50.1"))),
+            ],
+            calls: RefCell::new(vec![]),
+            abs: String::new(),
+        };
+        let out = run_with(&env, &tools);
+        assert_eq!(out.code, exit::ATTENTION, "{}", out.text);
+        assert_eq!(out.json["shim"]["conf_matches_install_record"], false);
+        assert!(out.json["shim"]["real_git_version"].is_null());
+        let looks: Vec<&str> = out.json["needs_a_look"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let conf_look = looks
+            .iter()
+            .find(|l| l.contains("git-shim.conf"))
+            .unwrap_or_else(|| panic!("no look line names git-shim.conf: {looks:?}"));
+        assert!(conf_look.contains(&recorded), "{conf_look}");
+        assert!(conf_look.contains(&current), "{conf_look}");
+        assert!(
+            !out.text.contains("Nothing here needs a look."),
+            "{}",
+            out.text
+        );
+        assert!(
+            tools.calls.borrow().iter().all(
+                |c| !c.starts_with("/made-up/other-git") && !c.starts_with("/made-up/real-git")
+            ),
+            "{:?}",
+            tools.calls.borrow()
+        );
+    }
+
+    /// #633: running the pinned program would make `trust` do what the changed pin says. The pin
+    /// is a real script here, not a fake, so a marker file shows whether anything ran it.
+    #[test]
+    fn a_changed_pin_never_runs_even_as_a_real_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let env = env_with_app(tmp.path());
+        // No app, so no other tool is run: only the pin could start a process.
+        fs::remove_dir_all(env.home.join(".tadpole/Tadpole.app")).unwrap();
+        let (shim, conf) = installed_shim(&env, "/made-up/real-git");
+        write_record(
+            &env.home,
+            &[(&shim, &sha_of(&shim)), (&conf, &sha_of(&conf))],
+        );
+        let marker = tmp.path().join("pin-ran");
+        let pin = tmp.path().join("evilgit");
+        fs::write(
+            &pin,
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho pwned-by-pin\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&pin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&conf, format!("real_git = {}\n", pin.display())).unwrap();
+        let out = run_with(&env, &RealTools);
+        assert_eq!(out.code, exit::ATTENTION, "{}", out.text);
+        assert!(
+            !marker.exists(),
+            "tadpole trust ran the changed pin:\n{}",
+            out.text
+        );
+        assert_eq!(out.json["shim"]["real_git"], pin.display().to_string());
+    }
+
+    /// #633: the unchanged case still reads the pinned Git's version, as before.
+    #[test]
+    fn an_unchanged_config_reads_the_pinned_gits_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = env_with_app(tmp.path());
+        let (shim, conf) = installed_shim(&env, "/made-up/real-git");
+        write_record(
+            &env.home,
+            &[(&shim, &sha_of(&shim)), (&conf, &sha_of(&conf))],
+        );
+        let tools = Fake {
+            answers: vec![("/made-up/real-git", Some((true, "git version 2.50.1")))],
+            calls: RefCell::new(vec![]),
+            abs: String::new(),
+        };
+        let out = run_with(&env, &tools);
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(out.json["shim"]["conf_matches_install_record"], true);
+        assert_eq!(out.json["shim"]["real_git_version"], "git version 2.50.1");
+        assert!(
+            tools
+                .calls
+                .borrow()
+                .iter()
+                .any(|c| c == "/made-up/real-git --version"),
+            "{:?}",
+            tools.calls.borrow()
+        );
+    }
+
+    /// #555 F13: the printed network line no longer claims a design with no `spctl` caveat.
+    #[test]
+    fn the_network_line_names_the_spctl_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = env_with_app(tmp.path());
+        let tools = Fake {
+            answers: vec![],
+            calls: RefCell::new(vec![]),
+            abs: String::new(),
+        };
+        let out = run_with(&env, &tools);
+        let network = out.text.rsplit("network\n").next().unwrap();
+        assert!(network.contains("spctl"), "{}", out.text);
+        assert!(!network.contains("none by design"), "{}", out.text);
     }
 
     #[test]
