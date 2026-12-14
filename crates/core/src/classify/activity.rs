@@ -46,7 +46,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::clone::idle::{is_idle, Busy, Idle, UnknownReason};
+use crate::clone::idle::{is_idle_with_policy, Busy, Idle, IdlePolicy, UnknownReason};
 
 /// The built-in threshold when neither the app nor the repository sets one [S49].
 pub const DEFAULT_INACTIVITY_DAYS: u32 = 14;
@@ -260,9 +260,39 @@ pub fn assess_worktree(
     policy: &InactivityPolicy,
     clock: &dyn Clock,
 ) -> Activity {
+    assess_worktree_with_settle(worktree, last_activity, policy, clock, DEFAULT_SETTLE)
+}
+
+/// Like [`assess_worktree`] with an explicit settle period.
+fn assess_worktree_with_settle(
+    worktree: &Path,
+    last_activity: Option<i64>,
+    policy: &InactivityPolicy,
+    clock: &dyn Clock,
+    settle: Duration,
+) -> Activity {
+    assess_worktree_with_settle_and_policy(
+        worktree,
+        last_activity,
+        policy,
+        clock,
+        settle,
+        IdlePolicy::default(),
+    )
+}
+
+/// Like [`assess_worktree_with_settle`] with an explicit idle policy.
+fn assess_worktree_with_settle_and_policy(
+    worktree: &Path,
+    last_activity: Option<i64>,
+    policy: &InactivityPolicy,
+    clock: &dyn Clock,
+    settle: Duration,
+    idle_policy: IdlePolicy,
+) -> Activity {
     let obs = Observation {
         last_activity,
-        idle: Some(is_idle(worktree, DEFAULT_SETTLE)),
+        idle: Some(is_idle_with_policy(worktree, settle, idle_policy)),
     };
     assess(&obs, policy, clock)
 }
