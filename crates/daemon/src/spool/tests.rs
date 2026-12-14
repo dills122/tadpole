@@ -36,6 +36,21 @@ fn delegated(id: &str) -> String {
     line(id, "delegated", r#","reason":"force_flag""#)
 }
 
+/// A short valid line, so `SEEN_IDS` of them fit in one poll's `MAX_READ`.
+fn bare(id: &str) -> String {
+    format!(r#"{{"v":1,"id":"{id}","at":1,"kind":"failed"}}"#)
+}
+
+/// `count` distinct complete lines named `{prefix}{index}`, in one string for a buffered write.
+fn bare_lines(prefix: &str, count: usize) -> String {
+    let mut out = String::new();
+    for i in 0..count {
+        out.push_str(&bare(&format!("{prefix}{i}")));
+        out.push('\n');
+    }
+    out
+}
+
 #[test]
 fn reason_names_round_trip_for_every_core_reason() {
     use DelegateReason as R;
@@ -99,9 +114,15 @@ fn bad_lines_are_not_events() {
         "not json",
         "[]",
         r#"{"v":2,"id":"x","at":1,"kind":"created"}"#,
+        r#"{"v":0,"id":"x","at":1,"kind":"created"}"#,
+        r#"{"v":-1,"id":"x","at":1,"kind":"created"}"#,
         r#"{"id":"x","at":1,"kind":"created"}"#,
         r#"{"v":1,"at":1,"kind":"created"}"#,
         r#"{"v":1,"id":"x","kind":"created"}"#,
+        r#"{"v":1,"id":"x","at":"100","kind":"created"}"#,
+        r#"{"v":1,"id":"x","at":true,"kind":"created"}"#,
+        r#"{"v":1,"id":"x","at":null,"kind":"created"}"#,
+        r#"{"v":1,"id":"x","at":1.5,"kind":"created"}"#,
         r#"{"v":1,"id":"x","at":1,"kind":"explode"}"#,
         r#"{"v":1,"id":"x","at":1,"kind":"delegated"}"#,
         r#"{"v":1,"id":"x","at":1,"kind":"delegated","reason":"made_up"}"#,
@@ -109,6 +130,15 @@ fn bad_lines_are_not_events() {
     ] {
         assert_eq!(parse_line(l), None, "{l}");
     }
+    // A wrongly typed `at` is skipped and counted, never read as timestamp 0.
+    let d = common();
+    append(
+        d.path(),
+        CURRENT,
+        "{\"v\":1,\"id\":\"x\",\"at\":\"100\",\"kind\":\"created\"}\n",
+    );
+    let p = SpoolReader::new().poll(d.path());
+    assert_eq!((p.events.len(), p.skipped), (0, 1));
 }
 
 #[test]
@@ -140,6 +170,15 @@ fn launcher_facts_are_mapped_first_match_wins() {
         name_launcher(&f(None, None, Some("ao"))),
         Some(Launcher::Orchestrator)
     );
+    // Anything named `ao-<suffix>` is the Orchestrator too (e.g. `ao-report`).
+    assert_eq!(
+        name_launcher(&f(None, None, Some("ao-report"))),
+        Some(Launcher::Orchestrator)
+    );
+    assert_eq!(
+        name_launcher(&f(None, None, Some("ao-worker"))),
+        Some(Launcher::Orchestrator)
+    );
     assert_eq!(
         name_launcher(&f(None, None, Some("fish"))),
         Some(Launcher::PlainTerminal)
@@ -150,6 +189,57 @@ fn launcher_facts_are_mapped_first_match_wins() {
         None
     );
     assert_eq!(name_launcher(&f(None, None, None)), None);
+}
+
+#[test]
+fn an_unknown_label_falls_through_to_the_other_launcher_facts() {
+    let f = |label: Option<&str>, dir: Option<&str>, exe: Option<&str>, app: Option<&str>| {
+        LauncherFacts {
+            label: label.map(str::to_owned),
+            shim_dir: dir.map(str::to_owned),
+            parent_exe: exe.map(str::to_owned),
+            app: app.map(str::to_owned),
+        }
+    };
+    // An unknown label is not a match; the next rule still names the launcher.
+    assert_eq!(
+        name_launcher(&f(Some("mystery"), Some("/s/claude_cli"), None, None)),
+        Some(Launcher::ClaudeCli)
+    );
+    assert_eq!(
+        name_launcher(&f(Some("mystery"), None, Some("codex"), None)),
+        Some(Launcher::CodexCli)
+    );
+    assert_eq!(
+        name_launcher(&f(Some("mystery"), None, Some("ao-report"), None)),
+        Some(Launcher::Orchestrator)
+    );
+    assert_eq!(
+        name_launcher(&f(Some("mystery"), None, None, Some("Claude.app"))),
+        Some(Launcher::ClaudeDesktop)
+    );
+    assert_eq!(
+        name_launcher(&f(Some("mystery"), None, Some("zsh"), None)),
+        Some(Launcher::PlainTerminal)
+    );
+    // A known label still wins over every other fact.
+    assert_eq!(
+        name_launcher(&f(
+            Some("codex_desktop"),
+            Some("/s/claude_cli"),
+            Some("zsh"),
+            Some("Cursor.app")
+        )),
+        Some(Launcher::CodexDesktop)
+    );
+}
+
+#[test]
+fn a_parsed_shim_dir_launcher_fact_names_the_launcher() {
+    let l = r#"{"v":1,"id":"a","at":5,"kind":"created","repo":"/r/.git","launcher":{"label":null,"shim_dir":"/s/claude_cli","parent_pid":9,"parent_exe":"node"}}"#;
+    let e = parse_line(l).unwrap();
+    assert_eq!(e.launcher.shim_dir.as_deref(), Some("/s/claude_cli"));
+    assert_eq!(name_launcher(&e.launcher), Some(Launcher::ClaudeCli));
 }
 
 #[test]
@@ -396,4 +486,70 @@ fn the_app_field_is_read_when_present_and_old_lines_still_parse() {
     // A value that is not a string is no app, not a bad line.
     let odd = with.replace("\"app\":\"Claude.app\"", "\"app\":7");
     assert_eq!(parse_line(&odd).unwrap().launcher.app, None);
+}
+
+#[test]
+fn a_same_inode_poll_advances_the_cursor_past_more_than_seen_ids() {
+    let d = common();
+    let mut r = SpoolReader::new();
+    append(d.path(), CURRENT, &format!("{}\n", bare("seed")));
+    assert_eq!(r.poll(d.path()).events.len(), 1);
+    // 4097 more lines: the first of them clears the ring of 4096 seen ids, so a re-read
+    // from the old offset would emit them again.
+    append(d.path(), CURRENT, &bare_lines("e", SEEN_IDS + 1));
+    let p = r.poll(d.path());
+    assert_eq!((p.events.len(), p.skipped), (SEEN_IDS + 1, 0));
+    assert_eq!(
+        r.poll(d.path()),
+        Poll::default(),
+        "a no-change poll starts at the advanced offset, not the old one"
+    );
+}
+
+#[test]
+fn a_rotation_after_more_than_seen_ids_reads_only_the_unread_tail() {
+    let d = common();
+    let dir = spool_dir(d.path());
+    let mut r = SpoolReader::new();
+    // More than SEEN_IDS lines read: the oldest ids have left the seen ring.
+    append(d.path(), CURRENT, &bare_lines("a", SEEN_IDS + 1));
+    assert_eq!(r.poll(d.path()).events.len(), SEEN_IDS + 1);
+    // One more lands, then the shim rotates and a new file starts.
+    append(d.path(), CURRENT, &format!("{}\n", bare("tail")));
+    std::fs::rename(dir.join(CURRENT), dir.join(OLD)).unwrap();
+    append(d.path(), CURRENT, &format!("{}\n", bare("new")));
+    let ids: Vec<_> = r.poll(d.path()).events.into_iter().map(|e| e.id).collect();
+    assert_eq!(
+        ids,
+        ["tail", "new"],
+        "only the unread tail of the remembered old file, then the new file"
+    );
+    assert_eq!(r.poll(d.path()).events.len(), 0);
+}
+
+#[test]
+fn the_seen_id_ring_holds_exactly_seen_ids() {
+    let d = common();
+    let mut r = SpoolReader::new();
+    append(d.path(), CURRENT, &bare_lines("s", SEEN_IDS));
+    let p = r.poll(d.path());
+    assert_eq!(p.events.len(), SEEN_IDS);
+    assert_eq!(p.events[0].id, "s0");
+    assert_eq!(p.events[SEEN_IDS - 1].id, format!("s{}", SEEN_IDS - 1));
+    // The first of exactly SEEN_IDS ids is still remembered.
+    append(d.path(), CURRENT, &format!("{}\n", bare("s0")));
+    assert_eq!(
+        r.poll(d.path()),
+        Poll::default(),
+        "the 4096th id does not evict the first"
+    );
+    // One more id pushes the first out.
+    append(d.path(), CURRENT, &format!("{}\n", bare("extra")));
+    let p = r.poll(d.path());
+    assert_eq!(p.events.len(), 1);
+    assert_eq!(p.events[0].id, "extra");
+    append(d.path(), CURRENT, &format!("{}\n", bare("s0")));
+    let p = r.poll(d.path());
+    assert_eq!(p.events.len(), 1);
+    assert_eq!(p.events[0].id, "s0");
 }
