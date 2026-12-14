@@ -717,6 +717,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             ));
         }
         let prompt = bulk.is_none() && !shell_plan && !yes && !dry_run;
+        let grant_single = undo
+            && yes
+            && !dry_run
+            && !shell_plan
+            && !repeated
+            && bulk.is_none()
+            && named.len() == 1
+            && fingerprint.is_none();
         let selection = bulk.unwrap_or({
             if named.is_empty() {
                 Selection::All
@@ -731,7 +739,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 undo,
                 fingerprint,
                 prompt,
-                grant_single: false,
+                grant_single,
             },
         )));
     }

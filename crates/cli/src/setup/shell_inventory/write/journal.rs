@@ -62,6 +62,84 @@ pub(super) fn save(home: &Path, m: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn publish_backup(tmp: &Path, backup: &Path) -> io::Result<()> {
+    let from = CString::new(tmp.as_os_str().as_bytes())?;
+    let to = CString::new(backup.as_os_str().as_bytes())?;
+    // SAFETY: the NUL-terminated paths outlive the call. No replace, no two-link window.
+    if unsafe {
+        libc::renameatx_np(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn publish_backup(tmp: &Path, backup: &Path) -> io::Result<()> {
+    fs::hard_link(tmp, backup)?;
+    fs::remove_file(tmp)
+}
+
+/// Never write into the permanent backup name. A failed or interrupted staging
+/// attempt cannot poison a retry. Do not overwrite an unknown existing backup.
+fn keep_backup(backup: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let dir = backup.parent().ok_or_else(|| io::Error::other(UNCERTAIN))?;
+    if !backup.try_exists()? {
+        let (tmp, mut f) = (0..64)
+            .find_map(|i| {
+                let tmp = dir.join(format!(".install.v1-{}-{i}.tmp", std::process::id()));
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&tmp)
+                {
+                    Ok(f) => Some(Ok((tmp, f))),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                    Err(e) => Some(Err(e)),
+                }
+            })
+            .ok_or_else(|| io::Error::other(UNCERTAIN))??;
+        let staged = (|| {
+            f.write_all(&bytes[..bytes.len() / 2])?;
+            boundary(0, Boundary::Backup).map_err(io::Error::other)?;
+            f.write_all(&bytes[bytes.len() / 2..])?;
+            f.sync_all()?;
+            publish_backup(&tmp, backup)
+        })();
+        if let Err(e) = staged {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    let mut f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(backup)?;
+    let m = f.metadata()?;
+    if !m.is_file() || m.nlink() != 1 || m.mode() & 0o077 != 0 || m.len() != bytes.len() as u64 {
+        return Err(io::Error::other(UNCERTAIN));
+    }
+    let mut found = Vec::new();
+    (&mut f)
+        .take(bytes.len() as u64 + 1)
+        .read_to_end(&mut found)?;
+    if found != bytes {
+        return Err(io::Error::other(UNCERTAIN));
+    }
+    f.sync_all()
+}
+
 pub(super) fn migrate(home: &Path, m: &mut Manifest, records: Records) -> Result<(), String> {
     if m.records.is_none() {
         let dir = home.join(".tadpole");
@@ -71,17 +149,8 @@ pub(super) fn migrate(home: &Path, m: &mut Manifest, records: Records) -> Result
             return Err(UNCERTAIN.into());
         }
         let backup = dir.join(format!("install.v1-{}.json", sha256::hex(&bytes)));
-        if let Err(e) = crate::durable::write_synced(&backup, &bytes, 0o600) {
-            if e.kind() != io::ErrorKind::AlreadyExists
-                || !fs::symlink_metadata(&backup)
-                    .is_ok_and(|v| v.is_file() && v.nlink() == 1 && v.mode() & 0o077 == 0)
-                || fs::read(&backup).ok().as_ref() != Some(&bytes)
-            {
-                return Err(
-                    "Cannot keep a private recovery copy. No startup file was changed.".into(),
-                );
-            }
-        }
+        keep_backup(&backup, &bytes)
+            .map_err(|_| "Cannot keep a private recovery copy. No startup file was changed.")?;
         fs::File::open(&dir)
             .and_then(|f| f.sync_all())
             .map_err(|_| "Cannot flush the private recovery copy.")?;
@@ -95,6 +164,7 @@ pub(super) fn migrate(home: &Path, m: &mut Manifest, records: Records) -> Result
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(super) enum Boundary {
+    Backup,
     Intent,
     Synced,
     Published,

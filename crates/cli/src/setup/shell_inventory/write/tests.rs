@@ -413,3 +413,29 @@ fn a_missing_file_or_line_retires_claims_without_writing() {
         }
     }
 }
+
+#[test]
+fn a_partial_backup_write_is_retryable_and_complete_backups_are_reusable() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let s = installed(h);
+    let path = h.join(".tadpole/install.json");
+    let bytes = fs::read(&path).unwrap();
+    let backup = h.join(format!(".tadpole/install.v1-{}.json", sha256::hex(&bytes)));
+    let plan = preview(h, &s, Operation::Setup, Selection::Named(vec![Shell::Bash]));
+    FAIL.with(|f| f.set(Some((0, Boundary::Backup))));
+    assert!(plan
+        .apply(h, &s, Consent::Fingerprint(&plan.fingerprint))
+        .is_err());
+    FAIL.with(|f| f.set(None));
+    assert!(!backup.exists());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(!Shell::Bash.file(h).exists());
+    plan.apply(h, &s, Consent::Fingerprint(&plan.fingerprint))
+        .unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), bytes);
+    let mut old = Manifest::from_json(std::str::from_utf8(&bytes).unwrap()).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    journal::migrate(h, &mut old, Records::default()).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), bytes);
+}

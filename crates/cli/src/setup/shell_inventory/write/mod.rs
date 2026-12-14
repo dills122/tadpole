@@ -574,14 +574,12 @@ impl Request {
             out.text = text.to_owned();
         }
         out.text.push_str(&plan_text);
-        let consent = if self.grant_single
-            && matches!(&self.selection,Selection::Named(v) if v.len()==1)
-            && plan.choices.len() == 1
-            && !self.undo
-        {
-            Consent::Fingerprint(&plan.fingerprint)
-        } else if let Some(fp) = &self.fingerprint {
+        let consent = if let Some(fp) = &self.fingerprint {
             Consent::Fingerprint(fp)
+        } else if self.grant_single && plan.choices.len() == 1 {
+            // Only the single-file routes grant this. execute still rejects links
+            // and blocked choices, and rechecks the exact plan under the lock.
+            Consent::Fingerprint(&plan.fingerprint)
         } else if prompt {
             eprintln!("{plan_text}");
             Consent::Ask(ask)

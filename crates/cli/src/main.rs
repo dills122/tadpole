@@ -253,7 +253,7 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
                     undo: true,
                     fingerprint: None,
                     prompt: !*dry_run && !*yes,
-                    grant_single: false,
+                    grant_single: !*dry_run && *yes,
                 };
                 return request.run(std::io::stdin().is_terminal(), &mut ask);
             }

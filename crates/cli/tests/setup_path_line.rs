@@ -341,3 +341,64 @@ fn single_setup_never_follows_a_redirect_even_with_a_grant() {
     assert!(!home.path().join(".zprofile").exists());
     assert!(!redirect.path().join(".zprofile").exists());
 }
+
+#[test]
+fn yes_undo_is_limited_to_one_unambiguous_regular_file() {
+    use serde_json::{json, Value};
+    let home = Home::new();
+    let h = home.path();
+    support::executable(
+        &home.stubs.path().join("tadpole"),
+        "#!/bin/sh\n# Tadpole:install.json:shell-records:v2\n",
+    );
+    assert_eq!(home.run(&["--yes", "--shell", "bash"]).code, 0);
+    let run = |args: &[&str]| {
+        let out = tadpole_with(
+            &h.join("none.sock"),
+            args,
+            None,
+            &[("HOME", h.as_os_str())],
+            None,
+        );
+        assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+        serde_json::from_str::<Value>(&out.stdout).unwrap()
+    };
+    let mut args = vec!["setup", "--shell", "bash", "--shell", "zsh", "--json"];
+    let preview = run(&args);
+    args.extend([
+        "--apply-shell-plan",
+        preview["shell_plan"]["fingerprint"].as_str().unwrap(),
+    ]);
+    assert_eq!(run(&args)["outcome"], "done");
+    // Fixture a launcher-only dependency without inspecting real apps or processes.
+    let path = h.join(".tadpole/install.json");
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let lines = doc["shell_records"]["lines"].as_object_mut().unwrap();
+    for value in lines.values_mut() {
+        value["setup"] = json!(false);
+    }
+    let files = lines.keys().collect::<Vec<_>>();
+    let dep = json!({"files":files,"unresolved":null,"set_up_at":"2026-12-14T00:00:00Z","relaunch_required":false,"mechanism":"path_line"});
+    doc["shell_records"]["launchers"]["cursor"] = dep;
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let undo = ["launchers", "undo", "cursor", "--yes", "--json"];
+    assert_eq!(run(&undo)["dry_run"], true);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        run(&[
+            "launchers",
+            "undo",
+            "cursor",
+            "--yes",
+            "--shell",
+            "zsh",
+            "--json"
+        ])["outcome"],
+        "done"
+    );
+    assert!(!h.join(".zprofile").exists());
+    assert!(h.join(".bash_profile").exists());
+    assert_eq!(run(&undo)["outcome"], "done");
+    assert!(!h.join(".bash_profile").exists());
+}
