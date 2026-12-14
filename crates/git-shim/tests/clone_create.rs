@@ -1051,7 +1051,19 @@ fn the_runner_s1_worktree_is_really_created_by_clones() {
 // ---------------------------------------------------------------------------
 
 /// A pinned Git that counts its calls and can stall or fail one of them.
-fn wrapper_git(side: &Side, stall_at: u32, fail_on: &str) -> PathBuf {
+fn wrapper_git(side: &Side, stall: Option<(u32, libc::c_int)>, fail_on: &str) -> PathBuf {
+    let (stall_at, signal) = stall.unwrap_or_default();
+    // A helper inherits the pipes and ignores TERM even when the leader exits.
+    // Set its disposition before forking so the stall marker cannot race it.
+    // SIGKILL of the shim is uncatchable, so keep that crash fixture child-only.
+    let helper = if signal == libc::SIGTERM {
+        r#"trap '' TERM
+    /bin/sleep 300 &
+    echo "$n $! helper" >> "$d/calls"
+    trap - TERM"#
+    } else {
+        ""
+    };
     let d = side.root.join("w");
     fs::create_dir_all(&d).unwrap();
     let script = format!(
@@ -1061,6 +1073,7 @@ n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
 echo $n > "$d/count"
 echo "$n $$ $*" >> "$d/calls"
 if [ "$n" = "{stall_at}" ]; then
+    {helper}
     echo $$ > "$d/stalled.tmp" && mv "$d/stalled.tmp" "$d/stalled"
     exec /bin/sleep 300
 fi
@@ -1108,13 +1121,6 @@ fn wait_for(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Git calls of the clone backend that do not take the cancel token (finding 3).
-const KNOWN_UNCANCELLABLE: &[&str] = &[
-    "check-ref-format --branch",
-    "rev-parse --verify --quiet refs/heads/",
-];
-static EXCUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 fn wait_exit_within(child: &mut std::process::Child, limit: Duration) -> Option<ExitStatus> {
     let start = Instant::now();
     loop {
@@ -1143,7 +1149,7 @@ fn wait_exit(child: &mut std::process::Child, limit: Duration, label: &str) -> E
 fn a_failure_after_the_work_began_is_reported_and_never_rerun_by_plain_git() {
     let twin = Twin::new();
     twin.enable();
-    wrapper_git(&twin.shim, 0, "checkout-index");
+    wrapper_git(&twin.shim, None, "checkout-index");
     let wt = twin.shim.root.join("wt");
     let out = twin.shim.run(
         SHIM,
@@ -1214,7 +1220,7 @@ fn a_failure_after_the_work_began_is_reported_and_never_rerun_by_plain_git() {
 fn the_next_creation_settles_an_unfinished_one_in_the_same_repository() {
     let twin = Twin::new();
     twin.enable();
-    wrapper_git(&twin.shim, 0, "checkout-index");
+    wrapper_git(&twin.shim, None, "checkout-index");
     let first = twin.shim.root.join("first");
     let out = twin.shim.run(
         SHIM,
@@ -1292,7 +1298,7 @@ fn run_killed_at(n: u32, signal: libc::c_int) {
     let twin = Twin::new();
     twin.enable();
     let side = &twin.shim;
-    wrapper_git(side, n, "");
+    wrapper_git(side, Some((n, signal)), "");
     let wt = side.root.join("wt");
     let mut child = test_child::TestChild::spawn(
         Command::new(SHIM)
@@ -1318,33 +1324,28 @@ fn run_killed_at(n: u32, signal: libc::c_int) {
         .trim()
         .parse()
         .unwrap();
+    let log = calls(side);
+    if signal == libc::SIGTERM {
+        assert!(
+            log.iter()
+                .any(|(pid, args)| args == "helper" && alive(*pid)),
+            "call {n}: expected a live helper before cancellation"
+        );
+    }
     // SAFETY: signalling our own child.
     unsafe { libc::kill(i32::try_from(child.id()).unwrap(), signal) };
     let label = format!("call {n} signal {signal}");
-    let st = match wait_exit_within(&mut child, Duration::from_secs(4)) {
-        Some(st) => st,
-        None => {
-            // Known gap (evidence 1.6b, finding 3): the backend's two
-            // pre-registration checks of a new branch name do not take the
-            // cancel token, so a Git stalled inside them is not stopped. Only
-            // those two calls are excused, and the shim must still die by the
-            // signal once the call returns.
-            let stalled_args = calls(side)
-                .into_iter()
-                .find(|(pid, _)| *pid == stalled)
-                .map(|(_, a)| a)
-                .unwrap_or_default();
-            assert!(
-                signal == libc::SIGTERM
-                    && KNOWN_UNCANCELLABLE.iter().any(|k| stalled_args.contains(k)),
-                "{label}: the shim did not stop a stalled `{stalled_args}`"
-            );
-            EXCUSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            // SAFETY: ending the test's own stalled stand-in.
-            unsafe { libc::kill(stalled, libc::SIGKILL) };
-            wait_exit(&mut child, Duration::from_secs(20), &label)
+    let st = wait_exit_within(&mut child, Duration::from_secs(4)).unwrap_or_else(|| {
+        let survivors: Vec<_> = log
+            .iter()
+            .filter(|(pid, args)| (*pid == stalled || args == "helper") && alive(*pid))
+            .collect();
+        for (pid, _) in &survivors {
+            // SAFETY: only the test's stalled stand-in and its helper.
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
         }
-    };
+        panic!("{label}: shim did not exit, survivors: {survivors:?}");
+    });
     assert_eq!(st.signal(), Some(signal), "{label}: {st:?}");
     if signal == libc::SIGKILL {
         // A SIGKILL cannot be handled: the stalled child is orphaned, so the
@@ -1428,7 +1429,7 @@ fn run_killed_at(n: u32, signal: libc::c_int) {
 fn git_call_count() -> u32 {
     let twin = Twin::new();
     twin.enable();
-    wrapper_git(&twin.shim, 0, "");
+    wrapper_git(&twin.shim, None, "");
     let wt = twin.shim.root.join("wt");
     let out = twin.shim.run(
         SHIM,
@@ -1458,11 +1459,6 @@ fn sigterm_at_every_git_call_leaves_recoverable_state() {
     for n in 1..=git_call_count() {
         run_killed_at(n, libc::SIGTERM);
     }
-    // Printed for the evidence file: how many stall points hit the known gap.
-    eprintln!(
-        "EXCUSED_UNCANCELLABLE_STALLS={}",
-        EXCUSED.load(std::sync::atomic::Ordering::SeqCst)
-    );
 }
 
 #[test]
