@@ -145,8 +145,12 @@ fn default_git_with(
 /// `program` as Tadpole should spawn it: the cached resolution for the
 /// default launcher path, `program` unchanged for any other.
 pub fn spawn_path(program: &Path) -> &Path {
+    spawn_path_choosing(program, default_git())
+}
+
+fn spawn_path_choosing<'a>(program: &'a Path, default: &'a Path) -> &'a Path {
     if program == Path::new(DEFAULT_GIT_PROGRAM) {
-        default_git()
+        default
     } else {
         program
     }
@@ -417,6 +421,17 @@ mod tests {
             w.launcher
         );
         assert_eq!(default_git_with(&w.launcher, &probe, |_, _| true), resolved);
+    }
+
+    #[test]
+    fn the_default_launcher_path_is_redirected_to_the_resolved_git() {
+        let resolved = Path::new("/sentinel/resolved/git");
+        assert_eq!(
+            spawn_path_choosing(Path::new(DEFAULT_GIT_PROGRAM), resolved),
+            resolved
+        );
+        let other = Path::new("/opt/x/git");
+        assert_eq!(spawn_path_choosing(other, resolved), other);
     }
 
     /// On this machine the launcher and the resolved binary print the same
