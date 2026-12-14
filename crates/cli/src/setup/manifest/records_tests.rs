@@ -133,3 +133,20 @@ fn a_written_line_requires_target_identity_and_the_reversible_delta() {
         assert!(Manifest::from_json(&bad.to_string()).is_err(), "{key}");
     }
 }
+
+#[test]
+fn linked_helper_compatibility_tracks_the_source_setup_would_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("binary");
+    let link = dir.path().join("tadpole");
+    std::os::unix::fs::symlink(&source, &link).unwrap();
+    assert!(!reads_shell_records(&link));
+    fs::write(&source, "Tadpole:install.json:shell-records:v2").unwrap();
+    assert!(reads_shell_records(&link));
+    let destination = dir.path().join("installed");
+    fs::write(&destination, "keep").unwrap();
+    fs::write(&source, "old").unwrap();
+    assert!(!reads_shell_records(&link));
+    assert!(crate::setup::steps_files::copy_program(&link, &destination, 0o755, true).is_err());
+    assert_eq!(fs::read(&destination).unwrap(), b"keep");
+}

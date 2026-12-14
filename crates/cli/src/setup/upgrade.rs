@@ -847,7 +847,7 @@ pub fn rollback(
             Ok(None) => {}
             Err(why) => {
                 return Ok(refused(format!(
-                    "Cannot read the install record: {why}. Nothing was changed."
+                    "Cannot read the install record: {why}. Check ~/.tadpole/install.json with the version that wrote it. Nothing was changed."
                 )))
             }
         }
@@ -957,7 +957,10 @@ pub fn rollback(
         let kept = prev.dir.join(rel);
         if kept.is_file() {
             let mode = if rel.ends_with(".conf") { 0o644 } else { 0o755 };
-            if let Err(e) = copy_checked(&kept, &home.join(rel), mode) {
+            let require_reader = ctx.manifest.records.is_some() && rel == "bin/tadpole";
+            if let Err(e) =
+                super::steps_files::copy_program(&kept, &home.join(rel), mode, require_reader)
+            {
                 return Ok(fail(e, false));
             }
             if let Err(p) = record(ctx, &home.join(rel)) {

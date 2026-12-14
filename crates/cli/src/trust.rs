@@ -28,7 +28,8 @@
 //!                "repos_enrolled": int|null },
 //!   "manages": { "service_dir": str, "install_record": "found"|"none"|"unreadable",
 //!                "install_record_note": str|null, "files": [str], "agents": [ {"label","plist"} ],
-//!                "shell_line": { "file": str, "line": str }|null },
+//!                "shell_line": { "file": str, "line": str }|null,
+//!                "shell_lines": [{ "file": str, "line": str }] },
 //!   "last_actions": [ { "time": str, "step": str, "state": str, "repo": str (only with --paths) } ],
 //!   "network": { "calls": "none by design", "check": "scripts/audit-no-network.sh" },
 //!   "needs_a_look": [str] }
@@ -146,7 +147,7 @@ impl Env {
 struct InstallRecord {
     files: Vec<(String, String)>,
     agents: Vec<(String, String)>,
-    shell_line: Option<(String, String)>,
+    shell_lines: Vec<(String, String)>,
     app_path: Option<String>,
 }
 
@@ -173,6 +174,23 @@ fn read_record(path: &Path) -> Record {
     let Ok(doc) = serde_json::from_str::<Value>(&text) else {
         return Record::Unreadable("it is not valid JSON".into());
     };
+    if doc["schema"] == 2 {
+        let m = match crate::setup::manifest::Manifest::from_json(&text) {
+            Ok(m) => m,
+            Err(why) => return Record::Unreadable(why),
+        };
+        return Record::Found(InstallRecord {
+            shell_lines: m
+                .shell_records()
+                .lines
+                .into_iter()
+                .map(|(file, p)| (file, p.line))
+                .collect(),
+            files: m.files.into_iter().map(|f| (f.path, f.sha256)).collect(),
+            agents: m.agents.into_iter().map(|a| (a.label, a.plist)).collect(),
+            app_path: m.app_path,
+        });
+    }
     if doc.get("schema").and_then(Value::as_u64) != Some(1) {
         return Record::Unreadable("it has a layout this Tadpole does not know".into());
     }
@@ -200,7 +218,7 @@ fn read_record(path: &Path) -> Record {
     Record::Found(InstallRecord {
         files: pairs("files", "path", "sha256"),
         agents: pairs("agents", "label", "plist"),
-        shell_line,
+        shell_lines: shell_line.into_iter().collect(),
         app_path: doc
             .get("app_path")
             .and_then(Value::as_str)
@@ -555,7 +573,7 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
 
     // ---- JSON ----------------------------------------------------------------------------
     let sh = |p: &Path| shown(home, p);
-    let (record_state, record_note, files, agents, shell_line) = match &record {
+    let (record_state, record_note, files, agents, shell_lines) = match &record {
         Record::Found(r) => (
             "found",
             None,
@@ -567,18 +585,19 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
                 .iter()
                 .map(|(l, p)| json!({"label": l, "plist": sh(Path::new(p))}))
                 .collect::<Vec<_>>(),
-            r.shell_line
-                .as_ref()
-                .map(|(f, l)| json!({"file": sh(Path::new(f)), "line": l})),
+            r.shell_lines
+                .iter()
+                .map(|(f, l)| json!({"file": sh(Path::new(f)), "line": l}))
+                .collect::<Vec<_>>(),
         ),
         Record::None => (
             "none",
             Some("no install record: Tadpole was not put in place by `tadpole setup`".to_string()),
             vec![],
             vec![],
-            None,
+            vec![],
         ),
-        Record::Unreadable(why) => ("unreadable", Some(why.clone()), vec![], vec![], None),
+        Record::Unreadable(why) => ("unreadable", Some(why.clone()), vec![], vec![], vec![]),
     };
     let actions_json: Vec<Value> = svc
         .actions
@@ -621,7 +640,7 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
         "manages": {
             "service_dir": service_dir.as_deref().map(sh),
             "install_record": record_state, "install_record_note": record_note,
-            "files": files, "agents": agents, "shell_line": shell_line,
+            "files": files, "agents": agents, "shell_line": if shell_lines.len()==1 {shell_lines.first()} else {None}, "shell_lines":shell_lines,
         },
         "last_actions": actions_json,
         "network": { "calls": "none by design", "check": "scripts/audit-no-network.sh" },
@@ -710,7 +729,7 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
                     a["plist"].as_str().unwrap_or("")
                 ));
             }
-            if let Some(l) = &shell_line {
+            for l in &shell_lines {
                 t.push(format!(
                     "  one line in {}: {}",
                     l["file"].as_str().unwrap_or(""),
@@ -1014,6 +1033,31 @@ mod tests {
             rfc3339(UNIX_EPOCH + std::time::Duration::from_secs(1_796_824_987)),
             "2026-12-09T14:03:07Z"
         );
+    }
+
+    #[test]
+    fn trust_keeps_the_files_agents_and_app_of_a_versioned_record() {
+        use crate::setup::manifest::{AgentEntry, FileEntry, Manifest};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("install.json");
+        let mut m = Manifest::new("2", std::time::UNIX_EPOCH);
+        m.records = Some(m.shell_records());
+        m.app_path = Some("/Applications/Test.app".into());
+        m.agents.push(AgentEntry {
+            label: "test".into(),
+            plist: "/h/test.plist".into(),
+        });
+        m.files.push(FileEntry {
+            path: "/h/bin".into(),
+            sha256: "ab".repeat(32),
+        });
+        m.save(&path).unwrap();
+        let Record::Found(r) = read_record(&path) else {
+            panic!("schema 2 should be readable")
+        };
+        assert_eq!(r.app_path, m.app_path);
+        assert_eq!(r.agents, [("test".into(), "/h/test.plist".into())]);
+        assert_eq!(r.files, [("/h/bin".into(), "ab".repeat(32))]);
     }
 
     #[test]

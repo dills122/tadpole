@@ -114,7 +114,23 @@ pub(super) fn recorded_sha<'a>(ctx: &'a Ctx<'_>, path: &Path) -> Option<&'a str>
 /// Copy `src` to `dst` through a temporary name next to it: write and flush to disk, read back,
 /// compare, rename, flush the folder (#515: a power loss never leaves an empty file under `dst`).
 pub(super) fn copy_checked(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
+    copy_program(src, dst, mode, false)
+}
+
+/// Check the exact bytes being placed, even when the source changed after preview.
+pub(super) fn copy_program(
+    src: &Path,
+    dst: &Path,
+    mode: u32,
+    require_reader: bool,
+) -> Result<(), String> {
     let bytes = fs::read(src).map_err(|e| format!("Cannot read {}: {e}.", src.display()))?;
+    if require_reader && !super::manifest::has_reader_marker(&bytes) {
+        return Err(
+            "This command cannot keep the recorded PATH lines. Choose a newer Tadpole build."
+                .into(),
+        );
+    }
     let want = sha256::hex(&bytes);
     let dir = dst.parent().ok_or("no folder to copy into")?;
     fs::create_dir_all(dir).map_err(|e| format!("Cannot create {}: {e}.", dir.display()))?;
@@ -231,7 +247,8 @@ impl Step for Binaries {
                         .map_err(|e| problem(e, "Fix the path above, then run setup again."))?,
                 );
             }
-            copy_checked(src, dst, 0o755).map_err(|e| {
+            let require_reader = ctx.manifest.records.is_some() && dst.ends_with("bin/tadpole");
+            copy_program(src, dst, 0o755, require_reader).map_err(|e| {
                 problem(
                     e,
                     "Check that your home folder has room and is writable, then run setup again.",

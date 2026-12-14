@@ -1539,3 +1539,59 @@ fn singleton_launcher_commands_cannot_overwrite_pending_shell_records() {
         assert!(!home.path().join(".zprofile").exists());
     }
 }
+
+#[test]
+fn list_and_verify_keep_all_versioned_dependencies() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let mut m = record(home.path());
+    let mut records = m.shell_records();
+    let mut files = std::collections::BTreeSet::new();
+    for shell in [Shell::Zsh, Shell::Fish] {
+        let file = shell.file(home.path()).display().to_string();
+        files.insert(file.clone());
+        records.lines.insert(
+            file,
+            crate::setup::manifest::records::Line {
+                shell: Some(shell),
+                line: shell.line().into(),
+                created: false,
+                setup: false,
+                origin: crate::setup::manifest::records::Origin::External,
+                placement: None,
+            },
+        );
+    }
+    records.launchers.insert(
+        "claude_desktop".into(),
+        crate::setup::manifest::records::Dependency {
+            files,
+            unresolved: None,
+            set_up_at: "then".into(),
+            relaunch_required: true,
+        },
+    );
+    m.records = Some(records);
+    m.save(&home.path().join(".tadpole/install.json")).unwrap();
+    let before = install_bytes(home.path());
+    for out in [
+        super::list_with(&fake, None, false).unwrap(),
+        super::verify_with(&fake, None, "claude_desktop").unwrap(),
+    ] {
+        let row = out.json["launchers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "claude_desktop")
+            .unwrap();
+        let wired = &row["wired"];
+        assert_eq!(
+            wired["files"],
+            serde_json::json!(["~/.config/fish/config.fish", "~/.zprofile"])
+        );
+        assert_eq!(wired["set_up_at"], "then");
+        assert_eq!(wired["relaunch_required"], true);
+        assert_eq!(wired["mechanism"], "path_line");
+        assert_eq!(install_bytes(home.path()), before);
+    }
+}

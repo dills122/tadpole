@@ -19,9 +19,13 @@ pub const NEEDS_WRITER: &str = "This installation records PATH lines by file. Us
 /// Inspect the kept binary without running it. This deliberately distinct marker
 /// must also survive in the reader build used as a rollback destination.
 pub fn reads_shell_records(program: &Path) -> bool {
+    fs::metadata(program).is_ok_and(|m| m.is_file())
+        && fs::read(program).is_ok_and(|bytes| has_reader_marker(&bytes))
+}
+
+pub(super) fn has_reader_marker(bytes: &[u8]) -> bool {
     const MARKER: &[u8] = b"Tadpole:install.json:shell-records:v2";
-    fs::symlink_metadata(program).is_ok_and(|m| m.is_file())
-        && fs::read(program).is_ok_and(|bytes| bytes.windows(MARKER.len()).any(|w| w == MARKER))
+    bytes.windows(MARKER.len()).any(|w| w == MARKER)
 }
 
 /// The one launcher mechanism this build knows: a program relies on the PATH line.
