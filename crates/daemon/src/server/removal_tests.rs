@@ -310,6 +310,16 @@ fn normal_removal_refuses_what_it_should_and_changes_nothing() {
     assert_eq!(r["result"]["status"], "skipped");
     assert_eq!(r["result"]["reason"], "protected");
     assert!(dirty.join("notes.txt").is_file());
+    // #573 S10: nothing was removed, so nothing was freed: the estimate is not reported
+    // as freed bytes (tenet 7). The estimate itself is known and shown for the review.
+    assert!(
+        p["preview"]["estimated_reclaimable_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "{p}"
+    );
+    assert_eq!(r["result"]["estimated_bytes"], 0, "{r}");
 
     // Main checkout and locked worktrees: the protected error, in a dry run's blockers too.
     assert_eq!(
@@ -354,6 +364,44 @@ fn normal_removal_refuses_what_it_should_and_changes_nothing() {
         "invalid_params"
     );
     assert_eq!(sb.git_state(&main), before);
+}
+
+/// Audit E S02 (#573): a repository on an absent volume is never read or touched. Its
+/// worktrees are answered `skipped`/`unavailable` from the registry alone, and the reply says
+/// nothing was freed.
+#[test]
+fn a_repository_on_an_absent_volume_is_never_touched() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.root.join("wts/away");
+    sb.merged(&main, &wt, "away");
+    let server = sb.server();
+    let (repo, ids) = enroll(&server, &main);
+    let id = &ids[&wt];
+
+    // The volume the repository was on is gone: what the path resolves to now is on another
+    // device than the one recorded, and the repository folder is no longer there.
+    let elsewhere = sb.root.join("unmounted");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::rename(&main, elsewhere.join("proj")).unwrap();
+    {
+        let mut reg = server.registry();
+        let rid = tadpole_core::types::RepoId::new(repo.clone());
+        let mut record = reg.repo(&rid).unwrap().expect("the repository");
+        record.volume = VolumeId(std::fs::metadata(&sb.root).unwrap().dev().wrapping_add(1));
+        reg.upsert_repo(&record).unwrap();
+    }
+
+    // No look, no Git, no look at the disk: the answer comes from the absent volume alone.
+    let r = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": id, "confirm_path": wt.to_str().unwrap()}),
+    );
+    assert_eq!(r["result"]["status"], "skipped", "{r}");
+    assert_eq!(r["result"]["reason"], "unavailable", "{r}");
+    assert_eq!(r["result"]["estimated_bytes"], 0, "{r}");
+    assert!(wt.join("away.txt").is_file(), "nothing was touched");
 }
 
 /// Issue #528 on the wire. Git stops part-way (a read-only folder inside an ignored one):

@@ -91,6 +91,30 @@ final class CleanupModelTests: XCTestCase {
         XCTAssertEqual(p.calls.last, "remove wt_feat01 dry=false")
     }
 
+    /// Audit E SW4 (#573): confirm sends the ids the review listed, never the current
+    /// selection. A worktree the dry run skipped still sits in the selection (nothing
+    /// unticks it), and it must not be sent to the real removal.
+    func testConfirmSendsTheReviewedIdsNotTheSelection() async throws {
+        let p = try FakePerformer(
+            candidates: .success(try candidates(count: 2)),
+            dryRun: .success(try removeResult(
+                dryRun: true,
+                removed: [removal("wt_0", status: "removed", estimated: 10)],
+                skipped: [removal("wt_1", status: "skipped", reason: "busy")],
+                estimate: 10)))
+        let m = make(p)
+        await m.refresh()
+        m.toggle("wt_0")
+        m.toggle("wt_1")
+        XCTAssertEqual(m.selection, ["wt_0", "wt_1"])
+        await m.review()
+        guard case .reviewing(let r) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertEqual(r.willRemove.map(\.id), ["wt_0"])
+        XCTAssertEqual(m.selection, ["wt_0", "wt_1"], "a review does not untick anything")
+        await m.confirm()
+        XCTAssertEqual(p.calls.last, "remove wt_0 dry=false")
+    }
+
     func testAPreviewThatRemovesNothingCannotBeConfirmed() async throws {
         let p = try FakePerformer(dryRun: .success(try removeResult(
             dryRun: true, skipped: [removal("wt_feat01", status: "skipped", reason: "busy")])))
