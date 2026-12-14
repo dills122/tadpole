@@ -969,4 +969,163 @@ mod tests {
             .collect();
         assert_all_gone(&pids);
     }
+
+    // -- child environment pins (#848 C9, OC-67) -----------------------------
+
+    /// File the fake Git writes its child environment to.
+    const CHILD_ENV_FILE: &str = "child-env.txt";
+
+    /// Pinned name/value pairs a `Scrubbed` child must see.
+    fn scrubbed_pins(home: &Path) -> Vec<(String, String)> {
+        vec![
+            ("PATH".to_string(), SCRUBBED_PATH.to_string()),
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            (
+                "XDG_CONFIG_HOME".to_string(),
+                home.join(".config").to_string_lossy().into_owned(),
+            ),
+            ("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string()),
+            ("GIT_CONFIG_SYSTEM".to_string(), "/dev/null".to_string()),
+            ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
+            ("GIT_ATTR_NOSYSTEM".to_string(), "1".to_string()),
+            ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
+            ("LC_ALL".to_string(), "C".to_string()),
+        ]
+    }
+
+    /// Runs a fake Git that writes `env` to [`CHILD_ENV_FILE`] and parses the
+    /// key/value pairs the real child saw.
+    fn captured_child_env(s: &Scratch, git: &Git, label: &str) -> Vec<(String, String)> {
+        let out = git
+            .run(s.path(), &[OsStr::new("status")], RunOpts::default())
+            .unwrap_or_else(|e| panic!("{label}: fake git failed: {e}"));
+        assert!(!out.cancelled, "{label}: run was cancelled");
+        assert_eq!(
+            out.code,
+            Some(0),
+            "{label}: fake git exited {:?}: {}",
+            out.code,
+            text(&out.stderr)
+        );
+        let raw = fs::read_to_string(s.path().join(CHILD_ENV_FILE))
+            .unwrap_or_else(|e| panic!("{label}: read child env: {e}"));
+        raw.lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    /// The child saw `key` exactly once and with value `want`.
+    fn assert_pinned(env: &[(String, String)], key: &str, want: &str) {
+        let seen: Vec<&str> = env
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(
+            seen,
+            vec![want],
+            "{key} must appear exactly once with its pinned value"
+        );
+    }
+
+    fn assert_all_scrubbed_pins(env: &[(String, String)], home: &Path) {
+        for (key, value) in scrubbed_pins(home) {
+            assert_pinned(env, &key, &value);
+        }
+    }
+
+    fn assert_absent(env: &[(String, String)], key: &str) {
+        let seen: Vec<&(String, String)> = env.iter().filter(|(k, _)| k == key).collect();
+        assert!(seen.is_empty(), "{key} reached the child: {seen:?}");
+    }
+
+    #[test]
+    fn scrubbed_child_sees_every_pinned_variable_exactly_once() {
+        // Includes #848 C9: the real child must see GIT_ATTR_NOSYSTEM=1.
+        let s = Scratch::new("env-pins");
+        let git = fake_git(s.path(), "/usr/bin/env > child-env.txt").scrubbed(s.home());
+        let child = captured_child_env(&s, &git, "scrubbed-pins");
+        assert_all_scrubbed_pins(&child, &s.home());
+    }
+
+    #[test]
+    fn scrubbed_pins_beat_hostile_caller_values() {
+        let s = Scratch::new("env-hostile");
+        let hostile = [
+            ("PATH", "/evil"),
+            ("HOME", "/evil"),
+            ("XDG_CONFIG_HOME", "/evil"),
+            ("GIT_CONFIG_GLOBAL", "/evil"),
+            ("GIT_CONFIG_SYSTEM", "/evil"),
+            ("GIT_CONFIG_NOSYSTEM", "0"),
+            ("GIT_ATTR_NOSYSTEM", "0"),
+            ("GIT_TERMINAL_PROMPT", "1"),
+            ("LC_ALL", "de_DE"),
+        ];
+        let git = fake_git(s.path(), "/usr/bin/env > child-env.txt")
+            .scrubbed(s.home())
+            .caller_env(hostile);
+        let child = captured_child_env(&s, &git, "scrubbed-hostile");
+        assert_all_scrubbed_pins(&child, &s.home());
+    }
+
+    #[test]
+    fn scrubbed_child_gets_no_non_pin_caller_variables() {
+        let s = Scratch::new("env-no-leak");
+        let caller = [
+            ("GIT_AUTHOR_NAME", "someone"),
+            ("SSH_AUTH_SOCK", "/tmp/agent.sock"),
+            ("GIT_SSH_COMMAND", "ssh -o ProxyCommand=evil"),
+            ("GIT_EXEC_PATH", "/evil/git-core"),
+        ];
+        let git = fake_git(s.path(), "/usr/bin/env > child-env.txt")
+            .scrubbed(s.home())
+            .caller_env(caller);
+        let child = captured_child_env(&s, &git, "scrubbed-no-leak");
+        for (name, _) in caller {
+            assert_absent(&child, name);
+        }
+        assert_pinned(&child, "PATH", SCRUBBED_PATH);
+    }
+
+    fn repo_env_caller_value(var: &str) -> String {
+        if var == "GIT_CONFIG_COUNT" {
+            "1".to_string()
+        } else {
+            format!("/caller/{var}")
+        }
+    }
+
+    #[test]
+    fn inherit_child_drops_every_repo_env_var_and_honors_them_when_asked() {
+        let s = Scratch::new("env-inherit");
+        let mut caller: Vec<(String, String)> = vec![
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("GIT_AUTHOR_NAME".into(), "someone".into()),
+            ("GIT_CONFIG_KEY_0".into(), "tadpole.injected".into()),
+            ("GIT_CONFIG_VALUE_0".into(), "yes".into()),
+        ];
+        for var in REPO_ENV_VARS {
+            caller.push(((*var).into(), repo_env_caller_value(var)));
+        }
+
+        let dropped = fake_git(s.path(), "/usr/bin/env > child-env.txt").caller_env(caller.clone());
+        let child = captured_child_env(&s, &dropped, "inherit-dropped");
+        for var in REPO_ENV_VARS {
+            assert_absent(&child, var);
+        }
+        assert_pinned(&child, "PATH", "/usr/bin:/bin");
+        assert_pinned(&child, "GIT_AUTHOR_NAME", "someone");
+
+        let honored = fake_git(s.path(), "/usr/bin/env > child-env.txt")
+            .caller_env(caller)
+            .honor_repo_env(true);
+        let child = captured_child_env(&s, &honored, "inherit-honored");
+        for var in REPO_ENV_VARS {
+            assert_pinned(&child, var, &repo_env_caller_value(var));
+        }
+        assert_pinned(&child, "GIT_CONFIG_KEY_0", "tadpole.injected");
+        assert_pinned(&child, "GIT_CONFIG_VALUE_0", "yes");
+    }
 }
