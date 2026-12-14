@@ -290,9 +290,22 @@ fn assess_worktree_with_settle_and_policy(
     settle: Duration,
     idle_policy: IdlePolicy,
 ) -> Activity {
+    assess_worktree_with_detector(worktree, last_activity, policy, clock, |worktree| {
+        is_idle_with_policy(worktree, settle, idle_policy)
+    })
+}
+
+/// Combine `last_activity` with the detector's answer for `worktree` and assess.
+fn assess_worktree_with_detector(
+    worktree: &Path,
+    last_activity: Option<i64>,
+    policy: &InactivityPolicy,
+    clock: &dyn Clock,
+    detect: impl FnOnce(&Path) -> Idle,
+) -> Activity {
     let obs = Observation {
         last_activity,
-        idle: Some(is_idle_with_policy(worktree, settle, idle_policy)),
+        idle: Some(detect(worktree)),
     };
     assess(&obs, policy, clock)
 }
