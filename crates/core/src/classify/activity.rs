@@ -403,6 +403,37 @@ mod tests {
     }
 
     #[test]
+    fn day_length_is_pinned_to_real_seconds() {
+        // Literal seconds, not DAY: 14 days is exactly 14 * 86_400 seconds.
+        let clock = ManualClock::at(T0);
+        let policy = InactivityPolicy::default();
+        let o = obs(Some(T0), Some(Idle::Yes));
+        clock.set(T0 + 14 * 86_400 - 1);
+        assert!(matches!(
+            assess(&o, &policy, &clock),
+            Activity::Active(ActiveReason::WithinThreshold {
+                inactive_days: 13,
+                ..
+            })
+        ));
+        clock.set(T0 + 14 * 86_400);
+        assert!(matches!(
+            assess(&o, &policy, &clock),
+            Activity::Inactive {
+                inactive_days: 14,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn settle_period_is_five_minutes() {
+        // The settle period is handed to the idle detector; a change inside the last
+        // five minutes counts as use.
+        assert_eq!(DEFAULT_SETTLE, Duration::from_secs(300));
+    }
+
+    #[test]
     fn per_repo_override_changes_the_boundary_for_the_same_worktree() {
         let clock = ManualClock::at(T0);
         let o = obs(Some(T0), None);
@@ -601,5 +632,42 @@ mod tests {
             "{a:?}"
         );
         assert!(!a.clears_activity_check());
+    }
+
+    #[test]
+    fn assess_worktree_passes_the_callers_last_activity_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = ManualClock::at(T0 + 20 * DAY);
+        let policy = InactivityPolicy::default();
+        // Zero settle and the system policy: the fresh temp directory is idle, so the
+        // caller's record decides the verdict.
+        let idle_policy = IdlePolicy::IgnoreUnreadableOtherUidOrSystem;
+        let a = assess_worktree_with_settle_and_policy(
+            dir.path(),
+            Some(T0),
+            &policy,
+            &clock,
+            Duration::ZERO,
+            idle_policy,
+        );
+        match a {
+            Activity::Inactive {
+                inactive_days,
+                threshold,
+            } => {
+                assert_eq!(inactive_days, 20);
+                assert_eq!(threshold.days, 14);
+            }
+            other => panic!("expected Inactive, got {other:?}"),
+        }
+        let a = assess_worktree_with_settle_and_policy(
+            dir.path(),
+            None,
+            &policy,
+            &clock,
+            Duration::ZERO,
+            idle_policy,
+        );
+        assert_eq!(a, Activity::Unknown(UnknownCause::NoRecord));
     }
 }
