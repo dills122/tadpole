@@ -970,6 +970,203 @@ mod tests {
         assert_all_gone(&pids);
     }
 
+    // -- pinned arguments, stdin and cancellation (#848 C1-C8, OC-69) --------
+
+    #[test]
+    fn every_call_passes_no_optional_locks_before_caller_arguments() {
+        let s = Scratch::new("args-no-locks");
+        let out = fake_git(s.path(), r#"for a in "$@"; do echo "$a"; done"#)
+            .run(
+                s.path(),
+                &[OsStr::new("status"), OsStr::new("--short")],
+                RunOpts::default(),
+            )
+            .unwrap();
+        assert_eq!(out.code, Some(0));
+        assert_eq!(out.stdout, b"--no-optional-locks\nstatus\n--short\n");
+    }
+
+    #[test]
+    fn run_opts_stdin_reaches_the_child_and_absent_stdin_is_eof() {
+        let s = Scratch::new("stdin-data");
+        let data = b"hello\n";
+        let out = fake_git(s.path(), "cat")
+            .run(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    stdin: Some(data),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(out.code, Some(0));
+        assert_eq!(out.stdout, data);
+
+        let out = fake_git(s.path(), "cat; echo eof")
+            .run(s.path(), &[OsStr::new("status")], RunOpts::default())
+            .unwrap();
+        assert_eq!(out.code, Some(0));
+        assert_eq!(out.stdout, b"eof\n");
+    }
+
+    #[test]
+    fn a_child_exiting_before_reading_stdin_is_not_an_error() {
+        let s = Scratch::new("stdin-broken-pipe");
+        let data = vec![b'x'; 1 << 20];
+        let out = fake_git(s.path(), "exit 0")
+            .run(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    stdin: Some(&data),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap();
+        assert!(!out.cancelled);
+        assert_eq!(out.code, Some(0));
+        assert!(out.stdout.is_empty());
+    }
+
+    #[test]
+    fn a_per_call_cancel_token_wins_over_the_handle_token() {
+        let s = Scratch::new("cancel-precedence");
+        // The per-call token is set: the run starts nothing even though the
+        // handle's token is clear.
+        let git = fake_git(s.path(), "touch started").with_cancel(Arc::new(AtomicBool::new(false)));
+        let call = AtomicBool::new(true);
+        let out = git
+            .run(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    cancel: Some(&call),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap();
+        assert!(out.cancelled && out.code.is_none());
+        assert!(!s.path().join("started").exists());
+        // The per-call token is clear: the run goes ahead even though the
+        // handle's token is set.
+        let git =
+            fake_git(s.path(), "touch started-two").with_cancel(Arc::new(AtomicBool::new(true)));
+        let call = AtomicBool::new(false);
+        let out = git
+            .run(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    cancel: Some(&call),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap();
+        assert!(!out.cancelled);
+        assert_eq!(out.code, Some(0));
+        assert!(s.path().join("started-two").exists());
+    }
+
+    /// Cancels a fake Git once its pid file exists, keeping the scratch dir
+    /// for marker files and bounding the wait for the pid file to three
+    /// seconds. On timeout the token is still set so the run returns.
+    fn cancel_run_bounded(body: &str, label: &str) -> (Scratch, Output, Vec<i32>, Duration) {
+        let s = Scratch::new(label);
+        let git = fake_git(s.path(), body);
+        let token = AtomicBool::new(false);
+        let pidfile = s.path().join("pids");
+        let started = Instant::now();
+        let out = std::thread::scope(|sc| {
+            let waiter = sc.spawn(|| {
+                let end = Instant::now() + Duration::from_secs(3);
+                loop {
+                    if let Ok(t) = fs::read_to_string(&pidfile) {
+                        if t.ends_with('\n') {
+                            token.store(true, Ordering::SeqCst);
+                            return true;
+                        }
+                    }
+                    if Instant::now() >= end {
+                        token.store(true, Ordering::SeqCst);
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            let out = git
+                .run(
+                    s.path(),
+                    &[OsStr::new("status")],
+                    RunOpts {
+                        cancel: Some(&token),
+                        ..RunOpts::default()
+                    },
+                )
+                .unwrap();
+            let appeared = waiter.join().unwrap();
+            assert!(appeared, "{} never appeared", pidfile.display());
+            out
+        });
+        let took = started.elapsed();
+        let pids = fs::read_to_string(&pidfile)
+            .unwrap()
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        (s, out, pids, took)
+    }
+
+    #[test]
+    fn cancel_sends_sigterm_first_to_the_process_group() {
+        let (s, out, pids, took) = cancel_run_bounded(
+            "trap 'echo got-term > term; exit 0' TERM\necho \"$$\" > pids.tmp && mv pids.tmp pids\nsleep 30 & wait",
+            "cancel-sigterm-first",
+        );
+        assert!(out.cancelled && out.code.is_none());
+        assert_all_gone(&pids);
+        assert!(took < Duration::from_secs(3), "took {took:?}");
+        assert_eq!(
+            fs::read_to_string(s.path().join("term")).unwrap_or_default(),
+            "got-term\n",
+            "the child's TERM trap did not run before cancellation returned"
+        );
+    }
+
+    #[test]
+    fn cancel_grace_lets_a_term_handler_finish_cleanup() {
+        let (s, out, pids, took) = cancel_run_bounded(
+            "trap 'sleep 0.5; echo cleaned > cleanup; exit 0' TERM\necho \"$$\" > pids.tmp && mv pids.tmp pids\nsleep 30 & wait",
+            "cancel-grace-cleanup",
+        );
+        assert!(out.cancelled && out.code.is_none());
+        assert_all_gone(&pids);
+        assert!(took >= Duration::from_millis(400), "took {took:?}");
+        assert!(took < Duration::from_secs(3), "took {took:?}");
+        assert_eq!(
+            fs::read_to_string(s.path().join("cleanup")).unwrap_or_default(),
+            "cleaned\n",
+            "SIGKILL cut short the child's TERM cleanup"
+        );
+    }
+
+    #[test]
+    fn check_rev_refuses_revisions_containing_nul() {
+        assert_eq!(
+            check_rev("main\0x"),
+            Err(GitError::Refused("revision contains NUL"))
+        );
+        assert_eq!(
+            check_rev("main\0"),
+            Err(GitError::Refused("revision contains NUL"))
+        );
+    }
+
+    #[test]
+    fn split_nul_keeps_a_final_field_without_a_trailing_nul() {
+        assert_eq!(split_nul(b"a\0b"), vec![b"a".as_slice(), b"b".as_slice()]);
+    }
+
     // -- child environment pins (#848 C9, OC-67) -----------------------------
 
     /// File the fake Git writes its child environment to.
