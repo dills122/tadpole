@@ -236,21 +236,24 @@ final class LaunchersPresentationTests: XCTestCase {
         return LaunchersPresentation.make(list: list, showAll: false)
     }
 
-    func testMixedReachIsSaidWithCountsAndSetUpStaysAvailable() throws {
+    func testMixedReachShowsCountsWithoutAddingSetUp() throws {
         let p = try codexDesktop(reach: "mixed", shimFirst: 21, readable: 28, misses: false, wired: true)
         let r = try row(p, "codex_desktop")
         XCTAssertEqual(r.status, "Set up. Waiting for a first worktree.", "the command line's state words stay")
         XCTAssertTrue(r.detail.contains("21 of 28 of its processes find Tadpole's Git first"), r.detail)
-        XCTAssertEqual(r.actions, [.setUp, .undo], "review stays available while reach is mixed")
+        XCTAssertEqual(r.actions, [.undo])
+
+        let unrecorded = try codexDesktop(reach: "mixed", shimFirst: 21, readable: 28, misses: false, wired: false)
+        XCTAssertEqual(try row(unrecorded, "codex_desktop").actions, [])
     }
 
-    func testMissesTadpoleNeverSawItMakeAreSaidWithoutBlamingIt() throws {
+    func testUnobservedMissesAreExplainedWithoutBlameOrAddingSetUp() throws {
         let p = try codexDesktop(reach: "all", shimFirst: 3, readable: 3, misses: true, wired: false)
         let r = try row(p, "codex_desktop")
         XCTAssertTrue(r.detail.contains("Set up is not the same as seen"), r.detail)
         XCTAssertTrue(r.detail.contains("cannot tell which program made them"), r.detail)
         XCTAssertFalse(r.detail.contains("processes find Tadpole's Git first"), "all reach is not called mixed")
-        XCTAssertEqual(r.actions, [.setUp])
+        XCTAssertEqual(r.actions, [])
     }
 
     func testAllReachWithoutMissesKeepsTheEarlierRow() throws {

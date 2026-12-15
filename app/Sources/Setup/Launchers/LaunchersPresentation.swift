@@ -104,15 +104,12 @@ public struct LaunchersPresentation: Equatable, Sendable {
     }
 
     /// Set Up only for an installed, supported program that Tadpole did not set up and that is not already reaching
-    /// the shim, or whose reach is mixed or whose misses Tadpole never saw it make (#766, #767: review stays
-    /// available); Undo only for what `launchers setup` recorded; Check Again while a relaunch is needed.
+    /// the shim; Undo only for what `launchers setup` recorded; Check Again while a relaunch is needed.
     static func actions(_ item: LauncherItem) -> [LauncherAction] {
         var out: [LauncherAction] = []
         if item.state == .relaunchNeeded { out.append(.checkAgain) }
-        let eligible = item.supported && item.installed && item.installedAs != "inside_app"
-        let needsReview = item.processReach?.isMixed == true || item.missesWithoutObservedCreation
-        let canSetUp = eligible
-            && ((item.wired == nil && (item.state == .notSetUp || item.state == .unknown)) || needsReview)
+        let canSetUp = item.supported && item.installed && item.wired == nil && item.installedAs != "inside_app"
+            && (item.state == .notSetUp || item.state == .unknown)
         if canSetUp { out.append(.setUp) }
         if item.wired != nil { out.append(.undo) }
         return out
