@@ -125,6 +125,7 @@ public struct SpaceContentView: View {
                     "Worktrees by disk space",
                     // The layout is part of the row's value: the list rebuilds a row only when its value changes.
                     sections: [UIListSection(id: "worktrees", rows: presentation.sections.map { SpaceListRow(section: $0, isCompact: isCompact) })],
+                    onMenu: { id, anchor in showMenu(id, anchor) },
                     rowHeight: .selfSizing(minimum: SpaceRowView.minimumHeight)
                 ) { _ in
                     VStack(spacing: 0) {
@@ -142,6 +143,13 @@ public struct SpaceContentView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: Bool.self) { SpaceColumnsLayout.isCompact(width: $0.size.width) } action: { isCompact = $0 }
         .presenceMark("space")
+    }
+
+    /// Control-Return on the focused row: its actions, at the row. The keyboard's way to scan one worktree (A1).
+    private func showMenu(_ id: String, _ anchor: UIRowMenu.Anchor) {
+        guard let section = presentation.sections.first(where: { $0.id == id }) else { return }
+        let items = SpaceRowView.menuItems(for: section, onScan: onScan)
+        if !items.isEmpty { UIRowMenu.popUp(UIRowMenu.make(items), at: anchor) }
     }
 
     /// "What these numbers are" behind an (i) button, and Scan all.
@@ -201,6 +209,11 @@ struct SpaceRowView: View, Equatable {
 
     /// The shortest a row is (the name line, the folders line and the padding), the list's first estimate.
     static let minimumHeight: CGFloat = 40
+
+    /// The row's actions menu (Control-Return): scan this worktree's ignored folders, when it can be scanned now.
+    static func menuItems(for section: SpacePresentation.Section, onScan: @escaping (String) -> Void) -> [UIRowMenuItem?] {
+        section.canScan ? [UIRowMenuItem("Scan ignored folders") { onScan(section.id) }] : []
+    }
 
     nonisolated static func == (a: SpaceRowView, b: SpaceRowView) -> Bool {
         a.section == b.section && a.isExpanded == b.isExpanded && a.isCompact == b.isCompact

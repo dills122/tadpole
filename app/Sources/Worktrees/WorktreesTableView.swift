@@ -170,7 +170,10 @@ public struct WorktreesTable: View {
                 .padding(.horizontal, UISpacing.betweenRows)
                 .frame(height: UIShape.defaultHitTarget)
                 .background(RoundedRectangle(cornerRadius: UIShape.rowRadius).fill(Color.primary.opacity(0.06)))
-                .overlay(RoundedRectangle(cornerRadius: UIShape.rowRadius).strokeBorder(Color.primary.opacity(0.15)))
+                // A plain field draws no focus ring of its own, so the box draws it (A3).
+                .overlay(
+                    RoundedRectangle(cornerRadius: UIShape.rowRadius)
+                        .strokeBorder(SearchBoxStyle.border(focused: searchFocused).color, lineWidth: SearchBoxStyle.border(focused: searchFocused).width))
                 .frame(maxWidth: 360)
                 Spacer(minLength: 0)
                 Toggle(isOn: Binding(get: { table.inspectorVisible }, set: { table.showsInspector = $0 })) {
@@ -537,5 +540,12 @@ enum PathActions {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(path, forType: .string)
         #endif
+    }
+}
+
+/// The border of the search box: the keyboard focus ring while the field has focus (swift-audit A3). Pure, so it is tested.
+enum SearchBoxStyle {
+    static func border(focused: Bool) -> (color: Color, width: CGFloat) {
+        focused ? (Color(nsColor: .keyboardFocusIndicatorColor), 2) : (Color.primary.opacity(0.15), 1)
     }
 }

@@ -277,30 +277,7 @@ private struct AttentionList: View {
                             tone: .caution, message: AttentionPanel.staleMessage(refreshError),
                             actionTitle: "Retry", action: { Task { await settings.refresh() } })
                     }
-                    VStack(alignment: .leading, spacing: UISpacing.scale[2]) {
-                        ForEach(lines) { line in
-                            HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                                    .frame(width: UIShape.iconColumn).accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                                    VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
-                                        Text(line.title).font(UIType.font(.body).weight(.medium)).uiWrapping()
-                                        Text(line.detail).uiExplanation()
-                                        if let note = line.note { Text(note).uiExplanation() }
-                                    }
-                                    .accessibilityElement(children: .combine)
-                                    if !line.actions.isEmpty {
-                                        HStack(spacing: UISpacing.betweenRows) {
-                                            ForEach(Array(line.actions.enumerated()), id: \.offset) { _, action in
-                                                Button(action.title) { model.perform(action) }
-                                                    .buttonStyle(.bordered).controlSize(.small)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    AttentionLinesList(lines: lines, perform: { model.perform($0) })
                 }
             }
         } else {
@@ -310,5 +287,43 @@ private struct AttentionList: View {
 
     private var loading: some View {
         CenteredLoading("Loading")
+    }
+}
+
+/// The attention lines, built as they scroll into the page (`LazyVStack`; an eager stack built every line's views, so
+/// the page grew with the number of lines: swift-audit AL). Each button says which line it is for (A7).
+struct AttentionLinesList: View {
+    let lines: [AttentionLine]
+    let perform: (AttentionAction) -> Void
+
+    /// What VoiceOver reads on a line's button: its visible words first (Voice Control), then the line it acts on.
+    static func spoken(_ action: AttentionAction, on line: AttentionLine) -> String { "\(action.title): \(line.title)" }
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: UISpacing.scale[2]) {
+            ForEach(lines) { line in
+                HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                        .frame(width: UIShape.iconColumn).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                        VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                            Text(line.title).font(UIType.font(.body).weight(.medium)).uiWrapping()
+                            Text(line.detail).uiExplanation()
+                            if let note = line.note { Text(note).uiExplanation() }
+                        }
+                        .accessibilityElement(children: .combine)
+                        if !line.actions.isEmpty {
+                            HStack(spacing: UISpacing.betweenRows) {
+                                ForEach(Array(line.actions.enumerated()), id: \.offset) { _, action in
+                                    Button(action.title) { perform(action) }
+                                        .buttonStyle(.bordered).controlSize(.small)
+                                        .accessibilityLabel(Self.spoken(action, on: line))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
