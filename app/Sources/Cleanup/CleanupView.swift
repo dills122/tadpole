@@ -521,10 +521,10 @@ public enum CleanupSheet {
     public static let title = "Remove the selected worktrees?"
 
     /// What VoiceOver reads on the red button: the worktree it removes, or the first of them and how many more (A5).
-    static func confirmLabel(_ review: CleanupReview) -> String {
+    private static func confirmLabel(_ review: CleanupReview, title: String) -> String {
         let n = review.willRemove.count
-        guard let first = review.willRemove.first else { return "Remove 0 worktrees" }
-        return n == 1 ? "Remove worktree \(first.text)" : "Remove \(n) worktrees: \(first.text), and \(n - 1) more"
+        guard let first = review.willRemove.first else { return title }
+        return n == 1 ? "\(title): \(first.text)" : "\(title): \(first.text), and \(n - 1) more"
     }
 
     public static func spec(phase: CleanupModel.Phase) -> SheetSpec {
@@ -536,10 +536,11 @@ public enum CleanupSheet {
             return SheetSpec(title: title, buttons: [SheetButtonSpec("cancel", "Cancel", .cancel)])
         case .reviewing(let review):
             let n = review.willRemove.count
+            let confirmTitle = "Remove \(n) Worktree\(n == 1 ? "" : "s")"
             return SheetSpec(title: title, buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel),
-                SheetButtonSpec("confirm", "Remove \(n) Worktree\(n == 1 ? "" : "s")", .destructive, enabled: review.canConfirm,
-                                accessibilityLabel: confirmLabel(review), symbol: SheetSymbol.deletes),
+                SheetButtonSpec("confirm", confirmTitle, .destructive, enabled: review.canConfirm,
+                                accessibilityLabel: confirmLabel(review, title: confirmTitle), symbol: SheetSymbol.deletes),
             ])
         case .removing:
             return SheetSpec(title: title, buttons: [
