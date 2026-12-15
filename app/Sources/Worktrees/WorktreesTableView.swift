@@ -128,7 +128,7 @@ public struct WorktreesTable: View {
                     tableView
                     if table.inspectorVisible {
                         Divider()
-                        WorktreeInspector(row: table.selectedRow, onRemove: onRemove, onForceRemove: onForceRemove)
+                        WorktreeInspector(row: table.selectedRow(at: now), onRemove: onRemove, onForceRemove: onForceRemove)
                             .frame(width: Self.inspectorWidth)
                             .frame(maxHeight: .infinity, alignment: .top)
                             .background(.background)
@@ -159,14 +159,21 @@ public struct WorktreesTable: View {
                     if !table.search.isEmpty {
                         Button { table.search = "" } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(UITextColor.hint)
+                                // The glyph is 15 pt; the target is at least the minimum (swift audit A8).
+                                .frame(minWidth: UIShape.minimumHitTarget, minHeight: UIShape.minimumHitTarget)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).uiPointer().help("Clear search").accessibilityLabel("Clear search")
+                        .uiReportFrame("worktrees.clearSearch")
                     }
                 }
                 .padding(.horizontal, UISpacing.betweenRows)
                 .frame(height: UIShape.defaultHitTarget)
                 .background(RoundedRectangle(cornerRadius: UIShape.rowRadius).fill(Color.primary.opacity(0.06)))
-                .overlay(RoundedRectangle(cornerRadius: UIShape.rowRadius).strokeBorder(Color.primary.opacity(0.15)))
+                // A plain field draws no focus ring of its own, so the box draws it (A3).
+                .overlay(
+                    RoundedRectangle(cornerRadius: UIShape.rowRadius)
+                        .strokeBorder(SearchBoxStyle.border(focused: searchFocused).color, lineWidth: SearchBoxStyle.border(focused: searchFocused).width))
                 .frame(maxWidth: 360)
                 Spacer(minLength: 0)
                 Toggle(isOn: Binding(get: { table.inspectorVisible }, set: { table.showsInspector = $0 })) {
@@ -216,11 +223,30 @@ public struct WorktreesTable: View {
         branchVisibilityChange(paneWidth: paneWidth) ?? wasVisible
     }
 
+    /// Below this width the Size column is left out as well (swift audit A13): an 860 pt window with the sidebar dragged to
+    /// its 280 pt maximum leaves a 540 pt pane (525 pt beside a legacy scroller), and the five columns left after Branch need
+    /// 578 pt, so Coverage was 38 pt past the edge. Size is also in the inspector. Between the two thresholds the column stays
+    /// as it was, so the pane's width settling on one of them does not flicker it.
+    nonisolated static let sizeColumnMinWidth: CGFloat = 600
+
+    nonisolated static func sizeVisibilityChange(paneWidth: CGFloat) -> Bool? {
+        if paneWidth >= sizeColumnMinWidth + 8 { return true }
+        if paneWidth < sizeColumnMinWidth - 4 { return false }
+        return nil
+    }
+
+    nonisolated static func sizeVisibility(paneWidth: CGFloat, wasVisible: Bool) -> Bool {
+        sizeVisibilityChange(paneWidth: paneWidth) ?? wasVisible
+    }
+
     @State private var branchIsVisible = false
+    @State private var sizeIsVisible = true
 
     private var tableView: some View {
         GeometryReader { viewport in
-            tableContent(showsBranch: Self.branchVisibility(paneWidth: viewport.size.width, wasVisible: branchIsVisible))
+            tableContent(
+                showsBranch: Self.branchVisibility(paneWidth: viewport.size.width, wasVisible: branchIsVisible),
+                showsSize: Self.sizeVisibility(paneWidth: viewport.size.width, wasVisible: sizeIsVisible))
                 .frame(width: viewport.size.width, height: viewport.size.height)
         }
             .onGeometryChange(for: Bool?.self) { proxy in
@@ -228,14 +254,20 @@ public struct WorktreesTable: View {
             } action: { next in
                 if let next, next != branchIsVisible { branchIsVisible = next }
             }
+            .onGeometryChange(for: Bool?.self) { proxy in
+                Self.sizeVisibilityChange(paneWidth: proxy.size.width)
+            } action: { next in
+                if let next, next != sizeIsVisible { sizeIsVisible = next }
+            }
     }
 
-    private func tableContent(showsBranch: Bool) -> some View {
+    private func tableContent(showsBranch: Bool, showsSize: Bool) -> some View {
         let rows = table.visible
         let columns = Binding(
             get: {
                 var columns = columnCustomization
                 columns[visibility: "branch"] = showsBranch ? .visible : .hidden
+                columns[visibility: "size"] = showsSize ? .visible : .hidden
                 return columns
             },
             set: { columnCustomization = $0 })
@@ -508,5 +540,12 @@ enum PathActions {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(path, forType: .string)
         #endif
+    }
+}
+
+/// The border of the search box: the keyboard focus ring while the field has focus (swift-audit A3). Pure, so it is tested.
+enum SearchBoxStyle {
+    static func border(focused: Bool) -> (color: Color, width: CGFloat) {
+        focused ? (Color(nsColor: .keyboardFocusIndicatorColor), 2) : (Color.primary.opacity(0.15), 1)
     }
 }

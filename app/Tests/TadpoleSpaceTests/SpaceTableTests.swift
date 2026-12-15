@@ -111,6 +111,15 @@ final class SpaceTableTests: XCTestCase {
         XCTAssertFalse(SpacePresentation.make(worktrees: [], scans: [:]).canScanAll)
     }
 
+    /// #726 M (button half): one scan running, Scan all waits, so a second press cannot start a second batch.
+    func testScanAllWaitsWhileOneWorktreeIsBeingScanned() throws {
+        let ws = try worktrees(spaces: [space(10), space(20)])
+        let one = SpacePresentation.make(worktrees: ws, scans: [ws[0].id: .scanning])
+        XCTAssertTrue(one.canStop, "a scan is running")
+        XCTAssertTrue(one.sections.contains(where: \.canScan), "another row could still be scanned by hand")
+        XCTAssertFalse(one.canScanAll, "but Scan all waits for the running scan")
+    }
+
     // MARK: The wording that must not overclaim
 
     func testTheSnapshotCaveatSaysFreedMayBeLowerWithTimeMachineSnapshots() {

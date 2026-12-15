@@ -63,6 +63,25 @@ final class SetupPresentationTests: XCTestCase {
         XCTAssertTrue(rows.contains { $0.state == .notRun })
     }
 
+    /// Swift-audit A12: VoiceOver read "title: state" for a failed step and lost the note and the fix that the screen
+    /// shows under it. The spoken label carries what the row shows, and no more.
+    func testAFailedStepIsSpokenWithItsNoteAndItsFix() throws {
+        let failed = try row(SetupPresentation.resultRows(try Fixture.report("run-stopped")), "shim")
+        let note = try XCTUnwrap(failed.note)
+        let spoken = failed.spokenLabel(showingNotes: true)
+        XCTAssertTrue(spoken.hasPrefix("\(failed.title): "), spoken)
+        XCTAssertTrue(spoken.contains(note), spoken)
+        XCTAssertTrue(spoken.contains("Check that your home folder is writable, then run setup again."), spoken)
+        // The progress list shows neither, so it does not speak them.
+        let progress = failed.spokenLabel(showingNotes: false)
+        XCTAssertFalse(progress.contains(note), progress)
+        XCTAssertEqual(progress, "\(failed.title): \(SetupPresentation.chip(for: failed.state).words)")
+        // A step with nothing to add reads as before.
+        let ok = try row(SetupPresentation.resultRows(try Fixture.report("run-done")), "binaries")
+        XCTAssertNil(ok.fix)
+        XCTAssertFalse(ok.spokenLabel(showingNotes: true).isEmpty)
+    }
+
     func testARefusalShowsItsFix() throws {
         let rows = SetupPresentation.planRows(try Fixture.report("dryrun-refused"))
         let r = try row(rows, "binaries")

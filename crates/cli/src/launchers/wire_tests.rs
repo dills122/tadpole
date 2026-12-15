@@ -548,6 +548,24 @@ fn undo_removes_exactly_what_setup_added_and_the_file_it_made() {
 }
 
 #[test]
+fn published_line_sync_failure_keeps_the_launcher_record_and_reports_change() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    crate::setup::shell_inventory::write::FAIL_DIR_SYNC.with(|fail| fail.set(true));
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert!(record(home.path()).launchers.contains_key("claude_desktop"));
+    assert!(fs::read_to_string(home.path().join(".zprofile"))
+        .unwrap()
+        .contains(ZSH_LINE));
+    assert_eq!(out.json["changed"], true, "{}", out.text);
+    assert!(!out.text.contains("could not be put back"));
+    let undo = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(undo.code, exit::OK, "{}", undo.text);
+    assert!(!home.path().join(".zprofile").exists());
+}
+
+#[test]
 fn undo_puts_a_users_file_back_byte_for_byte_and_keeps_its_mode() {
     let home = set_up_home();
     let zprofile = home.path().join(".zprofile");
@@ -561,8 +579,7 @@ fn undo_puts_a_users_file_back_byte_for_byte_and_keeps_its_mode() {
         format!("# mine\nexport A=1\n{ZSH_LINE}\n")
     );
     undo(&fake, "claude_desktop", app_yes());
-    // The newline setup added before its line stays: the line itself is what is removed.
-    assert_eq!(fs::read(&zprofile).unwrap(), b"# mine\nexport A=1\n");
+    assert_eq!(fs::read(&zprofile).unwrap(), body);
     assert_eq!(
         fs::metadata(&zprofile).unwrap().permissions().mode() & 0o7777,
         0o600
@@ -625,6 +642,7 @@ fn a_line_tadpole_setup_added_is_left_for_uninstall() {
         line: ZSH_LINE.into(),
         created: true,
         by_launchers: false,
+        added_newline: None,
     });
     m.save(&home.path().join(".tadpole/install.json")).unwrap();
     let fake = claude_desktop(home.path());
@@ -875,6 +893,7 @@ fn a_setup_cut_off_after_its_record_is_settled_by_undo_or_finished_by_a_retry() 
             line: ZSH_LINE.into(),
             created: true,
             by_launchers: true,
+            added_newline: None,
         });
         m.launchers.insert(
             "claude_desktop".into(),
@@ -1025,7 +1044,7 @@ fn remove_line_takes_the_line_out_of_crlf_unterminated_and_mixed_files_582() {
         let f = dir.path().join(format!("rc{n}"));
         fs::write(&f, before).unwrap();
         assert_eq!(
-            remove_line(&f, "LINE", false),
+            remove_line(&f, "LINE", false, None),
             Ok(Removal::Removed),
             "case {n}"
         );

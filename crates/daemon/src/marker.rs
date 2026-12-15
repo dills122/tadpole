@@ -189,6 +189,36 @@ mod tests {
     }
 
     #[test]
+    fn a_git_dir_that_is_a_plain_file_is_refused_without_touching_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let common = dir.path().join("common");
+        fs::write(&common, "keep").unwrap();
+        let e = write(&common, Marker::Enabled).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert_eq!(fs::read(&common).unwrap(), b"keep");
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "nothing is created beside the file"
+        );
+    }
+
+    #[test]
+    fn a_failed_rename_removes_the_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let tadpole = dir.path().join(DIR);
+        fs::create_dir(&tadpole).unwrap();
+        fs::create_dir(path(dir.path())).unwrap();
+        let e = write(dir.path(), Marker::Enabled).unwrap_err();
+        assert!(path(dir.path()).is_dir(), "{e}");
+        let names: Vec<_> = fs::read_dir(&tadpole)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [FILE], "no temporary file is left behind");
+    }
+
+    #[test]
     fn a_symlinked_marker_directory_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();

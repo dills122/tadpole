@@ -10,6 +10,18 @@ final class PolishColumnPolicyTests: XCTestCase {
         XCTAssertEqual(WorktreesTable.branchVisibilityChange(paneWidth: 703), false)
     }
 
+    /// Swift audit A13: the Size column gives way below 596 pt and comes back at 608 pt; between them it stays as it was.
+    nonisolated func testTheSizeColumnGivesWayWithAHysteresisBand() {
+        XCTAssertEqual(WorktreesTable.sizeVisibilityChange(paneWidth: 540), false)
+        XCTAssertEqual(WorktreesTable.sizeVisibilityChange(paneWidth: 595), false)
+        XCTAssertNil(WorktreesTable.sizeVisibilityChange(paneWidth: 596))
+        XCTAssertNil(WorktreesTable.sizeVisibilityChange(paneWidth: 607))
+        XCTAssertEqual(WorktreesTable.sizeVisibilityChange(paneWidth: 608), true)
+        XCTAssertEqual(WorktreesTable.sizeVisibilityChange(paneWidth: 840), true)
+        XCTAssertTrue(WorktreesTable.sizeVisibility(paneWidth: 600, wasVisible: true))
+        XCTAssertFalse(WorktreesTable.sizeVisibility(paneWidth: 600, wasVisible: false))
+    }
+
     func testColumnVisibilityDoesNotOscillateNearTheThreshold() {
         XCTAssertFalse(WorktreesTable.branchVisibility(paneWidth: 715, wasVisible: false))
         XCTAssertFalse(WorktreesTable.branchVisibility(paneWidth: 725, wasVisible: false))

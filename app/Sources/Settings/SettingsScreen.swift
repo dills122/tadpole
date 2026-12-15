@@ -135,6 +135,15 @@ public struct SettingsContentView: View {
         return value != saved
     }
 
+    /// Set minimum, and Return in the field, work only when there is a change to save and no other save is running.
+    /// The model refuses a second save, so a button left on would clear the draft and drop the change silently (#726 H).
+    static func canSetMinimum(_ text: String, saved: Int?, isSaving: Bool) -> Bool {
+        !isSaving && canSave(text, saved: saved)
+    }
+
+    /// Clear waits for a running save for the same reason.
+    static func canClearMinimum(isSaving: Bool) -> Bool { !isSaving }
+
     // MARK: Cleanup
 
     private var cleanup: some View {
@@ -143,7 +152,7 @@ public struct SettingsContentView: View {
                 HStack(spacing: UISpacing.betweenRows) {
                     Stepper(
                         "Flag a worktree as idle after \(days) day\(days == 1 ? "" : "s")",
-                        value: Binding(get: { days }, set: { onInactivityDays($0) }), in: 1...3650)
+                        value: Binding(get: { days }, set: { onInactivityDays($0) }), in: SettingsPresentation.inactivityDaysRange)
                         .disabled(isSaving)
                     savedMark(.inactivityDays)
                     Spacer(minLength: 0)
@@ -195,7 +204,13 @@ public struct SettingsContentView: View {
     // MARK: Low free space
 
     private func minimum(_ v: SettingsPresentation.VolumeRow) -> String {
-        minimumText[v.id] ?? v.minimumGB.map(String.init) ?? ""
+        Self.fieldText(v, edited: minimumText[v.id])
+    }
+
+    /// What the minimum field holds: what the person typed, else the saved value exactly (a minimum set from the command
+    /// line can be 1.6 GB; showing 2 would offer a value that cannot be saved over it).
+    static func fieldText(_ v: SettingsPresentation.VolumeRow, edited: String?) -> String {
+        edited ?? v.minimumFieldText ?? ""
     }
 
     private func minimumValue(_ v: SettingsPresentation.VolumeRow) -> Int? {
@@ -203,7 +218,7 @@ public struct SettingsContentView: View {
     }
 
     private func canSetMinimum(_ v: SettingsPresentation.VolumeRow) -> Bool {
-        Self.canSave(minimum(v), saved: v.minimumGB)
+        Self.canSetMinimum(minimum(v), saved: v.minimumGB, isSaving: isSaving)
     }
 
     private func setMinimum(_ v: SettingsPresentation.VolumeRow) {
@@ -232,9 +247,14 @@ public struct SettingsContentView: View {
                             placeholder: "e.g. 20", unit: "GB", onSubmit: { setMinimum(v) })
                         Button("Set minimum") { setMinimum(v) }.disabled(!canSetMinimum(v))
                             .accessibilityLabel(v.setMinimumLabel)
-                        if v.minimumGB != nil {
-                            Button("Clear") { onMinimum(v.id, nil); minimumText[v.id] = nil }
-                                .accessibilityLabel(v.clearMinimumLabel)
+                        if v.hasMinimum {
+                            Button("Clear") {
+                                guard Self.canClearMinimum(isSaving: isSaving) else { return }
+                                onMinimum(v.id, nil)
+                                minimumText[v.id] = nil
+                            }
+                            .disabled(!Self.canClearMinimum(isSaving: isSaving))
+                            .accessibilityLabel(v.clearMinimumLabel)
                         }
                         savedMark(.minimum(volumeId: v.id))
                         Spacer(minLength: 0)

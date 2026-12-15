@@ -1,4 +1,7 @@
 //! Process runner, environment policy and error type shared by every wrapper.
+//!
+//! Both modes strip caller-supplied config injection before considering
+//! repository selection. Explicit [`Git::env`] overrides still apply last.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -15,9 +18,9 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_GIT_PROGRAM: &str = "/usr/bin/git";
 
 /// Variables Git documents as repository-local (`git rev-parse --local-env-vars`,
-/// Git 2.50). Dropped from the child environment unless
-/// [`Git::honor_repo_env`] is set. A test compares this list with the pinned
-/// Git so a new Git version cannot silently add one.
+/// Git 2.50). Includes both repository selectors and config variables.
+/// A test compares this list with the pinned Git so a new Git version
+/// cannot silently add one.
 pub const REPO_ENV_VARS: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
@@ -35,6 +38,17 @@ pub const REPO_ENV_VARS: &[&str] = &[
     "GIT_SHALLOW_FILE",
     "GIT_WORK_TREE",
 ];
+
+/// Git lists the count but not the individual entries. Strip every index
+/// without trusting the caller's count or assuming UTF-8 names.
+fn is_config_injection(key: &OsStr) -> bool {
+    let name = key.as_bytes();
+    matches!(
+        name,
+        b"GIT_CONFIG" | b"GIT_CONFIG_COUNT" | b"GIT_CONFIG_PARAMETERS"
+    ) || name.starts_with(b"GIT_CONFIG_KEY_")
+        || name.starts_with(b"GIT_CONFIG_VALUE_")
+}
 
 /// `PATH` for scrubbed commands: system tools only.
 const SCRUBBED_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -104,7 +118,7 @@ impl std::error::Error for GitError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EnvMode {
-    /// Caller's environment minus repository-selecting variables.
+    /// Filter the caller's environment.
     Inherit,
     /// Nothing from the caller. `home` replaces `HOME`.
     Scrubbed { home: PathBuf },
@@ -132,7 +146,7 @@ impl Default for Git {
 }
 
 impl Git {
-    /// `/usr/bin/git`, caller's environment minus repository-selecting variables.
+    /// `/usr/bin/git`, caller's environment minus repository selection and config injection.
     pub fn new() -> Self {
         Self {
             program: PathBuf::from(DEFAULT_GIT_PROGRAM),
@@ -160,9 +174,9 @@ impl Git {
         self
     }
 
-    /// Keep `GIT_DIR`, `GIT_WORK_TREE` and the rest of [`REPO_ENV_VARS`] from
-    /// the caller's environment. Off by default: callers name the repository
-    /// with the working directory argument.
+    /// Keep repository selectors such as `GIT_DIR` and `GIT_WORK_TREE` in
+    /// either mode. This never restores caller config injection. By default
+    /// the working directory selects the repository.
     #[must_use]
     pub fn honor_repo_env(mut self, honor: bool) -> Self {
         self.honor_repo_env = honor;
@@ -234,9 +248,9 @@ impl Git {
             Some(vars) => vars.clone(),
             None => std::env::vars_os().collect(),
         };
+        let base = base.into_iter().filter(|(k, _)| !is_config_injection(k));
         let mut env: Vec<(OsString, OsString)> = match &self.mode {
             EnvMode::Inherit => base
-                .into_iter()
                 .filter(|(k, _)| {
                     self.honor_repo_env || !REPO_ENV_VARS.iter().any(|v| OsStr::new(v) == k)
                 })
@@ -256,8 +270,7 @@ impl Git {
                 ];
                 if self.honor_repo_env {
                     v.extend(
-                        base.into_iter()
-                            .filter(|(k, _)| REPO_ENV_VARS.iter().any(|r| OsStr::new(r) == k)),
+                        base.filter(|(k, _)| REPO_ENV_VARS.iter().any(|r| OsStr::new(r) == k)),
                     );
                 }
                 v
@@ -968,5 +981,391 @@ mod tests {
             .map(|p| p.parse().unwrap())
             .collect();
         assert_all_gone(&pids);
+    }
+
+    // -- pinned arguments, stdin and cancellation (#848 C1-C8, OC-69) --------
+
+    #[test]
+    fn every_call_passes_no_optional_locks_before_caller_arguments() {
+        let s = Scratch::new("args-no-locks");
+        let out = fake_git(s.path(), r#"for a in "$@"; do echo "$a"; done"#)
+            .run(
+                s.path(),
+                &[OsStr::new("status"), OsStr::new("--short")],
+                RunOpts::default(),
+            )
+            .unwrap();
+        assert_eq!(out.code, Some(0));
+        assert_eq!(out.stdout, b"--no-optional-locks\nstatus\n--short\n");
+    }
+
+    #[test]
+    fn run_opts_stdin_reaches_the_child_and_absent_stdin_is_eof() {
+        let s = Scratch::new("stdin-data");
+        let data = b"hello\n";
+        let out = fake_git(s.path(), "cat")
+            .run(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    stdin: Some(data),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(out.code, Some(0));
+        assert_eq!(out.stdout, data);
+
+        let out = fake_git(s.path(), "cat; echo eof")
+            .run(s.path(), &[OsStr::new("status")], RunOpts::default())
+            .unwrap();
+        assert_eq!(out.code, Some(0));
+        assert_eq!(out.stdout, b"eof\n");
+    }
+
+    #[test]
+    fn a_child_exiting_before_reading_stdin_is_not_an_error() {
+        let s = Scratch::new("stdin-broken-pipe");
+        let data = vec![b'x'; 1 << 20];
+        let out = fake_git(s.path(), "exit 0")
+            .run(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    stdin: Some(&data),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap();
+        assert!(!out.cancelled);
+        assert_eq!(out.code, Some(0));
+        assert!(out.stdout.is_empty());
+    }
+
+    #[test]
+    fn a_per_call_cancel_token_wins_over_the_handle_token() {
+        let s = Scratch::new("cancel-precedence");
+        // The per-call token is set: the run starts nothing even though the
+        // handle's token is clear.
+        let git = fake_git(s.path(), "touch started").with_cancel(Arc::new(AtomicBool::new(false)));
+        let call = AtomicBool::new(true);
+        let out = git
+            .run(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    cancel: Some(&call),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap();
+        assert!(out.cancelled && out.code.is_none());
+        assert!(!s.path().join("started").exists());
+        // The per-call token is clear: the run goes ahead even though the
+        // handle's token is set.
+        let git =
+            fake_git(s.path(), "touch started-two").with_cancel(Arc::new(AtomicBool::new(true)));
+        let call = AtomicBool::new(false);
+        let out = git
+            .run(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    cancel: Some(&call),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap();
+        assert!(!out.cancelled);
+        assert_eq!(out.code, Some(0));
+        assert!(s.path().join("started-two").exists());
+    }
+
+    /// Cancels a fake Git once its pid file exists, keeping the scratch dir
+    /// for marker files and bounding the wait for the pid file to three
+    /// seconds. On timeout the token is still set so the run returns.
+    fn cancel_run_bounded(body: &str, label: &str) -> (Scratch, Output, Vec<i32>, Duration) {
+        let s = Scratch::new(label);
+        let git = fake_git(s.path(), body);
+        let token = AtomicBool::new(false);
+        let pidfile = s.path().join("pids");
+        let started = Instant::now();
+        let out = std::thread::scope(|sc| {
+            let waiter = sc.spawn(|| {
+                let end = Instant::now() + Duration::from_secs(3);
+                loop {
+                    if let Ok(t) = fs::read_to_string(&pidfile) {
+                        if t.ends_with('\n') {
+                            token.store(true, Ordering::SeqCst);
+                            return true;
+                        }
+                    }
+                    if Instant::now() >= end {
+                        token.store(true, Ordering::SeqCst);
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            let out = git
+                .run(
+                    s.path(),
+                    &[OsStr::new("status")],
+                    RunOpts {
+                        cancel: Some(&token),
+                        ..RunOpts::default()
+                    },
+                )
+                .unwrap();
+            let appeared = waiter.join().unwrap();
+            assert!(appeared, "{} never appeared", pidfile.display());
+            out
+        });
+        let took = started.elapsed();
+        let pids = fs::read_to_string(&pidfile)
+            .unwrap()
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        (s, out, pids, took)
+    }
+
+    #[test]
+    fn cancel_sends_sigterm_first_to_the_process_group() {
+        let (s, out, pids, took) = cancel_run_bounded(
+            "trap 'echo got-term > term; exit 0' TERM\necho \"$$\" > pids.tmp && mv pids.tmp pids\nsleep 30 & wait",
+            "cancel-sigterm-first",
+        );
+        assert!(out.cancelled && out.code.is_none());
+        assert_all_gone(&pids);
+        assert!(took < Duration::from_secs(3), "took {took:?}");
+        assert_eq!(
+            fs::read_to_string(s.path().join("term")).unwrap_or_default(),
+            "got-term\n",
+            "the child's TERM trap did not run before cancellation returned"
+        );
+    }
+
+    #[test]
+    fn cancel_grace_lets_a_term_handler_finish_cleanup() {
+        let (s, out, pids, took) = cancel_run_bounded(
+            "trap 'sleep 0.5; echo cleaned > cleanup; exit 0' TERM\necho \"$$\" > pids.tmp && mv pids.tmp pids\nsleep 30 & wait",
+            "cancel-grace-cleanup",
+        );
+        assert!(out.cancelled && out.code.is_none());
+        assert_all_gone(&pids);
+        assert!(took >= Duration::from_millis(400), "took {took:?}");
+        assert!(took < Duration::from_secs(3), "took {took:?}");
+        assert_eq!(
+            fs::read_to_string(s.path().join("cleanup")).unwrap_or_default(),
+            "cleaned\n",
+            "SIGKILL cut short the child's TERM cleanup"
+        );
+    }
+
+    #[test]
+    fn check_rev_refuses_revisions_containing_nul() {
+        assert_eq!(
+            check_rev("main\0x"),
+            Err(GitError::Refused("revision contains NUL"))
+        );
+        assert_eq!(
+            check_rev("main\0"),
+            Err(GitError::Refused("revision contains NUL"))
+        );
+    }
+
+    #[test]
+    fn split_nul_keeps_a_final_field_without_a_trailing_nul() {
+        assert_eq!(split_nul(b"a\0b"), vec![b"a".as_slice(), b"b".as_slice()]);
+    }
+
+    // -- child environment pins (#848 C9, OC-67) -----------------------------
+
+    /// File the fake Git writes its child environment to.
+    const CHILD_ENV_FILE: &str = "child-env.txt";
+
+    /// Pinned name/value pairs a `Scrubbed` child must see.
+    fn scrubbed_pins(home: &Path) -> Vec<(String, String)> {
+        vec![
+            ("PATH".to_string(), SCRUBBED_PATH.to_string()),
+            ("HOME".to_string(), home.to_string_lossy().into_owned()),
+            (
+                "XDG_CONFIG_HOME".to_string(),
+                home.join(".config").to_string_lossy().into_owned(),
+            ),
+            ("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string()),
+            ("GIT_CONFIG_SYSTEM".to_string(), "/dev/null".to_string()),
+            ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
+            ("GIT_ATTR_NOSYSTEM".to_string(), "1".to_string()),
+            ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
+            ("LC_ALL".to_string(), "C".to_string()),
+        ]
+    }
+
+    /// Runs a fake Git that writes `env` to [`CHILD_ENV_FILE`] and parses the
+    /// key/value pairs the real child saw.
+    fn captured_child_env(s: &Scratch, git: &Git, label: &str) -> Vec<(String, String)> {
+        let out = git
+            .run(s.path(), &[OsStr::new("status")], RunOpts::default())
+            .unwrap_or_else(|e| panic!("{label}: fake git failed: {e}"));
+        assert!(!out.cancelled, "{label}: run was cancelled");
+        assert_eq!(
+            out.code,
+            Some(0),
+            "{label}: fake git exited {:?}: {}",
+            out.code,
+            text(&out.stderr)
+        );
+        let raw = fs::read_to_string(s.path().join(CHILD_ENV_FILE))
+            .unwrap_or_else(|e| panic!("{label}: read child env: {e}"));
+        raw.lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    /// The child saw `key` exactly once and with value `want`.
+    fn assert_pinned(env: &[(String, String)], key: &str, want: &str) {
+        let seen: Vec<&str> = env
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(
+            seen,
+            vec![want],
+            "{key} must appear exactly once with its pinned value"
+        );
+    }
+
+    fn assert_all_scrubbed_pins(env: &[(String, String)], home: &Path) {
+        for (key, value) in scrubbed_pins(home) {
+            assert_pinned(env, &key, &value);
+        }
+    }
+
+    fn assert_absent(env: &[(String, String)], key: &str) {
+        let seen: Vec<&(String, String)> = env.iter().filter(|(k, _)| k == key).collect();
+        assert!(seen.is_empty(), "{key} reached the child: {seen:?}");
+    }
+
+    #[test]
+    fn scrubbed_child_sees_every_pinned_variable_exactly_once() {
+        // Includes #848 C9: the real child must see GIT_ATTR_NOSYSTEM=1.
+        let s = Scratch::new("env-pins");
+        let git = fake_git(s.path(), "/usr/bin/env > child-env.txt").scrubbed(s.home());
+        let child = captured_child_env(&s, &git, "scrubbed-pins");
+        assert_all_scrubbed_pins(&child, &s.home());
+    }
+
+    #[test]
+    fn scrubbed_pins_beat_hostile_caller_values() {
+        let s = Scratch::new("env-hostile");
+        let hostile = [
+            ("PATH", "/evil"),
+            ("HOME", "/evil"),
+            ("XDG_CONFIG_HOME", "/evil"),
+            ("GIT_CONFIG_GLOBAL", "/evil"),
+            ("GIT_CONFIG_SYSTEM", "/evil"),
+            ("GIT_CONFIG_NOSYSTEM", "0"),
+            ("GIT_ATTR_NOSYSTEM", "0"),
+            ("GIT_TERMINAL_PROMPT", "1"),
+            ("LC_ALL", "de_DE"),
+        ];
+        let git = fake_git(s.path(), "/usr/bin/env > child-env.txt")
+            .scrubbed(s.home())
+            .caller_env(hostile);
+        let child = captured_child_env(&s, &git, "scrubbed-hostile");
+        assert_all_scrubbed_pins(&child, &s.home());
+    }
+
+    #[test]
+    fn scrubbed_child_gets_no_non_pin_caller_variables() {
+        let s = Scratch::new("env-no-leak");
+        let caller = [
+            ("GIT_AUTHOR_NAME", "someone"),
+            ("SSH_AUTH_SOCK", "/tmp/agent.sock"),
+            ("GIT_SSH_COMMAND", "ssh -o ProxyCommand=evil"),
+            ("GIT_EXEC_PATH", "/evil/git-core"),
+        ];
+        let git = fake_git(s.path(), "/usr/bin/env > child-env.txt")
+            .scrubbed(s.home())
+            .caller_env(caller);
+        let child = captured_child_env(&s, &git, "scrubbed-no-leak");
+        for (name, _) in caller {
+            assert_absent(&child, name);
+        }
+        assert_pinned(&child, "PATH", SCRUBBED_PATH);
+    }
+
+    fn repo_env_caller_value(var: &str) -> String {
+        if var == "GIT_CONFIG_COUNT" {
+            "1".to_string()
+        } else {
+            format!("/caller/{var}")
+        }
+    }
+
+    fn git_with_repo_env(s: &Scratch) -> Git {
+        let mut caller: Vec<(String, String)> = vec![
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("GIT_AUTHOR_NAME".into(), "someone".into()),
+            ("GIT_CONFIG_KEY_0".into(), "tadpole.injected".into()),
+            ("GIT_CONFIG_VALUE_0".into(), "yes".into()),
+            // Even entries beyond GIT_CONFIG_COUNT must be removed.
+            ("GIT_CONFIG_KEY_73".into(), "tadpole.extra".into()),
+            ("GIT_CONFIG_VALUE_73".into(), "extra".into()),
+        ];
+        for var in REPO_ENV_VARS {
+            caller.push(((*var).into(), repo_env_caller_value(var)));
+        }
+
+        fake_git(s.path(), "/usr/bin/env > child-env.txt").caller_env(caller)
+    }
+
+    fn assert_repo_env(child: &[(String, String)], honor: bool) {
+        for var in REPO_ENV_VARS {
+            if honor && !var.starts_with("GIT_CONFIG") {
+                assert_pinned(child, var, &repo_env_caller_value(var));
+            } else {
+                assert_absent(child, var);
+            }
+        }
+        for index in [0, 73] {
+            assert_absent(child, &format!("GIT_CONFIG_KEY_{index}"));
+            assert_absent(child, &format!("GIT_CONFIG_VALUE_{index}"));
+        }
+    }
+
+    #[test]
+    fn inherit_child_drops_repo_env_and_indexed_config() {
+        let s = Scratch::new("env-inherit");
+        let child = captured_child_env(&s, &git_with_repo_env(&s), "inherit-dropped");
+        assert_repo_env(&child, false);
+        assert_pinned(&child, "PATH", "/usr/bin:/bin");
+        assert_pinned(&child, "GIT_AUTHOR_NAME", "someone");
+    }
+
+    #[test]
+    fn inherit_child_honors_repo_selection_without_config() {
+        let s = Scratch::new("env-inherit-honor");
+        let honored = git_with_repo_env(&s).honor_repo_env(true);
+        let child = captured_child_env(&s, &honored, "inherit-honored");
+        assert_repo_env(&child, true);
+        assert_pinned(&child, "GIT_AUTHOR_NAME", "someone");
+    }
+
+    #[test]
+    fn scrubbed_child_honors_repo_selection_without_config() {
+        let s = Scratch::new("env-scrubbed-honor");
+        let git = git_with_repo_env(&s).scrubbed(s.home());
+        for honor in [false, true] {
+            let git = git.clone().honor_repo_env(honor);
+            let child = captured_child_env(&s, &git, "scrubbed-repo");
+            assert_repo_env(&child, honor);
+            assert_absent(&child, "GIT_AUTHOR_NAME");
+            assert_all_scrubbed_pins(&child, &s.home());
+        }
     }
 }

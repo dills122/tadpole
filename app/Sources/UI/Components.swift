@@ -327,7 +327,8 @@ public struct UINumberField: View {
                 .frame(width: 72)
                 .onSubmit(onSubmit)
                 .accessibilityLabel(label)
-            Text(unit).font(UIType.font(.body)).foregroundStyle(UITextColor.hint)
+            // Words that say what the number means: the content colour, not the hint colour (3.79:1 in light, under the floor).
+            Text(unit).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
         }
     }
 }

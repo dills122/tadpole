@@ -110,9 +110,13 @@ public enum StatusMapping {
         }
     }
 
+    /// `idleDays` is the service's `inactive_days`. With `active` it means "last used that long ago, still inside the
+    /// inactivity period", which is not "Active now" (issue #740).
     public static func activity(_ state: ActivityState, idleDays: Int? = nil) -> StatusDescriptor {
         switch state {
-        case .active: return .init("Active now")
+        case .active:
+            guard let d = idleDays else { return .init("Active now") }
+            return .init(d == 0 ? "Last active today" : d == 1 ? "Last active yesterday" : "Last active \(d) days ago")
         case .idle:
             guard let d = idleDays else { return .init("Idle") }
             return .init("Idle \(d) \(d == 1 ? "day" : "days")")

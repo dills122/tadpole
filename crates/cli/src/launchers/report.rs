@@ -4,15 +4,22 @@
 //!
 //! ```text
 //! list:   { "schema": 1, "service_running": bool, "shim_dir": str,
+//!           "missed_worktrees": int|null,       // service's missed count in enrolled repositories; null = not known
 //!           "launchers": [ Launcher ],          // supported programs; not-installed ones only with --all
 //!           "found_not_supported": [ Launcher ], // installed, not offered yet (owner answer L8)
 //!           "not_installed": [ id ] }
-//! verify: { "schema": 1, "service_running": bool, "shim_dir": str, "launchers": [ Launcher with "tiers" ] }
+//! verify: { "schema": 1, "service_running": bool, "shim_dir": str, "missed_worktrees": int|null,
+//!           "launchers": [ Launcher with "tiers" ] }
 //! Launcher: { "id", "name", "supported": bool, "installed": bool, "installed_as": "app"|"command"|"app_and_command"|"inside_app"|"built_in"|null,
 //!             "running": bool, "state": str, "state_text": str, "relaunch_required": bool,
 //!             "wired": null | { "mechanism": "path_line", "file": str, "files": [str], "unresolved": str|null, "set_up_at": str, "relaunch_required": bool },
 //!                                               // what `launchers setup` recorded; null when it set nothing up
-//!             "seen_within_7_days": bool|null,  // null = the service did not answer
+//!             "seen_within_7_days": bool|null,  // null = the service did not answer. Observed creation.
+//!             "configured": bool|null,          // tier 1: the login shell's PATH reaches the shim; null = not asked
+//!             "process_reach": null | { "reach": "all"|"mixed"|"none"|"unreadable"|"unseen",
+//!                 "inspected": int, "readable": int, "shim_first": int, "unreadable": int },
+//!                                               // tier 2's counts (#766); null where no process set applies
+//!             "misses_without_observed_creation": bool, // reads as set up, not seen, and missed worktrees exist
 //!             "tiers": [ { "tier": 1|2|3, "name": str, "result": "ok"|"look"|"unknown", "reason": str } ] }
 //! ```
 //!
@@ -24,7 +31,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::{home_short, Install, Row, Scan, State, Verdict};
+use super::{home_short, Install, ProcessReach, ReachKind, Row, Scan, State, Verdict};
 use crate::commands::Output;
 use crate::error::exit;
 use crate::setup::manifest::{records::Dependency, PATH_LINE_MECHANISM};
@@ -45,6 +52,85 @@ fn installed_as(install: &Install) -> Value {
 
 /// What `launchers setup` recorded for each program, by id (empty when nothing was).
 pub type Wired = BTreeMap<String, Dependency>;
+
+/// What the service said: whether it answered, and its missed-worktree count.
+#[derive(Debug, Clone, Copy)]
+pub struct Service {
+    pub running: bool,
+    pub missed: Option<u64>,
+}
+
+fn reach_json(reach: Option<ProcessReach>) -> Value {
+    match reach {
+        None => Value::Null,
+        Some(r) => json!({
+            "reach": r.kind().word(),
+            "inspected": r.inspected,
+            "readable": r.readable,
+            "shim_first": r.shim_first,
+            "unreadable": r.unreadable(),
+        }),
+    }
+}
+
+/// The counts in words, for `verify`.
+fn reach_text(r: &ProcessReach) -> String {
+    let kind = r.kind();
+    let rest = match kind {
+        ReachKind::Unseen => "None of its processes that run git is running now.".to_string(),
+        ReachKind::Unreadable => format!("None of {} processes could be read.", r.inspected),
+        _ => {
+            let mut t = format!(
+                "{} of {} readable processes find the shim's git first",
+                r.shim_first, r.readable
+            );
+            if r.other() > 0 {
+                t.push_str(&format!(
+                    ", {} {} another git first",
+                    r.other(),
+                    if r.other() == 1 { "finds" } else { "find" }
+                ));
+            }
+            if r.unreadable() > 0 {
+                t.push_str(&format!(", {} could not be read", r.unreadable()));
+            }
+            t.push('.');
+            t
+        }
+    };
+    format!("Process reach: {}. {rest}", kind.word())
+}
+
+/// "5 worktrees ... were" / "1 worktree ... was".
+fn missed_phrase(n: u64) -> String {
+    if n == 1 {
+        "1 worktree in enrolled repositories was made by plain Git".to_string()
+    } else {
+        format!("{n} worktrees in enrolled repositories were made by plain Git")
+    }
+}
+
+/// `verify`'s lines for a program that reads as set up while misses exist that Tadpole never
+/// saw it make. Names no worktree and assigns none to this program.
+fn misses_note(r: &Row, missed: u64, shim: &str) -> Vec<String> {
+    vec![
+        format!(
+            "  Set up is not the same as seen: Tadpole has not seen {} make a worktree in 7 days, and {}. Tadpole cannot tell which program made {}.",
+            r.entry.display,
+            missed_phrase(missed),
+            if missed == 1 { "it" } else { "them" },
+        ),
+        format!(
+            "  Check which git each shell finds: tadpole doctor --shells. In the shell that makes worktrees, `command -v git` should print {shim}/git."
+        ),
+        format!(
+            "  A login zsh puts /usr/bin first unless the PATH line is in ~/.zprofile. Preview it: tadpole launchers setup {} --shell zsh --dry-run",
+            r.entry.id
+        ),
+        "  For the next add, put TADPOLE_GIT_SHIM_EXPLAIN=1 in front of the git command: the shim says what it decided."
+            .to_string(),
+    ]
+}
 
 fn wired_json(r: &Row, wired: &Wired, home: &Path) -> Value {
     match wired.get(r.entry.id) {
@@ -72,7 +158,13 @@ fn wired_json(r: &Row, wired: &Wired, home: &Path) -> Value {
     }
 }
 
-fn launcher_json(r: &Row, with_tiers: bool, wired: &Wired, home: &Path) -> Value {
+fn launcher_json(
+    r: &Row,
+    with_tiers: bool,
+    wired: &Wired,
+    home: &Path,
+    missed: Option<u64>,
+) -> Value {
     let mut v = json!({
         "id": r.entry.id,
         "name": r.entry.display,
@@ -85,6 +177,9 @@ fn launcher_json(r: &Row, with_tiers: bool, wired: &Wired, home: &Path) -> Value
         "relaunch_required": r.state == State::RelaunchNeeded,
         "wired": wired_json(r, wired, home),
         "seen_within_7_days": r.seen,
+        "configured": r.configured,
+        "process_reach": reach_json(r.reach),
+        "misses_without_observed_creation": r.misses_without_observed_creation(missed),
     });
     if with_tiers {
         v["tiers"] = Value::Array(
@@ -105,21 +200,16 @@ fn launcher_json(r: &Row, with_tiers: bool, wired: &Wired, home: &Path) -> Value
     v
 }
 
-fn header(scan: &Scan<'_>, service_running: bool) -> Value {
+fn header(scan: &Scan<'_>, service: Service) -> Value {
     json!({
         "schema": 1,
-        "service_running": service_running,
+        "service_running": service.running,
         "shim_dir": scan.shim_dir().display().to_string(),
+        "missed_worktrees": service.missed,
     })
 }
 
-pub fn list(
-    rows: &[Row],
-    scan: &Scan<'_>,
-    service_running: bool,
-    all: bool,
-    wired: &Wired,
-) -> Output {
+pub fn list(rows: &[Row], scan: &Scan<'_>, service: Service, all: bool, wired: &Wired) -> Output {
     let home = scan.host.home();
     let shown: Vec<&Row> = rows
         .iter()
@@ -134,17 +224,17 @@ pub fn list(
         .filter(|r| r.entry.supported && !r.install.installed())
         .collect();
 
-    let mut doc = header(scan, service_running);
+    let mut doc = header(scan, service);
     doc["launchers"] = Value::Array(
         shown
             .iter()
-            .map(|r| launcher_json(r, false, wired, &home))
+            .map(|r| launcher_json(r, false, wired, &home, service.missed))
             .collect(),
     );
     doc["found_not_supported"] = Value::Array(
         unsupported
             .iter()
-            .map(|r| launcher_json(r, false, wired, &home))
+            .map(|r| launcher_json(r, false, wired, &home, service.missed))
             .collect(),
     );
     doc["shell_plan_version"] = json!(1);
@@ -191,7 +281,7 @@ pub fn list(
     if !unsupported.is_empty() {
         lines.push(format!("Found, not supported yet: {}", names(&unsupported)));
     }
-    if !service_running {
+    if !service.running {
         lines.push(
             "The Tadpole service is not running, so what it has seen is not known. Nothing is shown as Working."
                 .to_string(),
@@ -206,6 +296,34 @@ pub fn list(
         lines.push(format!(
             "Set up with `tadpole launchers setup`: {}",
             set_up.join(", ")
+        ));
+    }
+    let mixed: Vec<String> = shown
+        .iter()
+        .filter_map(|r| {
+            let reach = r.reach.filter(|x| x.kind() == ReachKind::Mixed)?;
+            Some(format!(
+                "{} ({} of {} readable)",
+                r.entry.display, reach.shim_first, reach.readable
+            ))
+        })
+        .collect();
+    if !mixed.is_empty() {
+        lines.push(format!(
+            "Some processes find another git first: {}. Check one with tadpole launchers verify <name>.",
+            mixed.join(", ")
+        ));
+    }
+    let unobserved: Vec<&str> = shown
+        .iter()
+        .filter(|r| r.misses_without_observed_creation(service.missed))
+        .map(|r| r.entry.display)
+        .collect();
+    if let (false, Some(missed)) = (unobserved.is_empty(), service.missed) {
+        lines.push(format!(
+            "{}, and Tadpole has not seen these set-up programs make one: {}. Check: tadpole doctor --shells",
+            missed_phrase(missed),
+            unobserved.join(", ")
         ));
     }
     lines.push("Check one: tadpole launchers verify <name>   (names: claude_cli, claude_desktop, codex_cli, codex_desktop, ...)".to_string());
@@ -223,12 +341,13 @@ fn names(rows: &[&Row]) -> String {
         .join(", ")
 }
 
-pub fn verify(rows: &[Row], scan: &Scan<'_>, service_running: bool, wired: &Wired) -> Output {
+pub fn verify(rows: &[Row], scan: &Scan<'_>, service: Service, wired: &Wired) -> Output {
     let home = scan.host.home();
-    let mut doc = header(scan, service_running);
+    let shim = home_short(scan.shim_dir(), &home);
+    let mut doc = header(scan, service);
     doc["launchers"] = Value::Array(
         rows.iter()
-            .map(|r| launcher_json(r, true, wired, &home))
+            .map(|r| launcher_json(r, true, wired, &home, service.missed))
             .collect(),
     );
 
@@ -259,7 +378,16 @@ pub fn verify(rows: &[Row], scan: &Scan<'_>, service_running: bool, wired: &Wire
             ));
             look |= t.verdict == Verdict::Look;
         }
+        if let Some(reach) = &r.reach {
+            lines.push(format!("  {}", reach_text(reach)));
+        }
         lines.push(format!("  State: {}.", r.state_text()));
+        if let (true, Some(missed)) = (
+            r.misses_without_observed_creation(service.missed),
+            service.missed,
+        ) {
+            lines.extend(misses_note(r, missed, &shim));
+        }
     }
     lines.push(String::new());
     lines.push(format!(

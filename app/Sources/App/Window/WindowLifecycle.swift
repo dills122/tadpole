@@ -126,16 +126,21 @@ public enum PopoverDismisser {
     }
 }
 
-/// Opens the main window on a section. The section is chosen before the window appears, so it
-/// lands in the right place.
+/// Opens the main window on a section, or on a repository. The screen is chosen before the window appears, so it lands in
+/// the right place.
 @MainActor
 public enum TadpoleWindow {
+    /// `navigates` is false when the caller found a sheet up (`AppModel.mayNavigate`, decided at the click, before anything the
+    /// click itself opens): the window then only comes forward and keeps its screen and its sheet (swift audit W1).
     public static func show(
-        model: AppModel, lifecycle: WindowLifecycle, section: MainSection?, popover: NSWindow?,
-        delay: Duration = .milliseconds(100), open: @MainActor () -> Void
+        model: AppModel, lifecycle: WindowLifecycle, section: MainSection?, repoId: String? = nil, navigates: Bool = true,
+        popover: NSWindow?, delay: Duration = .milliseconds(100), open: @MainActor () -> Void
     ) async {
-        // Refused while a cleanup removal runs: the window then opens on the cleanup screen.
-        if let section { model.navigate(to: section) }
+        if navigates {
+            // Refused while a cleanup removal runs: the window then opens on the cleanup screen.
+            if let repoId { model.navigateToRepository(repoId, section: section ?? .worktrees) }
+            else if let section { model.navigate(to: section) }
+        }
         await lifecycle.present(delay: delay, open: open)
         PopoverDismisser.dismiss(popover, lifecycle: lifecycle)
     }

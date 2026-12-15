@@ -256,4 +256,64 @@ final class OneSheetAtATimeTests: XCTestCase {
             await model.stop()
         }
     }
+
+    // MARK: swift-audit C5 (W1): a request from outside the window never navigates under a sheet
+
+    /// The popover's "Settings…" and a repository row, and the Go menu items, with the cleanup review sheet up: the window
+    /// comes forward, the review stays, nothing is cancelled and nothing is deleted.
+    func testARequestFromOutsideBringsTheWindowForwardAndKeepsTheCleanupReview() async throws {
+        let model = try await makeModel()
+        await model.requestCleanupReview()
+        let cleanup = try XCTUnwrap(model.workspace.cleanup)
+        guard case .reviewing = cleanup.phase else { return XCTFail("expected a review, got \(cleanup.phase)") }
+        XCTAssertEqual(model.openSheets, [.cleanup])
+        XCTAssertFalse(model.mayNavigate, "the Go and Settings menu items are off while the review is up")
+
+        let repo = firstRepoId(model)
+        let asks: [(String, MainSection?, String?)] = [
+            ("Settings…", .settings, nil), ("a repository row", nil, repo), ("Go > Overview", .overview, nil),
+            ("Attention", .attention, nil),
+        ]
+        for (name, section, repoId) in asks {
+            let fake = FakeActivation()
+            let lifecycle = WindowLifecycle(activation: fake)
+            await TadpoleWindow.show(
+                model: model, lifecycle: lifecycle, section: section, repoId: repoId, navigates: model.mayNavigate,
+                popover: nil, delay: .zero) { fake.record("open") }
+            XCTAssertEqual(fake.events, ["regular", "open", "activate"], "\(name): the window comes forward")
+            XCTAssertEqual(model.openSheets, [.cleanup], "\(name): the review sheet stays")
+            XCTAssertEqual(model.section, .cleanup, "\(name): the screen under the sheet stays")
+            XCTAssertTrue(model.workspace.cleanup === cleanup, "\(name): the cleanup screen is the same one")
+            guard case .reviewing = cleanup.phase else { return XCTFail("\(name): the review was cancelled: \(cleanup.phase)") }
+        }
+        await model.stop()
+    }
+
+    /// With nothing up the same requests navigate as before.
+    func testWithNoSheetUpARequestFromOutsideStillNavigates() async throws {
+        let model = try await makeModel()
+        XCTAssertTrue(model.mayNavigate)
+        let fake = FakeActivation()
+        let lifecycle = WindowLifecycle(activation: fake)
+        await TadpoleWindow.show(
+            model: model, lifecycle: lifecycle, section: .settings, navigates: model.mayNavigate, popover: nil, delay: .zero) {}
+        XCTAssertEqual(model.section, .settings)
+        let repo = firstRepoId(model)
+        await TadpoleWindow.show(
+            model: model, lifecycle: lifecycle, section: nil, repoId: repo, navigates: model.mayNavigate, popover: nil, delay: .zero) {}
+        XCTAssertEqual(model.section, .worktrees)
+        XCTAssertEqual(model.workspace.worktrees?.repoId, repo)
+        await model.stop()
+    }
+
+    /// Every kind of sheet turns the gate off, and it comes back when the sheet closes.
+    func testNavigationIsOffWhileAnySheetIsUp() async throws {
+        for up in WindowSheet.allCases {
+            let model = try await makeModel()
+            XCTAssertTrue(model.mayNavigate, "\(up): nothing is up yet")
+            await open(up, on: model)
+            XCTAssertFalse(model.mayNavigate, "\(up)")
+            await model.stop()
+        }
+    }
 }

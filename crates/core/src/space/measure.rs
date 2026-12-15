@@ -207,7 +207,9 @@ mod tests {
     use super::*;
     use crate::space::testutil::{clone_path, noise, write_synced};
     use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::Path;
+    use tadpole_conformance::fixtures::ScratchDir;
     use tadpole_conformance::physical::{cohort, volume_block_size, IsolatedVolume};
 
     fn volume_or_skip(test: &str) -> Option<IsolatedVolume> {
@@ -226,6 +228,52 @@ mod tests {
             SpaceState::Measured(m) => *m,
             other => panic!("{id}: expected Measured, got {other:?}"),
         }
+    }
+
+    /// Sets `mode` on `path` and puts `restore` back when dropped, so a failing
+    /// assertion cannot leave a `chmod 000` entry behind for `ScratchDir`.
+    struct ModeGuard {
+        path: PathBuf,
+        restore: u32,
+    }
+
+    impl ModeGuard {
+        fn new(path: &Path, mode: u32, restore: u32) -> Self {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            Self {
+                path: path.to_path_buf(),
+                restore,
+            }
+        }
+    }
+
+    impl Drop for ModeGuard {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.restore));
+        }
+    }
+
+    /// Gives a zero-length file a resource fork, which allocates blocks while
+    /// the data fork (and `st_size`) stays zero.
+    fn set_resource_fork(path: &Path, bytes: &[u8]) {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let (p, name) = (
+            CString::new(path.as_os_str().as_bytes()).unwrap(),
+            CString::new("com.apple.ResourceFork").unwrap(),
+        );
+        // SAFETY: both strings are NUL-terminated and `bytes` is a valid buffer.
+        let rc = unsafe {
+            libc::setxattr(
+                p.as_ptr(),
+                name.as_ptr(),
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                0,
+                0,
+            )
+        };
+        assert_eq!(rc, 0, "setxattr: {}", std::io::Error::last_os_error());
     }
 
     /// main (4 files) cloned into `a` and `b`; `a` gets one private file and an edit.
@@ -497,5 +545,217 @@ mod tests {
         );
         assert_eq!(measured(&got, "a").private_bytes, bs);
         assert_eq!(measured(&got, "b").private_bytes, 2 * bs);
+
+        // #851 M1: max_files bounds one call across all volume groups, so the
+        // second group only gets the budget the first group left. With two files
+        // in each group and a budget of 3, whichever group is scanned second (by
+        // device number) cannot fit its two files.
+        for rel in ["m1a/f1", "m1a/f2", "m1b/f1", "m1b/f2"] {
+            let vol = if rel.starts_with("m1a") { &v1 } else { &v2 };
+            write_synced(&vol.mount_path().join(rel), b"x");
+        }
+        let budget = MeasureOptions {
+            max_files: 3,
+            ..MeasureOptions::default()
+        };
+        let got = measure(
+            &[
+                tree("m1a", &v1.mount_path().join("m1a")),
+                tree("m1b", &v2.mount_path().join("m1b")),
+            ],
+            &budget,
+        );
+        assert_eq!(got.len(), 2, "{got:?}");
+        let too_large = got
+            .values()
+            .filter(|s| {
+                matches!(
+                    s,
+                    SpaceState::NotMeasured(NotMeasured::TooLarge { limit: 3 })
+                )
+            })
+            .count();
+        let measured_count = got
+            .values()
+            .filter(|s| matches!(s, SpaceState::Measured(_)))
+            .count();
+        assert_eq!((too_large, measured_count), (1, 1), "{got:?}");
+
+        // #851 M6: once a group is over budget, the call's remaining budget is
+        // zero, so every later group is TooLarge too. Put the over-budget tree on
+        // the lower-numbered device so it is always the group scanned first.
+        let dev1 = fs::metadata(v1.mount_path()).unwrap().dev();
+        let dev2 = fs::metadata(v2.mount_path()).unwrap().dev();
+        let (over, small) = if dev1 < dev2 { (&v1, &v2) } else { (&v2, &v1) };
+        for i in 0..4 {
+            write_synced(&over.mount_path().join(format!("over/f{i}")), b"x");
+        }
+        write_synced(&small.mount_path().join("small/only"), b"x");
+        let tight = MeasureOptions {
+            max_files: 2,
+            ..MeasureOptions::default()
+        };
+        let got = measure(
+            &[
+                tree("over", &over.mount_path().join("over")),
+                tree("small", &small.mount_path().join("small")),
+            ],
+            &tight,
+        );
+        assert_eq!(
+            got.get("over"),
+            Some(&SpaceState::NotMeasured(NotMeasured::TooLarge { limit: 2 })),
+            "{got:?}"
+        );
+        assert_eq!(
+            got.get("small"),
+            Some(&SpaceState::NotMeasured(NotMeasured::TooLarge { limit: 2 })),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_file_in_one_tree_does_not_hide_another_trees_unmeasurable_file() {
+        // #851 M2: the empty-file subtraction applies only to its own owner.
+        let scratch = ScratchDir::new("sp-owner-empty").unwrap();
+        write_synced(&scratch.path().join("a/empty"), b"");
+        let locked = scratch.path().join("b/locked");
+        write_synced(&locked, b"secret");
+        let _guard = ModeGuard::new(&locked, 0o000, 0o644);
+        let got = measure(
+            &[
+                tree("a", &scratch.path().join("a")),
+                tree("b", &scratch.path().join("b")),
+            ],
+            &MeasureOptions::default(),
+        );
+        assert_eq!(measured(&got, "a").unmeasurable_files, 0, "{got:?}");
+        assert_eq!(measured(&got, "b").unmeasurable_files, 1, "{got:?}");
+    }
+
+    #[test]
+    fn an_unreadable_file_is_not_an_empty_file() {
+        // #851 M3: only ZeroLength is empty; OpenFailed with no allocation is not.
+        let scratch = ScratchDir::new("sp-unreadable").unwrap();
+        let locked = scratch.path().join("wt/locked");
+        write_synced(&locked, b"secret");
+        let _guard = ModeGuard::new(&locked, 0o000, 0o644);
+        let got = measure(
+            &[tree("wt", &scratch.path().join("wt"))],
+            &MeasureOptions::default(),
+        );
+        let m = measured(&got, "wt");
+        assert_eq!(m.unmeasurable_files, 1, "{m:?}");
+    }
+
+    #[test]
+    fn a_zero_length_file_with_allocated_blocks_is_not_empty() {
+        // #851 M4: a zero-length file with allocated blocks is not "empty":
+        // its bytes are unaccounted for.
+        let scratch = ScratchDir::new("sp-resfork").unwrap();
+        let forked = scratch.path().join("wt/forked");
+        write_synced(&forked, b"");
+        set_resource_fork(&forked, &noise(64, 31));
+        let blocks = fs::metadata(&forked).unwrap().blocks();
+        assert!(
+            blocks > 0,
+            "a resource fork gives the zero-length file allocated blocks: {blocks}"
+        );
+        let got = measure(
+            &[tree("wt", &scratch.path().join("wt"))],
+            &MeasureOptions::default(),
+        );
+        let m = measured(&got, "wt");
+        assert_eq!(m.unmeasurable_files, 1, "{m:?}");
+    }
+
+    #[test]
+    fn unmeasurable_upper_bound_bytes_is_nonzero_for_allocated_unmeasurable_files() {
+        // #851 M5: the display upper bound carries the unmeasurable file's
+        // allocated bytes, not a hard-coded zero.
+        let scratch = ScratchDir::new("sp-upper").unwrap();
+        let forked = scratch.path().join("wt/forked");
+        write_synced(&forked, b"");
+        set_resource_fork(&forked, &noise(64, 32));
+        let blocks = fs::metadata(&forked).unwrap().blocks();
+        assert!(
+            blocks > 0,
+            "a resource fork gives the zero-length file allocated blocks: {blocks}"
+        );
+        let got = measure(
+            &[tree("wt", &scratch.path().join("wt"))],
+            &MeasureOptions::default(),
+        );
+        let m = measured(&got, "wt");
+        assert!(m.unmeasurable_upper_bound_bytes > 0, "{m:?}");
+        assert_eq!(m.unmeasurable_upper_bound_bytes, blocks * 512, "{m:?}");
+    }
+
+    #[test]
+    fn a_scan_io_failure_is_reported_as_failed_not_missing() {
+        // #851 M7: an unreadable subdirectory is an I/O failure of an existing
+        // root, not a missing root; the error text keeps only the cause.
+        let scratch = ScratchDir::new("sp-io-fail").unwrap();
+        let locked = scratch.path().join("wt/locked");
+        fs::create_dir_all(&locked).unwrap();
+        write_synced(&locked.join("f"), b"x");
+        let _guard = ModeGuard::new(&locked, 0o000, 0o755);
+        let got = measure(
+            &[tree("wt", &scratch.path().join("wt"))],
+            &MeasureOptions::default(),
+        );
+        assert_eq!(
+            got["wt"],
+            SpaceState::NotMeasured(NotMeasured::Failed("permission denied".to_owned()))
+        );
+    }
+
+    #[test]
+    fn duplicate_tree_ids_are_reported_as_failed_not_missing() {
+        // #851 M8: duplicate caller ids are a failure, not missing roots.
+        let scratch = ScratchDir::new("sp-dup-id").unwrap();
+        for dir in ["a", "b"] {
+            write_synced(&scratch.path().join(dir).join("f"), b"x");
+        }
+        let got = measure(
+            &[
+                tree("x", &scratch.path().join("a")),
+                tree("x", &scratch.path().join("b")),
+            ],
+            &MeasureOptions::default(),
+        );
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(
+            got["x"],
+            SpaceState::NotMeasured(NotMeasured::Failed("duplicate tree id".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_failed_group_marks_every_tree_in_it() {
+        // #851 M9: a failed device group must not leave later tree ids absent.
+        let scratch = ScratchDir::new("sp-group-fail").unwrap();
+        for rel in ["a/f0", "a/f1", "b/f0", "b/f1"] {
+            write_synced(&scratch.path().join(rel), b"x");
+        }
+        let opts = MeasureOptions {
+            max_files: 3,
+            ..MeasureOptions::default()
+        };
+        let got = measure(
+            &[
+                tree("a", &scratch.path().join("a")),
+                tree("b", &scratch.path().join("b")),
+            ],
+            &opts,
+        );
+        assert_eq!(got.len(), 2, "{got:?}");
+        for id in ["a", "b"] {
+            assert_eq!(
+                got.get(id),
+                Some(&SpaceState::NotMeasured(NotMeasured::TooLarge { limit: 3 })),
+                "{id}: {got:?}"
+            );
+        }
     }
 }

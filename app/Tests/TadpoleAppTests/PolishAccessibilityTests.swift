@@ -15,7 +15,7 @@ final class PolishAccessibilityTests: XCTestCase {
 
     func testVolumeActionsNameTheirOwnDisk() {
         for name in ["Built-in disk", "Second disk"] {
-            let row = SettingsPresentation.VolumeRow(id: name, name: name, freeText: "20 GB free", minimumGB: 10,
+            let row = SettingsPresentation.VolumeRow(id: name, name: name, freeText: "20 GB free", minimumGB: 10, minimumFieldText: "10",
                                                       minimumText: "Minimum 10 GB", isBelowMinimum: false)
             XCTAssertEqual(row.setMinimumLabel, "Set minimum free space for \(name)")
             XCTAssertEqual(row.clearMinimumLabel, "Clear minimum for \(name)")

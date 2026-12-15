@@ -379,7 +379,7 @@ impl CloneBackend {
         let common = self.resolver.common_dir(&req.repo)?;
         let git = self.git_with(&opts.git_config);
         if let Some(name) = branch {
-            check_branch_name(&git, &common, name)?;
+            check_branch_name(&git, &common, name, opts.cancel.as_deref())?;
         }
         if exists(&req.worktree_path) {
             return Err(BackendError::PathExists {
@@ -425,7 +425,7 @@ impl CloneBackend {
             });
         }
         if let Some(name) = branch {
-            if branch_exists(&git, &anchor, name)? {
+            if branch_exists(&git, &anchor, name, opts.cancel.as_deref())? {
                 return Err(BackendError::BranchInUse {
                     name: name.to_owned(),
                 });
@@ -1385,7 +1385,9 @@ impl Cx<'_> {
                     .worktree_list(anchor)
                     .map(|l| l.iter().any(|w| canon(&w.path) == canon(wt)))
                     .unwrap_or(true)
-                || branch.is_some_and(|b| branch_exists(self.git, anchor, b).unwrap_or(true));
+                || branch.is_some_and(|b| {
+                    branch_exists(self.git, anchor, b, self.cancel.as_deref()).unwrap_or(true)
+                });
             let Some(pause) = retries.next().filter(|_| !left_something) else {
                 return Err(Fail::Other(failure));
             };
@@ -2353,7 +2355,12 @@ pub(crate) fn anchor_of(
     }
 }
 
-fn check_branch_name(git: &Git, common: &Path, name: &str) -> Result<(), BackendError> {
+fn check_branch_name(
+    git: &Git,
+    common: &Path,
+    name: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), BackendError> {
     let invalid = || BackendError::InvalidRequest(format!("invalid branch name: {name:?}"));
     if name.is_empty() || name.starts_with('-') || name.contains('\0') {
         return Err(invalid());
@@ -2367,7 +2374,7 @@ fn check_branch_name(git: &Git, common: &Path, name: &str) -> Result<(), Backend
             OsStr::new(name),
         ],
         None,
-        None,
+        cancel,
     )
     .map_err(|e| match e {
         RunError::Io(kind) => BackendError::Io {
@@ -2383,7 +2390,12 @@ fn check_branch_name(git: &Git, common: &Path, name: &str) -> Result<(), Backend
     }
 }
 
-fn branch_exists(git: &Git, cwd: &Path, name: &str) -> Result<bool, BackendError> {
+fn branch_exists(
+    git: &Git,
+    cwd: &Path,
+    name: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<bool, BackendError> {
     let full = format!("refs/heads/{name}");
     let out = run_git(
         git,
@@ -2395,9 +2407,12 @@ fn branch_exists(git: &Git, cwd: &Path, name: &str) -> Result<bool, BackendError
             OsStr::new(&full),
         ],
         None,
-        None,
+        cancel,
     )
-    .map_err(|_| BackendError::Internal("check branch".into()))?;
+    .map_err(|e| match e {
+        RunError::Cancelled => BackendError::Busy,
+        RunError::Io(_) => BackendError::Internal("check branch".into()),
+    })?;
     Ok(out.code == Some(0))
 }
 

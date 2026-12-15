@@ -21,6 +21,18 @@ final class RemoveWorktreeModelTests: XCTestCase {
         XCTAssertEqual(fake.dryRuns, [true], "cancel leaves nothing to confirm")
     }
 
+    /// Swift-audit A5: the path that was reviewed stays known after the result, so a button on the result can name it.
+    func testTheReviewedPathIsKnownAfterTheResult() async throws {
+        let fake = FakeRemoval()
+        let m = RemoveWorktreeModel(performer: fake)
+        XCTAssertNil(m.reviewedPath)
+        await m.open(worktreeId: "wt_feat01")
+        await m.confirm()
+        XCTAssertEqual(m.reviewedPath, "/Users/dev/code/acme-web-worktrees/fix-login")
+        m.close()
+        XCTAssertNil(m.reviewedPath)
+    }
+
     func testConfirmSendsTheRealRemovalAfterThePreview() async throws {
         let fake = FakeRemoval()
         fake.final = try golden("worktrees.remove") { r in

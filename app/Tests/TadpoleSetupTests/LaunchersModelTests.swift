@@ -36,6 +36,7 @@ final class LaunchersModelTests: XCTestCase {
     func testConfirmRunsTheRealSetUpWithTheLineAllowedThenReadsTheListAgain() async {
         let runner = FakeRunner([
             output("launchers-list"), output("launchers-setup-dryrun"), output("launchers-setup-done"), output("launchers-list"),
+            output("launchers-list"),  // Check Again: it must read successfully to count as checked (#726 T)
         ])
         let model = LaunchersModel(runner: runner)
         await model.refresh()
@@ -49,6 +50,46 @@ final class LaunchersModelTests: XCTestCase {
         XCTAssertFalse(model.sheetChecked, "the row is shown only after Check Again")
         await model.checkAgain()
         XCTAssertEqual(runner.calls.last, ["launchers", "list", "--all", "--json"])
+        XCTAssertTrue(model.sheetChecked)
+    }
+
+    /// #726 T: a Check Again whose read fails did not check anything. The sheet must not show the earlier row as read
+    /// again, and the problem is said.
+    func testAFailedCheckAgainDoesNotMarkTheSheetChecked() async {
+        let runner = FakeRunner([
+            output("launchers-list"), output("launchers-setup-dryrun"), output("launchers-setup-done"), output("launchers-list"),
+            .failure(.couldNotStart),
+        ])
+        let model = LaunchersModel(runner: runner)
+        await model.refresh()
+        await model.begin(.setUp, id: "plain_terminal")
+        await model.confirm()
+        XCTAssertNotNil(model.sheetRow)
+        await model.checkAgain()
+        XCTAssertNotNil(model.problem, "the failed read is said")
+        XCTAssertFalse(model.sheetChecked, "a read that failed checked nothing")
+    }
+
+    func testFailedRecheckReplacesTheEarlierSuccessAndCanRecover() async {
+        let runner = FakeRunner([
+            output("launchers-list"), output("launchers-setup-dryrun"), output("launchers-setup-done"), output("launchers-list"),
+            output("launchers-list"), .failure(.couldNotStart), output("launchers-list"),
+        ])
+        let model = LaunchersModel(runner: runner)
+        await model.refresh()
+        await model.begin(.setUp, id: "plain_terminal")
+        await model.confirm()
+        await model.checkAgain()
+        XCTAssertTrue(model.sheetChecked)
+
+        await model.checkAgain()
+        XCTAssertFalse(model.sheetChecked)
+        XCTAssertEqual(model.sheetCheckProblem, LauncherStrings.problemCouldNotStart.text)
+        XCTAssertNotNil(model.sheetRow, "the cached row is still available to the list")
+        XCTAssertTrue(model.sheet?.spec.buttons.contains { $0.id == "checkAgain" } == true)
+
+        await model.checkAgain()
+        XCTAssertNil(model.sheetCheckProblem)
         XCTAssertTrue(model.sheetChecked)
     }
 

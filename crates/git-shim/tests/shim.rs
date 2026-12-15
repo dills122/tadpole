@@ -1025,22 +1025,40 @@ fn a_too_deep_marker_runs_the_pinned_real_git_with_the_next_marker() {
 }
 
 #[test]
-fn the_hard_depth_limit_still_refuses_with_126() {
+fn the_hard_depth_limit_escapes_a_recursive_git_wrapper() {
     let side = Side::new();
-    let dir = shim_dir(&side, true);
-    let path = format!("{}:/usr/bin:/bin", dir.display());
-    let limit = OsString::from("32");
+    let dir = shim_dir(&side, false);
+    // A wrapper looks unlike the shim but sends us straight back to it.
+    // Fail on a second visit so a regression cannot loop forever.
+    let bin = side.root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let wrapper = bin.join("git");
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\n[ ! -e visited ] || exit 99\necho \"$TADPOLE_GIT_SHIM_ACTIVE\" > visited\nexec git \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        dir.join("git-shim.conf"),
+        format!("real_git = {}\n", wrapper.display()),
+    )
+    .unwrap();
+    let path = format!("{}:{}", dir.display(), bin.display());
+    let args = ["rev-parse", "HEAD"];
     let out = run_with(
         dir.join("git").to_str().unwrap(),
         &side.repo(),
-        &["--version"],
+        &args,
         &path,
-        &[("TADPOLE_GIT_SHIM_ACTIVE", &limit)],
+        &[("TADPOLE_GIT_SHIM_ACTIVE", &OsString::from("31"))],
         None,
     );
-    assert_eq!(out.code, Some(126), "{out:?}");
-    assert!(out.stderr.contains("nested too deeply"), "{out:?}");
-    assert!(out.stdout.is_empty(), "{out:?}");
+    assert_eq!(
+        fs::read_to_string(side.repo().join("visited")).unwrap(),
+        "32\n"
+    );
+    assert_eq!(out, side.real(&side.repo(), &args));
 }
 
 // ---------------------------------------------------------------------------

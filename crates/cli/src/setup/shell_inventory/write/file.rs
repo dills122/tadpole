@@ -286,7 +286,24 @@ impl Stage {
         Ok(stage)
     }
 
-    pub fn publish(mut self, home: &Path, file: &Path, before: &Snapshot) -> Result<(), String> {
+    pub fn publish(self, home: &Path, file: &Path, before: &Snapshot) -> Result<(), String> {
+        self.publish_tracked(home, file, before)
+            .map_err(|(why, _)| why)
+    }
+
+    /// A directory sync can fail after the rename. Tell single-file callers
+    /// whether the change went live so they retain its undo record.
+    pub fn publish_tracked(
+        mut self,
+        home: &Path,
+        file: &Path,
+        before: &Snapshot,
+    ) -> Result<(), (String, bool)> {
+        self.commit(home, file, before)
+            .map_err(|why| (why, self.identity.is_some() && !self.owned))
+    }
+
+    fn commit(&mut self, home: &Path, file: &Path, before: &Snapshot) -> Result<(), String> {
         let now = Snapshot::read(home, file)?;
         if now != *before
             && !(before.identity.is_none()
@@ -339,6 +356,10 @@ impl Stage {
             return Err(message(io::Error::last_os_error()));
         }
         self.owned = false;
+        #[cfg(test)]
+        if super::FAIL_DIR_SYNC.with(|fail| fail.replace(false)) {
+            return Err(message(io::ErrorKind::StorageFull.into()));
+        }
         self.dir.sync_all().map_err(message)
     }
 }

@@ -17,11 +17,12 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 #[cfg(test)]
 thread_local! {
+    static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static EVENTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -46,11 +47,27 @@ pub(crate) fn write_synced(tmp: &Path, bytes: &[u8], mode: u32) -> std::io::Resu
         .create_new(true)
         .mode(mode)
         .open(tmp)?;
-    f.set_permissions(fs::Permissions::from_mode(mode))?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
+    // Clean up only after exclusive creation, and only while the name
+    // still points at our open file. The bytes may be a private profile.
+    write_and_sync(&mut f, bytes, mode).inspect_err(|_| {
+        if let (Ok(ours), Ok(now)) = (f.metadata(), fs::symlink_metadata(tmp)) {
+            if (ours.dev(), ours.ino()) == (now.dev(), now.ino()) {
+                let _ = fs::remove_file(tmp);
+            }
+        }
+    })?;
     note(|| format!("sync {}", tmp.display()));
     Ok(())
+}
+
+fn write_and_sync(f: &mut fs::File, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    f.set_permissions(fs::Permissions::from_mode(mode))?;
+    f.write_all(bytes)?;
+    #[cfg(test)]
+    if FAIL_SYNC.with(|fail| fail.replace(false)) {
+        return Err(std::io::ErrorKind::StorageFull.into());
+    }
+    f.sync_all()
 }
 
 /// Rename `tmp` (already flushed by [`write_synced`]) over `target`, then flush the folder
@@ -70,6 +87,18 @@ pub(crate) fn rename_synced(tmp: &Path, target: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_failure_removes_only_our_temporary_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let tmp = home.path().join(".profile.tmp");
+        FAIL_SYNC.with(|fail| fail.set(true));
+        assert!(write_synced(&tmp, b"private profile", 0o600).is_err());
+        assert!(!tmp.exists());
+        fs::write(&tmp, "other").unwrap();
+        assert!(write_synced(&tmp, b"private profile", 0o600).is_err());
+        assert_eq!(fs::read(&tmp).unwrap(), b"other");
+    }
 
     #[test]
     fn a_planted_temporary_link_cannot_truncate_or_chmod_an_outside_file() {
