@@ -129,6 +129,12 @@ final class RepoActionsTests: XCTestCase {
         XCTAssertEqual(RepoActionWording.failure(e), "This version of the Tadpole service does not support that yet.")
     }
 
+    /// #744 D8: an older service answers a method it lacks with "Unknown method."; that is not shown as it is.
+    func testAnOlderServicesUnknownMethodIsPlain() throws {
+        let e = ClientError.rpc(try goldenError("rpc.error.method_not_found"))
+        XCTAssertEqual(RepoActionWording.failure(e), "This version of the Tadpole service does not support that yet.")
+    }
+
     // Issue #521: only a request that was never sent may promise that nothing changed.
     func testARequestThatWasNeverSentSaysNothingWasChanged() {
         let msg = RepoActionWording.failure(ClientError.notConnected)

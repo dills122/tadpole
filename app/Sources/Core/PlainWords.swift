@@ -21,14 +21,26 @@ public enum PlainWords {
     }
 
     /// "3 days ago". A time a little in the future (clocks differ) is "Just now".
-    public static func relativeAge(from date: Date, now: Date = Date()) -> String {
+    /// "Yesterday" is the calendar day before today (issue #744 D15): 36 hours ago on the day before yesterday is
+    /// "2 days ago". `calendar` is the person's; tests pass a fixed one.
+    public static func relativeAge(from date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let s = max(0, now.timeIntervalSince(date))
         let minutes = Int(s / 60), hours = Int(s / 3600), days = Int(s / 86_400)
         func unit(_ n: Int, _ one: String) -> String { n == 1 ? "1 \(one) ago" : "\(n) \(one)s ago" }
         if s < 60 { return "Just now" }
         if hours < 1 { return unit(minutes, "minute") }
+        // A local day may last 23 or 25 hours. Near "Yesterday", compare calendar days
+        // so that a long day never counts as two and a short one still counts as one.
+        if (23..<49).contains(hours) {
+            let calendarDays = calendar.dateComponents(
+                [.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day
+            if calendarDays == 0 { return unit(hours, "hour") }
+            if calendarDays == 1 { return "Yesterday" }
+            // Beyond yesterday keep the elapsed-day rule, with a floor of two. Three
+            // midnights can pass in 48½ hours, before three whole days have elapsed.
+            if let calendarDays, calendarDays > 1 { return "2 days ago" }
+        }
         if days < 1 { return unit(hours, "hour") }
-        if days == 1 { return "Yesterday" }
         if days < 60 { return "\(days) days ago" }
         if days < 365 { return unit(days / 30, "month") }
         return unit(days / 365, "year")
@@ -37,8 +49,12 @@ public enum PlainWords {
     /// `now` is the time the cell is drawn at; a view that ticks passes its tick (issue #526 F7). `current` is
     /// false for a list that may be out of date (kept from the last time, or a refresh failed): then "Active now",
     /// a present-tense claim, becomes what Tadpole saw when it last looked (checklist 4.3).
+    ///
+    /// The service says `active` for two different things: a program is using the worktree now (no `inactiveDays`), or
+    /// it was last used within the inactivity period (`inactiveDays` is the age). Only the first is "Active now"; the
+    /// second shows its real age like an idle one (issue #740, checklist 4.3).
     public static func lastActive(_ a: Activity, now: Date = Date(), current: Bool = true) -> LastActive {
-        if a.state == .active {
+        if a.state == .active, !a.isWithinThreshold {
             guard current else {
                 return LastActive(
                     text: "Active at last look",
@@ -76,6 +92,14 @@ public enum PlainWords {
         s.sharedBytes == 0 && s.privateBytes == 0 && s.estimatedReclaimableBytes == 0
     }
 
+    public static let measuredHelp = "Disk space used by only this worktree. Files shared with other worktrees are not counted here."
+
+    /// Said beside a measured size when some files could not be measured: the figure leaves them out (issue #743 D21,
+    /// checklist 4.3). Empty when every file was measured.
+    public static func unmeasuredFilesSentence(_ files: Int) -> String {
+        files > 0 ? " \(files) file\(files == 1 ? "" : "s") could not be measured and \(files == 1 ? "is" : "are") not counted, so the real size may be larger." : ""
+    }
+
     /// The worktree's own size. `measuring` is true only while the app is still asking the service again
     /// for it; once it has stopped, or when the service says files could not be measured, it is "Unknown"
     /// with the reason on hover.
@@ -83,7 +107,7 @@ public enum PlainWords {
         guard isUnmeasured(s) else {
             return Size(
                 text: ByteFormat.string(s.privateBytes),
-                help: "Disk space used by only this worktree. Files shared with other worktrees are not counted here.",
+                help: measuredHelp + unmeasuredFilesSentence(s.unmeasurable.files),
                 bytes: s.privateBytes)
         }
         let n = s.unmeasurable.files

@@ -204,8 +204,10 @@ final class CleanupTableWordsTests: XCTestCase {
         XCTAssertEqual(try rows()[0].why, "Merged into main, clean, idle 46 days")
     }
 
-    func testWhyForARowThatIsNotMergedAndHasChanges() throws {
-        XCTAssertEqual(try rows()[1].why, "Not merged into main, has uncommitted changes, idle 65 days")
+    /// Issue #743: a squash or rebase merge leaves the branch "not confirmed", never "not merged". The words match the
+    /// inspector's "merge not confirmed against ...".
+    func testWhyForARowWhoseMergeIsNotConfirmedAndHasChanges() throws {
+        XCTAssertEqual(try rows()[1].why, "Merge not confirmed against main, has uncommitted changes, idle 65 days")
     }
 
     func testPlainReasonsForRowsThatCannotBeSelected() throws {
@@ -227,7 +229,7 @@ final class CleanupTableWordsTests: XCTestCase {
         XCTAssertEqual(try note(["busy"]), "A program is using it")
         XCTAssertEqual(try note(["local_data"], changes: "changes"), "Has uncommitted changes")
         XCTAssertEqual(try note(["recently_active"]), "Used recently")
-        XCTAssertEqual(try note(["integration_unconfirmed"], merge: "not_confirmed"), "Not merged into main")
+        XCTAssertEqual(try note(["integration_unconfirmed"], merge: "not_confirmed"), "Merge not confirmed against main")
         XCTAssertEqual(try note(["integration_unknown"], merge: "unknown"), "Can't tell if it is merged")
         XCTAssertEqual(try note(["activity_unknown"]), "Can't tell when it was last used")
         XCTAssertEqual(try note(["commits_at_risk"]), "Has commits that exist nowhere else")

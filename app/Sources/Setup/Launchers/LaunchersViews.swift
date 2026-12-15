@@ -89,7 +89,9 @@ public struct LauncherSheetView: View {
                         LoadingRow(LauncherStrings.sheetWorking.text)
                     case .preview(let change), .result(let change):
                         ChangeBody(text: LauncherChangeText.make(change, name: sheet.name))
-                        if case .result = sheet.phase, model.sheetChecked, let row = model.sheetRow {
+                        if let problem = model.sheetCheckProblem {
+                            InlineBanner(tone: .caution, message: problem)
+                        } else if case .result = sheet.phase, model.sheetChecked, let row = model.sheetRow {
                             Text(LauncherStrings.checkedAgain.filled(["name": row.name, "status": row.status, "detail": row.detail]))
                                 .font(UIType.font(.body)).uiWrapping()
                         }

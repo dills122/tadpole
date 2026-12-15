@@ -135,6 +135,15 @@ public struct SettingsContentView: View {
         return value != saved
     }
 
+    /// Set minimum, and Return in the field, work only when there is a change to save and no other save is running.
+    /// The model refuses a second save, so a button left on would clear the draft and drop the change silently (#726 H).
+    static func canSetMinimum(_ text: String, saved: Int?, isSaving: Bool) -> Bool {
+        !isSaving && canSave(text, saved: saved)
+    }
+
+    /// Clear waits for a running save for the same reason.
+    static func canClearMinimum(isSaving: Bool) -> Bool { !isSaving }
+
     // MARK: Cleanup
 
     private var cleanup: some View {
@@ -209,7 +218,7 @@ public struct SettingsContentView: View {
     }
 
     private func canSetMinimum(_ v: SettingsPresentation.VolumeRow) -> Bool {
-        Self.canSave(minimum(v), saved: v.minimumGB)
+        Self.canSetMinimum(minimum(v), saved: v.minimumGB, isSaving: isSaving)
     }
 
     private func setMinimum(_ v: SettingsPresentation.VolumeRow) {
@@ -239,8 +248,13 @@ public struct SettingsContentView: View {
                         Button("Set minimum") { setMinimum(v) }.disabled(!canSetMinimum(v))
                             .accessibilityLabel(v.setMinimumLabel)
                         if v.hasMinimum {
-                            Button("Clear") { onMinimum(v.id, nil); minimumText[v.id] = nil }
-                                .accessibilityLabel(v.clearMinimumLabel)
+                            Button("Clear") {
+                                guard Self.canClearMinimum(isSaving: isSaving) else { return }
+                                onMinimum(v.id, nil)
+                                minimumText[v.id] = nil
+                            }
+                            .disabled(!Self.canClearMinimum(isSaving: isSaving))
+                            .accessibilityLabel(v.clearMinimumLabel)
                         }
                         savedMark(.minimum(volumeId: v.id))
                         Spacer(minLength: 0)

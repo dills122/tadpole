@@ -19,8 +19,9 @@ public final class LaunchersModel: MutatingFlow {
     public var showAll = false
     /// The open Set Up or Undo sheet.
     public private(set) var sheet: LauncherSheet?
-    /// Check Again was pressed in the open sheet: its row is shown as read again.
+    /// Only a successful Check Again in this sheet can vouch for the cached row.
     public private(set) var sheetChecked = false
+    public private(set) var sheetCheckProblem: String?
 
     @ObservationIgnored private let runner: SetupRunner
     /// Bumped on every begin and close; an answer asked for by an earlier sheet is dropped. Without it, a Cancel and a
@@ -47,7 +48,10 @@ public final class LaunchersModel: MutatingFlow {
 
     static let listArguments = ["launchers", "list", "--all", "--json"]
 
-    public func refresh() async {
+    public func refresh() async { await readList() }
+
+    /// Apply the list and its sheet feedback under the same newest-answer guard.
+    private func readList(checking sheetSession: Int? = nil) async {
         let ticket = newest.begin()
         isLoading = true
         // An older read that ends first leaves "loading" on: the newer one is still running.
@@ -61,6 +65,9 @@ public final class LaunchersModel: MutatingFlow {
         case .failure(let words):
             problem = words.text
         }
+        guard sheetSession == session, sheet != nil else { return }
+        sheetChecked = problem == nil
+        sheetCheckProblem = problem
     }
 
     // MARK: Sheets
@@ -105,6 +112,7 @@ public final class LaunchersModel: MutatingFlow {
         session += 1
         let mine = session
         sheetChecked = false
+        sheetCheckProblem = nil
         let name = list?.launchers.first { $0.id == id }?.name ?? id
         sheet = LauncherSheet(kind: kind, id: id, name: name, phase: .loading)
         let answer = await ask(Self.dryRunArguments(kind, id: id), as: LauncherChange.self)
@@ -153,10 +161,10 @@ public final class LaunchersModel: MutatingFlow {
 
     /// The sheet's Check Again: read the list again (tiers 1 and 2 of `verify` run inside it) and show the row.
     public func checkAgain() async {
-        let mine = session
-        await refresh()
-        // Only the sheet it was pressed in: not one opened while the list was read.
-        if mine == session, sheet != nil { sheetChecked = true }
+        guard case .result = sheet?.phase else { return }
+        sheetChecked = false
+        sheetCheckProblem = nil
+        await readList(checking: session)
     }
 
     /// The row of the open sheet's program in the latest list, for "Check Again" after a set up.

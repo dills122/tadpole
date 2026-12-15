@@ -52,9 +52,12 @@ enum InspectorWords {
         return text
     }
 
-    static func activity(_ a: Activity, current: Bool = true) -> String {
-        // The table's own words for a present-tense claim that may be old (checklist 4.3): never "Active now" then.
-        if a.state == .active && !current { return PlainWords.lastActive(a, current: false).text }
+    static func activity(_ a: Activity, current: Bool = true, now: Date? = nil) -> String {
+        if let now, a.isWithinThreshold || a.state == .idle {
+            let age = PlainWords.lastActive(a, now: now, current: current)
+            if age.date != nil { return a.state == .idle ? "Idle · " + age.text : age.text }
+        }
+        if a.state == .active && !a.isWithinThreshold && !current { return PlainWords.lastActive(a, current: false).text }
         return StatusMapping.activity(a.state, idleDays: a.inactiveDays).words
     }
 

@@ -109,6 +109,19 @@ final class PresentationTests: XCTestCase {
         XCTAssertTrue(s.directories.isEmpty)
     }
 
+    /// #744 D11: ignored files outside any ignored folder are not "nothing ignored".
+    func testOnlyLooseIgnoredFilesIsNotNothingIgnored() throws {
+        let loose = DirectoryStats(files: 1, logicalBytes: 1_000, allocatedBytes: 4_096, hardLinkedFiles: 0, truncated: false)
+        let only = try section(state: .done(IgnoredScan(directories: [], looseFiles: loose, packageManagers: [])))
+        XCTAssertEqual(only.foldersText, "1 ignored file outside those folders: 1.0 KB logical")
+        XCTAssertNotEqual(only.foldersText, "Nothing ignored by Git")
+        let none = try section(state: .done(IgnoredScan(directories: [], looseFiles: nil, packageManagers: [])))
+        XCTAssertEqual(none.foldersText, "Nothing ignored by Git")
+        let several = DirectoryStats(files: 3, logicalBytes: 1_000, allocatedBytes: 4_096, hardLinkedFiles: 0, truncated: false)
+        XCTAssertEqual(try section(state: .done(IgnoredScan(directories: [], looseFiles: several, packageManagers: []))).foldersText,
+                       "3 ignored files outside those folders: 1.0 KB logical")
+    }
+
     func testMissingWorktreeCannotBeScanned() throws {
         let s = try section(presence: "missing")
         XCTAssertFalse(s.canScan)

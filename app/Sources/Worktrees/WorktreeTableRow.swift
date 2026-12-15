@@ -37,7 +37,8 @@ public enum SpaceDisplay: Equatable, Sendable {
     /// The hover sentence of the size cell.
     public var help: String {
         switch self {
-        case .measured: return "Disk space used by only this worktree. Files shared with other worktrees are not counted here."
+        case .measured(_, _, _, let unmeasurableFiles):
+            return PlainWords.measuredHelp + PlainWords.unmeasuredFilesSentence(unmeasurableFiles)
         case .measuring: return "The Tadpole service is measuring this worktree."
         case .notMeasured(let files):
             return files > 0
@@ -99,13 +100,13 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     /// What the inspector shows first: the same facts in the words of the table and its chips (issue #598).
     public private(set) var inspectorLines: [WorktreesPresentation.Detail]
 
-    /// This row as the inspector shows it while the list may be out of date (no live connection, or the last refresh
-    /// failed): an active worktree is "Active at last look", as in the table's Last active column. Otherwise the row itself.
-    func inspected(current: Bool) -> WorktreeTableRow {
-        guard !current, activity.state == .active else { return self }
+    /// The inspector uses the same tick as Last active and never makes a present-tense claim on stale data.
+    func inspected(current: Bool, now: Date?) -> WorktreeTableRow {
+        guard now != nil || (!current && activity.state == .active) else { return self }
+        let value = InspectorWords.activity(activity, current: current, now: now)
         var copy = self
         copy.inspectorLines = inspectorLines.map {
-            $0.label == "activity" ? .init(label: $0.label, value: InspectorWords.activity(activity, current: false)) : $0
+            $0.label == "activity" ? .init(label: $0.label, value: value) : $0
         }
         return copy
     }

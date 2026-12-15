@@ -128,7 +128,7 @@ public struct WorktreesTable: View {
                     tableView
                     if table.inspectorVisible {
                         Divider()
-                        WorktreeInspector(row: table.selectedRow, onRemove: onRemove, onForceRemove: onForceRemove)
+                        WorktreeInspector(row: table.selectedRow(at: now), onRemove: onRemove, onForceRemove: onForceRemove)
                             .frame(width: Self.inspectorWidth)
                             .frame(maxHeight: .infinity, alignment: .top)
                             .background(.background)

@@ -49,6 +49,8 @@ public final class SetupModel: MutatingFlow {
     @ObservationIgnored private var activeRun: Task<Void, Never>?
     @ObservationIgnored private var appWait: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var runGeneration = 0
+    /// Which look (plan or review dry run) is the current one. Cancel abandons a look by moving this on (#725).
+    @ObservationIgnored private var lookGeneration = 0
 
     public var canStopWaiting: Bool {
         _ = waitClockRevision // The deadline task invalidates the observed sheet spec once time has passed.
@@ -144,9 +146,11 @@ public final class SetupModel: MutatingFlow {
     }
 
     /// Closes the sheet. Refused while setup is working: finished steps are recorded as they go, but a half-run window
-    /// would hide what is happening.
+    /// would hide what is happening. A look at the Mac (the plan or the review, a dry run) changes nothing, so closing
+    /// during one abandons it: its late answer is dropped (#725).
     @discardableResult
     public func close() -> Bool {
+        if isBusy, screen != .working { abandonLook() }
         guard !isBusy, screen != .working else { return false }
         isOpen = false
         return true
@@ -434,11 +438,21 @@ public final class SetupModel: MutatingFlow {
         case problem(String)
     }
 
+    /// Stops waiting for the current look. The helper may finish on its own; a dry run changes nothing.
+    private func abandonLook() {
+        lookGeneration += 1
+        isBusy = false
+    }
+
     private func loadPlan() async {
         isBusy = true
         plan = nil
         problem = nil
-        switch await ask(SetupChoices.planArguments(appPath: appPath)) {
+        lookGeneration += 1
+        let look = lookGeneration
+        let asked = await ask(SetupChoices.planArguments(appPath: appPath))
+        guard look == lookGeneration else { return }
+        switch asked {
         case .report(let report):
             plan = report
             if SetupPresentation.upgradePending(report) {
@@ -457,7 +471,11 @@ public final class SetupModel: MutatingFlow {
         isBusy = true
         review = nil
         problem = nil
-        switch await ask(choices.arguments(dryRun: true, appPath: appPath)) {
+        lookGeneration += 1
+        let look = lookGeneration
+        let asked = await ask(choices.arguments(dryRun: true, appPath: appPath))
+        guard look == lookGeneration else { return }
+        switch asked {
         case .report(let report):
             review = report
             if report.outcome == .refused || report.outcome == .unknown { problem = SetupStrings.problemCannotContinue.text }
