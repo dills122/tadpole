@@ -382,7 +382,12 @@ public struct ActionConfirmationView: View {
             HStack(spacing: UISpacing.betweenRows) {
                 Spacer()
                 Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
-                Button(confirmation.confirmLabel, action: onConfirm).keyboardShortcut(.defaultAction)
+                // Return confirms Start managing, Pause and Resume; it never confirms a removal.
+                if confirmation.isDestructive {
+                    Button(confirmation.confirmLabel, action: onConfirm)
+                } else {
+                    Button(confirmation.confirmLabel, action: onConfirm).keyboardShortcut(.defaultAction)
+                }
             }
         }
         .padding(UISpacing.scale[2])
