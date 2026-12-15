@@ -20,7 +20,7 @@
 //! | `Primary` | `Unmanaged` | the main checkout is never created by the shim |
 //! | `FoundLater`, repository `enabled` | `Missed` | registered with Git, never seen going through the shim |
 //! | `FoundLater`, repository `paused` | `Unmanaged` | the repository was not meant to be intercepted |
-//! | `FoundLater`, created before the install date | `Unmanaged` | not Tadpole's to manage |
+//! | `FoundLater`, created before the repository's cutoff | `Unmanaged` | not Tadpole's to manage |
 //! | `FoundLater`, marker missing or unreadable | unchanged | cannot say whether it should have been intercepted |
 //! | `Unknown` (Git does not list it, volume offline) | unchanged | no observation, no claim |
 //!
@@ -38,9 +38,13 @@
 //! an earlier `Missed` row is withdrawn on the next pass. It stays in the inventory and is
 //! removable by the same rules as any other worktree.
 //!
-//! **A worktree that predates enrollment but not the install is `Missed`** like any other found-later one in
-//! an enabled repository. It was never created through the service, which is the fact this
-//! module reports; item 2.7r (adoption) is where "existing, so not expected" is worded.
+//! **A found-later worktree created before its repository's cutoff is `Unmanaged`, not
+//! `Missed`.** The cutoff is the later of the install date and the date the repository was
+//! enrolled ("managed since"); when only one of the two is known it is that one
+//! ([`crate::install_epoch`]). The two wordings are "created before Tadpole was installed"
+//! ([`Why::CreatedBeforeInstall`]) and "created before this repository was added to
+//! Tadpole" ([`Why::CreatedBeforeRepository`]); item 2.7r (adoption) is where "existing, so
+//! not expected" is worded. A worktree the shim created is `Managed` whatever its age.
 //!
 //! **Bypass versus delegation.** A found-later worktree in an enabled repository means
 //! *either* the shim never saw the request (a launcher bypassed it) *or* the shim saw it

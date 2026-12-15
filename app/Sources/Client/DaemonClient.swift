@@ -419,7 +419,19 @@ public actor DaemonClient {
     private struct Probe: Decodable {
         let id: RequestId?
         let method: String?
-        let error: RPCError?
+        let error: ProbeError?
+    }
+
+    /// An error reply as it may arrive. The schema gives every error a `data.kind`; a reply without it must still end
+    /// its request now, not leave the caller waiting for the timeout.
+    private struct ProbeError: Decodable {
+        let code: Int
+        let message: String
+        let data: ErrorData?
+
+        var rpcError: RPCError {
+            RPCError(code: code, message: message, data: data ?? ErrorData(kind: "unknown", details: nil))
+        }
     }
 
     private func receive(_ line: Data) {
@@ -435,7 +447,7 @@ public actor DaemonClient {
         request.timer?.cancel()
         let continuation = request.continuation
         if let error = probe.error {
-            continuation.resume(throwing: ClientError.rpc(error))
+            continuation.resume(throwing: ClientError.rpc(error.rpcError))
         } else {
             continuation.resume(returning: line)
         }

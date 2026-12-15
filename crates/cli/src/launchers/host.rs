@@ -36,6 +36,9 @@ pub trait Host {
     fn lookup_dirs(&self) -> Vec<PathBuf>;
     /// Whether `path` is a file (or a link to one) the user could run.
     fn is_file(&self, path: &Path) -> bool;
+    fn executable(&self, path: &Path) -> bool {
+        self.is_file(path)
+    }
     /// The path with its symlinks resolved, or `None` when it cannot be.
     fn resolve(&self, path: &Path) -> Option<PathBuf>;
     /// Every process of this user, or `None` when the list cannot be read.
@@ -47,7 +50,12 @@ pub trait Host {
 }
 
 /// The real Mac.
-pub struct RealHost;
+pub struct RealHost {
+    pub probe_login: bool,
+}
+impl RealHost {
+    pub const PASSIVE: Self = Self { probe_login: false };
+}
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -143,6 +151,10 @@ impl Host for RealHost {
         path.is_file()
     }
 
+    fn executable(&self, path: &Path) -> bool {
+        crate::setup::shell_inventory::executable(path)
+    }
+
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
         path.canonicalize().ok()
     }
@@ -175,12 +187,25 @@ impl Host for RealHost {
     }
 
     fn login_shell_path(&self, interactive: bool) -> PathRead {
+        if !self.probe_login {
+            return PathRead::Unavailable(
+                "not probed. Use launchers verify with --probe-login-shell to run startup code"
+                    .into(),
+            );
+        }
         let Some(shell) = std::env::var_os("SHELL")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
         else {
             return PathRead::Unavailable("$SHELL is not set".into());
         };
+        if !shell.is_absolute() {
+            return PathRead::Unavailable("the login shell path is not absolute".into());
+        }
+        eprintln!(
+            "Warning: probing {} runs your shell startup code.",
+            shell.display()
+        );
         let name = shell
             .file_name()
             .and_then(|n| n.to_str())
@@ -194,25 +219,31 @@ impl Host for RealHost {
                 "the login shell `{name}` is not one Tadpole knows how to ask"
             ));
         }
-        // One variable only, between marks, so a prompt or a message the shell prints does not
-        // matter. `"$PATH"` is colon-joined in fish as well.
-        let script = format!("printf '%s' '{MARK_OPEN}'\"$PATH\"'>'");
-        let mut args: Vec<&std::ffi::OsStr> = vec!["-l".as_ref()];
-        if interactive {
-            args.push("-i".as_ref());
-        }
-        args.push("-c".as_ref());
-        args.push(script.as_ref());
-        let Some(out) = capture_path(&shell, &args, SHELL_TIMEOUT) else {
-            return PathRead::Unavailable(format!(
-                "the login shell `{name}` did not answer within {} seconds",
-                SHELL_TIMEOUT.as_secs()
-            ));
-        };
-        match path_from_marked(&String::from_utf8_lossy(&out)) {
-            Some(entries) => PathRead::Entries(entries),
-            None => PathRead::Unavailable(format!("the login shell `{name}` printed no PATH")),
-        }
+        probe_login(&shell, interactive)
+    }
+}
+
+/// Only call after choosing the executable and obtaining any required consent.
+pub(super) fn probe_login(shell: &Path, interactive: bool) -> PathRead {
+    let name = shell.file_name().unwrap_or_default().to_string_lossy();
+    // One variable only, between marks, so a prompt or a message the shell prints does not
+    // matter. `"$PATH"` is colon-joined in fish as well.
+    let script = format!("printf '%s' '{MARK_OPEN}'\"$PATH\"'>'");
+    let mut args: Vec<&std::ffi::OsStr> = vec!["-l".as_ref()];
+    if interactive {
+        args.push("-i".as_ref());
+    }
+    args.push("-c".as_ref());
+    args.push(script.as_ref());
+    let Some(out) = capture_path(shell, &args, SHELL_TIMEOUT) else {
+        return PathRead::Unavailable(format!(
+            "the login shell `{name}` did not answer within {} seconds",
+            SHELL_TIMEOUT.as_secs()
+        ));
+    };
+    match path_from_marked(&String::from_utf8_lossy(&out)) {
+        Some(entries) => PathRead::Entries(entries),
+        None => PathRead::Unavailable(format!("the login shell `{name}` printed no PATH")),
     }
 }
 
@@ -230,7 +261,15 @@ fn capture_path(program: &Path, args: &[&std::ffi::OsStr], timeout: Duration) ->
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let mut stdout = child.stdout.take()?;
+    let stdout = child.stdout.take()?;
+    capture_output(child, stdout, timeout)
+}
+
+fn capture_output(
+    mut child: std::process::Child,
+    mut stdout: impl Read + Send + 'static,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
     // The reader ends only when every holder of the pipe has closed it, and a shell's rc file
     // may leave a background job that holds it. So the answer comes back over a channel and is
     // waited for only until the deadline; a reader left behind ends with the process.
@@ -328,11 +367,8 @@ pub fn path_from_marked(text: &str) -> Option<Vec<String>> {
 }
 
 fn split_path(value: &str) -> Vec<String> {
-    value
-        .split(':')
-        .filter(|e| !e.is_empty())
-        .map(str::to_owned)
-        .collect()
+    // Empty components depend on the current directory of the sampled process.
+    value.split(':').map(str::to_owned).collect()
 }
 
 #[cfg(test)]
@@ -341,13 +377,16 @@ mod tests {
 
     #[test]
     fn a_background_job_that_keeps_the_pipe_open_does_not_hang_the_read() {
-        // The shell exits at once; the orphan `sleep` still holds standard output. The answer is
-        // "nothing", reached without waiting for the orphan (it ends on its own a few seconds on).
-        let got = capture_path(
-            Path::new("/bin/sh"),
-            &["-c".as_ref(), "(sleep 5 &) ; echo hi".as_ref()],
-            Duration::from_millis(300),
-        );
+        // Keep a second writer open exactly as a background job would. Dropping
+        // it unblocks the reader on every path, without orphaning a real job.
+        let (reader, writer) = std::io::pipe().unwrap();
+        let child = Command::new("/bin/sh")
+            .args(["-c", "echo hi"])
+            .stdout(writer.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        let got = capture_output(child, reader, Duration::from_millis(300));
+        drop(writer);
         assert_eq!(got, None);
     }
 

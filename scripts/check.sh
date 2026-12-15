@@ -13,6 +13,7 @@
 #                                 `all` is every tier (measure included). Clippy runs when `fast`
 #                                 is among them.
 #   scripts/check.sh swift        swift build (with the warnings ratchet), then swift test (app/)
+#   scripts/check.sh scroll       manual pre-release scroll budgets on macOS (outside all and fast)
 #   scripts/check.sh tiers        check that every test runs in exactly one tier, and that every
 #                                 library and binary is in the table (a missing one fails)
 #   scripts/check.sh pick-tiers <base> <head>
@@ -57,6 +58,12 @@ run_step() {
     shift
     echo "==> ${CURRENT}"
     "$@"
+}
+
+run_test() {
+    local label="$1"
+    shift
+    run_step "$label" python3 -I "$ROOT/scripts/check-children.py" "$@"
 }
 
 cd "$ROOT"
@@ -125,10 +132,10 @@ run_target() {
         done <<<"$ovr"
         if [ "${#skips[@]}" -eq 0 ]; then
             # shellcheck disable=SC2086
-            run_step "cargo test -p $pkg $flags   [$tier]" cargo test -p "$pkg" $flags
+            run_test "cargo test -p $pkg $flags   [$tier]" cargo test -p "$pkg" $flags
         else
             # shellcheck disable=SC2086
-            run_step "cargo test -p $pkg $flags   [$tier, $((${#skips[@]} / 2)) moved out]" \
+            run_test "cargo test -p $pkg $flags   [$tier, $((${#skips[@]} / 2)) moved out]" \
                 cargo test -p "$pkg" $flags -- --exact "${skips[@]}"
         fi
     else
@@ -142,7 +149,7 @@ run_target() {
             return 0
         fi
         # shellcheck disable=SC2086
-        run_step "cargo test -p $pkg $flags   [$tier, ${#names[@]} moved in]" \
+        run_test "cargo test -p $pkg $flags   [$tier, ${#names[@]} moved in]" \
             cargo test -p "$pkg" $flags -- --exact "${names[@]}"
     fi
 }
@@ -278,7 +285,7 @@ check_tiers() {
 
 # Which test tiers a pull request needs, from the paths it changes. Prints
 # "fast" or "fast clone". The clone tier runs when the change touches the clone
-# path (crates/core/src/clone/, crates/core/src/git/, crates/git-shim/,
+# path (crates/core/src/clone/, crates/core/src/deps/, crates/core/src/git/, crates/git-shim/,
 # crates/conformance/), the frozen contract those suites exercise
 # (crates/core/src/backend.rs, types.rs), the parity cases they compile in
 # (docs/spikes/parity.py), or the tiering itself (this script, its table, the
@@ -301,7 +308,7 @@ pick_tiers() {
     fi
     while IFS= read -r path; do
         case "$path" in
-        crates/core/src/clone/* | crates/core/src/git/* | crates/git-shim/* | crates/conformance/*)
+        crates/core/src/clone/* | crates/core/src/deps/* | crates/core/src/git/* | crates/git-shim/* | crates/conformance/*)
             echo "fast clone"
             return 0
             ;;
@@ -356,7 +363,7 @@ step_rust() {
     if [ "$want_fast" = 1 ]; then
         run_tier fast
         # Doc tests: none today; this keeps a future one from being skipped.
-        run_step "cargo test --workspace --doc" cargo test --workspace --doc
+        run_test "cargo test --workspace --doc" cargo test --workspace --doc
     fi
     if [ "$want_clone" = 1 ]; then run_tier clone; fi
     if [ "$want_extended" = 1 ]; then run_tier extended; fi
@@ -380,7 +387,7 @@ swift_build_with_ratchet() {
 
 step_swift() {
     run_step "swift build (app/) and the warnings ratchet" swift_build_with_ratchet
-    run_step "swift test (app/)" bash -c 'cd "$1/app" && swift test' _ "$ROOT"
+    run_test "swift test (app/)" bash -c 'cd "$1/app" && swift test' _ "$ROOT"
 }
 
 mode="${1:-all}"
@@ -400,6 +407,11 @@ slow) step_rust slow ;;
 fmt) step_fmt ;;
 rust) step_rust "$@" ;;
 swift) step_swift ;;
+scroll)
+    # Q8: manual only. A local probe's row override can silently leave the budget loops empty.
+    run_step "release scroll budgets (app/)" env -u TADPOLE_SCROLL_ROWS TADPOLE_SCROLL_BUDGETS=1 \
+        swift test --package-path "$ROOT/app" -c release -Xswiftc -enable-testing --filter ScrollCost
+    ;;
 tiers)
     if [ -z "${CHECK_TIERS_ARTIFACTS:-}" ]; then
         run_step "cargo test --workspace --no-run" cargo test --workspace --no-run
@@ -413,7 +425,7 @@ pick-tiers)
     exit 0
     ;;
 *)
-    echo "usage: scripts/check.sh [all|fast|slow|fmt|rust [tier...]|swift|tiers|pick-tiers <base> <head>]" >&2
+    echo "usage: scripts/check.sh [all|fast|slow|fmt|rust [tier...]|swift|scroll|tiers|pick-tiers <base> <head>]" >&2
     exit 2
     ;;
 esac

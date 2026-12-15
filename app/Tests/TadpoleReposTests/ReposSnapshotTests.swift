@@ -3,6 +3,7 @@ import XCTest
 import TadpoleClient
 import TadpoleCore
 @testable import TadpoleRepos
+import TadpoleTestSupport
 
 /// Text snapshots of the All repositories presentation, built from the shared golden
 /// files (api/golden). Expected output lives in Snapshots/*.txt and is reviewed like code.
@@ -10,14 +11,8 @@ import TadpoleCore
 final class ReposSnapshotTests: XCTestCase {
     // MARK: Stub data (goldens and small mutations of them)
 
-    static var root: URL {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        return url
-    }
-
     func golden(_ name: String) throws -> [String: Any] {
-        let data = try Data(contentsOf: Self.root.appendingPathComponent("api/golden/\(name)"))
+        let data = try Data(contentsOf: goldenURL(name))
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])["result"] as! [String: Any]
     }
 

@@ -2502,14 +2502,13 @@ mod tests {
     fn an_operation_whose_owner_is_still_running_is_left_alone() {
         let fx = Fx::new("s8-alive");
         let ctx = Ctx::of(&fx);
-        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
         // The process started before the operation did: it may be the owner.
         let op = fake_op(&ctx, &format!("{:x}-{:x}-0", sleeper.id(), now_nanos()));
         let b = ctx.backend(Publication::InPlace);
         let before = (ctx.journal_lines(), ctx.records());
         let r = b.recover_repo(&ctx.repo()).unwrap();
-        let _ = sleeper.kill();
-        let _ = sleeper.wait();
+        drop(sleeper);
         assert_eq!(
             r.handled,
             vec![Handled {
@@ -2529,14 +2528,13 @@ mod tests {
     fn a_recycled_process_id_is_not_an_owner() {
         let fx = Fx::new("s8-recycled");
         let ctx = Ctx::of(&fx);
-        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
         // The operation is older than the process that now holds its id.
         let op = fake_op(&ctx, &format!("{:x}-1-0", sleeper.id()));
         assert_eq!(owner_of(&op), Owner::Dead);
         let b = ctx.backend(Publication::InPlace);
         let r = b.recover_repo(&ctx.repo()).unwrap();
-        let _ = sleeper.kill();
-        let _ = sleeper.wait();
+        drop(sleeper);
         assert_eq!(r.report.rolled_back, vec![op], "{r:?}");
     }
 
@@ -2550,7 +2548,7 @@ mod tests {
         let common = ctx.common();
         crate::clone::journal::ensure_state_dirs(&common).unwrap();
         let ops = state_dir(&common).join("ops");
-        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
         // This process, not in the operation: dead. The sleeper started before: alive.
         let dead = ops.join(format!(".tmp-{:x}-{:x}-0", std::process::id(), now_nanos()));
         let live = ops.join(format!(".tmp-{:x}-{:x}-0", sleeper.id(), now_nanos()));
@@ -2560,8 +2558,7 @@ mod tests {
         let settled = b.settle_unfinished(&ctx.repo());
         let r = b.recover_repo(&ctx.repo());
         let live_kept = live.exists();
-        let _ = sleeper.kill();
-        let _ = sleeper.wait();
+        drop(sleeper);
         assert!(matches!(settled, Ok(None)), "{settled:?}");
         let r = r.unwrap();
         assert!(r.handled.is_empty(), "{r:?}");
@@ -2855,7 +2852,7 @@ mod tests {
         let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
         fs::write(&journal, &text[..cut]).unwrap();
         // A record of a live operation stays in `ops/`, so the folder is not empty.
-        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
         let live = fake_op(&ctx, &format!("{:x}-{:x}-0", sleeper.id(), now_nanos()));
         let before = ctx.journal_lines();
         let ops = ctx.common().join("tadpole/ops");
@@ -2863,8 +2860,7 @@ mod tests {
             let _guard = Unreadable::new(ops.clone());
             if fs::read_dir(&ops).is_ok() {
                 // Running as root: permissions do not apply, nothing to test.
-                let _ = sleeper.kill();
-                let _ = sleeper.wait();
+                drop(sleeper);
                 return;
             }
             assert!(scan_op_records(&ctx.common()).has_unknown());
@@ -2880,8 +2876,7 @@ mod tests {
             assert_eq!(ctx.journal_lines(), before, "nothing was closed");
         }
         let r = b.recover_repo(&ctx.repo()).unwrap();
-        let _ = sleeper.kill();
-        let _ = sleeper.wait();
+        drop(sleeper);
         assert!(r.report.completed.contains(&op), "{r:?}");
         assert!(r.report.needs_attention.contains(&live), "{r:?}");
     }
@@ -3178,5 +3173,109 @@ mod tests {
             RecordState::Known(rec.clone())
         );
         let _ = s.fx;
+    }
+
+    #[test]
+    fn recovery_never_fills_a_file_that_needs_a_checkout_transform() {
+        // #573 R13: a checkout that would transform the bytes (here core.autocrlf) is not
+        // the creation's own fill. The missing file stays missing and the person is told.
+        let fx = Fx::new("s8-transformed");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "fill", "inside", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let path = ctx.wt("killed");
+        ctx.g(&path, &["config", "core.autocrlf", "true"]);
+        fs::remove_file(path.join(A)).unwrap();
+        for round in 0..2 {
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert_eq!(reported(&r, &op), Reason::Transformed, "round {round}");
+            assert!(
+                !path.join(A).exists(),
+                "round {round}: nothing was filled in"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_tracked_path_is_not_counted_as_missing() {
+        // #573 R20: a file that is there but cannot be looked at is somebody else's, never
+        // one the creation may write. Only "not found" is missing.
+        let fx = Fx::new("s8-unreadable-file");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "fill", "inside", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let path = ctx.wt("killed");
+        // A file where the folder holding the tracked files must be: the paths are there and
+        // cannot be looked at, which is not the same as gone.
+        fs::remove_dir_all(path.join("src")).unwrap();
+        fs::write(path.join("src"), b"not a folder").unwrap();
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert_eq!(
+            reported(&r, &op),
+            Reason::Preserved(vec![PathBuf::from(A), PathBuf::from(B)]),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_leftover_reshare_on_an_absent_volume_is_left_pending_not_settled() {
+        // #573 R21: a missing worktree whose parent is gone too may be an unmounted volume.
+        // That is never a deletion cue and never "settled".
+        let s = batch("s8-reshare-offline");
+        let common = s.ctx.common();
+        crate::clone::journal::ensure_state_dirs(&common).unwrap();
+        // This process, not running it: a dead owner.
+        let op = OpId::new(format!("{:x}-9-2", std::process::id()));
+        assert_eq!(owner_of(&op), Owner::Dead);
+        let gone = s.ctx.root.join("absent-volume").join("v");
+        write_op_record(
+            &common,
+            &op,
+            &gone,
+            &gone,
+            "reshare",
+            &[],
+            Anchors::default(),
+        )
+        .unwrap();
+        let b = s.ctx.backend(Publication::InPlace);
+        let before = (s.ctx.journal_lines(), s.ctx.records());
+        let r = b.recover_repo(&s.ctx.repo()).unwrap();
+        assert_eq!(
+            r.handled,
+            vec![Handled {
+                op_id: op.clone(),
+                action: Action::LeftPending(Pending::VolumeOffline)
+            }]
+        );
+        assert!(r.report.needs_attention.contains(&op), "{r:?}");
+        assert!(!r.report.completed.contains(&op), "{r:?}");
+        assert_eq!(
+            (s.ctx.journal_lines(), s.ctx.records()),
+            before,
+            "nothing was settled and nothing was written"
+        );
+    }
+
+    #[test]
+    fn an_orphan_swap_directory_keeps_its_operation_out_of_completed() {
+        // #573 R18: the journal says the operation is over, but a swap directory with a kept
+        // file is still there. Recovery reports it, so it is not in `completed` too.
+        let s = batch("s8-orphan-swap");
+        let b = s.ctx.backend(Publication::InPlace);
+        let op = last_op(&s.ctx, &b);
+        let swap = s.swap_dir(&op);
+        fs::create_dir_all(&swap).unwrap();
+        fs::write(swap.join("0"), b"kept").unwrap();
+        let r = b.recover_repo(&s.ctx.repo()).unwrap();
+        assert_eq!(reported(&r, &op), Reason::BothCopies(Vec::new()), "{r:?}");
+        assert!(
+            !r.report.completed.contains(&op),
+            "an unsettled operation is never also complete: {r:?}"
+        );
+        assert!(r.report.needs_attention.contains(&op), "{r:?}");
+        assert_eq!(fs::read(swap.join("0")).unwrap(), b"kept");
     }
 }

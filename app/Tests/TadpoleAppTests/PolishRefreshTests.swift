@@ -12,7 +12,7 @@ private final class HeldPolishRepos: ReposSource {
     func load() async throws -> ReposListResult {
         calls += 1
         await withCheckedContinuation { waits.append($0) }
-        return try goldenResult("repos.list")
+        return try golden("repos.list")
     }
     func release() { let all = waits; waits = []; for c in all { c.resume() } }
 }

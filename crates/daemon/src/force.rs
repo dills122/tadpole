@@ -1028,14 +1028,11 @@ mod tests {
             settle: Duration::ZERO,
             ..Settings::default()
         });
-        let mut child = Command::new("/bin/sleep")
-            .arg("30")
-            .current_dir(&wt)
-            .spawn()
-            .unwrap();
+        let child = crate::test_child::TestChild::spawn(
+            Command::new("/bin/sleep").arg("30").current_dir(&wt),
+        );
         let result = r.review(&req(&main, &wt));
-        child.kill().unwrap();
-        child.wait().unwrap();
+        drop(child);
         let reasons = blocked(result);
         assert!(reasons
             .iter()
@@ -1547,6 +1544,42 @@ mod tests {
         // Unchanged since the last review: removal goes ahead.
         let confirm = typed(&r.review(&rq).unwrap());
         assert!(matches!(r.force_remove(&rq, &confirm), Outcome::Removed(_)));
+    }
+
+    /// #573 F23: a top-level untracked file is compared by content, not just its size and
+    /// modification time. An edit that keeps both still withdraws the removal.
+    #[test]
+    fn an_untracked_edit_that_keeps_size_and_time_still_withdraws() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let path = wt.join("scratch.txt");
+        let review = r.review(&rq).unwrap();
+        let confirm = typed(&review);
+
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        let original = fs::read_to_string(&path).unwrap();
+        let edited = original.to_uppercase();
+        assert_eq!(edited.len(), original.len(), "premise: same size");
+        assert_ne!(edited, original, "premise: different bytes");
+        fs::write(&path, &edited).unwrap();
+        // Put the modification time back, so only the content differs.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(before))
+            .unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
+
+        assert_eq!(
+            r.force_remove(&rq, &confirm),
+            Outcome::Withdrawn(vec![Changed::LocalContent])
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+        assert!(registered(&fx, &main, &wt));
     }
 
     /// A merged worktree that ignores `patterns`; normal removal works until something is put

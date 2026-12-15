@@ -194,6 +194,32 @@ fn files_that_are_not_the_ones_setup_placed_are_never_touched() {
 }
 
 #[test]
+fn a_placed_file_replaced_by_a_symlink_is_left_alone() {
+    // #573 U02: the check is on the file itself, not what a link points at. A dotfiles
+    // repository may keep an identical copy elsewhere; the link is not the file setup placed.
+    let home = Home::new();
+    assert_eq!(home.setup().code, 0);
+    let shimbin = home.path().join(".tadpole/shimbin");
+    let placed = shimbin.join("git");
+    let real = home.path().join("dotfiles-git");
+    std::fs::copy(&placed, &real).unwrap();
+    std::fs::remove_file(&placed).unwrap();
+    std::os::unix::fs::symlink(&real, &placed).unwrap();
+
+    let run = home.tadpole(&["uninstall", "--yes"]);
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert!(
+        std::fs::symlink_metadata(&placed)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link is not setup's file, so it stays: {}",
+        run.stdout
+    );
+    assert!(real.exists(), "nothing behind the link is touched");
+}
+
+#[test]
 fn it_works_when_the_programs_were_deleted_by_hand() {
     // Run from inside the app bundle, `~/.tadpole/bin` may already be gone.
     let home = Home::new();
@@ -344,4 +370,47 @@ fn for_bash_setup_then_uninstall_never_leaves_a_startup_file_that_hides_another(
             gone.stdout
         );
     }
+}
+
+#[test]
+fn purge_preview_names_a_repository_enrolled_outside_setup() {
+    let home = Home::new();
+    assert_eq!(home.setup().code, 0);
+    let daemon = support::Daemon::start();
+    let cli = |args: &[&str]| {
+        tadpole_with(
+            &daemon.socket,
+            args,
+            Some(home.path()),
+            &[("HOME", home.path().as_os_str())],
+            None,
+        )
+    };
+    let mut fresh = support::golden("repos.enroll.response")["result"].clone();
+    fresh["already_enrolled"] = serde_json::json!(false);
+    fresh["repo"]["primary_path"] = serde_json::json!(home.path().canonicalize().unwrap());
+    fresh["repo"]["common_dir"] =
+        serde_json::json!(home.path().canonicalize().unwrap().join(".git"));
+    daemon.override_result("repos.enroll", fresh);
+    let enrolled = cli(&["enroll", ".", "--json"]);
+    assert_eq!(enrolled.code, 0, "{}", enrolled.stderr);
+    let doc = enrolled.json();
+    let repo = &doc["repo"];
+    daemon.override_result("repos.list", serde_json::json!({"repos":[repo]}));
+    let dry = cli(&["uninstall", "--purge", "--dry-run"]);
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    assert!(
+        dry.stdout.contains(repo["primary_path"].as_str().unwrap()),
+        "{}",
+        dry.stdout
+    );
+    assert!(
+        dry.stdout.contains(&format!(
+            "tadpole release --purge {}",
+            repo["id"].as_str().unwrap()
+        )),
+        "{}",
+        dry.stdout
+    );
+    assert!(!daemon.seen_methods().iter().any(|m| m == "repos.remove"));
 }

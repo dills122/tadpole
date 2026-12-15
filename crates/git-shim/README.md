@@ -50,16 +50,20 @@ A candidate that exists but cannot start (for example a script whose interpreter
 gone) is skipped for the next one, as is a pin that already failed to start. Only
 when no such Git exists or none can run does it print
 `git: tadpole git shim is not configured ... and no other git was found on PATH`
-(or `... could be run (<each failure>)`) and exit 127. A copy of the shim with its own inode is not recognised; the
-recursion guard below ends that chain with exit 126.
+(or `... could be run (<each failure>)`) and exit 127. The recursion guard
+below handles copies of the shim with their own inodes.
 
 ## Recursion guard
 
 The shim sets `TADPOLE_GIT_SHIM_ACTIVE=<depth>` for the Git it executes. A
 shim that finds the marker (a hook or alias calling `git` through `PATH`) does
-not parse or dispatch; it executes the pinned Git. A pin that resolves to the
-shim itself counts as no pin (fail open, above), and a chain deeper than 16 stops with exit
-126.
+not parse or dispatch. It executes the pinned Git. A pin that resolves to the
+shim itself counts as no pin (fail open, above).
+
+From depth 16, the shim skips known shims, including byte copies, when trying
+the pin, `PATH` and then `/usr/bin/git`. From depth 32, it tries only
+`/usr/bin/git` so a wrapper cannot send it back around the same loop.
+At either limit it exits 126 only if no eligible Git can start.
 
 ## Signals and child processes (E22)
 

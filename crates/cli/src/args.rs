@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::error::CliError;
+use crate::setup::{path_line::Shell, shell_inventory::Selection};
 
 pub const USAGE: &str = "\
 Tadpole command line (binary: tadpole)
@@ -54,21 +55,23 @@ commands:
                        desktop, Codex, OpenCode, Cursor, VS Code, Orchestrator) and, for each, whether
                        its `git` is the Tadpole shim. Programs that are not installed are left out
                        (--all lists them). Reads only; changes nothing.
-  launchers verify <name|all>
-                       Check one program in three steps: the login shell's PATH reaches the shim,
-                       the running program's own PATH does, and Tadpole has seen it make a worktree
-                       in the last 7 days. Reads only; changes nothing. Exit 5 when a step says look.
+  launchers verify <name|all> [--probe-login-shell]
+                       Check running processes and observed use in the last 7 days.
+                       --probe-login-shell runs your shell startup code. Exit 5 for attention.
   launchers setup <name> [--dry-run] [--yes] [--add-path-line] [--shell zsh|bash|fish]
                        Wire one program to the shim: make sure the PATH line is in your login
                        shell's startup file and record that this program relies on it. Shows what
                        will change and asks first (default no); --yes never adds the line, only
                        --add-path-line or your answer in a terminal does. Never quits or restarts
                        the program: it says when to quit and reopen it.
+                       Repeat --shell to review each file. --shells detected|all only previews.
+                       Use --apply-shell-plan <fingerprint> with the same selection to apply.
   launchers undo <name|all> [--dry-run] [--yes] [--expect-line keep|remove]
                        Take back exactly what `launchers setup` recorded. The line goes only when
                        `launchers setup` added it and no other program set up still relies on it.
                        --expect-line says what the preview you agreed to showed for the line; the
                        run stops, changing nothing, when its own plan differs.
+  doctor --shells      Show Git order, shell files and launcher reach. No shell starts by default.
   doctor               Check the shim, the service and the repository markers; say what to fix.
     --shim-dir <dir>   Also check the shim installed in <dir> (default: look along PATH).
   trust                Print the facts about this Tadpole to check or paste into an issue: version,
@@ -93,6 +96,7 @@ commands:
     --repo <path>      Enrol this repository (repeat for more), after showing what it holds. --self-test
                        tries the whole path on a throwaway repository.
     --only <step>      Run only this step (repeat for more) and report only it. `tadpole setup --help` lists them.
+    --shells detected|all  Preview shell files. Apply only with --apply-shell-plan <fingerprint>.
     --from <dir>, --app <path>, --git <path>, --shell zsh|bash|fish
                        Where the programs are, where Tadpole.app is, which real Git to pin, which
                        shell file gets the line. `tadpole setup --help` has the details.
@@ -201,6 +205,14 @@ or is a link (it is never overwritten).
   --app <path>       Where Tadpole.app is (default: the app this program is inside, else ~/.tadpole/Tadpole.app).
   --git <path>       The real Git for the shim to pin (default: the first real Git on PATH; kept once chosen).
   --shell <name>     zsh, bash or fish: which shell's file gets the PATH line (default: from $SHELL).
+                     Repeat to review each file separately in a terminal. Default No.
+  --shell-plan       Preview just the specified shell files, including a single --shell.
+  --apply-shell-plan <fingerprint>
+                     Apply this exact preview with the same selectors. Install first.
+                     No other setup step runs. A link needs terminal confirmation.
+  --shells detected  Preview detected shells without running them. No setup steps run.
+  --shells all       Also show missing supported shells. Neither preview writes, even with --yes.
+                     Use --json for shell_inventory. Do not combine --shells and --shell.
 Undo: `tadpole uninstall`.";
 
 const UNINSTALL_HELP: &str = "\
@@ -310,6 +322,9 @@ pub enum Command {
         all: bool,
     },
     /// `launchers verify <name|all>`: read only.
+    LaunchersProbe {
+        name: String,
+    },
     LaunchersVerify {
         name: String,
     },
@@ -362,6 +377,9 @@ pub enum Command {
     Trust {
         paths: bool,
     },
+    ShellDoctor {
+        probe: Option<Shell>,
+    },
     Doctor {
         shim_dir: Option<String>,
     },
@@ -396,6 +414,7 @@ pub enum Command {
         yes: bool,
         purge: bool,
     },
+    ShellPlan(crate::setup::shell_inventory::write::Request),
     Setup {
         dry_run: bool,
         yes: bool,
@@ -461,11 +480,19 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut paths = false;
     let mut all = false;
     let mut setup = crate::setup::Flags::default();
+    let mut named = Vec::new();
+    let mut probe_login = false;
+    let mut repeated = false;
+    let mut bulk = None;
+    let mut fingerprint = None;
+    let mut shell_plan = false;
+    let mut doctor_shells = false;
+    let mut probe_shell = None;
     // The first setup-only option given, to refuse it on any other command.
     let mut setup_given: Option<&'static str> = None;
     let mut help = false;
     let mut version = false;
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json = true,
@@ -508,15 +535,73 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 setup.only.push(v);
                 setup_given.get_or_insert("--only");
             }
-            "--from" | "--app" | "--git" | "--shell" => {
+            "--probe-login-shell" => probe_login = true,
+            "--shell-plan" => shell_plan = true,
+            "--apply-shell-plan" => {
+                let fp = args
+                    .next()
+                    .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or_else(|| {
+                        CliError::Usage("Give the fingerprint from the shell preview.".into())
+                    })?;
+                if fingerprint.replace(fp).is_some() {
+                    return Err(CliError::Usage(
+                        "Give only one shell plan fingerprint.".into(),
+                    ));
+                }
+            }
+            "--shells" => {
+                if bulk.is_some() || doctor_shells {
+                    return Err(CliError::Usage("Give --shells only once.".into()));
+                }
+                if !matches!(args.peek().map(String::as_str), Some("detected" | "all")) {
+                    doctor_shells = true;
+                    continue;
+                }
+                bulk = Some(match args.next().as_deref() {
+                    Some("detected") => Selection::Detected,
+                    Some("all") => Selection::All,
+                    _ => return Err(CliError::Usage("--shells needs detected or all.".into())),
+                });
+            }
+            "--probe-shell" => {
+                if probe_shell.is_some() {
+                    return Err(CliError::Usage("Probe one shell at a time.".into()));
+                }
+                probe_shell = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(Shell::from_name)
+                        .ok_or_else(|| {
+                            CliError::Usage("--probe-shell needs zsh, bash or fish.".into())
+                        })?,
+                );
+            }
+            "--shell" => {
+                let name = args
+                    .next()
+                    .ok_or_else(|| CliError::Usage("--shell needs a name.".into()))?;
+                let shell = Shell::from_name(&name).ok_or_else(|| {
+                    CliError::Usage(format!("Unknown shell {name}. Use zsh, bash or fish."))
+                })?;
+                if !named.contains(&shell) {
+                    named.push(shell);
+                }
+                if setup.shell.is_some() {
+                    // Even a repeated identical name must never enter the single-file writer.
+                    repeated = true;
+                }
+                setup.shell = Some(name);
+                setup_given.get_or_insert("--shell");
+            }
+            "--from" | "--app" | "--git" => {
                 let v = args
                     .next()
                     .ok_or_else(|| CliError::Usage(format!("{arg} needs a value.")))?;
                 let (name, slot): (&'static str, &mut Option<String>) = match arg.as_str() {
                     "--from" => ("--from", &mut setup.from),
                     "--app" => ("--app", &mut setup.app),
-                    "--git" => ("--git", &mut setup.git),
-                    _ => ("--shell", &mut setup.shell),
+                    _ => ("--git", &mut setup.git),
                 };
                 *slot = Some(v);
                 setup_given.get_or_insert(name);
@@ -573,6 +658,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             ("--shim", shim.is_some()),
             ("--daemon", daemon.is_some()),
             ("--shim-dir", shim_dir.is_some()),
+            ("--probe-login-shell", probe_login),
             ("--expect-line", expect_line.is_some()),
             ("--repo", repo_opt.is_some()),
             ("--purge", purge),
@@ -584,7 +670,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         ];
         // `launchers setup` takes the two setup options that choose and allow the PATH line.
         let launchers_setup = name == "launchers"
-            && rest.first().is_some_and(|s| s == "setup")
+            && rest
+                .first()
+                .is_some_and(|s| s == "setup" || (s == "undo" && !named.is_empty()))
             && setup_given.is_some_and(|f| f == "--add-path-line" || f == "--shell")
             && !(!setup.only.is_empty()
                 || setup.login_service
@@ -614,6 +702,85 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             None => Ok(()),
         }
     };
+    if doctor_shells || probe_shell.is_some() {
+        if name != "doctor"
+            || !doctor_shells
+            || !rest.is_empty()
+            || shell_plan
+            || fingerprint.is_some()
+        {
+            return Err(CliError::Usage(
+                "Use doctor --shells [--probe-shell zsh|bash|fish] or setup --shells detected|all."
+                    .into(),
+            ));
+        }
+        only(&[])?;
+        return Ok(make(Command::ShellDoctor { probe: probe_shell }));
+    }
+    if repeated
+        || bulk.is_some()
+        || fingerprint.is_some()
+        || shell_plan
+        || (name == "launchers" && rest.first().is_some_and(|s| s == "undo") && !named.is_empty())
+    {
+        let (launcher, undo) = match (name.as_str(), rest.as_slice()) {
+            ("setup", []) => (None, false),
+            ("launchers", [sub, id]) if sub == "setup" || sub == "undo" => {
+                (Some(id.clone()), sub == "undo")
+            }
+            _ => {
+                return Err(CliError::Usage(
+                    "Shell plans require setup, launchers setup or launchers undo.".into(),
+                ))
+            }
+        };
+        only(&["--dry-run", "--yes"])?;
+        if bulk.is_some() && !named.is_empty() {
+            return Err(CliError::Usage(
+                "Choose --shell or --shells, not both.".into(),
+            ));
+        }
+        if dry_run && fingerprint.is_some() {
+            return Err(CliError::Usage(
+                "Preview and apply the shell plan separately.".into(),
+            ));
+        }
+        if named.is_empty() && bulk.is_none() && !undo {
+            return Err(CliError::Usage("Choose the shells to review.".into()));
+        }
+        setup.shell = None;
+        if setup != crate::setup::Flags::default() {
+            return Err(CliError::Usage(
+                "Use shell plans separately from other setup flags.".into(),
+            ));
+        }
+        let prompt = bulk.is_none() && !shell_plan && !yes && !dry_run;
+        let grant_single = undo
+            && yes
+            && !dry_run
+            && !shell_plan
+            && !repeated
+            && bulk.is_none()
+            && named.len() == 1
+            && fingerprint.is_none();
+        let selection = bulk.unwrap_or({
+            if named.is_empty() {
+                Selection::All
+            } else {
+                Selection::Named(named)
+            }
+        });
+        return Ok(make(Command::ShellPlan(
+            crate::setup::shell_inventory::write::Request {
+                selection,
+                launcher,
+                undo,
+                fingerprint,
+                prompt,
+                grant_single,
+            },
+        )));
+    }
     let no_args = |command: Command, rest: &[String]| {
         only(&[])?;
         if rest.is_empty() {
@@ -717,13 +884,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 ));
             }
             setup.repos = repos_all.clone();
-            if let Some(shell) = &setup.shell {
-                if !matches!(shell.as_str(), "zsh" | "bash" | "fish") {
-                    return Err(CliError::Usage(format!(
-                        "`--shell {shell}` is not one setup edits. Use zsh, bash or fish, or leave it out and add the line to your shell file yourself."
-                    )));
-                }
-            }
             Ok(make(Command::Setup {
                 dry_run,
                 yes,
@@ -778,20 +938,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 Ok(make(Command::LaunchersList { all }))
             }
             [sub, which] if sub == "verify" => {
-                only(&[])?;
+                only(&["--probe-login-shell"])?;
+                if probe_login{return Ok(make(Command::LaunchersProbe{name:which.clone()}));}
                 Ok(make(Command::LaunchersVerify {
                     name: which.clone(),
                 }))
             }
             [sub, which] if sub == "setup" => {
                 only(&["--dry-run", "--yes"])?;
-                if let Some(shell) = &setup.shell {
-                    if !matches!(shell.as_str(), "zsh" | "bash" | "fish") {
-                        return Err(CliError::Usage(format!(
-                            "`--shell {shell}` is not one Tadpole edits. Use zsh, bash or fish."
-                        )));
-                    }
-                }
                 Ok(make(Command::LaunchersSetup {
                     name: which.clone(),
                     dry_run,
@@ -1492,6 +1646,35 @@ mod tests {
             assert!(p(&["launchers", sub]).is_err(), "{sub}");
         }
         assert!(p(&["status", "--all"]).is_err());
+    }
+
+    #[test]
+    fn shell_doctor_is_a_separate_opt_in() {
+        assert!(p(&["doctor", "--shells", "--json"]).is_ok());
+        assert!(p(&["doctor", "--shells", "--shell-plan"]).is_err());
+        assert!(p(&["doctor", "--shells", "--apply-shell-plan", &"a".repeat(64)]).is_err());
+        assert!(p(&["--shells", "doctor", "--probe-shell", "zsh"]).is_ok());
+        for args in [
+            &["doctor", "--probe-shell", "zsh"][..],
+            &["doctor", "--shells", "--probe-shell", "/tmp/zsh"],
+            &["doctor", "--shells", "--probe-shell", "tcsh"],
+            &[
+                "doctor",
+                "--shells",
+                "--probe-shell",
+                "bash",
+                "--probe-shell",
+                "fish",
+            ],
+            &["doctor", "--shells", "--shells"],
+            &["doctor", "--shells", "all"],
+            &["doctor", "--shells", "--yes"],
+            &["setup", "--shells"],
+            &["setup", "--shells", "all", "--probe-shell", "zsh"],
+            &["status", "--shells"],
+        ] {
+            assert!(p(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

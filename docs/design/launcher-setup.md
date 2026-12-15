@@ -321,6 +321,8 @@ Sizes use the install design's scale: S about half an agent-day, M about a day a
 
 ## 13. Open questions for the owner
 
+**Answered 2026-12-09** in the [brief](../brief.md). **L1 clarified 2026-12-13 ([S128](../sources.md)).** A launcher may rely on multiple selected PATH lines. [Multi-shell setup](multi-shell-setup.md) supersedes the single-line constraint and single-question assumption in the historical proposal and slice 2 record. Track each file and its dependants separately. Keep user-controlled relaunch, the Orchestrator warning and L2–L8. The original questions follow for history.
+
 1. **Primary route for apps.** Approve that Set up for an app is *the existing PATH line plus a relaunch* (M1), with `launchctl setenv`, a login item and app-bundle changes rejected (L-3, L-6)? If the human tests show an app does not read the login shell, may we then build `tadpole launch` (M2)?
 2. **Vendor settings.** May a later slice write one key into `~/.claude/settings.json` (`env`) or `~/.codex/config.toml` (`shell_environment_policy.set`), with preview, backup and exact-key undo (M3)? Or never touch another program's settings file? Recommended: **not in the first release**; decide after the tests.
 3. **More launchers and the shim fact.** Approve adding `claude_desktop`, `codex_cli`, `cursor`, `vscode`, `jetbrains` to the daemon's list and the additive `app` field in the spool (section 8)? It touches the shim's hot path (one extra string from the path it already reads) and a contract document; the build task checks the frozen-file list first.

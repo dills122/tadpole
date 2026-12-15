@@ -267,7 +267,9 @@ mod tests {
 
     use tadpole_core::clone::backend::{CreateOptions, PathRepoResolver};
     use tadpole_core::clone::publish::Publication;
-    use tadpole_core::types::{Capability, CommitId, CreateRequest, Support, Target, VolumeId};
+    use tadpole_core::types::{
+        BackendId, Capability, CommitId, CreateRequest, RecoveryReport, Support, Target, VolumeId,
+    };
 
     use crate::enroll::{EnrollOutcome, Enroller};
 
@@ -678,12 +680,92 @@ mod tests {
         let summary = recovery.run(&reg).unwrap();
         assert_eq!(summary.repos.len(), 1);
         assert_eq!(summary.repos[0].outcome, Outcome::Skipped(Skipped::Paused));
+        assert_eq!(summary.acted(), 0, "{summary:?}");
+        assert!(summary.is_quiet(), "{summary:?}");
+        assert_eq!(summary.log_line(), None);
         assert_eq!(state(&sb), before, "a paused repository was touched");
 
         reg.set_management(&repo.id, Management::Enabled).unwrap();
         let report = recovery.run_repo(&reg, &repo.id).unwrap().expect("known");
         assert!(matches!(report.outcome, Outcome::Settled(_)), "{report:?}");
         assert_whole_or_gone(&sb, &main, "a", "after resume");
+    }
+
+    #[test]
+    fn a_repository_on_another_backend_is_skipped() {
+        let (sb, main) = killed_creation(9, Publication::InPlace).expect("kill point 9");
+        let mut reg = sb.registry();
+        let mut repo = sb.enroll(&mut reg, &main);
+        repo.backend = BackendId::new("git");
+        reg.upsert_repo(&repo).unwrap();
+        let state = |sb: &Sandbox| {
+            let mut v = snapshot(&sb.root.join("wts"));
+            v.extend(snapshot(&main.join(".git/tadpole")));
+            v
+        };
+        let before = state(&sb);
+        assert!(
+            !before.is_empty() && !leftovers(&sb, &main).is_empty(),
+            "the kill left nothing to protect"
+        );
+        let summary = Recovery::new(sb.git()).run(&reg).unwrap();
+        assert_eq!(summary.repos.len(), 1);
+        assert_eq!(
+            summary.repos[0].outcome,
+            Outcome::Skipped(Skipped::OtherBackend)
+        );
+        assert_eq!(state(&sb), before, "a non-clone repository was touched");
+    }
+
+    #[test]
+    fn a_failed_repository_is_not_quiet_and_is_logged() {
+        let sb = Sandbox::new();
+        let a = sb.repo("a");
+        let mut reg = sb.registry();
+        sb.enroll(&mut reg, &a);
+        drop(reg);
+        assert!(child("create", &sb, 9, Publication::InPlace, "a", "wa"));
+        // Damage the middle of the only repository's journal: the backend refuses to guess.
+        let journal = a.join(".git/tadpole/journal.log");
+        let text = fs::read_to_string(&journal).unwrap();
+        let mut lines: Vec<&str> = text.lines().collect();
+        lines.insert(0, "this line is not a journal entry");
+        fs::write(&journal, lines.join("\n") + "\n").unwrap();
+
+        let summary = Recovery::new(sb.git()).run(&sb.registry()).unwrap();
+        assert_eq!(summary.failed(), 1, "{summary:?}");
+        assert_eq!(summary.acted(), 0, "{summary:?}");
+        assert!(summary.needs_attention().is_empty(), "{summary:?}");
+        assert!(!summary.is_quiet(), "{summary:?}");
+        let line = summary
+            .log_line()
+            .expect("a failed recovery must be logged");
+        assert!(line.contains("1 repository could not be checked"), "{line}");
+    }
+
+    #[test]
+    fn needs_attention_lists_operations_that_need_a_person() {
+        let repo = RepoId::new("repo_attention");
+        let op = OpId::new("op_attention");
+        let summary = Summary {
+            repos: vec![RepoReport {
+                repo: repo.clone(),
+                outcome: Outcome::Settled(Recovered {
+                    report: RecoveryReport {
+                        needs_attention: vec![op.clone()],
+                        ..Default::default()
+                    },
+                    handled: Vec::new(),
+                }),
+            }],
+        };
+        assert_eq!(summary.needs_attention(), vec![(repo, op)]);
+        assert_eq!(summary.acted(), 0, "{summary:?}");
+        assert!(!summary.is_quiet(), "{summary:?}");
+        let line = summary
+            .log_line()
+            .expect("an operation needing attention must be logged");
+        assert!(line.contains("1 need attention"), "{line}");
     }
 
     #[test]
@@ -763,6 +845,17 @@ mod tests {
     fn at_startup_survives_a_registry_with_nothing_in_it() {
         let sb = Sandbox::new();
         let reg = sb.registry();
+        let summary = at_startup(&reg, &sb.git());
+        assert!(summary.repos.is_empty() && summary.is_quiet());
+    }
+
+    #[test]
+    fn at_startup_survives_a_registry_that_cannot_be_read() {
+        let sb = Sandbox::new();
+        let mut reg = sb.registry();
+        // Drop every table: `repos()` now fails, while the daemon must still start.
+        reg.migrate_down(0).unwrap();
+        assert!(reg.repos().is_err(), "the registry is still readable");
         let summary = at_startup(&reg, &sb.git());
         assert!(summary.repos.is_empty() && summary.is_quiet());
     }

@@ -33,23 +33,17 @@ struct SourceDown: Error {}
 
 @MainActor
 final class WorktreesModelTests: XCTestCase {
-    static var root: URL {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        return url
-    }
-
     func goldenWorktrees() throws -> [Worktree] {
         try TadpoleCoding.makeDecoder().decode(
             RPCResponse<WorktreesListResult>.self,
-            from: Data(contentsOf: Self.root.appendingPathComponent("api/golden/worktrees.list.response.json"))
+            from: Data(contentsOf: goldenURL("worktrees.list.response.json"))
         ).result.worktrees
     }
 
     func notification<P: Codable & Sendable>(_ type: P.Type, _ name: String) throws -> P {
         try TadpoleCoding.makeDecoder().decode(
             RPCNotification<P>.self,
-            from: Data(contentsOf: Self.root.appendingPathComponent("api/golden/\(name)"))).params
+            from: Data(contentsOf: goldenURL(name))).params
     }
 
     /// Waits for the state itself, with no deadline (see `Wait`).

@@ -124,7 +124,7 @@ final class PageWidthTests: XCTestCase {
     }
 
     private func spaceSource() throws -> ScriptedSpaceSource {
-        let result: WorktreesListResult = try goldenResult("worktrees.list")
+        let result: WorktreesListResult = try golden("worktrees.list")
         return ScriptedSpaceSource(lists: [result.worktrees])
     }
 
@@ -203,7 +203,7 @@ final class PageWidthTests: XCTestCase {
     }
 
     func testCleanupUsesTheFullWidthAtEveryWindowWidth() async throws {
-        let performer = ScriptedCleanupPerformer(lists: [try goldenResult("cleanup.candidates")])
+        let performer = ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")])
         let model = makeWindowTestModel(emptyRepos: false, cleanup: performer)
         await model.repos.refresh()
         await model.openRepository("repo_a", section: .cleanup)

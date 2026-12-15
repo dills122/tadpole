@@ -30,13 +30,13 @@ The saving is disk space, not speed: creating a worktree takes a bit longer than
 
 ## Status
 
-**Early alpha, macOS on Apple silicon, built from source.** The maintainers use it on this repository's own worktrees: Orchestrator's `git worktree add` goes through the shim, and the [dogfood trial](docs/usability/dogfood-trial-1.md) passed (every Git command in the normal worker flow matched plain Git). A [passthrough check](docs/usability/passthrough-1.md) compared 3,926 command pairs against plain Git: no blocking difference, and every difference is listed and accounted for.
+**Early alpha for macOS on Apple silicon.** Download a [signed release](https://github.com/dills122/tadpole/releases) or build from source. The maintainers use it on this repository's own worktrees: Orchestrator's `git worktree add` goes through the shim, and the [dogfood trial](docs/usability/dogfood-trial-1.md) passed (every Git command in the normal worker flow matched plain Git). A [passthrough check](docs/usability/passthrough-1.md) compared 3,926 command pairs against plain Git: no blocking difference, and every difference is listed and accounted for.
 
 - **Git is the source of truth and plain Git is the test oracle.** Every behaviour is compared with what Git alone would do; any doubt hands the whole job to plain Git.
 - **One switch goes back.** `tadpole pause` sends the next worktree to plain Git; `tadpole release` lets go of a repository. Existing worktrees are ordinary files either way.
 - **Known problems:** repositories with submodules or with files Git transforms on checkout (filters, Git LFS) get plain Git and no sharing. (Fixed since the trial: a creation that failed once in about 12 and left a half-built worktree was a `git fetch` moving the start point mid-creation; that case now goes to plain Git, [#262](https://github.com/dills122/tadpole/issues/262), PR [#267](https://github.com/dills122/tadpole/pull/267). A repository with a `post-checkout` hook is no longer sent to plain Git: the shim runs the hook itself, PR [#315](https://github.com/dills122/tadpole/pull/315), [#183](https://github.com/dills122/tadpole/issues/183).)
-- **Released:** the first alpha, `v0.1.0-alpha.1`, a signed and notarized pre-release, was published on 2026-12-09. `tadpole setup` installs it, and can add login agents so the service starts again after a reboot ([#214](https://github.com/dills122/tadpole/issues/214), closed).
-- **Not there yet:** packaging follow-ups ([#177](https://github.com/dills122/tadpole/issues/177), [#230](https://github.com/dills122/tadpole/issues/230)), and Linux or Windows (APFS only, by design). The open items are in the [Alpha polish milestone](https://github.com/dills122/tadpole/milestone/1).
+- **Released:** the first alpha, `v0.1.0-alpha.1`, a signed and notarized pre-release, was published on 2026-12-09; `v0.1.0-alpha.2` followed on 2026-12-11 and `v0.1.0-alpha.3` on 2026-12-12 (all pre-releases, see [Releases](https://github.com/dills122/tadpole/releases)). `tadpole setup` installs the release it ships with, and can add login agents so the service starts again after a reboot ([#214](https://github.com/dills122/tadpole/issues/214), closed).
+- **Platform support.** Tadpole uses APFS on macOS. Linux and Windows are unsupported. See the [open milestones](https://github.com/dills122/tadpole/milestones) for open work.
 
 ## Quick start
 
@@ -78,7 +78,7 @@ flowchart TB
 
 1. **Shim.** A tiny program named `git`, first on the launcher's `PATH`, recognises a few `git worktree add` forms and passes everything else to real Git unchanged.
 2. **Eligibility.** Any doubt (submodules, LFS, sparse checkout, some hooks, an odd flag) becomes a reason to hand the job to plain Git.
-3. **Clone engine.** Each file is cloned from a sibling worktree into staging and checked against the Git object it must equal, then published. Every step is journaled, and nothing of yours is deleted on failure. Tadpole only cleans up its own staging, and in one case takes back a worktree it registered a moment earlier (still empty but for Git's own `.git` file) and the new branch Git made for it, then hands the request to plain Git ([trust page](docs/trust.md#3-what-does-it-do-on-my-mac)).
+3. **Clone engine.** Each file is cloned from a sibling worktree into staging and checked against the Git object it must equal, then published. Tadpole journals each step so it can recover from a failure. If a `git fetch` moves the starting commit during creation, Tadpole can undo its own registration and let plain Git try again. It removes the new folder only if Git’s `.git` file was the only entry and the folder is empty once that file is gone. Before deleting a newly created branch it checks that the branch still points to the commit Git registered ([trust page](docs/trust.md#3-what-does-it-do-on-my-mac)).
 4. **Real Git** registers the worktree and writes the index. Tadpole never writes the index.
 5. **Service and app.** A background service keeps a rebuildable registry, space accounting and reviewed cleanup. The menu bar app and the CLI only talk to it.
 

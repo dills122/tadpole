@@ -8,7 +8,8 @@
 # For each file it checks that:
 #   1. every relative Markdown link [text](path) points to a file or folder that exists;
 #   2. every #anchor (alone or after a path to a Markdown file) matches a heading there
-#      (GitHub's slug rule), or is a line anchor like #L10 on an existing file;
+#      (GitHub's slug rule), an explicit HTML anchor (<a id="..."> or <a name="...">),
+#      or is a line anchor like #L10 on an existing file;
 #   3. every repository path written in backticks (crates/..., docs/..., scripts/..., app/...,
 #      api/..., .github/...) exists; a path with * or < > is a pattern and is skipped;
 #   4. every claim marker holds. A marker is an HTML comment
@@ -33,8 +34,16 @@ check_file() {
         awk '/^[[:space:]]*(```|~~~)/ { f = !f; next } !f && /^#+ / { sub(/^#+ +/, ""); sub(/ +#+ *$/, ""); print }' "$1" |
             sed 's/\[\([^]]*\)\]([^)]*)/\1/g' | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9 _-]//g; s/ /-/g'
     }
+    # explicit_anchors <file>: HTML anchors (<a id="..."> or <a name="...">) links can target.
+    explicit_anchors() {
+        awk '/^[[:space:]]*(```|~~~)/ { f = !f; next } !f' "$1" |
+            grep -oE '<a[[:space:]][^>]*>' |
+            grep -oE "(id|name)=(\"[^\"]+\"|'[^']+')" |
+            sed -E "s/^(id|name)=[\"']//; s/[\"']\$//"
+    }
     has_anchor() { # has_anchor <markdown file> <anchor>
-        headings_slugs "$1" | grep -Eq -e "^$2(-[0-9]+)?$"
+        headings_slugs "$1" | grep -Eq -e "^$2(-[0-9]+)?$" && return 0
+        explicit_anchors "$1" | grep -Fxq -e "$2"
     }
 
     while IFS= read -r line || [ -n "$line" ]; do
@@ -49,8 +58,11 @@ check_file() {
             continue
         fi
 
-        local nocode link target path anchor tfile
+        local nocode link target path anchor tfile links
         nocode="$(printf '%s' "$line" | sed 's/`[^`]*`//g')"
+        # A variable, not `done < <(...)`: bash 3.2 (macOS /bin/bash) corrupts its heap inside
+        # this per-line loop and aborts (exit 134) once a file passes about 125 lines (#759).
+        links="$(printf '%s\n' "$nocode" | grep -oE '\]\([^)]+\)' || true)"
         while IFS= read -r link; do
             [ -n "$link" ] || continue
             target="${link#](}"; target="${target%)}"; target="${target%% *}"
@@ -67,15 +79,17 @@ check_file() {
                     esac ;;
                 esac
             fi
-        done < <(printf '%s\n' "$nocode" | grep -oE '\]\([^)]+\)')
+        done <<<"$links"
 
-        local span cp
+        local span cp spans
+        spans="$(printf '%s\n' "$line" | grep -oE '`(crates|docs|scripts|app|api|vfs|\.github)/[^ `]*`' || true)"
         while IFS= read -r span; do
+            [ -n "$span" ] || continue
             cp="${span//\`/}"
             case "$cp" in *'*'* | *'<'* | *'>'* | *'{'* | *'}'*) continue ;; esac
             cp="$(printf '%s' "$cp" | sed -E 's/:[0-9].*$//; s|/+$||')"
             [ -e "$base/$cp" ] || problem "path in code does not exist: $cp"
-        done < <(printf '%s\n' "$line" | grep -oE '`(crates|docs|scripts|app|api|vfs|\.github)/[^ `]*`')
+        done <<<"$spans"
     done <"$file"
     return "$bad"
 }
@@ -89,7 +103,7 @@ if [ "${1:-}" = "--self-test" ]; then
     ok() { echo "ok   $1"; }
     bad() { echo "FAIL $1" >&2; FAILS=$((FAILS + 1)); }
     mkdir -p "$SB/docs" "$SB/crates/x"
-    printf '# Other\n\n## Some heading, with `code`\n\ntext 3,926 pairs\n' >"$SB/docs/other.md"
+    printf '# Other\n\n<a id="decisions"></a>\n\n<a name="legacy-anchor"></a>\n\n```\n<a id="fenced-only"></a>\n```\n\n## Some heading, with `code`\n\ntext 3,926 pairs\n' >"$SB/docs/other.md"
     echo 'fn kill_matrix() {}' >"$SB/crates/x/a.rs"
 
     # expect <name> <expected exit> <message pattern or ""> <markdown body>
@@ -109,6 +123,12 @@ See `crates/x/a.rs` and `crates/x/*.rs`.
 <!-- check: kill_matrix | crates/x/a.rs -->'
     expect "a missing file is reported" 1 "missing.md" '# Page
 [a](missing.md)'
+    expect "a link to an explicit id anchor passes" 0 "" '# Page
+[a](other.md#decisions)'
+    expect "a link to an explicit name anchor passes" 0 "" '# Page
+[a](other.md#legacy-anchor)'
+    expect "an anchor inside a code fence is ignored" 1 "fenced-only" '# Page
+[a](other.md#fenced-only)'
     expect "a bad anchor in another file is reported" 1 "no-such-heading" '# Page
 [a](other.md#no-such-heading)'
     expect "a bad anchor in the same file is reported" 1 "#nope" '# Page
@@ -123,6 +143,22 @@ See `crates/x/gone.rs`.'
 ```
 [a](missing.md) `crates/none.rs`
 ```'
+
+    # A file that is not one of the two default documents goes through the normal run, and is
+    # long enough that bash 3.2's heap corruption in the checker's per-line loops used to abort
+    # the whole check before its summary (#759).
+    long="$SB/docs/long.md"
+    {
+        printf '# Long\n\n[gone](gone-long.md)\n'
+        for ((n = 1; n <= 200; n++)); do printf 'line %s\n' "$n"; done
+    } >"$long"
+    out="$(bash "$ROOT/scripts/test-docs-links.sh" "$long" 2>&1)"; rc=$?
+    if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'gone-long.md'; then
+        ok "a non-default file is checked normally and its problem is reported"
+    else
+        bad "a non-default file is checked normally and its problem is reported (exit $rc)"
+        printf '%s\n' "$out" | sed 's/^/     /' >&2
+    fi
 
     if [ "$FAILS" -ne 0 ]; then echo "test-docs-links self-test: $FAILS failed" >&2; exit 1; fi
     echo "test-docs-links self-test: all passed"

@@ -59,6 +59,83 @@ final class ReposRefreshOrderTests: XCTestCase {
         XCTAssertEqual(rows(m), 1, "the older answer arrived last and must not win")
     }
 
+    /// #754: `await refresh()` is "the list is current when I come back". A read that an event's newer read replaced
+    /// used to return at once, with the newer answer still on its way, so `AppModel.dialogClosed()` came back before
+    /// the removed repository left the list. It now returns when the newest read has landed.
+    func testASupersededReadComesBackOnlyWhenTheNewestAnswerHasLanded() async throws {
+        let first = Gate(), second = Gate()
+        let source = ScriptedReposSource([
+            .init(gate: first, result: .success(try answer(repos: 3))),
+            .init(gate: second, result: .success(try answer(repos: 1))),
+        ])
+        let m = ReposModel(source: source, status: try .seededFromGolden())
+        let older = Task { () -> Int in
+            await m.refresh()
+            return self.rows(m)
+        }
+        await first.reached()
+        let newer = Task { await m.refresh() }
+        await second.reached()
+        first.open()
+        // Let the older read's continuation run as far as it can while the newer read is still unanswered.
+        for _ in 0..<20 { await Task.yield() }
+        second.open()
+        let seenWhenOlderReturned = await older.value
+        await newer.value
+        XCTAssertEqual(seenWhenOlderReturned, 1, "the older refresh returned before the newest answer was applied")
+    }
+
+    /// A superseded read must not wait for ever on a newest read that was cancelled or stopped.
+    func testASupersededReadIsReleasedWhenTheNewestReadIsStopped() async throws {
+        let first = Gate(), second = Gate()
+        let source = ScriptedReposSource([
+            .init(gate: first, result: .success(try answer(repos: 3))),
+            .init(gate: second, result: .success(try answer(repos: 1))),
+        ])
+        let m = ReposModel(source: source, status: try .seededFromGolden())
+        let older = Task { await m.refresh() }
+        await first.reached()
+        let newer = Task { await m.refresh() }
+        await second.reached()
+        first.open()
+        for _ in 0..<20 { await Task.yield() }
+        m.stop()
+        second.open()
+        await older.value
+        await newer.value
+        XCTAssertEqual(rows(m), 0, "nothing is published after stop")
+    }
+
+    /// A read begun after `stop()` is dropped (`accepts` is false because of the stop, not because a newer read replaced
+    /// it). It must not wait for a newest read that is itself.
+    func testAReadBegunAfterStopReturnsInsteadOfWaitingOnItself() async throws {
+        let source = ScriptedReposSource([.init(result: .success(try answer(repos: 2)))])
+        let m = ReposModel(source: source, status: try .seededFromGolden())
+        m.stop()
+        await Wait.finishes("a refresh after stop") { await m.refresh() }
+        XCTAssertEqual(rows(m), 0, "nothing is published after stop")
+    }
+
+    /// A read that waits for the newest one is released when the newest was begun after a stop.
+    func testASupersededReadIsReleasedWhenTheNewestReadBeganAfterStop() async throws {
+        let first = Gate(), second = Gate()
+        let source = ScriptedReposSource([
+            .init(gate: first, result: .success(try answer(repos: 3))),
+            .init(gate: second, result: .success(try answer(repos: 1))),
+        ])
+        let m = ReposModel(source: source, status: try .seededFromGolden())
+        let older = Task { await m.refresh() }
+        await first.reached()
+        m.stop()
+        let newer = Task { await m.refresh() }
+        await second.reached()
+        first.open()
+        await Wait.finishes("the older read, while the newer one is still unanswered") { await older.value }
+        second.open()
+        await Wait.finishes("the newer read") { await newer.value }
+        XCTAssertEqual(rows(m), 0, "nothing is published after stop")
+    }
+
     /// The old read's timeout must not put a failure over a newer good answer.
     func testAnOlderFailureDoesNotMarkANewerGoodAnswerFailed() async throws {
         let gate = Gate()

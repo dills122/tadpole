@@ -193,7 +193,10 @@ impl Git {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testutil::TestRepo;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::testutil::{git_cmd, Scratch, TestRepo};
     use super::*;
 
     #[test]
@@ -222,6 +225,39 @@ mod tests {
         assert_eq!(g.rev_parse(&r.dir, "HEAD^{tree}").unwrap(), None);
         let unborn = TestRepo::unborn("rp-unborn");
         assert_eq!(unborn.git().rev_parse(&unborn.dir, "HEAD").unwrap(), None);
+    }
+
+    #[test]
+    fn rev_parse_empty_output_after_exit_zero_is_a_parse_error() {
+        let s = Scratch::new("rp-empty");
+        let program = s.path().join("fake-git");
+        fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = s.path().join("repo");
+        fs::create_dir(&dir).unwrap();
+        let g = Git::new().program(program).scrubbed(s.home());
+        assert!(matches!(
+            g.rev_parse(&dir, "HEAD"),
+            Err(GitError::Parse {
+                command: "rev-parse",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rev_parse_outside_a_repository_reports_exit_128() {
+        let s = Scratch::new("rp-outside");
+        let dir = s.path().join("not-a-repo");
+        fs::create_dir(&dir).unwrap();
+        let g = Git::new().scrubbed(s.home());
+        assert!(matches!(
+            g.rev_parse(&dir, "HEAD"),
+            Err(GitError::Failed {
+                code: Some(128),
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -269,6 +305,38 @@ mod tests {
     }
 
     #[test]
+    fn repo_paths_linked_worktree_with_newline_in_path() {
+        let r = TestRepo::with_commit("rp-paths-nl");
+        // A linked worktree whose path ends in a newline: the combined output
+        // splits into seven pieces, so repo_paths must take the fallback and
+        // keep the trailing newline in toplevel.
+        let w = r.scratch.path().join("linked\n");
+        r.g(&["worktree", "add", "-q", "--detach", w.to_str().unwrap()]);
+        let g = r.git();
+        let linked = g.repo_paths(&w).unwrap();
+        assert_eq!(linked.toplevel, Some(w.clone()));
+        assert_eq!(linked.common_dir, r.dir.join(".git"));
+        assert_ne!(linked.git_dir, linked.common_dir);
+        assert!(!linked.is_bare);
+
+        let raw = git_cmd(
+            &r.home(),
+            &w,
+            &["rev-parse", "--path-format=absolute", "--git-dir"],
+        )
+        .output()
+        .unwrap();
+        assert!(
+            raw.status.success(),
+            "raw git rev-parse --git-dir failed: {}",
+            String::from_utf8_lossy(&raw.stderr)
+        );
+        let out = String::from_utf8(raw.stdout).unwrap();
+        let raw_git_dir = out.strip_suffix('\n').unwrap_or(&out);
+        assert_eq!(linked.git_dir, PathBuf::from(raw_git_dir));
+    }
+
+    #[test]
     fn ancestry_true_false_same_and_unknown() {
         let r = TestRepo::with_commit("rp-anc");
         let first = r.head();
@@ -295,6 +363,10 @@ mod tests {
             g.merge_base_is_ancestor(&r.dir, "--all", &second),
             Err(GitError::Refused(_))
         ));
+        assert!(matches!(
+            g.merge_base_is_ancestor(&r.dir, "main", "--all"),
+            Err(GitError::Refused(_))
+        ));
     }
 
     #[test]
@@ -310,5 +382,8 @@ mod tests {
         let linked_index = g.git_path(&w, "index").unwrap();
         assert_ne!(linked_index, r.dir.join(".git/index"));
         assert!(linked_index.starts_with(r.dir.join(".git/worktrees")));
+        for bad in ["--all", "-h"] {
+            assert!(matches!(g.git_path(&r.dir, bad), Err(GitError::Refused(_))));
+        }
     }
 }

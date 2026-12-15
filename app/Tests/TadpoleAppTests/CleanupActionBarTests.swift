@@ -4,6 +4,7 @@ import XCTest
 @testable import TadpoleCleanup
 import TadpoleClient
 @testable import TadpoleApp
+import TadpoleTestSupport
 
 /// The real page, in a window never ordered on screen. No app, daemon or live repository is used.
 @MainActor
@@ -86,7 +87,7 @@ final class CleanupActionBarTests: XCTestCase {
     }
 
     private func makeModel() async throws -> (AppModel, ScriptedCleanupPerformer, CleanupModel) {
-        let candidates: CandidatesResult = try goldenResult("cleanup.candidates") { r in
+        let candidates: CandidatesResult = try golden("cleanup.candidates") { r in
             let base = (r["candidates"] as! [[String: Any]])[0]
             r["candidates"] = (0..<3).map { i -> [String: Any] in
                 var candidate = base

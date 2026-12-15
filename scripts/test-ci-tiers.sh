@@ -58,6 +58,7 @@ check() {
 
 echo "-- the clone path runs the clone tier"
 check "crates/core/src/clone/" "fast clone" 'echo x >>crates/core/src/clone/a.rs'
+check "crates/core/src/deps/ only" "fast clone" 'mkdir -p crates/core/src/deps/pm && echo x >crates/core/src/deps/pm/a.rs'
 check "crates/core/src/git/" "fast clone" 'echo x >>crates/core/src/git/a.rs'
 check "crates/git-shim/" "fast clone" 'echo x >>crates/git-shim/src/a.rs'
 check "crates/conformance/" "fast clone" 'echo x >>crates/conformance/tests/a.rs'
@@ -145,6 +146,26 @@ tiers_gate "an unlisted library" fail "pkg-b lib" \
     "pkg-a lib /x /x/lib" "pkg-a bin:tool /x /x/tool" "pkg-b lib /y /y/lib"
 tiers_gate "no targets at all (cargo gave nothing)" fail "" ""
 
+# Check the manual scroll command without running Swift or measuring performance in CI (#711).
+# A distinct exit code proves the command both enabled the budgets and surfaced a failing test.
+cat >"$SCRATCH/swift" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[[ "$1" == test && "$*" == *" -c release "* && "$*" == *" -Xswiftc -enable-testing "* ]]
+[[ "$*" == *" --filter ScrollCost" && "${TADPOLE_SCROLL_BUDGETS:-}" == 1 && -z "${TADPOLE_SCROLL_ROWS+x}" ]]
+exit 42
+STUB
+chmod +x "$SCRATCH/swift" || exit 2
+scroll_status=0
+PATH="$SCRATCH:$PATH" TADPOLE_SCROLL_BUDGETS=0 TADPOLE_SCROLL_ROWS=bogus \
+    "$CHECK" scroll >"$SCRATCH/scroll.log" 2>&1 || scroll_status=$?
+if [ "$scroll_status" -eq 42 ]; then
+    echo "ok   scroll enables the release budgets with standard rows and propagates failure"
+else
+    echo "FAIL scroll command returned $scroll_status, expected the test double's exit 42"
+    FAILS=$((FAILS + 1))
+fi
+
 # The Swift warnings ratchet (scripts/lib-swift-warnings.sh, swift-arch WP6). It lives in this script because
 # this one already runs in the `changes` CI job; a separate script would run nowhere.
 # shellcheck source=lib-swift-warnings.sh
@@ -175,6 +196,9 @@ ratchet_case "an error line is not a warning" pass 0 "$W/A.swift:1:2: error: x"
 ratchet_case "below the baseline passes (and says to lower it)" pass 3 "$W/A.swift:1:2: warning: x"
 ratchet_case "the committed baseline fails on one more site than it" fail "$SWIFT_WARNING_BASELINE" \
     "$(i=0; while [ "$i" -le "$SWIFT_WARNING_BASELINE" ]; do echo "$W/A.swift:$i:1: warning: x"; i=$((i + 1)); done)"
+
+# The worker wrapper around check.sh has its own isolated slot and signal tests.
+"$ROOT/scripts/test-heavy.sh" || exit 1
 
 if [ "$FAILS" -ne 0 ]; then
     echo "$FAILS case(s) failed" >&2

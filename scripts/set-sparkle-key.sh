@@ -37,6 +37,8 @@ die() { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=lib-sparkle.sh
 . "$HERE/scripts/lib-sparkle.sh"
+# shellcheck source=lib-safe-tmp.sh
+. "$HERE/scripts/lib-safe-tmp.sh"
 
 [ "${#BACKUPS[@]}" -gt 0 ] || [ "$BACKED" = 1 ] || die "name where the offline backup goes (--backup-to /Volumes/<a backup disk>, once per disk; two disks are advised), or say --already-backed-up if you made your backups yourself."
 COMMITTED="$(sparkle_public_key "$HERE")"
@@ -61,8 +63,8 @@ gh auth status >/dev/null 2>&1 || die "gh is not logged in (run: gh auth login)"
 gh api "repos/$REPO/environments/$ENVNAME" >/dev/null 2>&1 || die "the '$ENVNAME' environment does not exist on $REPO (docs/release.md, 'One-time setup')."
 
 # --- the key, in a private temporary folder that is always removed
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/tadpole-sparkle-key.XXXXXX")"; chmod 700 "$TMP"
-trap 'rm -rf "$TMP"' EXIT INT TERM
+TMP="$(safe_tmp_dir tadpole-sparkle-key)" || die "cannot make a scratch folder"; chmod 700 "$TMP"
+trap 'safe_rm_rf "$TMP"' EXIT INT TERM
 KEYFILE="$TMP/key"; umask 077
 if [ -n "$FROM" ]; then
   [ -f "$FROM" ] || die "no file at: $FROM"

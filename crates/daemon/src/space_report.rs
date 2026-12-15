@@ -628,6 +628,23 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_scan_expires_at_exactly_the_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let ttl = Duration::from_secs(10);
+        let (clock, r) = fake_reporter(ttl, Duration::ZERO);
+        r.state_of(&repo, &both, &a);
+        assert_eq!(r.scans(), 1);
+        clock.advance(ttl - Duration::from_secs(1));
+        r.state_of(&repo, &both, &a);
+        assert_eq!(r.scans(), 1, "one second before the TTL it is still fresh");
+        clock.advance(Duration::from_secs(1));
+        r.state_of(&repo, &both, &a);
+        assert_eq!(r.scans(), 2, "at exactly the TTL the cached scan is stale");
+    }
+
+    #[test]
     fn a_scan_that_outlasts_the_ttl_is_still_reused_by_the_next_worktree_of_the_list() {
         let dir = tempfile::tempdir().unwrap();
         let (repo, a, b) = two_worktrees(dir.path());
@@ -900,6 +917,31 @@ mod tests {
 
     fn repo_wt(_r: &RepoRecord) -> WorktreeRecord {
         wt("wt_a", std::path::Path::new("/nonexistent/a"))
+    }
+
+    #[test]
+    fn the_cache_is_cleared_when_a_65th_repository_would_overflow_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_seen, r) = recording_reporter();
+        let w = wt("wt_a", std::path::Path::new("/nonexistent/a"));
+        let repo_n = |i: usize| {
+            let mut r = repo(dir.path());
+            r.common_dir = dir.path().join(format!("common_{i}"));
+            r
+        };
+        for i in 0..64 {
+            r.state_of(&repo_n(i), std::slice::from_ref(&w), &w);
+        }
+        assert_eq!(r.scans(), 64);
+        // Exactly 64 repositories fit: the first one is still a cache hit.
+        r.state_of(&repo_n(0), std::slice::from_ref(&w), &w);
+        assert_eq!(r.scans(), 64, "the 64th repository still fits");
+        // A 65th distinct repository clears the cache before inserting itself.
+        r.state_of(&repo_n(64), std::slice::from_ref(&w), &w);
+        assert_eq!(r.scans(), 65);
+        // Repository 0 was evicted by the clear, so asking again rescans it.
+        r.state_of(&repo_n(0), std::slice::from_ref(&w), &w);
+        assert_eq!(r.scans(), 66, "the cache cleared at MAX_CACHED_REPOS (64)");
     }
 
     #[test]

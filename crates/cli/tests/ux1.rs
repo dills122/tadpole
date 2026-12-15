@@ -4,6 +4,8 @@
 //! Everything runs in temp directories against the golden-replay daemon or a fake `tadpoled`
 //! script. Nothing is installed, no PATH or Git config is touched outside the child process
 //! under test, and every service started is stopped (also when a test fails).
+#[path = "../../test_child.rs"]
+mod test_child;
 
 mod support;
 
@@ -755,7 +757,7 @@ const FAKE_DAEMON: &str = "#!/bin/sh\n\
     echo \"$@\" > \"$(dirname \"$0\")/args\"\n\
     sleep 60 &\n\
     pid=$!\n\
-    trap 'kill $pid 2>/dev/null; exit 0' TERM\n\
+    trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null; exit 0' TERM\n\
     wait\n";
 
 /// Stops whatever service lives in `dir` when dropped, so a failed assertion leaks nothing.
@@ -973,10 +975,8 @@ fn service_stop_leaves_a_stranger_alone() {
     let w = World::new();
     let dir = w.root().join("svc");
     fs::create_dir_all(&dir).unwrap();
-    let mut sleeper = std::process::Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .unwrap();
+    let mut sleeper =
+        crate::test_child::TestChild::spawn(std::process::Command::new("sleep").arg("30"));
     fs::write(dir.join("tadpoled.pid"), format!("{}\n", sleeper.id())).unwrap();
     let none = w.root().join("none.sock");
     let run = tadpole(
@@ -985,8 +985,7 @@ fn service_stop_leaves_a_stranger_alone() {
         None,
     );
     let alive = sleeper.try_wait().unwrap().is_none();
-    let _ = sleeper.kill();
-    let _ = sleeper.wait();
+    drop(sleeper);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert!(alive, "the unrelated process was not signalled");
     assert!(run.stdout.contains("not running"), "{}", run.stdout);

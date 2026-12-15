@@ -186,23 +186,14 @@ mod tests {
                 .prefix("tp-img-")
                 .tempdir()
                 .unwrap();
-            let img = dir.path().join("vol.dmg");
+            let img = dir.path().join("vol.sparseimage");
             let mount = dir.path().join("mnt");
             fs::create_dir(&mount).unwrap();
-            let st = Command::new("hdiutil")
-                .args(["create", "-quiet", "-size", "16m", "-fs", fs_name])
-                .args(["-volname", "tpprobe"])
-                .arg(&img)
-                .status()
-                .expect("hdiutil create");
-            assert!(st.success(), "hdiutil create {fs_name}");
-            let st = Command::new("hdiutil")
-                .args(["attach", "-quiet", "-nobrowse", "-noverify", "-mountpoint"])
-                .arg(&mount)
-                .arg(&img)
-                .status()
-                .expect("hdiutil attach");
-            assert!(st.success(), "hdiutil attach {fs_name}");
+            // The shared helper asks again when `hdiutil` says "Resource busy" and runs one create at a time (#457).
+            tadpole_conformance::physical::create_and_attach_image_as(
+                &img, &mount, 16, "tpprobe", fs_name,
+            )
+            .unwrap_or_else(|e| panic!("{fs_name} image: {e}"));
             Image { mount, _dir: dir }
         }
 

@@ -47,7 +47,8 @@ public enum Wait {
         let finished = await withCheckedContinuation { (answer: CheckedContinuation<Bool, Never>) in
             let once = Once(answer)
             let guardTask = Task {
-                try? await Task.sleep(for: hangGuard)
+                // Cancellation means the body returned. Only an elapsed guard can report a hang.
+                do { try await Task.sleep(for: hangGuard) } catch { return }
                 once.resume(false)
             }
             Task {

@@ -239,7 +239,8 @@ fn a_line_already_there_is_only_recorded_and_the_file_is_not_touched() {
     let body = format!("# mine\n{ZSH_LINE}\nalias g=git\n");
     fs::write(&zprofile, &body).unwrap();
     let fake = claude_desktop(home.path());
-    // `--yes` without `--add-path-line` is enough: nothing is added to the shell file.
+    // S128: accepting defaults alone cannot add a launcher dependency.
+    let before = install_bytes(home.path());
     let out = setup(
         &fake,
         "claude_desktop",
@@ -248,6 +249,10 @@ fn a_line_already_there_is_only_recorded_and_the_file_is_not_touched() {
             ..WireOptions::default()
         },
     );
+    assert_eq!(out.json["outcome"], "skipped");
+    assert_eq!(install_bytes(home.path()), before);
+    assert_eq!(fs::read_to_string(&zprofile).unwrap(), body);
+    let out = setup(&fake, "claude_desktop", app_yes());
     assert_eq!(out.json["outcome"], "done", "{}", out.text);
     assert_eq!(
         statuses(&out),
@@ -543,6 +548,24 @@ fn undo_removes_exactly_what_setup_added_and_the_file_it_made() {
 }
 
 #[test]
+fn published_line_sync_failure_keeps_the_launcher_record_and_reports_change() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    crate::setup::shell_inventory::write::FAIL_DIR_SYNC.with(|fail| fail.set(true));
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert!(record(home.path()).launchers.contains_key("claude_desktop"));
+    assert!(fs::read_to_string(home.path().join(".zprofile"))
+        .unwrap()
+        .contains(ZSH_LINE));
+    assert_eq!(out.json["changed"], true, "{}", out.text);
+    assert!(!out.text.contains("could not be put back"));
+    let undo = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(undo.code, exit::OK, "{}", undo.text);
+    assert!(!home.path().join(".zprofile").exists());
+}
+
+#[test]
 fn undo_puts_a_users_file_back_byte_for_byte_and_keeps_its_mode() {
     let home = set_up_home();
     let zprofile = home.path().join(".zprofile");
@@ -556,8 +579,7 @@ fn undo_puts_a_users_file_back_byte_for_byte_and_keeps_its_mode() {
         format!("# mine\nexport A=1\n{ZSH_LINE}\n")
     );
     undo(&fake, "claude_desktop", app_yes());
-    // The newline setup added before its line stays: the line itself is what is removed.
-    assert_eq!(fs::read(&zprofile).unwrap(), b"# mine\nexport A=1\n");
+    assert_eq!(fs::read(&zprofile).unwrap(), body);
     assert_eq!(
         fs::metadata(&zprofile).unwrap().permissions().mode() & 0o7777,
         0o600
@@ -620,6 +642,7 @@ fn a_line_tadpole_setup_added_is_left_for_uninstall() {
         line: ZSH_LINE.into(),
         created: true,
         by_launchers: false,
+        added_newline: None,
     });
     m.save(&home.path().join(".tadpole/install.json")).unwrap();
     let fake = claude_desktop(home.path());
@@ -837,9 +860,9 @@ fn without_a_known_shell_the_recorded_line_is_reused() {
 }
 
 #[test]
-fn the_record_is_written_before_the_line_and_put_back_when_the_line_fails() {
+fn a_directory_in_place_of_the_profile_stops_before_recording() {
     let home = set_up_home();
-    // A folder where the shell file should be: appending to it fails after the record is saved.
+    // A folder where the shell file should be must fail during preflight.
     fs::create_dir(home.path().join(".zprofile")).unwrap();
     let fake = claude_desktop(home.path());
     let before = install_bytes(home.path());
@@ -851,10 +874,9 @@ fn the_record_is_written_before_the_line_and_put_back_when_the_line_fails() {
         .collect();
     assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
     assert_eq!(out.code, exit::FAILURE);
-    assert_eq!(
-        renames.len(),
-        2,
-        "the record first, then the record put back: {renames:?}"
+    assert!(
+        renames.is_empty(),
+        "preflight changed the record: {renames:?}"
     );
     assert_eq!(install_bytes(home.path()), before);
 }
@@ -871,6 +893,7 @@ fn a_setup_cut_off_after_its_record_is_settled_by_undo_or_finished_by_a_retry() 
             line: ZSH_LINE.into(),
             created: true,
             by_launchers: true,
+            added_newline: None,
         });
         m.launchers.insert(
             "claude_desktop".into(),
@@ -1021,7 +1044,7 @@ fn remove_line_takes_the_line_out_of_crlf_unterminated_and_mixed_files_582() {
         let f = dir.path().join(format!("rc{n}"));
         fs::write(&f, before).unwrap();
         assert_eq!(
-            remove_line(&f, "LINE", false),
+            remove_line(&f, "LINE", false, None),
             Ok(Removal::Removed),
             "case {n}"
         );
@@ -1518,4 +1541,100 @@ fn a_shim_changed_while_setup_asks_stops_it_with_nothing_written_g4() {
     );
     assert_eq!(install_bytes(home.path()), before);
     assert!(!home.path().join(".zprofile").exists());
+}
+
+#[test]
+fn singleton_launcher_commands_cannot_overwrite_pending_shell_records() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let mut m = record(home.path());
+    let mut records = m.shell_records();
+    records.pending = Some(serde_json::json!({"unknown": "future operation"}));
+    m.records = Some(records);
+    m.save(&home.path().join(".tadpole/install.json")).unwrap();
+    let before = install_bytes(home.path());
+    for out in [
+        setup(&fake, "claude_desktop", app_yes()),
+        undo(&fake, "all", app_yes()),
+    ] {
+        assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+        assert_eq!(install_bytes(home.path()), before);
+        assert!(!home.path().join(".zprofile").exists());
+    }
+}
+
+#[test]
+fn list_and_verify_keep_all_versioned_dependencies() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let mut m = record(home.path());
+    let mut records = m.shell_records();
+    let mut files = std::collections::BTreeSet::new();
+    for shell in [Shell::Zsh, Shell::Fish] {
+        let file = shell.file(home.path()).display().to_string();
+        files.insert(file.clone());
+        records.lines.insert(
+            file,
+            crate::setup::manifest::records::Line {
+                shell: Some(shell),
+                line: shell.line().into(),
+                created: false,
+                setup: false,
+                origin: crate::setup::manifest::records::Origin::External,
+                placement: None,
+            },
+        );
+    }
+    records.launchers.insert(
+        "claude_desktop".into(),
+        crate::setup::manifest::records::Dependency {
+            files,
+            unresolved: None,
+            set_up_at: "then".into(),
+            relaunch_required: true,
+        },
+    );
+    m.records = Some(records);
+    m.save(&home.path().join(".tadpole/install.json")).unwrap();
+    let before = install_bytes(home.path());
+    for out in [
+        super::list_with(&fake, None, false).unwrap(),
+        super::verify_with(&fake, None, "claude_desktop").unwrap(),
+    ] {
+        let row = out.json["launchers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "claude_desktop")
+            .unwrap();
+        let wired = &row["wired"];
+        assert_eq!(
+            wired["files"],
+            serde_json::json!(["~/.config/fish/config.fish", "~/.zprofile"])
+        );
+        assert_eq!(wired["set_up_at"], "then");
+        assert_eq!(wired["relaunch_required"], true);
+        assert_eq!(wired["mechanism"], "path_line");
+        assert_eq!(install_bytes(home.path()), before);
+    }
+}
+
+#[test]
+fn sharing_a_link_does_not_block_a_record_only_undo() {
+    let home = set_up_home();
+    let h = home.path();
+    let fake = claude_desktop(h);
+    setup(&fake, "claude_desktop", app_yes());
+    let rc = h.join(".zprofile");
+    let actual = h.join("real");
+    fs::rename(&rc, &actual).unwrap();
+    std::os::unix::fs::symlink(&actual, &rc).unwrap();
+    let mut m = record(h);
+    m.path_line.as_mut().unwrap().by_launchers = false;
+    m.save(&h.join(".tadpole/install.json")).unwrap();
+    let out = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert!(record(h).launchers.is_empty());
+    assert!(rc.is_symlink());
+    assert_eq!(fs::read_to_string(actual).unwrap(), format!("{ZSH_LINE}\n"));
 }

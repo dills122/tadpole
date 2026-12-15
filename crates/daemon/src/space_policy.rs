@@ -424,6 +424,8 @@ mod tests {
             json!({"mode": "decline"}),
             json!({"mode": "decline", "volume_minimums": [{"volume_id": "vol_1"}]}),
             json!({"mode": "decline", "volume_minimums": [{"volume_id": "vol_1", "minimum_free_bytes": -1}]}),
+            json!({"mode": "decline", "volume_minimums": [{"minimum_free_bytes": 1}]}),
+            json!({"mode": "decline", "volume_minimums": [{"volume_id": 1, "minimum_free_bytes": 1}]}),
         ] {
             assert!(Policy::from_setting(Some(&bad)).is_err(), "{bad}");
         }
@@ -434,6 +436,23 @@ mod tests {
         let p = policy("decline", &[("vol_2a", 10 * MIB)]);
         assert_eq!(p.minimum_for(VOL), Some(10 * MIB));
         assert_eq!(p.minimum_for(OTHER), None);
+    }
+
+    #[test]
+    fn a_later_minimum_for_the_same_volume_replaces_an_earlier_one() {
+        let dup = json!({
+            "mode": "decline",
+            "volume_minimums": [
+                {"volume_id": "vol_2a", "minimum_free_bytes": 1},
+                {"volume_id": "vol_2a", "minimum_free_bytes": 2},
+            ],
+        });
+        let p = Policy::from_setting(Some(&dup)).unwrap();
+        assert_eq!(
+            p.minimum_for(VOL),
+            Some(2),
+            "a later entry for the same volume replaces an earlier one"
+        );
     }
 
     // --- warn mode ------------------------------------------------------------------

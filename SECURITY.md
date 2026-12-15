@@ -4,11 +4,9 @@ Tadpole is an alpha. It runs a background service and a `git` shim on your machi
 
 ## How to report a vulnerability
 
-Use GitHub's **private vulnerability reporting**: open this repository's **Security** tab, choose **Report a vulnerability**, and fill in the form. Only the maintainers can see it. Please do not open a public issue or pull request for a vulnerability.
+Use GitHub's **private vulnerability reporting**: open this repository's **Security** tab, choose **Report a vulnerability**, and fill in the form. This is the only reporting route. Only the maintainers can see it. Please do not open a public issue or pull request for a vulnerability.
 
-**If you do not see a Report a vulnerability button,** the maintainers have not switched the form on yet. Please do not post details publicly. Open an issue that says only that you have a security report (no details), and a maintainer will try to arrange a private channel; this is best effort.
-
-**If you cannot use GitHub's form** (for example you have no GitHub account): <!-- OWNER: replace the next line with the contact line you want published, or delete this paragraph. Never publish an address without the owner's word. --> `[OWNER TO FILL IN: contact line for reporters without a GitHub account]`
+**If you do not see a Report a vulnerability button,** the form is on; open [the advisory form](https://github.com/dills122/tadpole/security/advisories/new) directly. You need a GitHub account to use it. Please do not post details publicly.
 
 Useful details: what you did, what you expected, what happened, the macOS and Git versions, the Tadpole version (the `tadpole trust` report prints it), and whether your data or files outside the worktree were affected.
 

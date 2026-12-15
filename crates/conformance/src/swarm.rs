@@ -469,6 +469,9 @@ pub struct HalfBuilt {
     pub last: Duration,
     pub max_missing: usize,
     pub sightings: u64,
+    /// What `inspect` answered at the first sighting, for an `unflagged` one (empty for the others): it tells a
+    /// backend that said "ready" or "unknown" from one that could not answer (#735).
+    pub claim: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1197,7 +1200,7 @@ struct ObserverCx<'a> {
 fn observe(cx: &ObserverCx<'_>, done: &AtomicBool, interval: Duration) -> Observation {
     let mut obs = Observation::default();
     let mut seen: BTreeMap<(PathBuf, &'static str), HalfBuilt> = BTreeMap::new();
-    let mut note = |path: &Path, via: &'static str, missing: usize, at: Duration| {
+    let mut note = |path: &Path, via: &'static str, missing: usize, at: Duration, claim: &str| {
         let e = seen
             .entry((path.to_path_buf(), via))
             .or_insert_with(|| HalfBuilt {
@@ -1207,6 +1210,7 @@ fn observe(cx: &ObserverCx<'_>, done: &AtomicBool, interval: Duration) -> Observ
                 last: at,
                 max_missing: 0,
                 sightings: 0,
+                claim: claim.to_string(),
             });
         e.last = at;
         e.max_missing = e.max_missing.max(missing);
@@ -1232,7 +1236,7 @@ fn observe(cx: &ObserverCx<'_>, done: &AtomicBool, interval: Duration) -> Observ
                 match cx.expected.get(p) {
                     Some(exp) => {
                         if let Some(m) = missing_count(p, exp).filter(|m| *m > 0) {
-                            note(p, "git-list", m, at);
+                            note(p, "git-list", m, at, "");
                         }
                     }
                     None => {
@@ -1262,13 +1266,17 @@ fn observe(cx: &ObserverCx<'_>, done: &AtomicBool, interval: Duration) -> Observ
             let Some(m) = missing_count(p, exp).filter(|m| *m > 0) else {
                 continue;
             };
-            note(p, "filesystem", m, at);
+            note(p, "filesystem", m, at, "");
             let pending = matches!(
                 &claim,
                 Ok(r) if matches!(r.coverage, Coverage::Pending { .. })
             );
             if !pending {
-                note(p, "unflagged", m, at);
+                let said = match &claim {
+                    Ok(r) => format!("{:?}", r.coverage),
+                    Err(e) => format!("error: {e}"),
+                };
+                note(p, "unflagged", m, at, &said);
             }
         }
         if last {
@@ -1571,12 +1579,20 @@ fn judge_s3(
         report.subject_half_built.push(h.clone());
         fail.push(format!(
             "subject: a worktree was visible before it was complete (via {}, {} sightings, \
-             up to {} items missing, from {:.1} ms to {:.1} ms into the burst)",
+             up to {} items missing, from {:.1} ms to {:.1} ms into the burst; {}{})",
             h.via,
             h.sightings,
             h.max_missing,
             ms(h.first),
-            ms(h.last)
+            ms(h.last),
+            h.path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            if h.claim.is_empty() {
+                String::new()
+            } else {
+                format!(", inspect said {}", h.claim)
+            }
         ));
     }
 
@@ -1659,39 +1675,10 @@ fn remount(vol: &IsolatedVolume) -> Result<(), String> {
         .ok_or("cannot find the volume's image to remount it")?;
     // SAFETY: sync takes no arguments.
     unsafe { libc::sync() };
-    let run = |args: &[&std::ffi::OsStr]| -> Result<(), String> {
-        let out = Command::new("hdiutil")
-            .args(args)
-            .output()
-            .map_err(|e| format!("hdiutil: {e}"))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "hdiutil {} failed: {}",
-                args[0].to_string_lossy(),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))
-        }
-    };
-    let mut detached = Err("not tried".to_string());
-    for _ in 0..6 {
-        detached = run(&["detach".as_ref(), mount.as_os_str()]);
-        if detached.is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    detached?;
-    run(&[
-        "attach".as_ref(),
-        "-nobrowse".as_ref(),
-        "-noverify".as_ref(),
-        "-noautoopen".as_ref(),
-        "-mountpoint".as_ref(),
-        mount.as_os_str(),
-        image.as_os_str(),
-    ])
+    // The shared helpers ask again while `hdiutil` answers "Resource busy", wait for the detach to be confirmed and take
+    // one volume operation at a time; the loop and the fixed pause that stood here did none of that (#465 F1).
+    physical::detach_and_confirm(mount, &image)?;
+    physical::attach_image(&image, mount).map_err(|e| e.to_string())
 }
 
 fn compare_trees(fail: &mut Vec<String>, what: &str, oracle_wt: &Path, subject_wt: &Path) {
@@ -3196,6 +3183,20 @@ mod tests {
         assert_eq!(missing_count(&wt, &exp), Some(0));
     }
 
+    /// #465 F1: a cold run detaches and attaches the volume's image again through the shared helpers. What is on the
+    /// volume stays, and the mount point stays the same.
+    #[test]
+    fn remount_keeps_the_volume_contents_and_the_mount_point() {
+        let Some(vol) = IsolatedVolume::create_or_skip("remount_keeps_the_volume_contents", 64)
+        else {
+            return;
+        };
+        let file = vol.mount_path().join("kept.txt");
+        fs::write(&file, "still here").unwrap();
+        remount(&vol).expect("remount");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "still here");
+    }
+
     /// Runs the closures it is given one at a time and remembers how many ran
     /// at once. The test doubles below wrap plain Git and are not the thing
     /// under test where `git worktree add` is concerned: Git itself, run 10
@@ -3372,6 +3373,27 @@ mod tests {
             "{report}"
         );
         assert!(!report.subject_half_built.is_empty());
+        // #735: the failure names the worktree and what `inspect` answered, so one sighting can be told apart from
+        // another without a second run.
+        let said = report
+            .failures
+            .iter()
+            .find(|f| f.contains("(via unflagged"))
+            .expect("the unflagged half-built failure");
+        assert!(said.contains(", inspect said "), "{said}");
+        let h = report
+            .subject_half_built
+            .iter()
+            .find(|h| h.via == "unflagged")
+            .expect("an unflagged sighting");
+        assert!(
+            !h.claim.is_empty(),
+            "an unflagged sighting records the claim"
+        );
+        assert!(
+            said.contains(&*h.path.file_name().unwrap().to_string_lossy()),
+            "{said}"
+        );
     }
 
     /// Plain Git, then every tracked file replaced by a hard link to the main

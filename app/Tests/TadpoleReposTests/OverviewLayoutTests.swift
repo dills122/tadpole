@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 import TadpoleClient
 @testable import TadpoleRepos
+import TadpoleTestSupport
 
 /// UI-3 (docs/design/app-ui.md 4.6.2): the Overview as cards. A card is at least 64 pt tall, its
 /// chevron sits on its trailing edge and its actions menu just left of it, cards do not overlap, and
@@ -10,14 +11,8 @@ import TadpoleClient
 /// layout, read from frames after a layout pass.
 @MainActor
 final class OverviewLayoutTests: XCTestCase {
-    static var root: URL {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        return url
-    }
-
     func list(_ edit: (inout [String: Any]) -> Void = { _ in }) throws -> ReposListResult {
-        let data = try Data(contentsOf: Self.root.appendingPathComponent("api/golden/repos.list.response.json"))
+        let data = try Data(contentsOf: goldenURL("repos.list.response.json"))
         var result = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])["result"] as! [String: Any]
         edit(&result)
         return try TadpoleCoding.makeDecoder().decode(

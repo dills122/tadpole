@@ -174,12 +174,10 @@ expect_fail "another framework next to Sparkle fails the updates check" "$D/extr
 
 # A flag with no value is refused at once (it must not loop).
 refuses_fast() {
-    local d="$1" pid rc; shift
-    "$@" >/dev/null 2>&1 &
-    pid=$!
-    for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-    if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; bad "$d (it hung)"; return; fi
-    wait "$pid"; rc=$?
+    local d="$1" rc; shift
+    python3 -I "$ROOT/scripts/check-children.py" --timeout 5 "$@" >/dev/null 2>&1
+    rc=$?
+    if [ "$rc" = 124 ]; then bad "$d (it hung)"; return; fi
     if [ "$rc" = 2 ]; then ok "$d"; else bad "$d (exit $rc, want 2)"; fi
 }
 refuses_fast "--sums with no value is refused" "$VERIFY" "$D/u/Tadpole-$VER-unsigned.dmg" --sums

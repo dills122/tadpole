@@ -116,6 +116,42 @@ fn an_unreadable_sidecar_is_ignored_not_trusted() {
 }
 
 #[test]
+fn a_negative_sidecar_value_is_ignored_not_trusted() {
+    let d = Dirs::new();
+    let mut reg = d.open();
+    fs::write(sidecar_path(&d.db()), "-5\n").unwrap();
+    assert_eq!(ensure(&d.db(), &mut reg, 2_000, None).unwrap(), 2_000);
+    assert_eq!(reg.installed_at().unwrap(), Some(2_000));
+    assert_eq!(
+        fs::read_to_string(sidecar_path(&d.db())).unwrap().trim(),
+        "2000"
+    );
+}
+
+#[test]
+fn a_recorded_registry_date_wins_over_a_disagreeing_sidecar() {
+    let d = Dirs::new();
+    let mut reg = d.open();
+    ensure(&d.db(), &mut reg, 1_000, None).unwrap();
+    fs::write(sidecar_path(&d.db()), "500\n").unwrap();
+    assert_eq!(ensure(&d.db(), &mut reg, 9_000, None).unwrap(), 1_000);
+    assert_eq!(reg.installed_at().unwrap(), Some(1_000));
+}
+
+#[test]
+fn a_sidecar_that_cannot_be_written_is_logged_not_fatal() {
+    let d = Dirs::new();
+    let mut reg = d.open();
+    let side = sidecar_path(&d.db());
+    fs::create_dir(&side).unwrap();
+    assert_eq!(ensure(&d.db(), &mut reg, 2_000, None).unwrap(), 2_000);
+    assert_eq!(reg.installed_at().unwrap(), Some(2_000));
+    fs::remove_dir(&side).unwrap();
+    assert_eq!(ensure(&d.db(), &mut reg, 9_000, None).unwrap(), 2_000);
+    assert_eq!(fs::read_to_string(&side).unwrap().trim(), "2000");
+}
+
+#[test]
 fn an_existing_registry_from_before_this_build_gives_its_own_age() {
     // An upgrade: the registry file is older than this build, and no date was recorded.
     // The date is the registry's birth, not the moment of the upgrade.
@@ -152,6 +188,23 @@ fn db_birth_is_none_for_a_missing_file() {
     assert!(db_birth(&d.db()).is_some());
 }
 
+#[test]
+fn db_birth_reads_the_birth_time_not_the_modified_time() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let d = Dirs::new();
+    drop(d.open());
+    let birth = db_birth(&d.db()).expect("birth time");
+    let moved = UNIX_EPOCH + Duration::from_secs(u64::try_from(birth + 3_600).unwrap());
+    fs::OpenOptions::new()
+        .write(true)
+        .open(d.db())
+        .unwrap()
+        .set_modified(moved)
+        .unwrap();
+    assert_eq!(db_birth(&d.db()), Some(birth));
+    assert_ne!(db_birth(&d.db()), Some(birth + 3_600));
+}
+
 // ---- creation time of a worktree -------------------------------------------------
 
 fn admin(common: &Path, name: &str) -> PathBuf {
@@ -186,6 +239,65 @@ fn unknown_birth_time_means_unknown_creation() {
     // No admin dir at all (a prunable or odd entry).
     assert_eq!(created_at(d.path(), "ghost"), None);
     assert_eq!(created_at(d.path(), ""), None);
+}
+
+fn row(admin_id: &str, coverage: Coverage) -> WorktreeRecord {
+    use crate::registry::{Head, Presence, WorktreeId};
+    use tadpole_core::types::{BackendId, CommitId, RepoId};
+    WorktreeRecord {
+        id: WorktreeId::new("wt_test"),
+        repo: RepoId::new("repo_test".to_owned()),
+        path: PathBuf::from("/w/test"),
+        admin_id: admin_id.to_owned(),
+        head: Head::Detached(CommitId::new("0".repeat(40))),
+        backend: BackendId::new("clone"),
+        coverage,
+        presence: Presence::Present,
+        last_activity: None,
+    }
+}
+
+#[test]
+fn an_empty_admin_id_is_never_dated_even_when_worktrees_exists() {
+    let d = tempfile::tempdir().unwrap();
+    admin(d.path(), "wt1");
+    assert!(d.path().join("worktrees").is_dir());
+    assert_eq!(created_at(d.path(), ""), None);
+    let cutoff = Some(now() + 3_600);
+    assert!(!is_legacy_row(d.path(), &row("", Coverage::Missed), cutoff));
+}
+
+#[test]
+fn managed_and_pending_rows_are_not_legacy_even_when_older_than_the_cutoff() {
+    use tadpole_core::types::PendingReason;
+    let d = tempfile::tempdir().unwrap();
+    admin(d.path(), "old");
+    let cutoff = Some(now() + 3_600);
+    assert!(!is_legacy_row(
+        d.path(),
+        &row("old", Coverage::Managed),
+        cutoff
+    ));
+    assert!(!is_legacy_row(
+        d.path(),
+        &row(
+            "old",
+            Coverage::Pending {
+                reason: PendingReason::Settling,
+            }
+        ),
+        cutoff
+    ));
+    assert!(is_legacy_row(
+        d.path(),
+        &row("old", Coverage::Missed),
+        cutoff
+    ));
+    assert!(is_legacy_row(
+        d.path(),
+        &row("old", Coverage::Unmanaged),
+        cutoff
+    ));
 }
 
 #[test]
@@ -310,6 +422,59 @@ fn the_export_lists_the_install_date_and_each_repository() {
 
 fn derive(n: &str) -> tadpole_core::types::RepoId {
     crate::registry::derive_repo_id(Path::new(&format!("/w/{n}/.git")))
+}
+
+#[test]
+fn an_unchanged_export_leaves_the_file_untouched() {
+    use std::os::unix::fs::MetadataExt;
+    let d = Dirs::new();
+    let other = tempfile::tempdir().unwrap();
+    let mut reg = d.open();
+    ensure(&d.db(), &mut reg, 1_000, None).unwrap();
+    let path = export_path(&other.path().join("tadpole.sock"));
+    export(&reg, &path).unwrap();
+    let ino = fs::metadata(&path).unwrap().ino();
+    export(&reg, &path).unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().ino(),
+        ino,
+        "an unchanged export must not replace the file"
+    );
+
+    let repo = crate::registry::RepoRecord {
+        id: derive("a"),
+        display_name: "a".into(),
+        common_dir: PathBuf::from("/w/a/.git"),
+        primary_path: PathBuf::from("/w/a"),
+        volume: tadpole_core::types::VolumeId(1),
+        backend: tadpole_core::types::BackendId::new("clone"),
+        management: crate::registry::Management::Enabled,
+        availability: crate::registry::Availability::Available,
+    };
+    reg.upsert_repo(&repo).unwrap();
+    export(&reg, &path).unwrap();
+    assert_ne!(
+        fs::metadata(&path).unwrap().ino(),
+        ino,
+        "a changed export replaces the file"
+    );
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["repos"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn the_export_file_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dirs::new();
+    let other = tempfile::tempdir().unwrap();
+    let mut reg = d.open();
+    ensure(&d.db(), &mut reg, 1_000, None).unwrap();
+    let path = export_path(&other.path().join("tadpole.sock"));
+    export(&reg, &path).unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[test]

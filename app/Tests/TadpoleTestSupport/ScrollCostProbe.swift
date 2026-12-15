@@ -15,7 +15,7 @@ import SwiftUI
 ///   so every pull request checks it.
 /// - **CPU time of the main thread per frame** (`CLOCK_THREAD_CPUTIME_ID`): not inflated when other processes take the
 ///   cores, but it still depends on the machine and the build. Budget tests on it run only in a release build and only
-///   when `TADPOLE_SCROLL_BUDGETS=1` (the nightly macOS job's switch; see `ScrollBudget`).
+///   when `TADPOLE_SCROLL_BUDGETS=1` (manual pre-release check, `scripts/check.sh scroll`).
 ///
 /// Offscreen there is no display link, so lazy stacks do not prefetch rows in idle time: the numbers are an upper bound
 /// of the main thread's work per frame. Trackpad momentum, the render server and real displays are the owner's eye
@@ -228,7 +228,7 @@ public enum ScrollBudget {
     public static let updateCPU = frame60Hz
 
     /// CPU-time budgets are machine and build dependent: they run only in a release build with
-    /// `TADPOLE_SCROLL_BUDGETS=1` (the nightly macOS job). The deterministic checks run everywhere.
+    /// `TADPOLE_SCROLL_BUDGETS=1` (manual pre-release check, `scripts/check.sh scroll`). The deterministic checks run everywhere.
     public static var timingEnabled: Bool {
         #if DEBUG
         return false

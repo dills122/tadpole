@@ -35,6 +35,7 @@
 //! `add_worktree`. The runner owns no pre-create seam yet, so this module has
 //! its own driver; folding the two together is a change request to the runner.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -502,6 +503,16 @@ pub struct ParityStep {
     pub outcome: StepOutcome,
 }
 
+/// One creation per instance: both arms' exit codes and plain Git's stderr,
+/// kept so a failed run shows why the oracle failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CreationTrace {
+    index: u32,
+    oracle_exit: Option<i32>,
+    clone_exit: Option<i32>,
+    oracle_stderr: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ParityReport {
     pub name: String,
@@ -516,6 +527,11 @@ pub struct ParityReport {
     pub decisions: Vec<Decided>,
     /// Sharing of the first created worktree, per arm: `(oracle, clone arm)`.
     pub sharing: Option<(Sharing, Sharing)>,
+    /// Creation results per instance, shown when a step fails.
+    creations: Vec<CreationTrace>,
+    /// `present()` names of both arms at the last comparison or after creation,
+    /// shown when a step fails.
+    present_names: Option<(Vec<String>, Vec<String>)>,
 }
 
 impl ParityReport {
@@ -569,7 +585,56 @@ impl fmt::Display for ParityReport {
         if !self.decisions.is_empty() {
             writeln!(f, "  clone arm decided: {:?}", self.decisions)?;
         }
+        if !self.passed() {
+            self.write_failure_detail(f)?;
+        }
         Ok(())
+    }
+}
+
+impl ParityReport {
+    /// Prints per-instance creation exit codes and plain Git's stderr, and the
+    /// relative names both arms' `present()` reported, when a step failed.
+    fn write_failure_detail(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.creations.is_empty() {
+            writeln!(f, "  creations:")?;
+            for c in &self.creations {
+                writeln!(
+                    f,
+                    "    [{}] oracle exit {:?}, clone exit {:?}, oracle stderr: {}",
+                    c.index,
+                    c.oracle_exit,
+                    c.clone_exit,
+                    one_line(&c.oracle_stderr)
+                )?;
+            }
+        }
+        if let Some((oracle, subject)) = &self.present_names {
+            writeln!(f, "  oracle present: {}", list_names(oracle))?;
+            writeln!(f, "  clone present:  {}", list_names(subject))?;
+        }
+        Ok(())
+    }
+}
+
+/// Trims Git error text and folds it onto one line for the failure report.
+fn one_line(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "(empty)".into();
+    }
+    trimmed
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn list_names(names: &[String]) -> String {
+    if names.is_empty() {
+        "(none)".into()
+    } else {
+        names.join(", ")
     }
 }
 
@@ -797,6 +862,8 @@ pub fn run_parity(clone: &CloneArm, case: &ParityCase) -> ParityReport {
         setup_error: None,
         decisions: Vec::new(),
         sharing: None,
+        creations: Vec::new(),
+        present_names: None,
     };
     if let Err(e) = run_inner(clone, case, &mut report) {
         report.setup_error = Some(e);
@@ -860,6 +927,21 @@ fn run_inner(clone: &CloneArm, case: &ParityCase, report: &mut ParityReport) -> 
         }
     };
     report.decisions = clone.decisions();
+    report.creations = oracle_made
+        .iter()
+        .zip(&subject_made)
+        .enumerate()
+        .map(|(i, (oracle, subject))| CreationTrace {
+            index: i as u32,
+            oracle_exit: oracle.code,
+            clone_exit: subject.code,
+            oracle_stderr: oracle.stderr.clone(),
+        })
+        .collect();
+    report.present_names = Some((
+        names_of(&oracle_arm.present()),
+        names_of(&subject.present()),
+    ));
     let mut fields = Vec::new();
     if oracle_made.len() != subject_made.len() {
         fields.push("created".to_string());
@@ -1397,6 +1479,41 @@ fn add_worktree_subject(
 // Comparing
 // ---------------------------------------------------------------------------
 
+fn names_of(present: &[(String, PathBuf)]) -> Vec<String> {
+    present.iter().map(|(name, _)| name.clone()).collect()
+}
+
+/// Pairs both arms' existing worktrees by relative name, never by rank. A name
+/// present in only one arm becomes one `worktrees` field naming that arm's
+/// missing worktree; it is not paired with another worktree. Pairs keep the
+/// oracle's `present()` order, so matching name lists pair as they always did.
+fn pair_worktrees(
+    oracle: &[(String, PathBuf)],
+    subject: &[(String, PathBuf)],
+) -> (Vec<(String, PathBuf, PathBuf)>, Vec<String>) {
+    let in_oracle: HashSet<&str> = oracle.iter().map(|(name, _)| name.as_str()).collect();
+    let by_subject: HashMap<&str, &PathBuf> = subject
+        .iter()
+        .map(|(name, path)| (name.as_str(), path))
+        .collect();
+    let mut pairs = Vec::new();
+    let mut missing = Vec::new();
+    for (name, oracle_path) in oracle {
+        match by_subject.get(name.as_str()) {
+            Some(subject_path) => {
+                pairs.push((name.clone(), oracle_path.clone(), (*subject_path).clone()))
+            }
+            None => missing.push(format!("worktrees: {name} missing on subject")),
+        }
+    }
+    for (name, _) in subject {
+        if !in_oracle.contains(name.as_str()) {
+            missing.push(format!("worktrees: {name} missing on oracle"));
+        }
+    }
+    (pairs, missing)
+}
+
 /// Snapshots the repository and every existing worktree of both arms, compares
 /// them (allocation excluded), pushes one step report and returns whether it
 /// matched. `fields` holds differences found before the snapshots.
@@ -1410,18 +1527,15 @@ fn compare_all(
 ) -> bool {
     let a_present = oracle_arm.present();
     let b_present = subject.present();
-    let names = |v: &[(String, PathBuf)]| v.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
-    if names(&a_present) != names(&b_present) {
-        fields.push("worktrees".into());
-    }
+    report.present_names = Some((names_of(&a_present), names_of(&b_present)));
+    let (worktree_pairs, missing) = pair_worktrees(&a_present, &b_present);
+    fields.extend(missing);
     let mut pairs: Vec<(String, PathBuf, PathBuf)> = vec![(
         "repo".to_string(),
         oracle_arm.repo.clone(),
         subject.repo.clone(),
     )];
-    for ((name, a), (_, b)) in a_present.into_iter().zip(b_present) {
-        pairs.push((name, a, b));
-    }
+    pairs.extend(worktree_pairs);
     for (name, a, b) in pairs {
         let sa = match oracle::snapshot(&a) {
             Ok(s) => s,
@@ -1690,4 +1804,138 @@ fn run_program(program: &str, cwd: &Path, home: &Path, args: &[String]) -> Resul
         stdout: out.stdout,
         stderr: out.stderr,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn present(names: &[&str]) -> Vec<(String, PathBuf)> {
+        names
+            .iter()
+            .map(|name| ((*name).to_owned(), PathBuf::from("/arm").join(name)))
+            .collect()
+    }
+
+    fn paired_names(pairs: &[(String, PathBuf, PathBuf)]) -> Vec<&str> {
+        pairs.iter().map(|(name, _, _)| name.as_str()).collect()
+    }
+
+    fn assert_paired_with_own_counterpart(pairs: &[(String, PathBuf, PathBuf)]) {
+        for (name, oracle_path, subject_path) in pairs {
+            assert_eq!(oracle_path.strip_prefix("/arm").unwrap(), Path::new(name));
+            assert_eq!(subject_path.strip_prefix("/arm").unwrap(), Path::new(name));
+        }
+    }
+
+    #[test]
+    fn pairs_matching_worktree_names_as_before() {
+        let oracle = present(&["out/0", "out/1", "out/2", "out/3", "out/4"]);
+        let subject = oracle.clone();
+        let (pairs, missing) = pair_worktrees(&oracle, &subject);
+        let expected: Vec<_> = oracle
+            .iter()
+            .map(|(name, path)| (name.clone(), path.clone(), path.clone()))
+            .collect();
+        assert_eq!(pairs, expected);
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn a_worktree_missing_on_the_oracle_is_reported_once_and_never_mispaired() {
+        let oracle = present(&["out/0", "out/1", "out/3", "out/4"]);
+        let subject = present(&["out/0", "out/1", "out/2", "out/3", "out/4"]);
+        let (pairs, missing) = pair_worktrees(&oracle, &subject);
+        assert_eq!(missing, vec!["worktrees: out/2 missing on oracle"]);
+        assert_eq!(
+            paired_names(&pairs),
+            vec!["out/0", "out/1", "out/3", "out/4"]
+        );
+        assert_paired_with_own_counterpart(&pairs);
+    }
+
+    #[test]
+    fn a_worktree_missing_on_the_subject_is_reported_once_and_never_mispaired() {
+        let oracle = present(&["out/0", "out/1", "out/2", "out/3", "out/4"]);
+        let subject = present(&["out/0", "out/1", "out/3", "out/4"]);
+        let (pairs, missing) = pair_worktrees(&oracle, &subject);
+        assert_eq!(missing, vec!["worktrees: out/2 missing on subject"]);
+        assert_eq!(
+            paired_names(&pairs),
+            vec!["out/0", "out/1", "out/3", "out/4"]
+        );
+        assert_paired_with_own_counterpart(&pairs);
+    }
+
+    fn mismatched_report(
+        creations: Vec<CreationTrace>,
+        present_names: Option<(Vec<String>, Vec<String>)>,
+    ) -> ParityReport {
+        ParityReport {
+            name: "parallel".into(),
+            case: "parallel".into(),
+            scenario: "S1".into(),
+            total_steps: 4,
+            steps: vec![ParityStep {
+                index: 0,
+                label: "add".into(),
+                outcome: StepOutcome::Mismatch {
+                    fields: vec!["worktrees: out/2 missing on oracle".into()],
+                },
+            }],
+            setup_error: None,
+            decisions: Vec::new(),
+            sharing: None,
+            creations,
+            present_names,
+        }
+    }
+
+    #[test]
+    fn a_failed_report_shows_each_instance_and_both_present_lists() {
+        let report = mismatched_report(
+            vec![
+                CreationTrace {
+                    index: 0,
+                    oracle_exit: Some(0),
+                    clone_exit: Some(0),
+                    oracle_stderr: String::new(),
+                },
+                CreationTrace {
+                    index: 2,
+                    oracle_exit: Some(128),
+                    clone_exit: Some(0),
+                    oracle_stderr: "fatal: could not lock\n".into(),
+                },
+            ],
+            Some((
+                vec!["out/0".into(), "out/1".into(), "out/3".into()],
+                vec![
+                    "out/0".into(),
+                    "out/1".into(),
+                    "out/2".into(),
+                    "out/3".into(),
+                ],
+            )),
+        );
+        let shown = report.to_string();
+        assert!(
+            shown.contains("[0] oracle exit Some(0), clone exit Some(0), oracle stderr: (empty)"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains(
+                "[2] oracle exit Some(128), clone exit Some(0), oracle stderr: fatal: could not lock"
+            ),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("oracle present: out/0, out/1, out/3"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("clone present:  out/0, out/1, out/2, out/3"),
+            "{shown}"
+        );
+    }
 }

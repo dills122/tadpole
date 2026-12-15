@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 import TadpoleClient
 @testable import TadpoleWorktrees
+import TadpoleTestSupport
 
 /// UI-4 layout checks on the real table: at the default window's content width every default column
 /// fits without a sideways scroll, the table scrolls inside itself, and 200 rows draw. Frames, not
@@ -10,11 +11,9 @@ import TadpoleClient
 @MainActor
 final class WorktreesTableLayoutTests: XCTestCase {
     func golden() throws -> [Worktree] {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        return try TadpoleCoding.makeDecoder().decode(
+        try TadpoleCoding.makeDecoder().decode(
             RPCResponse<WorktreesListResult>.self,
-            from: Data(contentsOf: url.appendingPathComponent("api/golden/worktrees.list.response.json"))).result.worktrees
+            from: Data(contentsOf: goldenURL("worktrees.list.response.json"))).result.worktrees
     }
 
     func state(_ rows: [WorktreeTableRow]) -> WorktreeTableState {

@@ -1315,15 +1315,12 @@ mod tests {
             settle: Duration::ZERO, // so only the process can make it busy
             ..Settings::default()
         });
-        let mut child = Command::new("/bin/sleep")
-            .arg("30")
-            .current_dir(&wt)
-            .spawn()
-            .unwrap();
+        let child = crate::test_child::TestChild::spawn(
+            Command::new("/bin/sleep").arg("30").current_dir(&wt),
+        );
         let rq = req(&main, &wt);
         let preview = r.preview(&rq).unwrap();
-        child.kill().unwrap();
-        child.wait().unwrap();
+        drop(child);
         assert_eq!(preview.classification.group, Group::Current);
         assert!(preview
             .classification
@@ -2630,5 +2627,163 @@ mod tests {
             Outcome::Withdrawn(vec![Changed::Head])
         );
         assert!(wt.join("more.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    // ---- #573: fingerprints, policies, truthful results and the ignored walk ----
+
+    /// #573 D01: a different branch at the same commit is a different worktree to remove,
+    /// so the confirmed preview no longer applies (invariant 10).
+    #[test]
+    fn a_branch_switch_at_the_same_commit_withdraws_the_removal() {
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let confirm = ready_confirmation(&r, &rq);
+        // Same commit, same clean tree, a different checked-out branch.
+        fx.git(&wt, &["branch", "-m", "feat-renamed"]);
+        assert_eq!(
+            r.remove(&rq, &confirm),
+            Outcome::Withdrawn(vec![Changed::Branch])
+        );
+        assert!(wt.join("feature.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    /// #573 D18: the second, relaxed idle question belongs to the clean-settled exception's
+    /// "strict policy" case only. A caller already running a relaxed policy must not have it
+    /// asked again behind the strict answer it never used.
+    #[test]
+    fn the_second_relaxed_idle_look_is_strict_policy_only() {
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        let clk = clock();
+        let rq = req(&main, &wt);
+        let calls = Mutex::new(Vec::new());
+        let r = Remover::scrubbed(fx.home(), &clk)
+            .with_settings(Settings {
+                idle_policy: IdlePolicy::IgnoreUnreadableOtherUid,
+                lenient_idle_when_ready: true,
+                ..Settings::default()
+            })
+            .with_idle_probe(|_, settle, policy| {
+                calls.lock().unwrap().push((settle, policy));
+                if policy == IdlePolicy::IgnoreUnreadableOtherUidOrSystem {
+                    Idle::Yes
+                } else {
+                    Idle::Unknown(UnknownReason::Permission)
+                }
+            });
+        let preview = r.preview(&rq).unwrap();
+        assert!(!preview.removable(), "{preview:?}");
+        assert_eq!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|c| c.1)
+                .collect::<Vec<_>>(),
+            [IdlePolicy::IgnoreUnreadableOtherUid]
+        );
+    }
+
+    /// #573 D23: plain Git is the oracle, not the exit status. A Git that exits zero while
+    /// still listing the worktree has removed nothing and must not be reported as removed.
+    #[test]
+    fn git_exiting_zero_without_removing_is_not_reported_removed() {
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        let clk = clock();
+        let git = git_wrapper(&fx, "*\" worktree remove \"*) exit 0;;");
+        let r = fx.remover(&clk).with_git_program(&git);
+        let rq = req(&main, &wt);
+        let confirm = ready_confirmation(&r, &rq);
+        match r.remove(&rq, &confirm) {
+            Outcome::Failed {
+                detail,
+                still_registered,
+            } => {
+                assert!(detail.contains("still lists"), "{detail}");
+                assert_eq!(still_registered, Some(true));
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert!(wt.join("feature.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    /// A walk over `wt` with one ignored entry and the stock budget.
+    fn walk(wt: &Path, entry: &str) -> Vec<IgnoredHold> {
+        review_ignored(wt, &[PathBuf::from(entry)], IGNORED_WALK_BUDGET)
+    }
+
+    /// #573 D24: a link that cannot be resolved (permission denied on its target) is not
+    /// known to stay inside, so it counts as outside and holds the removal.
+    #[test]
+    fn a_link_that_cannot_be_resolved_counts_as_outside() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("wt");
+        fs::create_dir_all(wt.join("local")).unwrap();
+        let secret = dir.path().join("secret");
+        fs::create_dir_all(&secret).unwrap();
+        fs::write(secret.join("target"), "kept\n").unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+        std::os::unix::fs::symlink(secret.join("target"), wt.join("local/via-secret")).unwrap();
+        let held = walk(&wt, "local/via-secret");
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            held,
+            [IgnoredHold {
+                path: PathBuf::from("local/via-secret"),
+                held: Held::LinkOutside,
+            }]
+        );
+    }
+
+    /// #573 D25: an ignored entry whose own metadata cannot be read is not checked, so it
+    /// is held (tenet 3: unknown is never yes).
+    #[test]
+    fn an_ignored_entry_that_cannot_be_read_is_held() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("wt");
+        let cache = wt.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("f"), "x").unwrap();
+        // Git can name the entry through the readable directory, but its metadata needs
+        // search permission, which is gone.
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o400)).unwrap();
+        let held = walk(&wt, "cache/f");
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            held,
+            [IgnoredHold {
+                path: PathBuf::from("cache/f"),
+                held: Held::Unreadable,
+            }]
+        );
+    }
+
+    /// #573 D26: an ignored folder whose `.git` probe cannot be read is not checked, so the
+    /// folder is held rather than assumed to hold no repository.
+    #[test]
+    fn an_unreadable_git_probe_in_an_ignored_folder_is_held() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("wt");
+        let nested = wt.join("cache/nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("HEAD"), "ref: x\n").unwrap();
+        // A directory that can be seen but not searched: `nested/.git` cannot be probed.
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o400)).unwrap();
+        let held = walk(&wt, "cache");
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            held,
+            [IgnoredHold {
+                path: PathBuf::from("cache/nested"),
+                held: Held::Unreadable,
+            }]
+        );
     }
 }

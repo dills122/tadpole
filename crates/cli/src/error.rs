@@ -24,6 +24,8 @@ pub enum CliError {
     Usage(String),
     /// No daemon at the socket. `detail` is the reason, for example "no socket file".
     NotRunning { socket: String, detail: String },
+    /// No daemon at the socket, from `pause`: the shim stays active in enrolled repositories.
+    NotRunningPause { socket: String, detail: String },
     /// The socket exists but this user may not use it.
     SocketDenied { socket: String },
     /// The daemon answered with a typed error.
@@ -32,7 +34,9 @@ pub enum CliError {
         message: String,
         details: Value,
     },
-    /// The daemon did not answer in time, or answered something unreadable.
+    /// The daemon accepted the connection but did not reply within the timeout.
+    NotAnswering { seconds: u64 },
+    /// The daemon answered something unreadable, or closed the connection early.
     Protocol(String),
     /// A local failure, for example the working directory is gone.
     Local(String),
@@ -42,9 +46,11 @@ impl CliError {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Usage(_) => exit::USAGE,
-            Self::NotRunning { .. } | Self::SocketDenied { .. } => exit::NOT_RUNNING,
+            Self::NotRunning { .. } | Self::NotRunningPause { .. } | Self::SocketDenied { .. } => {
+                exit::NOT_RUNNING
+            }
             Self::Refused { .. } => exit::REFUSED,
-            Self::Protocol(_) | Self::Local(_) => exit::FAILURE,
+            Self::Protocol(_) | Self::NotAnswering { .. } | Self::Local(_) => exit::FAILURE,
         }
     }
 
@@ -53,9 +59,11 @@ impl CliError {
         match self {
             Self::Usage(_) => "usage".into(),
             Self::NotRunning { .. } => "daemon_not_running".into(),
+            Self::NotRunningPause { .. } => "daemon_not_running_pause".into(),
             Self::SocketDenied { .. } => "socket_denied".into(),
             Self::Refused { kind, .. } => kind.clone(),
-            Self::Protocol(_) => "protocol".into(),
+            // A timeout was a `protocol` error before the dedicated variant; keep the name.
+            Self::NotAnswering { .. } | Self::Protocol(_) => "protocol".into(),
             Self::Local(_) => "local".into(),
         }
     }
@@ -67,6 +75,16 @@ impl CliError {
             Self::NotRunning { socket, detail } => format!(
                 "Tadpole is not running ({detail}).\n\
                  Nothing is wrong with your repositories: plain Git keeps working.\n\
+                 Start the Tadpole background service with `tadpole service start`, then run this again.\n\
+                 Looked for the service at {socket}."
+            ),
+            Self::NotRunningPause { socket, detail } => format!(
+                "Tadpole is not running ({detail}).\n\
+                 The shim is still active in enrolled repositories, so `git worktree add` there \
+                 still goes through Tadpole.\n\
+                 To use plain Git now, run the real Git by its absolute path (the `real git` line \
+                 of `tadpole doctor` names it, for example `/usr/bin/git`); `command git` does not \
+                 bypass the shim.\n\
                  Start the Tadpole background service with `tadpole service start`, then run this again.\n\
                  Looked for the service at {socket}."
             ),
@@ -92,6 +110,12 @@ impl CliError {
                 }
                 out
             }
+            Self::NotAnswering { seconds } => format!(
+                "The Tadpole service is not answering (no reply within {seconds} seconds).\n\
+                 It may be busy with a large repository.\n\
+                 Run `tadpole doctor` to check it. If this keeps happening, restart the service with \
+                 `tadpole service stop && tadpole service start`."
+            ),
             Self::Protocol(m) => format!(
                 "The Tadpole service did not answer as expected: {m}.\n\
                  Run `tadpole doctor` to check it."
@@ -147,8 +171,48 @@ mod tests {
             details: Value::Null,
         };
         assert_eq!(not_running.exit_code(), exit::NOT_RUNNING);
+        let pause_not_running = CliError::NotRunningPause {
+            socket: "/s".into(),
+            detail: "no socket file".into(),
+        };
+        assert_eq!(pause_not_running.exit_code(), exit::NOT_RUNNING);
+        let socket_denied = CliError::SocketDenied {
+            socket: "/s".into(),
+        };
+        assert_eq!(socket_denied.exit_code(), exit::NOT_RUNNING);
+        assert_eq!(socket_denied.kind(), "socket_denied");
+        let doc = socket_denied.json();
+        assert_eq!(doc["error"]["kind"], "socket_denied");
+        assert_eq!(doc["error"]["exit_code"], exit::NOT_RUNNING);
         assert_eq!(refused.exit_code(), exit::REFUSED);
         assert_eq!(CliError::Usage("x".into()).exit_code(), exit::USAGE);
         assert_eq!(CliError::Protocol("x".into()).exit_code(), exit::FAILURE);
+    }
+
+    #[test]
+    fn a_reply_timeout_says_the_service_is_not_answering_and_what_to_do() {
+        let e = CliError::NotAnswering { seconds: 5 };
+        assert_eq!(e.exit_code(), exit::FAILURE);
+        assert_eq!(e.kind(), "protocol");
+        let human = e.human();
+        assert!(
+            human.contains("The Tadpole service is not answering (no reply within 5 seconds)."),
+            "{human}"
+        );
+        assert!(
+            human.contains("It may be busy with a large repository."),
+            "{human}"
+        );
+        assert!(human.contains("`tadpole doctor`"), "{human}");
+        assert!(
+            human.contains(
+                "If this keeps happening, restart the service with `tadpole service stop && tadpole service start`."
+            ),
+            "{human}"
+        );
+        let doc = e.json();
+        assert_eq!(doc["error"]["kind"], "protocol");
+        assert_eq!(doc["error"]["exit_code"], exit::FAILURE);
+        assert_eq!(doc["error"]["message"], human);
     }
 }

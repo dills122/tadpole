@@ -1247,6 +1247,298 @@ mod tests {
         assert_eq!(assess(&sb.git(), &req).verdict, MergeVerdict::Unknown);
     }
 
+    /// Rewrites every timestamp in a reflog file to `secs` since the epoch.
+    fn set_reflog_time(path: &Path, secs: u64) {
+        let text = fs::read_to_string(path).unwrap();
+        let mut rewritten = String::new();
+        for line in text.lines() {
+            let (prefix, message) = match line.split_once('\t') {
+                Some((prefix, message)) => (prefix, Some(message)),
+                None => (line, None),
+            };
+            let mut fields = prefix.rsplitn(3, ' ');
+            let tz = fields.next().expect("reflog timezone");
+            let _old = fields.next().expect("reflog timestamp");
+            let rest = fields.next().expect("reflog prefix");
+            rewritten.push_str(&format!("{rest} {secs} {tz}"));
+            if let Some(message) = message {
+                rewritten.push('\t');
+                rewritten.push_str(message);
+            }
+            rewritten.push('\n');
+        }
+        fs::write(path, rewritten).unwrap();
+    }
+
+    fn set_mtime(path: &Path, when: SystemTime) {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+
+    #[test]
+    fn auto_target_prefers_remote_default_over_origin_main() {
+        let sb = Sandbox::new("m1-remote-default");
+        let origin = sb.p("origin.git");
+        fs::create_dir_all(&origin).unwrap();
+        sb.g(&origin, &["init", "-q", "--bare", "-b", "release"]);
+        sb.g(&sb.root, &["clone", "-q", origin.to_str().unwrap(), "a"]);
+        let a = sb.p("a");
+        sb.g(&a, &["checkout", "-q", "-b", "release"]);
+        sb.commit(&a, "base.txt", "base");
+        sb.g(&a, &["push", "-q", "-u", "origin", "release"]);
+        // Make the fallback candidate exist too, so dropping origin/HEAD picks a different ref.
+        sb.g(&a, &["branch", "main"]);
+        sb.g(&a, &["push", "-q", "origin", "main"]);
+        sb.g(&a, &["remote", "set-head", "origin", "release"]);
+        sb.g(&a, &["fetch", "-q", "origin"]);
+        assert_eq!(
+            sb.g(&a, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
+            "refs/remotes/origin/release"
+        );
+        sb.g(&a, &["checkout", "-q", "-b", "feature"]);
+        sb.commit(&a, "f.txt", "feature work");
+
+        let r = assess(&sb.git(), &fresh(&a, "feature"));
+        assert_eq!(r.verdict, MergeVerdict::NotConfirmed, "{:?}", r.notes);
+        let t = r.target.expect("target resolved from origin/HEAD");
+        assert_eq!(t.reference, "refs/remotes/origin/release");
+        assert_eq!(t.kind, TargetKind::RemoteTracking);
+        assert!(matches!(t.freshness, Freshness::Fetched { .. }));
+    }
+
+    #[test]
+    fn stale_boundary_is_strictly_longer_than_stale_after() {
+        let sb = Sandbox::new("m2-stale-boundary");
+        let a = pushed_feature(&sb);
+        let base = assess(&sb.git(), &fresh(&a, "feature"));
+        assert_eq!(base.verdict, MergeVerdict::NotConfirmed, "{:?}", base.notes);
+        let Freshness::Fetched { at, .. } = base.target.unwrap().freshness else {
+            panic!("expected fetch evidence");
+        };
+
+        // Exactly equal to the limit is still fresh enough to confirm the negative answer.
+        let r = assess(
+            &sb.git(),
+            &fresh(&a, "feature").with_now(at + DEFAULT_STALE_AFTER),
+        );
+        assert_eq!(r.verdict, MergeVerdict::NotConfirmed, "{:?}", r.notes);
+        assert_eq!(r.notes, vec![Note::IdentityMayChange]);
+
+        // One nanosecond past the limit is stale.
+        let r = assess(
+            &sb.git(),
+            &fresh(&a, "feature").with_now(at + DEFAULT_STALE_AFTER + Duration::from_nanos(1)),
+        );
+        assert_eq!(r.verdict, MergeVerdict::Unknown, "{:?}", r.notes);
+        assert!(
+            matches!(
+                r.notes.as_slice(),
+                [Note::StaleTarget { age }] if *age == DEFAULT_STALE_AFTER + Duration::from_nanos(1)
+            ),
+            "{:?}",
+            r.notes
+        );
+    }
+
+    #[test]
+    fn backwards_clock_gives_zero_age_not_stale() {
+        let sb = Sandbox::new("m3-clock-backwards");
+        let a = pushed_feature(&sb);
+        let now = SystemTime::now() - 2 * DAY;
+        let r = assess(&sb.git(), &fresh(&a, "feature").with_now(now));
+        assert_eq!(r.verdict, MergeVerdict::NotConfirmed, "{:?}", r.notes);
+        assert!(
+            matches!(
+                r.target.unwrap().freshness,
+                Freshness::Fetched { age, .. } if age == Duration::ZERO
+            ),
+            "backwards clock must give age zero"
+        );
+        assert_eq!(r.notes, vec![Note::IdentityMayChange]);
+    }
+
+    #[test]
+    fn freshness_takes_newest_of_fetch_head_and_reflog() {
+        let month = 30 * DAY;
+        let old_secs = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - month.as_secs();
+
+        // Fresh FETCH_HEAD plus month-old reflogs: the fetch wins.
+        let sb = Sandbox::new("m4-fresh-fetch-old-reflog");
+        let a = pushed_feature(&sb);
+        for name in ["origin/main", "origin/HEAD"] {
+            set_reflog_time(&a.join(".git/logs/refs/remotes").join(name), old_secs);
+        }
+        let r = assess(&sb.git(), &fresh(&a, "feature"));
+        assert_eq!(r.verdict, MergeVerdict::NotConfirmed, "{:?}", r.notes);
+        let Freshness::Fetched { age, .. } = r.target.unwrap().freshness else {
+            panic!("expected fetched");
+        };
+        assert!(age < DAY, "fresh FETCH_HEAD should win, age {age:?}");
+
+        // Month-old FETCH_HEAD plus a fresh reflog: the reflog wins.
+        let sb = Sandbox::new("m4-old-fetch-fresh-reflog");
+        let a = pushed_feature(&sb);
+        set_mtime(&a.join(".git/FETCH_HEAD"), SystemTime::now() - month);
+        let r = assess(&sb.git(), &fresh(&a, "feature"));
+        assert_eq!(r.verdict, MergeVerdict::NotConfirmed, "{:?}", r.notes);
+        let Freshness::Fetched { age, .. } = r.target.unwrap().freshness else {
+            panic!("expected fetched");
+        };
+        assert!(age < DAY, "fresh reflog should win, age {age:?}");
+    }
+
+    #[test]
+    fn branch_history_ignores_non_local_refs() {
+        let sb = Sandbox::new("m5-non-local-history");
+        let a = sb.with_origin();
+        assert!(
+            !sb.g(
+                &a,
+                &["reflog", "show", "--format=%H", "refs/remotes/origin/main"]
+            )
+            .is_empty(),
+            "fixture: remote-tracking ref must have a reflog to reject"
+        );
+        let r = assess(&sb.git(), &fresh(&a, "origin/main"));
+        assert_eq!(r.verdict, MergeVerdict::Included, "{:?}", r.notes);
+        assert_eq!(r.branch_history, BranchHistory::Unknown);
+    }
+
+    #[test]
+    fn a_gone_upstream_branch_with_a_merge_commit_is_not_called_merged() {
+        let sb = Sandbox::new("m6-merge-commit-guard");
+        let a = sb.with_origin();
+        // Branch feature has commit A; branch other has commit B.
+        sb.g(&a, &["checkout", "-q", "-b", "feature"]);
+        sb.commit(&a, "a.txt", "A");
+        sb.g(&a, &["push", "-q", "-u", "origin", "feature"]);
+        sb.g(&a, &["checkout", "-q", "-b", "other", "main"]);
+        sb.commit(&a, "b.txt", "B");
+        sb.g(&a, &["push", "-q", "-u", "origin", "other"]);
+        // feature merges other in a merge commit that also adds a file absent from main.
+        sb.g(&a, &["checkout", "-q", "feature"]);
+        sb.g(&a, &["merge", "--no-commit", "--no-ff", "other"]);
+        fs::write(a.join("extra.txt"), "resolution only in the merge commit").unwrap();
+        sb.g(&a, &["add", "-A"]);
+        sb.g(&a, &["commit", "-q", "-m", "merge other with resolution"]);
+        // On origin, main cherry-picks A and B (patch-id twins) and deletes feature.
+        let origin = sb.p("origin.git");
+        sb.g(&sb.root, &["clone", "-q", origin.to_str().unwrap(), "b"]);
+        let b = sb.p("b");
+        sb.g(&b, &["cherry-pick", "origin/feature"]);
+        sb.g(&b, &["cherry-pick", "origin/other"]);
+        sb.g(&b, &["push", "-q", "origin", "main"]);
+        sb.g(&b, &["push", "-q", "origin", "--delete", "feature"]);
+        sb.g(&b, &["push", "-q", "origin", "--delete", "other"]);
+        sb.g(&a, &["fetch", "-q", "--prune", "origin"]);
+        assert!(sb.g(&a, &["branch", "-vv"]).contains(": gone]"));
+
+        // Fixture sanity: only the merge commit stops `git cherry` calling it merged.
+        let target = sb.g(&a, &["rev-parse", "origin/main"]);
+        assert_eq!(
+            sb.g(
+                &a,
+                &[
+                    "rev-list",
+                    "--merges",
+                    "--count",
+                    &format!("{target}..feature")
+                ]
+            ),
+            "1"
+        );
+        let cherry = sb.g(&a, &["cherry", &target, "feature"]);
+        assert!(
+            !cherry.is_empty() && cherry.lines().all(|l| l.starts_with('-')),
+            "{cherry}"
+        );
+
+        let req = fresh(&a, "feature").with_gone_upstream_evidence(true);
+        let r = assess(&sb.git(), &req);
+        assert_eq!(r.verdict, MergeVerdict::NotConfirmed, "{:?}", r.notes);
+        assert!(
+            !r.notes.contains(&Note::IntegratedAfterUpstreamGone),
+            "{:?}",
+            r.notes
+        );
+    }
+
+    #[test]
+    fn a_git_failure_resolving_a_target_is_not_reported_as_missing() {
+        let sb = Sandbox::new("m7-target-git-failure");
+        let plain = sb.p("plain");
+        fs::create_dir_all(&plain).unwrap();
+
+        let r = assess(&sb.git(), &fresh(&plain, "main"));
+        assert_eq!(r.verdict, MergeVerdict::Unknown);
+        assert!(r.target.is_none());
+        assert!(
+            matches!(r.notes.as_slice(), [Note::GitFailed { .. }]),
+            "{:?}",
+            r.notes
+        );
+        assert!(r.notes[0].explain().contains("Git could not answer"));
+        assert!(!r.notes.contains(&Note::NoTarget));
+
+        let r = assess(
+            &sb.git(),
+            &fresh(&plain, "main").with_target(TargetSpec::Ref("origin/main".into())),
+        );
+        assert_eq!(r.verdict, MergeVerdict::Unknown);
+        assert!(r.target.is_none());
+        assert!(
+            matches!(r.notes.as_slice(), [Note::GitFailed { .. }]),
+            "{:?}",
+            r.notes
+        );
+        assert!(
+            !r.notes
+                .iter()
+                .any(|n| matches!(n, Note::TargetMissing { .. })),
+            "{:?}",
+            r.notes
+        );
+    }
+
+    #[test]
+    fn a_tag_or_bare_commit_target_is_other_not_a_local_branch() {
+        let sb = Sandbox::new("m8-other-target");
+        let repo = sb.p("r");
+        fs::create_dir_all(&repo).unwrap();
+        sb.g(&repo, &["init", "-q", "-b", "main"]);
+        let base = sb.commit(&repo, "base.txt", "base");
+        sb.g(&repo, &["checkout", "-q", "-b", "wip"]);
+        sb.commit(&repo, "wip.txt", "wip work");
+        sb.g(&repo, &["tag", "v1", "main"]);
+
+        for (name, target) in [("bare commit", base), ("tag", "v1".to_string())] {
+            let r = assess(
+                &sb.git(),
+                &fresh(&repo, "wip").with_target(TargetSpec::Ref(target)),
+            );
+            assert_eq!(
+                r.verdict,
+                MergeVerdict::NotConfirmed,
+                "{name}: {:?}",
+                r.notes
+            );
+            let t = r
+                .target
+                .unwrap_or_else(|| panic!("{name}: target resolved"));
+            assert_eq!(t.kind, TargetKind::Other, "{name}");
+            assert_eq!(t.freshness, Freshness::NotApplicable, "{name}");
+            assert_eq!(r.notes, vec![Note::IdentityMayChange], "{name}");
+        }
+    }
+
     #[test]
     fn human_age_reads_naturally() {
         assert_eq!(human_age(Duration::from_secs(5)), "less than a minute");

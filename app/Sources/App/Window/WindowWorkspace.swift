@@ -71,6 +71,7 @@ public final class WindowWorkspace {
     /// The one owner of the service's status, shared with the app (ADR-5.1).
     @ObservationIgnored private let status: StatusStore
     @ObservationIgnored private let loginItem: LoginItemControl
+    @ObservationIgnored private let shimProbe: ShimProbe
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
     @ObservationIgnored private var cleanupSnapshots: [String: CandidatesResult] = [:]
@@ -90,6 +91,7 @@ public final class WindowWorkspace {
         self.spaceSource = environment.spaceSource
         self.worktreesSource = environment.worktreesSource
         self.loginItem = environment.loginItem
+        self.shimProbe = environment.shimProbe
     }
 
     private func host(_ key: SectionHostKey) -> (any SectionHost)? {
@@ -167,7 +169,7 @@ public final class WindowWorkspace {
             }
         case .attention, .settings:
             if settings == nil {
-                let model = SettingsModel(performer: settingsPerformer, status: status, login: loginItem)
+                let model = SettingsModel(performer: settingsPerformer, status: status, shim: shimProbe, login: loginItem)
                 settings = model
                 // Subscribe before the first fetch so no event between the two is missed; that fetch is the first read.
                 if isVisible { startObserving(.settings, model, refreshNow: false) }
