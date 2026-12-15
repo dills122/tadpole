@@ -210,7 +210,13 @@ mod tests {
             })
         );
         let g = by(&gone);
-        assert!(g.prunable.is_some(), "missing dir is reported prunable");
+        assert_eq!(
+            g.prunable,
+            Some(Marker {
+                reason: Some("gitdir file points to non-existent location".into())
+            }),
+            "missing dir is reported prunable with Git's reason"
+        );
         // Reporting is not pruning: Git still lists it.
         assert_eq!(r.git().worktree_list(&r.dir).unwrap().len(), 4);
     }
@@ -236,10 +242,74 @@ mod tests {
 
         let bare = r.scratch.path().join("bare.git");
         r.g(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+        r.g(&["push", "-q", bare.to_str().unwrap(), "main:refs/heads/main"]);
+        let linked = r.scratch.path().join("bare-linked");
+        r.g_in(
+            &bare,
+            &["worktree", "add", "-q", linked.to_str().unwrap(), "main"],
+        );
         let list = r.git().worktree_list(&bare).unwrap();
-        assert_eq!(list.len(), 1);
+        assert_eq!(list.len(), 2);
         assert_eq!(list[0].head, WorktreeHead::Bare);
         assert_eq!(list[0].head_commit, None);
+        assert_eq!(list[1].path, linked);
+        assert_eq!(
+            list[1].head,
+            WorktreeHead::Branch("refs/heads/main".into()),
+            "the bare flag does not leak into the linked entry"
+        );
+    }
+
+    #[test]
+    fn a_worktree_entry_without_a_separator_is_a_parse_error() {
+        let err = parse_worktrees(b"worktree /a\0worktree /b\0\0").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GitError::Parse {
+                    command: "worktree",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn non_utf8_worktree_path_survives_byte_for_byte() {
+        use std::os::unix::ffi::OsStrExt;
+        let raw: &[u8] = b"worktree /tmp/wt-\xff\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0";
+        let list = parse_worktrees(raw).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            list[0].path.as_os_str().as_bytes(),
+            b"/tmp/wt-\xff".as_slice()
+        );
+        assert_eq!(list[0].head, WorktreeHead::Branch("refs/heads/main".into()));
+    }
+
+    #[test]
+    fn half_made_sibling_needs_failed_to_read_and_a_race_hint() {
+        let failed = |stderr: &str| GitError::Failed {
+            command: "worktree".into(),
+            code: Some(128),
+            stderr: stderr.into(),
+        };
+        assert!(is_half_made_sibling(&failed(
+            "fatal: failed to read worktrees/w3/commondir: Undefined error: 0"
+        )));
+        assert!(is_half_made_sibling(&failed(
+            "fatal: failed to read '.git/worktrees/w09/locked': No such file or directory"
+        )));
+        assert!(!is_half_made_sibling(&failed(
+            "fatal: failed to read config: Permission denied"
+        )));
+        assert!(!is_half_made_sibling(&failed(
+            "fatal: cannot chdir to '.git/worktrees/w/locked': Not a directory"
+        )));
+        assert!(!is_half_made_sibling(&failed(
+            "fatal: cannot open 'worktrees/w/commondir'"
+        )));
     }
 
     #[test]

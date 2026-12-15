@@ -53,20 +53,45 @@ pub struct RealServices<'a> {
 }
 
 impl RealServices<'_> {
-    fn wait_for_stop(&self, pid: Option<u32>) -> Result<(), String> {
+    fn wait_for_stop(&self, stopped_pid: Option<u32>) -> Result<(), String> {
         let socket = self
             .socket()
             .ok_or("HOME is not set; cannot check the stopped service.")?;
         let start = std::time::Instant::now();
         super::stopped::wait(
-            || {
-                super::stopped::probe(&socket, pid, |socket| {
-                    super::stopped::holders(socket, start + super::stopped::LIMIT)
-                })
-            },
+            || self.stop_check(&socket, stopped_pid, start),
             || start.elapsed(),
             std::thread::sleep,
         )
+    }
+    /// One stop-barrier poll: launchd first (the pid-less caller cannot see a job whose
+    /// process is alive but has not bound its socket yet, #655), then the socket itself.
+    fn stop_check(
+        &self,
+        socket: &Path,
+        stopped_pid: Option<u32>,
+        start: std::time::Instant,
+    ) -> Result<(), String> {
+        if let Some(pid) = self.loaded_job(socket).and_then(|job| job.pid) {
+            return Err(format!(
+                "The service agent is loaded and its process {pid} is still running."
+            ));
+        }
+        super::stopped::probe(socket, stopped_pid, |socket| {
+            super::stopped::holders(socket, start + super::stopped::LIMIT)
+        })
+    }
+    /// The service job launchd has loaded for this HOME and socket, if any. A job that is
+    /// loaded without a process is stopped (launchd is not running it); a job of another home
+    /// or another socket is never asked about.
+    fn loaded_job(&self, socket: &Path) -> Option<launchd::LoadedJob> {
+        self.env.guard().ok()?;
+        let plist = self.env.plist_path(SERVICE_LABEL)?;
+        let text = launchd::read_ours(&plist).ok().flatten()?;
+        if !text.contains(&format!("<string>{}</string>", socket.display())) {
+            return None;
+        }
+        self.env.host.print(&self.env.domain(), SERVICE_LABEL)
     }
     fn socket(&self) -> Option<PathBuf> {
         self.env
@@ -491,6 +516,81 @@ impl Step for AppLogin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launchd::{self, testing::*, SERVICE_LABEL};
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    /// A temporary home with a service plist that records `socket`.
+    fn home_with_service_plist(home: &Path, env: &AgentEnv<'_>) -> PathBuf {
+        let dir = home.join("Library/Application Support/Tadpole");
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("tadpole.sock");
+        let plist = env.plist_path(SERVICE_LABEL).unwrap();
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        std::fs::write(
+            &plist,
+            launchd::service_plist(
+                &home.join("bin/tadpoled"),
+                &socket,
+                &dir.join("registry.db"),
+                &dir.join("log"),
+            ),
+        )
+        .unwrap();
+        socket
+    }
+
+    #[test]
+    fn a_loaded_agent_keeps_the_stop_barrier_closed_before_it_binds() {
+        // wait_stopped had no pid: launchd knows the job and its process is alive, but the
+        // process has not bound its socket yet. Asking launchd keeps the barrier closed (#655).
+        let home = tempfile::tempdir().unwrap();
+        let host = FakeHost::default();
+        let env = env_in(home.path(), &host);
+        let socket = home_with_service_plist(home.path(), &env);
+        host.load(SERVICE_LABEL, Some(4242));
+        let services = RealServices { env: &env };
+        let time = Cell::new(Duration::ZERO);
+        let polls = Cell::new(0);
+        let err = super::super::stopped::wait(
+            || {
+                polls.set(polls.get() + 1);
+                services.stop_check(&socket, None, Instant::now())
+            },
+            || time.get(),
+            |d| time.set(time.get() + d),
+        )
+        .unwrap_err();
+        assert!(err.contains("process 4242"), "{err}");
+        assert!(err.contains("agent"), "{err}");
+        assert_eq!(polls.get(), 101, "it kept asking until the bound");
+    }
+
+    #[test]
+    fn a_loaded_agent_with_no_process_is_stopped() {
+        let home = tempfile::tempdir().unwrap();
+        let host = FakeHost::default();
+        let env = env_in(home.path(), &host);
+        let socket = home_with_service_plist(home.path(), &env);
+        host.load(SERVICE_LABEL, None);
+        let services = RealServices { env: &env };
+        services.stop_check(&socket, None, Instant::now()).unwrap();
+    }
+
+    #[test]
+    fn a_loaded_job_for_another_home_is_never_queried() {
+        // No plist of ours: a job with the same label belongs to someone else. The barrier
+        // must not ask launchd about it, and a missing socket is stopped.
+        let home = tempfile::tempdir().unwrap();
+        let host = FakeHost::default();
+        let env = env_in(home.path(), &host);
+        host.load(SERVICE_LABEL, Some(4242));
+        let services = RealServices { env: &env };
+        services
+            .stop_check(&services.socket().unwrap(), None, Instant::now())
+            .unwrap();
+        assert!(host.prints().is_empty(), "{:?}", host.prints());
+    }
 
     #[test]
     fn the_app_path_reaches_osascript_as_an_argument_never_as_script_text() {

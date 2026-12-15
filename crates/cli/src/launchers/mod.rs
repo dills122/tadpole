@@ -13,13 +13,22 @@
 //! 3. **Seen by Tadpole**: the daemon's own launcher book says `managed`. Only this says
 //!    "Working"; configuration alone never does.
 //!
+//! A program can run several processes that run `git`, some finding the shim's `git` first and
+//! some another one (#766). One such process passing is not a pass: the [`ProcessReach`] counts
+//! say all, mixed, none, unreadable or unseen, and mixed is a look. When enrolled repositories
+//! hold missed worktrees and Tadpole never saw a set-up program make one, `verify` says so and
+//! points to `tadpole doctor --shells`. It never assigns a miss to a program by its path.
+//!
 //! The daemon's coverage reply says seen or not in the last 7 days and carries no time, so no
 //! "last seen" time is shown, and nothing says "never": a service that is not running makes the
 //! third fact *unknown*, not "no".
 
 mod catalog;
 mod host;
+#[cfg(test)]
+mod reach_tests;
 mod report;
+pub(crate) mod shell_doctor;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -99,6 +108,66 @@ pub struct Tier {
     pub reason: String,
 }
 
+/// Which of a program's processes that run `git` find the shim's `git` first (#766).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReachKind {
+    /// Every readable process finds the shim's `git` first.
+    All,
+    /// Some readable processes find the shim's `git` first and some another one.
+    Mixed,
+    /// No readable process finds the shim's `git` first.
+    NoShim,
+    /// Processes were found, but none could be read.
+    Unreadable,
+    /// No process that runs `git` is running.
+    Unseen,
+}
+
+impl ReachKind {
+    pub fn word(self) -> &'static str {
+        match self {
+            ReachKind::All => "all",
+            ReachKind::Mixed => "mixed",
+            ReachKind::NoShim => "none",
+            ReachKind::Unreadable => "unreadable",
+            ReachKind::Unseen => "unseen",
+        }
+    }
+}
+
+/// Counts over the processes of one program that run `git`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ProcessReach {
+    pub inspected: usize,
+    pub readable: usize,
+    pub shim_first: usize,
+}
+
+impl ProcessReach {
+    pub fn kind(&self) -> ReachKind {
+        if self.inspected == 0 {
+            ReachKind::Unseen
+        } else if self.readable == 0 {
+            ReachKind::Unreadable
+        } else if self.shim_first == 0 {
+            ReachKind::NoShim
+        } else if self.shim_first == self.readable {
+            ReachKind::All
+        } else {
+            ReachKind::Mixed
+        }
+    }
+
+    pub fn unreadable(&self) -> usize {
+        self.inspected - self.readable
+    }
+
+    /// Readable processes that find another `git` first.
+    pub fn other(&self) -> usize {
+        self.readable - self.shim_first
+    }
+}
+
 /// The state words of design 3.2, from facts only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -136,6 +205,12 @@ pub struct Row {
     pub state: State,
     /// The daemon's answer: seen in the last 7 days, or `None` when the service gave none.
     pub seen: Option<bool>,
+    /// Tier 2's counts. `None` when no process set applies: not installed, a copy inside an
+    /// app, the terminal, or a process list that could not be read.
+    pub reach: Option<ProcessReach>,
+    /// Tier 1: the login shell's PATH reaches the shim (`true`), does not (`false`), or the
+    /// shell was not or could not be asked (`None`). Configuration, never observation.
+    pub configured: Option<bool>,
 }
 
 impl Row {
@@ -155,6 +230,18 @@ impl Row {
             State::Working => "Working".into(),
             State::Unknown => "Installed. Tadpole cannot tell yet".into(),
         }
+    }
+
+    /// The program reads as set up, Tadpole has not seen it make a worktree, and `missed`
+    /// worktrees (from the service) exist in enrolled repositories. Says nothing about which
+    /// program made them.
+    pub fn misses_without_observed_creation(&self, missed: Option<u64>) -> bool {
+        missed.unwrap_or(0) > 0
+            && self.seen == Some(false)
+            && matches!(
+                self.state,
+                State::WaitingForFirstWorktree | State::RelaunchNeeded
+            )
     }
 
     /// The daemon's side, in words that never say "never".
@@ -225,7 +312,7 @@ impl<'a> Scan<'a> {
             PathRead::Entries(entries) => {
                 let git_dir = entries
                     .iter()
-                    .find(|d| self.host.is_file(&Path::new(d).join("git")))
+                    .find(|d| !d.is_empty() && self.host.is_file(&Path::new(d).join("git")))
                     .cloned();
                 match git_dir {
                     Some(d) if self.same_dir(Path::new(&d), &self.shim_dir) => Reach::Shim,
@@ -358,6 +445,8 @@ impl<'a> Scan<'a> {
                 tiers: Vec::new(),
                 state: State::NotInstalled,
                 seen,
+                reach: None,
+                configured: None,
             };
         }
         let inspected = self.inspected(entry, &install);
@@ -374,12 +463,16 @@ impl<'a> Scan<'a> {
                     State::UsedThroughApp
                 },
                 seen,
+                reach: None,
+                configured: None,
             };
         }
 
         let login = self.login_reach();
         let tier1 = self.tier_config(&login, explain);
-        let (tier2, any_shim, readable) = self.tier_process(entry, running, &inspected);
+        let (tier2, reach) = self.tier_process(entry, running, &inspected);
+        let any_shim = reach.is_some_and(|r| r.shim_first > 0);
+        let readable = reach.map_or(0, |r| r.readable);
         let tier3 = tier_seen(seen);
 
         let configured = matches!(login, Reach::Shim);
@@ -401,6 +494,12 @@ impl<'a> Scan<'a> {
             tiers: vec![tier1, tier2, tier3],
             state,
             seen,
+            reach,
+            configured: match login {
+                Reach::Shim => Some(true),
+                Reach::Other { .. } => Some(false),
+                Reach::Unavailable(_) => None,
+            },
         }
     }
 
@@ -442,103 +541,99 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// Tier 2: the PATH of the processes that run git. Also the number of processes whose PATH
-    /// reached the shim, and how many could be read.
+    /// Tier 2: the PATH of the processes that run git, and their counts (`None` when no
+    /// process set applies). One process reaching the shim is not a pass: mixed is a look (#766).
     fn tier_process(
         &mut self,
         entry: &Entry,
         running: bool,
         inspected: &[Proc],
-    ) -> (Tier, bool, usize) {
+    ) -> (Tier, Option<ProcessReach>) {
         let name = "Running program";
         let display = entry.display;
+        let unknown = |reason: String| Tier {
+            name,
+            verdict: Verdict::Unknown,
+            reason,
+        };
         if self.procs.is_none() {
-            return (
-                Tier {
-                    name,
-                    verdict: Verdict::Unknown,
-                    reason: "the process list could not be read".into(),
-                },
-                false,
-                0,
-            );
+            return (unknown("the process list could not be read".into()), None);
         }
         if entry.always_installed {
             return (
-                Tier {
-                    name,
-                    verdict: Verdict::Unknown,
-                    reason: "each terminal window has its own environment; open a new one to test"
-                        .into(),
-                },
-                false,
-                0,
+                unknown(
+                    "each terminal window has its own environment; open a new one to test".into(),
+                ),
+                None,
             );
         }
         if !running {
             return (
-                Tier {
-                    name,
-                    verdict: Verdict::Unknown,
-                    reason: format!("{display} is not running, so its PATH cannot be read"),
-                },
-                false,
-                0,
+                unknown(format!(
+                    "{display} is not running, so its PATH cannot be read"
+                )),
+                Some(ProcessReach::default()),
             );
         }
         if inspected.is_empty() {
             return (
-                Tier {
-                    name,
-                    verdict: Verdict::Unknown,
-                    reason: format!(
-                        "{display} is running, but none of the processes that run git was found"
-                    ),
-                },
-                false,
-                0,
+                unknown(format!(
+                    "{display} is running, but none of the processes that run git was found"
+                )),
+                Some(ProcessReach::default()),
             );
         }
-        let (mut with_shim, mut readable) = (0, 0);
+        let mut reach = ProcessReach {
+            inspected: inspected.len(),
+            ..ProcessReach::default()
+        };
         for p in inspected {
             match self.process_reach(p.pid) {
                 Reach::Shim => {
-                    with_shim += 1;
-                    readable += 1;
+                    reach.shim_first += 1;
+                    reach.readable += 1;
                 }
-                Reach::Other { .. } => readable += 1,
+                Reach::Other { .. } => reach.readable += 1,
                 Reach::Unavailable(_) => {}
             }
         }
-        let total = inspected.len();
-        let tier = if readable == 0 {
-            Tier {
-                name,
-                verdict: Verdict::Unknown,
-                reason: format!("none of {display}'s {total} processes could be read"),
+        let (with_shim, readable, total) = (reach.shim_first, reach.readable, reach.inspected);
+        let relaunch = match entry.wiring {
+            Wiring::App => "quit it and open it again",
+            Wiring::Shell => "start it again from a new terminal",
+        };
+        let tier = match reach.kind() {
+            ReachKind::Unreadable | ReachKind::Unseen => {
+                unknown(format!("none of {display}'s {total} processes could be read"))
             }
-        } else if with_shim > 0 {
-            Tier {
+            ReachKind::All => Tier {
                 name,
                 verdict: Verdict::Ok,
                 reason: format!(
                     "{with_shim} of {readable} readable processes reach the shim before any other git"
                 ),
+            },
+            ReachKind::Mixed => {
+                let other = reach.other();
+                Tier {
+                    name,
+                    verdict: Verdict::Look,
+                    reason: format!(
+                        "mixed: {with_shim} of {readable} readable processes reach the shim before any other git; {other} {} another git first, so a worktree made from {} goes around Tadpole",
+                        if other == 1 { "finds" } else { "find" },
+                        if other == 1 { "it" } else { "one of them" },
+                    ),
+                }
             }
-        } else {
-            Tier {
+            ReachKind::NoShim => Tier {
                 name,
                 verdict: Verdict::Look,
                 reason: format!(
-                    "none of {display}'s {readable} readable processes reaches the shim: it started before the change, or does not read the login shell's PATH ({})",
-                    match entry.wiring {
-                        Wiring::App => "quit it and open it again",
-                        Wiring::Shell => "start it again from a new terminal",
-                    }
+                    "none of {display}'s {readable} readable processes reaches the shim: it started before the change, or does not read the login shell's PATH ({relaunch})"
                 ),
-            }
+            },
         };
-        (tier, with_shim > 0, readable)
+        (tier, Some(reach))
     }
 }
 
@@ -596,10 +691,20 @@ pub fn home_short(path: &Path, home: &Path) -> String {
 /// The daemon's launcher book: launcher name to "seen in the last 7 days". `None` when the
 /// service did not answer.
 fn seen_by_daemon(client: &Client) -> Option<HashSet<String>> {
-    let status = client
+    seen_from_status(&daemon_status(client)?)
+}
+
+/// The service's `diagnostics.status` reply, or `None` when it did not answer.
+fn daemon_status(client: &Client) -> Option<Value> {
+    client
         .call("diagnostics.status", serde_json::json!({}))
-        .ok()?;
-    seen_from_status(&status)
+        .ok()
+}
+
+/// How many worktrees in enrolled repositories plain Git made (`counts.missed`). `None` when
+/// the reply has no such count.
+pub fn missed_from_status(status: &Value) -> Option<u64> {
+    status.pointer("/counts/missed")?.as_u64()
 }
 
 pub fn seen_from_status(status: &Value) -> Option<HashSet<String>> {
@@ -651,18 +756,39 @@ fn wired(host: &dyn Host) -> report::Wired {
     crate::setup::manifest::Manifest::load(&home.join(".tadpole/install.json"))
         .ok()
         .flatten()
-        .map(|m| m.launchers)
+        .map(|m| m.shell_records().launchers)
         .unwrap_or_default()
 }
 
 /// `tadpole launchers list [--all]`.
 pub fn list(host: &dyn Host, client: &Client, all: bool) -> Result<Output, CliError> {
-    list_with(host, seen_by_daemon(client), all)
+    list_status(host, daemon_status(client).as_ref(), all)
 }
 
+/// `list` from the service's status reply (`None`: the service did not answer).
+pub fn list_status(host: &dyn Host, status: Option<&Value>, all: bool) -> Result<Output, CliError> {
+    list_full(
+        host,
+        status.and_then(seen_from_status),
+        status.and_then(missed_from_status),
+        all,
+    )
+}
+
+/// The older entry point, without the service's missed count. Tests use it.
+#[cfg(test)]
 pub fn list_with(
     host: &dyn Host,
     seen: Option<HashSet<String>>,
+    all: bool,
+) -> Result<Output, CliError> {
+    list_full(host, seen, None, all)
+}
+
+fn list_full(
+    host: &dyn Host,
+    seen: Option<HashSet<String>>,
+    missed: Option<u64>,
     all: bool,
 ) -> Result<Output, CliError> {
     let mut scan = Scan::new(host);
@@ -676,7 +802,10 @@ pub fn list_with(
     Ok(report::list(
         &rows,
         &scan,
-        seen.is_some(),
+        report::Service {
+            running: seen.is_some(),
+            missed,
+        },
         all,
         &wired(host),
     ))
@@ -684,12 +813,37 @@ pub fn list_with(
 
 /// `tadpole launchers verify <name|all>`.
 pub fn verify(host: &dyn Host, client: &Client, name: &str) -> Result<Output, CliError> {
-    verify_with(host, seen_by_daemon(client), name)
+    verify_status(host, daemon_status(client).as_ref(), name)
 }
 
+/// `verify` from the service's status reply (`None`: the service did not answer).
+pub fn verify_status(
+    host: &dyn Host,
+    status: Option<&Value>,
+    name: &str,
+) -> Result<Output, CliError> {
+    verify_full(
+        host,
+        status.and_then(seen_from_status),
+        status.and_then(missed_from_status),
+        name,
+    )
+}
+
+/// The older entry point, without the service's missed count. Tests use it.
+#[cfg(test)]
 pub fn verify_with(
     host: &dyn Host,
     seen: Option<HashSet<String>>,
+    name: &str,
+) -> Result<Output, CliError> {
+    verify_full(host, seen, None, name)
+}
+
+fn verify_full(
+    host: &dyn Host,
+    seen: Option<HashSet<String>>,
+    missed: Option<u64>,
     name: &str,
 ) -> Result<Output, CliError> {
     let entries: Vec<&'static Entry> = if name == "all" {
@@ -715,5 +869,42 @@ pub fn verify_with(
         })
         .filter(|r| name != "all" || r.install.installed())
         .collect();
-    Ok(report::verify(&rows, &scan, seen.is_some(), &wired(host)))
+    Ok(report::verify(
+        &rows,
+        &scan,
+        report::Service {
+            running: seen.is_some(),
+            missed,
+        },
+        &wired(host),
+    ))
+}
+
+pub(crate) fn shell_operation(
+    host: &dyn Host,
+    name: &str,
+    undo: bool,
+) -> Result<(crate::setup::shell_inventory::write::Operation, String), CliError> {
+    use crate::setup::shell_inventory::write::Operation;
+    if undo && name == "all" {
+        return Ok((Operation::Undo(name.into()), String::new()));
+    }
+    let entry = catalog::find(name).ok_or_else(|| {
+        CliError::Usage("Choose a supported launcher from tadpole launchers list.".into())
+    })?;
+    if undo {
+        return Ok((Operation::Undo(entry.id.into()), String::new()));
+    }
+    let mut scan = Scan::installed_only(host);
+    scan.procs = host.processes();
+    let row = scan.row(entry, None, false);
+    if !entry.supported || matches!(row.install, Install::NotInstalled | Install::InsideApp(_)) {
+        return Err(CliError::Usage(
+            "Choose a supported installed program outside other apps.".into(),
+        ));
+    }
+    Ok((
+        Operation::Launcher(entry.id.into(), row.running),
+        wire::relaunch(entry, row.running),
+    ))
 }

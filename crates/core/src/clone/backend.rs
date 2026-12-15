@@ -18,15 +18,22 @@
 //!    and [`decide`] answers. `Delegate` is returned as
 //!    [`CreateOutcome::Delegate`] with a typed [`DelegateReason`]; nothing was
 //!    created and the caller runs plain Git. So are "no checkout to share with",
-//!    "volume cannot clone" and "start point moved".
-//! 2. **Register** with `git worktree add --no-checkout` under the
-//!    per-repository lock (an `flock` on `<common>/tadpole/lock`, so it holds
-//!    across threads and processes). The branch name and path are re-checked
-//!    under the lock: one of several racing requests wins, the rest get
-//!    `BranchInUse` or `PathExists`. An operation record is written first, so a
-//!    registered but unfinished worktree is never chosen as a clone source.
+//!    "volume cannot clone" and a typed "start point moved". A request with no
+//!    typed start point that finds `HEAD` moved during registration retries
+//!    once by commit id, which cannot move (#736).
+//! 2. **Register** with `git worktree add --no-checkout --lock --reason
+//!    initializing` under the per-repository lock (an `flock` on
+//!    `<common>/tadpole/lock`, so it holds across threads and processes). The
+//!    branch name and path are re-checked under the lock: one of several racing
+//!    requests wins, the rest get `BranchInUse` or `PathExists`. An operation
+//!    record (anchored on the parent volume and target commit) is written first,
+//!    so a registered but unfinished worktree is never chosen as a clone source.
 //!    Registration also leaves what plain Git's own `reset --hard` leaves
 //!    (`ORIG_HEAD`, the first `HEAD` reflog line), by a soft reset.
+//!    A registration started by name (a typed start point, or an implicit `HEAD`)
+//!    whose HEAD is not the target is taken back (`undo_registration`) and
+//!    returns `StartMoved` (delegated for a typed start point, retried once by
+//!    commit id otherwise). A mismatch on a by-id registration is a failure.
 //!    The new worktree keeps plain Git's guards of a half-made worktree until
 //!    `finish` (#629): Git's `locked` file (`--lock --reason initializing`) and
 //!    an `index.lock` the operation takes as soon as Git returns, so no
@@ -39,19 +46,21 @@
 //! 4. **Publish** the staged trees and files into the worktree by moving them
 //!    with `renameatx_np(RENAME_EXCL)`, which fails instead of replacing a name
 //!    that already exists. Nothing existing is overwritten.
-//! 5. **Fill and refresh.** Git reads the tree into the worktree's index,
-//!    writes every path we did not publish (`checkout-index -f`), and refreshes
-//!    the index (`update-index --refresh`, on a private copy that then replaces
-//!    the index, since the operation holds `index.lock`). We never write the
-//!    index ourselves.
+//! 5. **Fill and refresh.** Git builds the index from the tree (`read-tree`
+//!    into a private file, published with an exclusive hard link), writes every
+//!    path we did not publish with `checkout-index -z --stdin` (only names that
+//!    collide inside this run are re-written with `-f`), and refreshes the index
+//!    (`update-index -q --refresh` on a private copy that replaces the index only
+//!    on exit 0 or 1, since the operation holds `index.lock`). Tadpole never
+//!    writes index contents.
 //! 6. **Finish.** The operation's `index.lock` and Git's `locked` go (for a
 //!    hidden build `locked` goes just before `git worktree move`, which refuses
 //!    a locked worktree). A marker in the worktree's Git admin directory says
-//!    the view is managed. Then the journal says `finish` is `Done`, and only then is the
-//!    operation record removed (staging went after publishing). Success is
-//!    returned only now; once the marker is durable, a failure of the last two
-//!    acts no longer makes the creation fail, because the tree is complete and
-//!    recovery closes what is left from the marker (#509, #511).
+//!    the view is managed. Then `finish` is journaled `Done` and the operation
+//!    record is removed (staging went after publishing). Success is returned
+//!    only now; once the marker is durable, a failure of the journal append or
+//!    record removal no longer makes the creation fail, because the tree is
+//!    complete and recovery closes what is left from the marker (#509, #511).
 //!
 //! Case-only and Unicode-normalization collisions inside the tree are found by
 //! the volume itself (two spellings that resolve to one inode in staging).
@@ -84,13 +93,19 @@
 //! - Publishing walks the worktree by path, not by descriptor. The worktree is
 //!   unannounced until creation returns, but a hostile local process could race
 //!   it. The staging side is descriptor-relative (item 1.2).
-//! - `inspect` measures tracked regular files only, against the same path in
-//!   the repository's other worktrees. Ignored and untracked files are not
-//!   counted. A non-empty file whose extents cannot be mapped is counted in the
-//!   report's `unmeasurable` slot (files, and `st_blocks * 512` as an upper
+//! - `inspect` measures every worktree of the repository in one E24 space
+//!   inventory (the same scan as item 4.1), the main checkout included as the
+//!   clones' source: files at any path, tracked or untracked, and the kernel's
+//!   clone attributes. Blocks that a copy at another path, or outside the
+//!   scanned worktrees, shares are shared, not private. A scan that cannot
+//!   finish (the root is gone, over the file budget, I/O) is an error, never a
+//!   zero report. A non-empty file whose extents cannot be mapped is counted in
+//!   the report's `unmeasurable` slot (files, and `st_blocks * 512` as an upper
 //!   bound, a hard-linked file once). It is in no other number: not shared, not
 //!   private, not reclaimable. Zero-length files are exactly zero bytes and are
-//!   not in the slot. Production space accounting is item 4.1.
+//!   not in the slot. Bytes whose sharing no kernel signal could check
+//!   (`uncertain_bytes`) are in no number either; the frozen report has no slot
+//!   for them, and they are never counted as reclaimable.
 //!
 //! No file contents are read into logs, errors or the journal.
 
@@ -98,11 +113,15 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(test)]
 use std::ops::Range;
 use std::os::fd::AsRawFd;
+#[cfg(test)]
 use std::os::macos::fs::MetadataExt as MacMetadataExt;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+#[cfg(test)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -126,6 +145,7 @@ pub use crate::clone::publish::Publication;
 use crate::clone::publish::{self, Layout};
 use crate::clone::recovery;
 use crate::git::{wait_or_cancel_polling, Git, GitError, Waited, Worktree};
+use crate::space::measure as space_measure;
 pub use crate::types::CreateOutcome;
 use crate::types::{
     BackendError, BackendId, Candidate, Capability, CommitId, Coverage, CreateRequest,
@@ -359,7 +379,7 @@ impl CloneBackend {
         let common = self.resolver.common_dir(&req.repo)?;
         let git = self.git_with(&opts.git_config);
         if let Some(name) = branch {
-            check_branch_name(&git, &common, name)?;
+            check_branch_name(&git, &common, name, opts.cancel.as_deref())?;
         }
         if exists(&req.worktree_path) {
             return Err(BackendError::PathExists {
@@ -405,7 +425,7 @@ impl CloneBackend {
             });
         }
         if let Some(name) = branch {
-            if branch_exists(&git, &anchor, name)? {
+            if branch_exists(&git, &anchor, name, opts.cancel.as_deref())? {
                 return Err(BackendError::BranchInUse {
                     name: name.to_owned(),
                 });
@@ -619,70 +639,78 @@ impl CloneBackend {
         }
     }
 
+    /// One E24 inventory over every worktree of the repository, the main checkout
+    /// included as the clones' source (#512 F8). The old per-relative-path
+    /// comparison charged blocks to the view as private when a sibling's copy sat
+    /// at another path; the inventory maps every file of every worktree and reads
+    /// the kernel's clone attributes, so a copy anywhere is shared, not private.
     fn measure(
         &self,
         view: &ViewHandle,
         l: &Located,
     ) -> Result<(u64, u64, Unmeasurable), BackendError> {
-        let files = tracked_files(&self.git, &view.path)?;
         let me = canon(&view.path);
-        let siblings: Vec<&Worktree> = l
-            .all
-            .iter()
-            .filter(|w| canon(&w.path) != me && w.path.is_dir() && w.prunable.is_none())
-            .collect();
-        let (mut shared, mut private) = (0u64, 0u64);
-        let mut unmeasurable = Unmeasurable::default();
-        // A hard-linked file is one file: count each inode once.
-        let mut seen_unmeasurable: HashSet<(u64, u64)> = HashSet::new();
-        for f in &files {
-            let path = view.path.join(&f.rel);
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if !meta.is_file() || meta.len() == 0 {
+        let mut trees: Vec<space_measure::Tree> = Vec::new();
+        let mut view_id = "view".to_owned();
+        for (i, w) in l.all.iter().enumerate() {
+            // A missing or prunable directory cannot be scanned; its clones are
+            // still seen as external references by the others' clone attributes.
+            if !w.path.is_dir() || w.prunable.is_some() {
                 continue;
             }
-            let mine = extents(&path);
-            // A sibling copy that is there but cannot be mapped (unreadable, sparse,
-            // compressed, changed) may share any block of this one: nothing then proves
-            // a block private, so the file is unmeasurable (#512 F8). A sibling with no
-            // file at that path, or an empty or non-regular one, shares nothing.
-            let mut others = Vec::new();
-            let mut sibling_unknown = false;
-            if mine.is_some() {
-                for s in &siblings {
-                    let theirs = s.path.join(&f.rel);
-                    match extents(&theirs) {
-                        Some(e) => others.extend(e),
-                        None => {
-                            sibling_unknown |= match fs::symlink_metadata(&theirs) {
-                                Ok(m) => m.is_file() && m.len() > 0,
-                                Err(e) => e.kind() != io::ErrorKind::NotFound,
-                            }
-                        }
-                    }
-                }
+            let id = format!("wt{i}");
+            if canon(&w.path) == me {
+                view_id = id.clone();
             }
-            match mine.filter(|_| !sibling_unknown) {
-                Some(mine) => {
-                    let others = merge(others);
-                    let total = span_bytes(&mine);
-                    let both = overlap_bytes(&mine, &others);
-                    shared += both;
-                    private += total - both;
-                }
-                // Unmeasurable (or a sibling's copy is): in no total. Counted once
-                // per inode, with the allocated size as a display-only upper bound.
-                None => {
-                    if seen_unmeasurable.insert((meta.dev(), meta.ino())) {
-                        unmeasurable.files += 1;
-                        unmeasurable.allocated_upper_bound_bytes += meta.st_blocks() * 512;
-                    }
-                }
-            }
+            trees.push(space_measure::Tree {
+                id,
+                root: w.path.clone(),
+            });
         }
-        Ok((shared, private, unmeasurable))
+        if !trees.iter().any(|t| t.id == view_id) {
+            trees.push(space_measure::Tree {
+                id: view_id.clone(),
+                root: view.path.clone(),
+            });
+        }
+        // The daemon's item 4.1 bound keeps one call finite. An incomplete scan
+        // (missing root, over the budget, I/O) is a failure, not a zero report:
+        // the numbers are unknown, and the caller must not read them as "nothing
+        // is private or reclaimable". Clone views live on APFS, where the kernel
+        // clone signals are available, so `uncertain_bytes` is empty; it has no
+        // slot in the frozen report and is never counted as reclaimable.
+        let opts = space_measure::MeasureOptions {
+            max_files: MAX_MEASURE_FILES,
+            background_io: false,
+        };
+        match space_measure::measure(&trees, &opts).remove(&view_id) {
+            Some(space_measure::SpaceState::Measured(m)) => Ok((
+                m.shared_bytes,
+                m.private_bytes,
+                Unmeasurable {
+                    files: m.unmeasurable_files,
+                    allocated_upper_bound_bytes: m.unmeasurable_upper_bound_bytes,
+                },
+            )),
+            Some(space_measure::SpaceState::NotMeasured(why)) => Err(BackendError::Internal(
+                format!("space scan did not finish: {}", not_measured_text(&why)),
+            )),
+            None => Err(BackendError::Internal(
+                "space scan reported nothing for the view".to_owned(),
+            )),
+        }
+    }
+}
+
+/// A [`space_measure::NotMeasured`] reason in words, for the error `measure`
+/// returns when the scan did not finish. It carries no paths or file contents.
+fn not_measured_text(why: &space_measure::NotMeasured) -> String {
+    match why {
+        space_measure::NotMeasured::Missing => "the worktree root is missing".to_owned(),
+        space_measure::NotMeasured::TooLarge { limit } => {
+            format!("the scan would visit more than {limit} files")
+        }
+        space_measure::NotMeasured::Failed(text) => text.clone(),
     }
 }
 
@@ -793,19 +821,37 @@ impl StorageBackend for CloneBackend {
         let op = new_op_id();
         let journal = FileJournal::at(state_dir(&l.common).join("journal.log"));
         journal.append(&op, "release", JournalState::Intent)?;
-        remove_marker(&l.admin).map_err(|e| BackendError::Io {
-            kind: e.kind(),
-            context: "remove managed marker".into(),
-        })?;
-        // The worktree must still be sound for plain Git.
-        let head = self
-            .git
-            .rev_parse(&view.path, "HEAD")
-            .map_err(|e| map_git("verify HEAD after release", &e))?;
+        // The worktree must still be sound for plain Git, and it is checked before
+        // the managed marker goes. On doubt nothing is released and the `Intent` is
+        // closed as undone: leaving it open made `recover` report the operation as
+        // needing attention forever (#512 F7).
+        let close_undone = || journal.append(&op, "release", JournalState::Undone);
+        let head = match self.git.rev_parse(&view.path, "HEAD") {
+            Ok(head) => head,
+            Err(e) => {
+                close_undone()?;
+                return Err(map_git("verify HEAD before release", &e));
+            }
+        };
         if head.is_none() {
+            close_undone()?;
             return Err(BackendError::Internal(
-                "HEAD unreadable after release".into(),
+                "HEAD unreadable; the worktree stays managed".into(),
             ));
+        }
+        if let Err(e) = remove_marker(&l.admin) {
+            // `remove_marker` is not atomic: it can take the current marker away and
+            // then fail on the legacy one. Close the Intent only when a marker is
+            // provably still there (management retained); otherwise the worktree may
+            // now be unmanaged and release cannot be retried, so leave the Intent open
+            // and let `recover` keep the partial release needing attention (#512 F7).
+            if existing_marker(&l.admin).is_some() {
+                close_undone()?;
+            }
+            return Err(BackendError::Io {
+                kind: e.kind(),
+                context: "remove managed marker".into(),
+            });
         }
         journal.append(&op, "release", JournalState::Done)?;
         Ok(ReleaseReport::default())
@@ -1051,6 +1097,11 @@ const REGISTER_RETRIES: [std::time::Duration; 3] = [
     std::time::Duration::from_millis(200),
     std::time::Duration::from_millis(600),
 ];
+
+/// Files one space inventory may visit across a repository, the bound the daemon's
+/// item 4.1 scan uses (`space_report::MAX_FILES`). `measure` is a read-only backend
+/// call and must stay finite on a very large tree.
+const MAX_MEASURE_FILES: u64 = 200_000;
 
 impl From<publish::MoveError> for Fail {
     fn from(e: publish::MoveError) -> Self {
@@ -1334,7 +1385,9 @@ impl Cx<'_> {
                     .worktree_list(anchor)
                     .map(|l| l.iter().any(|w| canon(&w.path) == canon(wt)))
                     .unwrap_or(true)
-                || branch.is_some_and(|b| branch_exists(self.git, anchor, b).unwrap_or(true));
+                || branch.is_some_and(|b| {
+                    branch_exists(self.git, anchor, b, self.cancel.as_deref()).unwrap_or(true)
+                });
             let Some(pause) = retries.next().filter(|_| !left_something) else {
                 return Err(Fail::Other(failure));
             };
@@ -2302,7 +2355,12 @@ pub(crate) fn anchor_of(
     }
 }
 
-fn check_branch_name(git: &Git, common: &Path, name: &str) -> Result<(), BackendError> {
+fn check_branch_name(
+    git: &Git,
+    common: &Path,
+    name: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), BackendError> {
     let invalid = || BackendError::InvalidRequest(format!("invalid branch name: {name:?}"));
     if name.is_empty() || name.starts_with('-') || name.contains('\0') {
         return Err(invalid());
@@ -2316,7 +2374,7 @@ fn check_branch_name(git: &Git, common: &Path, name: &str) -> Result<(), Backend
             OsStr::new(name),
         ],
         None,
-        None,
+        cancel,
     )
     .map_err(|e| match e {
         RunError::Io(kind) => BackendError::Io {
@@ -2332,7 +2390,12 @@ fn check_branch_name(git: &Git, common: &Path, name: &str) -> Result<(), Backend
     }
 }
 
-fn branch_exists(git: &Git, cwd: &Path, name: &str) -> Result<bool, BackendError> {
+fn branch_exists(
+    git: &Git,
+    cwd: &Path,
+    name: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<bool, BackendError> {
     let full = format!("refs/heads/{name}");
     let out = run_git(
         git,
@@ -2344,9 +2407,12 @@ fn branch_exists(git: &Git, cwd: &Path, name: &str) -> Result<bool, BackendError
             OsStr::new(&full),
         ],
         None,
-        None,
+        cancel,
     )
-    .map_err(|_| BackendError::Internal("check branch".into()))?;
+    .map_err(|e| match e {
+        RunError::Cancelled => BackendError::Busy,
+        RunError::Io(_) => BackendError::Internal("check branch".into()),
+    })?;
     Ok(out.code == Some(0))
 }
 
@@ -2533,12 +2599,13 @@ pub(crate) fn expectation_of(m: &fs::Metadata) -> Expectation {
 }
 
 // ---------------------------------------------------------------------------
-// Physical extents (used by `inspect` only)
+// Physical extents (test-only: the E24 inventory maps files for `inspect`)
 // ---------------------------------------------------------------------------
 
 /// Device byte ranges of a regular file's data, merged and sorted, or `None`
 /// when they cannot be trusted (compressed, sparse, unmappable). Reads sizes
 /// and offsets only, never contents.
+#[cfg(test)]
 pub(crate) fn extents(path: &Path) -> Option<Vec<Range<u64>>> {
     let file = OpenOptions::new()
         .read(true)
@@ -2603,6 +2670,7 @@ pub(crate) fn extents(path: &Path) -> Option<Vec<Range<u64>>> {
     Some(merge(ranges))
 }
 
+#[cfg(test)]
 pub(crate) fn merge(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
     ranges.retain(|r| r.start < r.end);
     ranges.sort_by_key(|r| (r.start, r.end));
@@ -2616,11 +2684,13 @@ pub(crate) fn merge(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
     out
 }
 
+#[cfg(test)]
 pub(crate) fn span_bytes(a: &[Range<u64>]) -> u64 {
     a.iter().map(|r| r.end - r.start).sum()
 }
 
 /// Bytes covered by both sorted, merged range lists.
+#[cfg(test)]
 pub(crate) fn overlap_bytes(a: &[Range<u64>], b: &[Range<u64>]) -> u64 {
     let (mut i, mut j, mut total) = (0, 0, 0);
     while i < a.len() && j < b.len() {

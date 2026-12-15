@@ -7,6 +7,7 @@ import TadpoleRemove
 import TadpoleRepos
 import TadpoleSettings
 import TadpoleSetup
+import TadpoleTestSupport
 @testable import TadpoleApp
 
 /// Builds the models the way `main` does, over an `AppEnvironment` of daemon adapters on a scratch client, and replaces only

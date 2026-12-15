@@ -823,4 +823,47 @@ mod tests {
             assert_eq!(parse_op_record(bytes), None, "{label}");
         }
     }
+
+    /// Audit E J02 (#573): appends take turns under the file's `flock`. With the lock held
+    /// elsewhere, `append_line` must not finish; once released it must write its one line.
+    /// Without the lock it would write straight through a holder and could cut off another
+    /// appender's entry while repairing a torn tail.
+    #[test]
+    fn an_append_waits_for_another_lock_holder_and_then_writes_its_line() {
+        use std::os::unix::io::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.log");
+        fs::write(&path, b"").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        // SAFETY: `held` owns a valid descriptor.
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let appending = path.clone();
+        let t = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let r = append_line(&appending, b"op\tstep\tintent\n", "journal", "journal-dir");
+            done_tx.send(r).unwrap();
+        });
+        started_rx.recv().unwrap();
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(500))
+                .is_err(),
+            "append_line wrote while another writer held the lock"
+        );
+        // SAFETY: same descriptor, still owned by `held`.
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_UN) }, 0);
+        let result = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("append_line finished after the lock was released");
+        t.join().unwrap();
+        assert!(result.is_ok());
+        assert_eq!(fs::read(&path).unwrap(), b"op\tstep\tintent\n");
+    }
 }

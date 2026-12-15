@@ -143,7 +143,7 @@ public struct SettingsContentView: View {
                 HStack(spacing: UISpacing.betweenRows) {
                     Stepper(
                         "Flag a worktree as idle after \(days) day\(days == 1 ? "" : "s")",
-                        value: Binding(get: { days }, set: { onInactivityDays($0) }), in: 1...3650)
+                        value: Binding(get: { days }, set: { onInactivityDays($0) }), in: SettingsPresentation.inactivityDaysRange)
                         .disabled(isSaving)
                     savedMark(.inactivityDays)
                     Spacer(minLength: 0)

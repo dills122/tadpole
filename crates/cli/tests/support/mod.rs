@@ -218,6 +218,9 @@ pub fn tadpole_with(
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tadpole"));
     cmd.arg("--socket").arg(socket).args(args);
     cmd.env_remove("TADPOLE_SOCKET");
+    // A redirected startup file outside the disposable HOME is never a test fixture.
+    // Individual tests can opt into a redirect below, using another scratch directory.
+    cmd.env_remove("ZDOTDIR").env_remove("XDG_CONFIG_HOME");
     // The child never reads the real home (its launchd agents, shim and state) unless a test
     // hands it one: an empty folder per run.
     let fake_home = tempfile::tempdir().unwrap();

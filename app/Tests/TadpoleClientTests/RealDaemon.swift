@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import TadpoleTestSupport
 
 /// Runs the REAL `tadpoled` binary as a child process of one test, on a temp socket, a temp
 /// registry and a temp HOME. Nothing is registered with launchd, nothing is written outside
@@ -16,16 +17,10 @@ final class RealDaemon: @unchecked Sendable {
     let home: String
     private var process: Process?
 
-    static var repoRoot: URL {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        return url
-    }
-
     static func locateBinary() throws -> String {
         let fm = FileManager.default
         if let env = ProcessInfo.processInfo.environment["TADPOLED_BIN"], fm.isExecutableFile(atPath: env) { return env }
-        let candidates = ["debug", "release"].map { repoRoot.appendingPathComponent("target/\($0)/tadpoled").path }
+        let candidates = ["debug", "release"].map { repoRoot().appendingPathComponent("target/\($0)/tadpoled").path }
         if let found = candidates.first(where: fm.isExecutableFile(atPath:)) { return found }
         guard let cargo = which("cargo") else {
             throw XCTSkip("no tadpoled binary and no cargo: set TADPOLED_BIN or run `cargo build -p tadpole-daemon`")
@@ -33,7 +28,7 @@ final class RealDaemon: @unchecked Sendable {
         let build = Process()
         build.executableURL = URL(fileURLWithPath: cargo)
         build.arguments = ["build", "-p", "tadpole-daemon"]
-        build.currentDirectoryURL = repoRoot
+        build.currentDirectoryURL = repoRoot()
         try build.run()
         build.waitUntilExit()
         guard build.terminationStatus == 0, fm.isExecutableFile(atPath: candidates[0]) else {

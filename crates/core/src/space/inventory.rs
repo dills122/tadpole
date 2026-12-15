@@ -1338,7 +1338,7 @@ mod tests {
     use std::collections::{BTreeSet, HashMap};
     use std::fs::{self, File, OpenOptions};
     use std::io::{Seek, SeekFrom, Write};
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tadpole_conformance::fixtures::ScratchDir;
     use tadpole_conformance::physical::{cohort, physical_extents, volume_block_size};
 
@@ -1696,6 +1696,50 @@ mod tests {
         assert_eq!(oracle.distinct_bytes, rep.distinct_bytes);
     }
 
+    #[test]
+    fn an_unopenable_file_is_listed_unmeasurable_not_dropped() {
+        struct RestoreMode {
+            path: PathBuf,
+            mode: u32,
+        }
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+            }
+        }
+
+        let scratch = ScratchDir::new("e24-openfail").unwrap();
+        let root = scratch.path().join("root");
+        let bs = block();
+        write_synced(&root.join("ok.bin"), &noise(3 * bs as usize, 12));
+        let unreadable = root.join("unreadable.bin");
+        write_synced(&unreadable, &noise(3 * bs as usize, 13));
+        let original_mode = fs::metadata(&unreadable).unwrap().mode() & 0o777;
+        let _restore = RestoreMode {
+            path: unreadable.clone(),
+            mode: original_mode,
+        };
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let inv =
+            Inventory::scan(&[OwnerSpec::tree("wt", &root)], &ScanOptions::default()).unwrap();
+        let rep = inv.report(&["wt"]).unwrap();
+        assert_eq!(rep.measured_files, 1, "{rep:?}");
+        assert_eq!(rep.private_bytes, 3 * bs, "{rep:?}");
+        assert_eq!(rep.shared_within_bytes, 0, "{rep:?}");
+        assert_eq!(rep.distinct_bytes, 3 * bs, "{rep:?}");
+        assert_eq!(rep.unmeasurable_files, 1, "{rep:?}");
+        let entries = inv.unmeasurable();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].owner, 0);
+        assert_eq!(entries[0].path, PathBuf::from("unreadable.bin"));
+        assert_eq!(
+            entries[0].reason,
+            UnmeasurableReason::OpenFailed(libc::EACCES)
+        );
+        assert_eq!(entries[0].inode, 0);
+    }
+
     // ---- external references ----
 
     /// `base` plus two clones; returns the world and the out-of-scope dir.
@@ -1711,8 +1755,9 @@ mod tests {
         }
         clone_path(&root.join("base"), &root.join("v1"));
         clone_path(&root.join("base"), &root.join("v2"));
-        // A file only v1 has: private unless something outside shares it.
-        write_synced(&root.join("v1/unique.bin"), &noise((8 * bs) as usize, 77));
+        // A file only v1 has: private unless something outside shares it. It
+        // is 16 blocks so a partial edit leaves unequal shared and private parts.
+        write_synced(&root.join("v1/unique.bin"), &noise((16 * bs) as usize, 77));
         fs::create_dir_all(root.join("outside")).unwrap();
         let world = World {
             _scratch: scratch,
@@ -1794,10 +1839,14 @@ mod tests {
             shared_with_copy > 0 && shared_with_copy < whole,
             "fixture: copy shares {shared_with_copy} of {whole}"
         );
+        let own_private = whole - shared_with_copy;
+        assert_ne!(
+            shared_with_copy, own_private,
+            "fixture: shared and private parts must differ or the mutation survives"
+        );
         let inv = world.scan();
         let rep = inv.report(&["v1"]).unwrap();
         assert_eq!(rep.external_reference_bytes, shared_with_copy, "{rep:?}");
-        let own_private = file_bytes(&world.path("v1/unique.bin")) - shared_with_copy;
         assert_eq!(rep.private_bytes, own_private, "{rep:?}");
     }
 
@@ -1839,6 +1888,44 @@ mod tests {
             .contains(&Caveat::ExternalCheckUnavailable { bytes: unique }));
     }
 
+    #[test]
+    fn selecting_one_owner_of_a_shared_hard_link_is_retained_not_uncertain() {
+        let scratch = ScratchDir::new("e24-shared-hardlink").unwrap();
+        let root = scratch.path().to_path_buf();
+        let bs = block();
+        let file = root.join("a/data.bin");
+        write_synced(&file, &noise((4 * bs) as usize, 21));
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::hard_link(&file, root.join("b/link.bin")).unwrap();
+        let bytes = file_bytes(&file);
+        let specs = [
+            OwnerSpec::tree("a", root.join("a")),
+            OwnerSpec::tree("b", root.join("b")),
+        ];
+        let inv = Inventory::scan(
+            &specs,
+            &ScanOptions {
+                kernel_clone_signals: false,
+                ..ScanOptions::default()
+            },
+        )
+        .unwrap();
+        let a = inv.report(&["a"]).unwrap();
+        assert_eq!(a.distinct_bytes, bytes, "{a:?}");
+        assert_eq!(a.measured_files, 1, "{a:?}");
+        assert_eq!(a.retained_by_other_owners_bytes, bytes, "{a:?}");
+        assert_eq!(a.uncertain_bytes, 0, "{a:?}");
+        assert_eq!(a.private_bytes, 0, "{a:?}");
+        assert_eq!(a.shared_within_bytes, 0, "{a:?}");
+        assert_eq!(a.external_reference_bytes, 0, "{a:?}");
+        assert_eq!(a.reclaim_bytes(), 0, "{a:?}");
+        let b = inv.report(&["b"]).unwrap();
+        assert_eq!(b, a);
+        let each = inv.owner_reports();
+        assert_eq!(each[0], a);
+        assert_eq!(each[1], b);
+    }
+
     // ---- structure ----
 
     #[test]
@@ -1856,14 +1943,82 @@ mod tests {
     }
 
     #[test]
+    fn a_second_owner_of_an_unmeasurable_hard_linked_inode_is_listed_too() {
+        let scratch = ScratchDir::new("e24-unmeasurable-hardlink").unwrap();
+        let root = scratch.path().to_path_buf();
+        let bs = block();
+        let sparse = root.join("a/sparse");
+        fs::create_dir_all(root.join("a")).unwrap();
+        let size = 256 * 1024 * 1024;
+        let f = File::create(&sparse).unwrap();
+        f.set_len(size).unwrap();
+        let mut f = OpenOptions::new().write(true).open(&sparse).unwrap();
+        f.seek(SeekFrom::Start(size / 2)).unwrap();
+        f.write_all(&noise(bs as usize, 31)).unwrap();
+        f.sync_all().unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::hard_link(&sparse, root.join("b/linked")).unwrap();
+
+        let specs = [
+            OwnerSpec::tree("a", root.join("a")),
+            OwnerSpec::tree("b", root.join("b")),
+        ];
+        let inv = Inventory::scan(&specs, &ScanOptions::default()).unwrap();
+        let a = inv.report(&["a"]).unwrap();
+        let b = inv.report(&["b"]).unwrap();
+        for rep in [&a, &b] {
+            assert_eq!(rep.measured_files, 0, "{rep:?}");
+            assert_eq!(rep.private_bytes, 0, "{rep:?}");
+            assert_eq!(rep.shared_within_bytes, 0, "{rep:?}");
+            assert_eq!(rep.unmeasurable_files, 1, "{rep:?}");
+        }
+        let entries = inv.unmeasurable();
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert_eq!(entries[0].owner, 0);
+        assert_eq!(entries[0].path, PathBuf::from("sparse"));
+        assert_eq!(entries[1].owner, 1);
+        assert_eq!(entries[1].path, PathBuf::from("linked"));
+        for entry in entries {
+            assert_eq!(entry.reason, UnmeasurableReason::SparseHoles, "{entry:?}");
+            assert_ne!(entry.inode, 0);
+        }
+        assert_eq!(entries[0].inode, entries[1].inode);
+        let each = inv.owner_reports();
+        assert_eq!(each[0], a);
+        assert_eq!(each[1], b);
+    }
+
+    #[test]
     fn dot_git_is_skipped_by_default_and_counted_on_request() {
         let scratch = ScratchDir::new("e24-dotgit").unwrap();
         let root = scratch.path().join("wt");
         write_synced(&root.join("a.bin"), &noise(block() as usize, 3));
         write_synced(&root.join(".git"), b"gitdir: /elsewhere\n");
-        let spec = [OwnerSpec::tree("wt", &root)];
+        // A main checkout's `.git` is a directory; a nested repository has a
+        // `.git` below the root that is part of the measured tree.
+        let dir_root = scratch.path().join("wt2");
+        write_synced(&dir_root.join("a.bin"), &noise(block() as usize, 4));
+        write_synced(
+            &dir_root.join(".git/config"),
+            &noise(2 * block() as usize, 5),
+        );
+        write_synced(
+            &dir_root.join("sub/.git/config"),
+            &noise(2 * block() as usize, 6),
+        );
+        let spec = [
+            OwnerSpec::tree("wt", &root),
+            OwnerSpec::tree("wt2", &dir_root),
+        ];
         let skip = Inventory::scan(&spec, &ScanOptions::default()).unwrap();
         assert_eq!(skip.report(&["wt"]).unwrap().measured_files, 1);
+        assert_eq!(skip.report(&["wt"]).unwrap().distinct_bytes, block());
+        let wt2 = skip.report(&["wt2"]).unwrap();
+        assert_eq!(
+            wt2.measured_files, 2,
+            "top-level .git directory skipped; nested .git counted: {wt2:?}"
+        );
+        assert_eq!(wt2.distinct_bytes, 3 * block(), "{wt2:?}");
         let keep = Inventory::scan(
             &spec,
             &ScanOptions {
@@ -1873,6 +2028,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(keep.report(&["wt"]).unwrap().measured_files, 2);
+        let wt2 = keep.report(&["wt2"]).unwrap();
+        assert_eq!(wt2.measured_files, 3, "{wt2:?}");
+        assert_eq!(wt2.distinct_bytes, 5 * block(), "{wt2:?}");
     }
 
     #[test]
@@ -1894,6 +2052,45 @@ mod tests {
             inv.unmeasurable()[0].reason,
             UnmeasurableReason::OpenFailed(_)
         ));
+    }
+
+    #[test]
+    fn inodeless_unmeasurable_entries_stay_distinct_per_owner_and_path() {
+        let scratch = ScratchDir::new("e24-inodeless").unwrap();
+        let a = scratch.path().join("a");
+        let b = scratch.path().join("b");
+        write_synced(&a.join("present.bin"), &noise(block() as usize, 7));
+        fs::create_dir_all(&b).unwrap();
+        let specs = [
+            OwnerSpec::files(
+                "a",
+                &a,
+                vec![
+                    PathBuf::from("missing-one"),
+                    PathBuf::from("missing-two"),
+                    PathBuf::from("present.bin"),
+                ],
+            ),
+            OwnerSpec::files("b", &b, vec![PathBuf::from("missing-one")]),
+        ];
+        let inv = Inventory::scan(&specs, &ScanOptions::default()).unwrap();
+
+        let ra = inv.report(&["a"]).unwrap();
+        assert_eq!(ra.measured_files, 1, "{ra:?}");
+        assert_eq!(ra.unmeasurable_files, 2, "{ra:?}");
+        let rb = inv.report(&["b"]).unwrap();
+        assert_eq!(rb.measured_files, 0, "{rb:?}");
+        assert_eq!(rb.unmeasurable_files, 1, "{rb:?}");
+        let both = inv.report(&["a", "b"]).unwrap();
+        assert_eq!(both.unmeasurable_files, 3, "{both:?}");
+        let entries = inv.unmeasurable();
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        assert!(entries
+            .iter()
+            .all(|u| u.inode == 0 && matches!(u.reason, UnmeasurableReason::OpenFailed(_))));
+        let each = inv.owner_reports();
+        assert_eq!(each[0], ra);
+        assert_eq!(each[1], rb);
     }
 
     #[test]

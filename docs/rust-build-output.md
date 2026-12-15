@@ -88,13 +88,34 @@ Tadpole does not install, configure or run any of these. Setting up any of them 
 
 We also read about, and do not suggest, two smaller tools (a lease pool that sets a global Git hook and is Linux only, and a build planner that replaces Cargo's own and describes itself as not ready) [read; spike section 3, claims 4b and 4c].
 
+## Worker build limit
+
+**Owner decision, 2026-12-13** ([brief](brief.md#2026-12-13-owner-decision-worker-build-limit-s127), [S127](sources.md)). On the 10-core M1 Max, run **at most two heavy builds or tests at once** across worker worktrees, with **at most two Cargo jobs per command**. Other workers can still read, edit and review under the [worker ceiling](swarm-charter.md#2-concurrency).
+
+- Prefix the outermost command once, for example `scripts/heavy.sh scripts/check.sh fast` or `scripts/heavy.sh cargo test -j2`. Nesting wrappers can tie up both slots.
+- When the Mac is busy, let active runs drain and have **all** workers use one slot, for example `TADPOLE_HEAVY_SLOTS=1 scripts/heavy.sh scripts/check.sh swift`. The override applies to one invocation. It cannot shrink another worker's pool.
+- Give heavy Swift suites and measurements the Mac to themselves. During thermal pressure, defer heavy work until it clears.
+
+[The wrapper](../scripts/heavy.sh) uses Python 3 and two advisory locks by default in a private (0700) `tadpole-heavy` directory under the macOS user's system temp directory. Workers on the same account share slots across worktrees. It waits for a free slot, lowers priority by 10 nice levels and defaults `CARGO_BUILD_JOBS` to 2. Keep any explicit job count within the limit. It returns the command's status, including 75. Ctrl-C or TERM stops the command's process group. The kernel releases the lock on exit. Leave the lock files in place.
+
+**[measured]** Six parallel workers drove load to 97–143 in [#227](https://github.com/dills122/tadpole/issues/227). In a separate comparison on the same Mac ([S127](sources.md), treepool-448, `3dcab549`, Rust 1.97.1, warm local sccache), the worker ran two `-j2` test builds each way.
+
+| Schedule | Wall seconds | CPU seconds | One-minute load |
+| --- | ---: | ---: | ---: |
+| Serial | 47.19 | 122.04 | 10.29 |
+| Concurrent | 28.84 | 128.46 | 10.54 |
+
+Running both together cut wall time by 39% and used 5.3% more CPU time. There were 180 cache hits in 188 requests and thermal state stayed nominal. On 2026-12-13 an ad hoc two-slot wrapper kept three workers to two heavy runs at once, with no further fan incidents reported. These observations do not establish a safe threshold for other machines.
+
+Item 2 of #227 was struck under Q40. The later [2026-12-12 worker settings](#measured-settings-for-worker-worktrees) adopted local sccache for compiler results only ([#749](https://github.com/dills122/tadpole/pull/749)). Each worktree still needs [its own target directory](#do-not-share-one-target-between-worktrees).
+
 ## Measured settings for worker worktrees
 
 Added 2026-12-12 ([S126](sources.md)). This section is about the worker sessions that build Tadpole's own repository on the owner's Mac. It is not advice to change your Cargo setup, and Tadpole still sets nothing in your repositories. Labels are as above; the runs were one worker's, on one Mac, one run each, with other work running on the machine (load average 12 to 37 on 10 cores), so **CPU seconds and disk bytes are the steady columns and wall seconds are rough**.
 
 ### What is set, and where
 
-The orchestrator set these in the **Orchestrator project configuration** (outside this repository) for every *new* worker session. Nothing is in `Cargo.toml`, `.cargo/config.toml`, CI or `scripts/`.
+The orchestrator set these in the **Orchestrator project configuration** (outside this repository) for every *new* worker session. These cache and profile settings stay outside `Cargo.toml`, `.cargo/config.toml`, CI and `scripts/`.
 
 ```sh
 CARGO_INCREMENTAL=0
@@ -219,7 +240,7 @@ An end-to-end rebuild with lld (the link replay gives the ceiling); `cargo test 
 
 - **Delete a finished worktree's `target/`** (`cargo clean` inside it, or remove the folder). That is where the space is.
 - **Space reports can overstate what you get back.** On a worktree that had been cloned, `cargo clean -p` for one crate said it freed 264.8 MiB and the volume got back 110.1 MiB [measured]. A clone shares storage with its source, and storage that another clone still uses is not freed.
-- **Many builds at once load the Mac.** Issue [#227](https://github.com/dills122/tadpole/issues/227) reports a load average of 97 to 143 with 6 workers building at once. The spike limited itself with `-j4` and `nice 15` and did not test a rule, so we have no measured limit to give you [unverified].
+- **Many builds at once load the Mac.** Issue [#227](https://github.com/dills122/tadpole/issues/227) reports a load average of 97 to 143 with 6 workers building at once. The original spike used `-j4` and `nice 15` and did not test a rule. For our own workers, the [2026-12-13 limit](#worker-build-limit) supersedes that practice.
 
 ## What this page did not check
 

@@ -4,9 +4,12 @@
 //! form in an **enabled** repository it calls `CloneBackend::create`, with the
 //! backend's own journal, per-repository lock, signal handling and early-writer
 //! rules. Everything else, and anything it is unsure about, is
-//! `Dispatch::Passthrough` **before any mutation**: the shim then runs the
-//! pinned Git with the original arguments, so Git's own output and exit status
-//! are exactly what the caller would have had.
+//! `Dispatch::Passthrough`: the shim then runs the pinned Git with the original
+//! arguments, so Git's own output and exit status are exactly what the caller
+//! would have had. A pass-through request changes nothing itself; on the handled
+//! path, after the read-only gates and before `create`, `settle_unfinished` runs
+//! first and can finish or take back an earlier half-made worktree in the
+//! repository (#634).
 //!
 //! The decision (D2: in-process, daemon-optional) needs no daemon. The daemon
 //! (item 2.2b) only writes the enabled marker.
@@ -40,8 +43,9 @@
 //!   the shim prints Git's lines in English only, so a translated Git words
 //!   them itself (audit C F12, tenet 1);
 //! - a bare repository, a repository Git cannot read, a commit-ish that does
-//!   not name a commit, a path with `.`/`..` components or a trailing `/`,
-//!   arguments that are not UTF-8;
+//!   not name a commit, a path with a trailing or doubled slash, a `.` component
+//!   or a `..` that cannot be resolved, a non-UTF-8 start point, branch name or
+//!   automatic branch name;
 //! - a start point that names a local branch while `branch.autoSetupMerge` is
 //!   set, an ambiguous name, or a remote-tracking branch in a case whose
 //!   "set up to track" line this shim does not word: `branch.autoSetupMerge`
@@ -104,6 +108,17 @@ use crate::spool;
 
 /// Largest marker the shim reads. `enabled\n` is 8 bytes.
 pub const MARKER_MAX_LEN: u64 = 16;
+
+// Test-only seam for the cancellation window: run once immediately before the
+// handler consults the cancel token. A unit test can deliver a cancellation
+// deterministically between the repository read and that check; a real signal
+// cannot be timed there. Only compiled for this crate's tests, so production
+// behaviour is unchanged.
+#[cfg(test)]
+thread_local! {
+    static BEFORE_CANCEL: std::cell::RefCell<Option<fn(&Context)>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// Exit status of a failure after work began, as Git's own `fatal:`.
 pub const EXIT_FATAL: u8 = 128;
@@ -362,6 +377,12 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     if !messages_in_english(&|name| std::env::var_os(name)) {
         return rec.decline("message_locale");
     }
+    #[cfg(test)]
+    BEFORE_CANCEL.with(|hook| {
+        if let Some(hook) = *hook.borrow() {
+            hook(ctx);
+        }
+    });
     if ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
         return rec.decline("cancelled");
     }
@@ -1269,5 +1290,160 @@ mod tests {
         symlink(tmp.join("real"), tmp.join("tadpole")).unwrap();
         assert_eq!(read_marker(&tmp), Marker::Off, "symlinked directory");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // ---- declines the clone path must keep (#573 H09, H11) ---------------------
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("/usr/bin/git")
+            .args(args)
+            .current_dir(dir)
+            .env_clear()
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("HOME", dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// A script named `git` in `dir`, given the whole body after its `#!/bin/sh` line.
+    fn fake_git(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("git");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn handler_context(cwd: &Path, real_git: &Path) -> Context {
+        Context {
+            cwd: cwd.to_path_buf(),
+            globals: crate::parse::Globals::default(),
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            real_git: real_git.to_path_buf(),
+            child_marker: OsString::from("1"),
+            report: crate::report::Report::default(),
+        }
+    }
+
+    /// An enabled repository with one commit on `main`.
+    fn enabled_repository(dir: &Path) -> PathBuf {
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        run_git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("README"), "hello\n").unwrap();
+        run_git(&repo, &["add", "-A"]);
+        run_git(
+            &repo,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "first",
+            ],
+        );
+        std::fs::create_dir_all(repo.join(".git/tadpole")).unwrap();
+        std::fs::write(repo.join(".git/tadpole/enabled"), "enabled\n").unwrap();
+        repo
+    }
+
+    /// #573 H09: when Git will not say whether it would set up tracking, the shim declines
+    /// rather than guessing "off" and creating something plain Git would word differently.
+    #[test]
+    fn an_unknown_tracking_answer_declines_rather_than_guessing() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = enabled_repository(dir.path());
+        // Every Git call is real, except the one tracking answer this test needs to fail.
+        let fake = fake_git(
+            dir.path(),
+            "case \" $* \" in\n*\" config --get branch.autoSetupMerge \"*) exit 2;;\nesac\nexec /usr/bin/git \"$@\"",
+        );
+        let ctx = handler_context(&repo, &fake);
+        let add = WorktreeAdd {
+            path: OsString::from("wt"),
+            target: AddTarget::NewBranch {
+                name: OsString::from("feature"),
+                commit: Some(OsString::from("main")),
+            },
+            quiet: true,
+            lock: None,
+            track: false,
+        };
+        assert_eq!(CloneHandler.worktree_add(&ctx, &add), Dispatch::Passthrough);
+        assert_eq!(
+            ctx.report.get(),
+            Some(Outcome::Declined {
+                why: "tracking_unknown"
+            })
+        );
+        assert!(!repo.join("wt").exists());
+    }
+
+    /// #573 H11: Git's common directory must be absolute. A relative one is not a directory
+    /// the shim can key a marker or worktree path off, so it is left to plain Git.
+    #[test]
+    fn a_relative_git_common_directory_is_not_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = fake_git(dir.path(), "echo relative/path\necho false");
+        let ctx = handler_context(dir.path(), &fake);
+        assert!(repo_facts(&ctx, dir.path()).is_none());
+        // Control: the same shape with an absolute common directory parses.
+        let fake = fake_git(dir.path(), "echo /abs/common\necho false");
+        let ctx = handler_context(dir.path(), &fake);
+        assert_eq!(
+            repo_facts(&ctx, dir.path()),
+            Some((PathBuf::from("/abs/common"), false))
+        );
+    }
+
+    /// #573 H05: a cancellation delivered after the repository was read but before the
+    /// handler starts work declines as `cancelled`. `BEFORE_CANCEL` is this crate's
+    /// test-only seam; a real signal cannot be timed into this window.
+    #[test]
+    fn a_cancel_between_the_repository_read_and_the_check_declines() {
+        use std::sync::atomic::Ordering;
+
+        /// Clears the seam even if an assertion below panics.
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                BEFORE_CANCEL.with(|hook| *hook.borrow_mut() = None);
+            }
+        }
+        let _reset = Reset;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = enabled_repository(dir.path());
+        BEFORE_CANCEL.with(|hook| {
+            *hook.borrow_mut() = Some(|ctx: &Context| ctx.cancel.store(true, Ordering::SeqCst));
+        });
+        let ctx = handler_context(&repo, Path::new("/usr/bin/git"));
+        let add = WorktreeAdd {
+            path: OsString::from("wt"),
+            target: AddTarget::Detached {
+                commit: Some(OsString::from("HEAD")),
+            },
+            quiet: true,
+            lock: None,
+            track: false,
+        };
+        assert_eq!(CloneHandler.worktree_add(&ctx, &add), Dispatch::Passthrough);
+        assert_eq!(
+            ctx.report.get(),
+            Some(Outcome::Declined { why: "cancelled" })
+        );
+        assert!(!repo.join("wt").exists());
     }
 }

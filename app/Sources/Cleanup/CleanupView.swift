@@ -438,7 +438,7 @@ public struct CleanupReviewView: View {
             Text("Branches are kept. Removing a worktree deletes its folder and the files in it.").uiExplanation()
             HStack(spacing: UISpacing.betweenRows) {
                 Spacer(minLength: 0)
-                Button("Cancel") { onCancel() }
+                Button("Cancel") { onCancel() }.keyboardShortcut(.cancelAction)
                 Button("Remove \(review.willRemove.count) worktree\(review.willRemove.count == 1 ? "" : "s")", role: .destructive) {
                     onConfirm()
                 }

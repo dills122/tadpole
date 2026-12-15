@@ -215,6 +215,27 @@ fn every_registered_repository_is_moved_and_one_that_cannot_be_is_returned_by_id
     assert!(stuck.join("treepool").is_dir(), "untouched");
 }
 
+#[test]
+fn a_registered_repository_whose_common_dir_is_a_file_is_skipped() {
+    let root = scratch();
+    let good = git_common(root.path(), "good");
+    old_state(&good, "enabled");
+    let not_a_dir = root.path().join("not-a-directory");
+    fs::write(&not_a_dir, "keep").unwrap();
+    let mut reg = Registry::open(&root.path().join("registry.db")).unwrap();
+    for c in [&good, &not_a_dir] {
+        reg.upsert_repo(&repo_record(c)).unwrap();
+    }
+
+    let blocked = migrate::migrate_registered(&reg);
+
+    assert!(blocked.is_empty(), "{blocked:?}");
+    assert!(good.join("tadpole/enabled").is_file() && !good.join("treepool").exists());
+    assert!(fs::symlink_metadata(&not_a_dir).unwrap().is_file());
+    assert_eq!(fs::read_to_string(&not_a_dir).unwrap(), "keep");
+    assert!(!not_a_dir.join("tadpole").exists());
+}
+
 // ---------------------------------------------------------------------------
 // The per-user directory (CR 3 rule 6; 7.5, 7.6; tests 7, 8, 9, 11, 12)
 // ---------------------------------------------------------------------------
@@ -470,6 +491,65 @@ fn a_new_directory_that_already_holds_a_registry_is_never_merged_and_the_daemon_
 }
 
 #[test]
+fn every_file_that_counts_as_state_in_the_new_directory_blocks_the_migration() {
+    for file in ["registry.db", "installed_at", "epochs.json", "tadpole.sock"] {
+        let h = Home::new();
+        populate_old_registry(&h.old());
+        fs::create_dir_all(h.new_dir()).unwrap();
+        fs::write(h.new_dir().join(file), "existing state").unwrap();
+        let before = (tree(&h.old()), tree(&h.new_dir()));
+
+        let r = migrate::migrate_if_default(&h.home, &h.config().socket, &h.config().database);
+
+        assert!(
+            matches!(r, Ok(UserDirMove::NeedsAttention(_))),
+            "{file}: {r:?}"
+        );
+        assert_eq!(
+            (tree(&h.old()), tree(&h.new_dir())),
+            before,
+            "{file}: nothing moved or set aside"
+        );
+        assert!(!h.app().join("Tadpole.pre-migrate").exists(), "{file}");
+    }
+}
+
+#[test]
+fn an_old_per_user_entry_that_is_a_file_or_symlink_is_never_moved() {
+    for (i, make) in [
+        (|p: &Path| std::os::unix::fs::symlink("/nonexistent", p).unwrap()) as fn(&Path),
+        |p: &Path| fs::write(p, "x").unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = Home::new();
+        make(&h.old());
+        let before = tree(&h.app());
+
+        let r = migrate::migrate_if_default(&h.home, &h.config().socket, &h.config().database);
+
+        assert!(
+            matches!(r, Ok(UserDirMove::NeedsAttention(_))),
+            "{i}: {r:?}"
+        );
+        assert_eq!(tree(&h.app()), before, "{i}: untouched");
+        assert!(
+            fs::symlink_metadata(h.old()).is_ok(),
+            "{i}: Treepool still present"
+        );
+        assert!(
+            fs::symlink_metadata(h.new_dir()).is_err(),
+            "{i}: no Tadpole created"
+        );
+        assert!(
+            !h.app().join("Tadpole.pre-migrate").exists(),
+            "{i}: no aside directory"
+        );
+    }
+}
+
+#[test]
 fn explicit_paths_outside_the_default_directory_never_migrate_anything() {
     let h = Home::new();
     populate_old_registry(&h.old());
@@ -564,13 +644,16 @@ fn old_state_next_to_no_new_state_is_moved_and_the_marker_written() {
 #[test]
 fn a_crash_between_the_renames_followed_by_the_clis_new_files_still_finishes_and_loses_nothing() {
     // The real startup path after an interrupted move: the aside directory holds what the
-    // first attempt set aside, `Treepool/` is intact, and `tadpole service start` has made
-    // `Tadpole/` again with a new log, pid file and lock (CR 7.5).
+    // first attempt set aside (plus earlier `.previous` files), `Treepool/` is intact, and
+    // `tadpole service start` has made `Tadpole/` again with a new log, pid file and lock
+    // (CR 7.5).
     let h = Home::new();
     populate_old_registry(&h.old());
     let aside = h.app().join("Tadpole.pre-migrate");
     fs::create_dir_all(&aside).unwrap();
     fs::write(aside.join("tadpoled.log"), "first attempt").unwrap();
+    fs::write(aside.join("tadpoled.log.previous"), "older attempt").unwrap();
+    fs::write(aside.join("tadpoled.log.previous.1"), "oldest attempt").unwrap();
     fs::write(aside.join("tray.lock"), "").unwrap();
     fs::create_dir_all(h.new_dir()).unwrap();
     fs::write(h.new_dir().join("tadpoled.log"), "second attempt").unwrap();
@@ -598,8 +681,18 @@ fn a_crash_between_the_renames_followed_by_the_clis_new_files_still_finishes_and
     );
     assert_eq!(
         fs::read_to_string(h.new_dir().join("tadpoled.log.previous")).unwrap(),
+        "older attempt",
+        "a file already at .previous is kept"
+    );
+    assert_eq!(
+        fs::read_to_string(h.new_dir().join("tadpoled.log.previous.1")).unwrap(),
+        "oldest attempt",
+        "a file already at .previous.1 is kept"
+    );
+    assert_eq!(
+        fs::read_to_string(h.new_dir().join("tadpoled.log.previous.2")).unwrap(),
         "first attempt",
-        "the earlier log is kept"
+        "the displaced log takes the next free name"
     );
     assert_eq!(
         fs::read_to_string(h.new_dir().join("tadpoled.pid")).unwrap(),

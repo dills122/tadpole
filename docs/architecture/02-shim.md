@@ -13,7 +13,7 @@ All in `crates/git-shim/src/` (package `tadpole-git-shim`, binary `git`, `src/ma
 | File | Role |
 |---|---|
 | `entry.rs` | `run`, `run_args`: guard, pinned Git, signals, decision, `exec`, fail-open |
-| `guard.rs` | recursion guard: env `TADPOLE_GIT_SHIM_ACTIVE` as a depth counter, `MAX_DEPTH = 16` (from there only a Git that is not a shim runs), `HARD_LIMIT = 32` (refuse); also honours the pre-rename variable (`LEGACY_MARKER_ENV`) for one release |
+| `guard.rs` | recursion guard: env `TADPOLE_GIT_SHIM_ACTIVE` as a depth counter, `MAX_DEPTH = 16` (from there only a Git that is not a shim runs), `HARD_LIMIT = 32` (try only `/usr/bin/git` to break wrapper loops); also honours the pre-rename variable (`LEGACY_MARKER_ENV`) for one release |
 | `config.rs` | `git-shim.conf` beside the binary (or `TADPOLE_GIT_SHIM_CONFIG`): `real_git = <absolute path>` |
 | `fallback.rs` | fail-open search for "the next `git`" when there is no usable pin |
 | `parse.rs` | argument parser: `Parsed::{WorktreeAdd, Passthrough(Reason)}` |
@@ -28,11 +28,11 @@ Tests: `crates/git-shim/tests/` (`shim.rs`, `clone_create.rs`, `signals.rs`, `de
 
 ## Technology and patterns
 
-- **`exec`, not spawn, for pass-through.** `std::os::unix::process::CommandExt::exec` replaces the shim process with real Git: same argv, cwd, stdio and environment, so output, exit status and signals are Git's own. The only addition is the guard variable.
+- **`exec`, not spawn, for pass-through.** `std::os::unix::process::CommandExt::exec` replaces the shim process with the pin as configured: same argv, cwd, stdio and environment, so output, exit status and signals are Git's own. The only addition is the guard variables (`MARKER_ENV` and its one-release pre-rename `LEGACY_MARKER_ENV`).
 - **Fail open.** `entry::pinned_git` requires a readable config, an absolute `real_git`, that it is runnable and that it is not the shim itself (`fallback::is_same_file`, device and inode). If any check fails, `fail_open` runs the next `git` on `PATH` that is not the shim (skipping the shim's own directory) and then `/usr/bin/git`. Only if none can start does it print a refusal and exit 127.
 - **Decide before mutating.** A handler may return `Dispatch::Passthrough` at any point before it changes anything; the same arguments then go to real Git.
 - **Trait seam.** `AddHandler` lets tests use `PassThrough` and lets the real handler be swapped without touching the parser.
-- **Lazy cost.** The shim runs on every `git` call of a launcher, so before deciding it only checks the guard, reads the config and parses arguments. Signal handlers are installed only when the form is supported (`entry.rs`). The enrolled marker is read only for a supported form. Apple's `/usr/bin/git` launcher (xcode-select) costs an extra process per call, so `core::git::launcher::resolve_unverified` runs the real Git behind it when every check passes (`crates/core/src/git/launcher.rs`).
+- **Lazy cost.** The shim runs on every `git` call of a launcher, so before deciding it only checks the guard, reads the config and parses arguments. Signal handlers are installed only when the form is supported (`entry.rs`). The enrolled marker is read only for a supported form. Apple's `/usr/bin/git` launcher (xcode-select) costs an extra process per call, so `tadpole_core::git::launcher::resolve_unverified` runs the real Git behind it when every check passes (`crates/core/src/git/launcher.rs`). That skip is used only for the Git calls a handler makes; a pass-through runs the selected Git directly, so the launcher's environment (`SDKROOT`, `CPATH`, `LIBRARY_PATH`, `MANPATH`) reaches everything Git starts, as under plain Git (#630; `entry.rs`, `dispatch.rs::Pinned::spawn_git`).
 - **Cooperative cancel.** `signals::install` returns an `Arc<AtomicBool>`, the same type as the clone engine's `CancelToken`. The handler only stores to atomics. After the handler returns, `die_if_signalled` re-raises the signal with the default action so the caller sees a signal exit.
 
 ## What is taken over, what passes through
@@ -47,9 +47,9 @@ In any order, each at most once and as exact tokens, these flags are also accept
 
 Global flags allowed before the subcommand: repeated `-C` and `-c`, `--no-pager`, `-P`, `--no-optional-locks`, `--no-lazy-fetch`, `--no-advice`. Any other leading option (`--git-dir`, `--work-tree`, `--bare`, ...) is `UnknownGlobal` and passes through.
 
-Passes through without looking further: other subcommands; `--force`/`-f`, `-B`, `--orphan`, `--no-checkout`, `--no-track`, a `--track` without `-b`, a `--reason` without `--lock`; `add <path> <existing-branch>`; abbreviated long options; `--`; empty or option-looking values; non-UTF-8 arguments; **any** of `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` set (`dispatch::REDIRECTING_ENV`); a nested call (guard depth above zero).
+Passes through without looking further: other subcommands; `--force`/`-f`, `-B`, `--orphan`, `--no-checkout`, `--no-track`, a `--track` without `-b`, a `--reason` without `--lock`; `add <path> <existing-branch>`; abbreviated long options; `--`; empty or option-looking values; **any** of `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` set (`dispatch::REDIRECTING_ENV`); a nested call (guard depth above zero). A non-UTF-8 start point, branch name or automatic branch name also passes through in the handler (`not_utf8`); a non-UTF-8 path still parses (`parse.rs` test `non_utf8_arguments_are_kept_byte_exact`).
 
-Inside the handler (`handler.rs::attempt`) the next gates are, in order: absolute path without `.`/`..` components or trailing slash; repository readable and not bare (one Git call, `repo_facts`); **the enabled marker**; commit-ish resolves; tracking setup is one the shim can word exactly like Git; the repository's `post-checkout` hook can be located; then the clone engine's own eligibility and volume checks (piece 03). Each decline has a short code (`not_enrolled`, `paused`, `bare_repository`, `not_resolvable`, `tracking_unknown`, `hooks_unresolved`, ...) recorded in the report.
+Inside the handler (`handler.rs::attempt`) the next gates are, in order: UTF-8 start point and branch name (`not_utf8`); a path Git can take (`path_form`: absolute, no trailing or doubled slash, no `.` component, a `..` resolved physically against what exists); repository readable (`repo_unreadable`; one Git call, `repo_facts`); the enabled marker read and a bare repository refused (`bare_repository`); marker `enabled`, else `paused` or `not_enrolled`; Git's messages surely English (`message_locale`, #587); the cancel flag not already set (`cancelled`); for `add <path>` only, the automatic branch name is new (`branch_name_invalid`, `branch_exists`, `remote_branch_guess`); commit-ish resolves (`not_resolvable`); tracking setup is one the shim can word exactly like Git (`tracking_unknown` or a `tracking_possible`/`tracking_setting`/`tracking_rebase`/`branch_config_present`/`git_version_unverified` decline); `--track` only where Git already tracks; the repository's `post-checkout` hook and `GIT_PREFIX` can be located (else delegated `hooks_unresolved`); then `settle_unfinished` and the clone engine's own eligibility and volume checks (piece 03). Each decline or delegation has a short code (`not_enrolled`, `paused`, `message_locale`, `bare_repository`, `not_resolvable`, `tracking_unknown`, `hooks_unresolved`, ...) recorded in the report.
 
 ### The enabled marker
 
@@ -78,7 +78,7 @@ Inside the handler (`handler.rs::attempt`) the next gates are, in order: absolut
 ```mermaid
 flowchart TD
   start(["git called"]) --> guard{"Guard depth<br/>over 15?"}
-  guard -- "yes" --> deep["exec first git that is not a shim<br/>(pin, PATH, /usr/bin/git);<br/>exit 126 only if none, or depth 32"]
+  guard -- "yes" --> deep["skip known shims and try the pin, PATH, then /usr/bin/git<br/>at depth 32 or higher try only /usr/bin/git<br/>exit 126 if no candidate runs"]
   guard -- "no" --> pin{"Valid pin in<br/>git-shim.conf?"}
   pin -- "no" --> open["fail open:<br/>exec next git on PATH<br/>then /usr/bin/git"]
   pin -- "yes" --> nested{"Nested call?<br/>marker set"}
@@ -104,16 +104,16 @@ The same flow in time, including the real-Git subprocesses the engine runs and t
 | Pin cannot be started (removed since) | candidate is skipped and the next is tried; exit 127 with a clear message only if none can run |
 | Marker missing, odd, oversized, a symlink, or `paused` | plain Git (`not_enrolled` or `paused`) |
 | Engine says `Delegate(reason)` or refuses before registering (`PathExists`, `BranchInUse`, `InvalidRequest`, `VolumeOffline`, `Busy`, or another error with nothing left on disk) | plain Git runs with the original arguments and reports the condition itself |
-| Failure after the engine registered something | no plain Git is run over it. The shim prints `fatal: Tadpole started creating the worktree ... the unfinished worktree was kept and recorded ...`, exits **128**, and leaves the journal for recovery. The next shim call in that repository first runs `settle_unfinished`, and so does the daemon at start |
+| Failure after the engine registered something | no plain Git is run over it. The shim prints `fatal: Tadpole started creating the worktree ... the unfinished worktree was kept and recorded ...`, exits **128**, and leaves the journal for recovery. The next creation through the shim runs `settle_unfinished` before it starts (after its read-only gates), and the daemon runs recovery at start (`crates/daemon/src/recovery.rs`, `at_startup`) |
 | `ENOSPC` | same as above, wording "no space left on the device" |
-| SIGINT or SIGTERM during creation | the cancel flag stops the engine's Git children, what exists stays journaled, the process then ends by that signal |
+| SIGINT or SIGTERM during creation | the cancel flag stops the engine's Git children (SIGTERM, then SIGKILL after a grace), and the process then ends by that signal. If the new worktree still holds only Git's `.git` file it is taken back as plain Git does on Ctrl-C (directory, registration, scaffolding and record go; the branch stays, #629); otherwise what exists stays journaled |
 | `post-checkout` hook fails | the worktree is kept (as plain Git does); the add exits with the hook's status. A hook that cannot be started is Git's `error:` and 255 |
 | Spool write fails | silent; `spool::record` never errors, never waits (cap 256 KiB per file, 2048 bytes per line, rotates to `events.old.jsonl`) |
 | Deps hook (opt-in) panics or fails | caught and silenced; it prints nothing and cannot change Git's output |
 
 ## Not built yet
 
-- `-B`, `--force`, `--orphan` and `--no-checkout` forms are not reproduced; they pass through and the shim records a `delegated` line with the flag's name (costs one `git rev-parse`). `--no-track` and `--track` outside the cases above also pass through.
+- `-B`, `--force`, `--orphan` and `--no-checkout` forms are not reproduced; they pass through and the shim records a `delegated` line with the flag's wire name (`force_flag`, `reset_branch_flag`, `orphan_flag`, `no_checkout_flag`; costs one `git rev-parse`). `--no-track` and `--track` outside the cases above also pass through.
 - Shell aliases, GUI Git clients and tools that call `git` by absolute path (`/usr/bin/git`) never reach the shim; the daemon later classifies such worktrees as `Missed` ([piece 07](07-reconcile-coverage-and-looks.md)).
 - The shim does not consult the daemon for free-space admission (see the note in [01](01-system-overview.md#what-is-not-built-yet)).
 - No Windows or Linux build.

@@ -1175,4 +1175,13 @@ fn the_device_rules_for_a_missing_worktree_hold_with_injected_device_numbers() {
         .unwrap()
         .insert(gone_live.clone(), here);
     assert_eq!(rc.presence(&gone_live, elsewhere), Presence::Missing);
+
+    // RC10: no ancestor to read at all says nothing about the worktree, so it is not
+    // Missing (only a vouched-for path may be). A lone relative name has no readable
+    // ancestor (`metadata("")` is ENOENT), so the device is unknown, not the repository's.
+    assert_eq!(
+        rc.presence(Path::new("no-such-worktree-573"), ours),
+        Presence::Unknown
+    );
+    assert!(!rc.vouches_for_missing(Path::new("no-such-worktree-573"), ours));
 }

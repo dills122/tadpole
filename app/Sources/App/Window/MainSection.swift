@@ -1,5 +1,6 @@
 import Foundation
 import TadpoleClient
+import TadpoleCore
 
 /// The main window's sidebar items, in sidebar order (docs/design/app-ui.md 4.5, item UI-1).
 /// The raw value is the id used in menus and tests.
@@ -75,17 +76,12 @@ public enum MainSection: String, CaseIterable, Identifiable, Sendable, Hashable 
     }
 }
 
-/// How many groups of attention items need a look: one per kind and repository (or volume
-/// for the disk kinds). Seven `missed_coverage` items in one repository are one group.
+/// How many groups of attention items need a look (`AttentionItem.groupKey`): one per kind and repository, one per
+/// disk for the disk kinds, one for the service's trouble. Seven `missed_coverage` items in one repository are one group.
 public enum AttentionGroups {
     public static func count(_ items: [AttentionItem]) -> Int {
         // A kind this app has not heard of has no line on the Attention page, so it is not counted (ADR-1.2).
-        Set(items.filter { !$0.kind.isUnrecognized }.map { item -> String in
-            switch item.kind {
-            case .lowSpace, .volumeOffline: return "\(item.kind.rawValue):\(item.volumeId ?? "")"
-            default: return "\(item.kind.rawValue):\(item.repoId ?? "")"
-            }
-        }).count
+        Set(items.filter { !$0.kind.isUnrecognized }.map(\.groupKey)).count
     }
 }
 

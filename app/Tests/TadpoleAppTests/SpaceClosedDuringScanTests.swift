@@ -26,7 +26,7 @@ private final class CountingWalks: IgnoredScanner, @unchecked Sendable {
 @MainActor
 final class SpaceClosedDuringScanTests: XCTestCase {
     func testLeavingSpaceDuringScanAllStopsTheWalk() async throws {
-        let list: WorktreesListResult = try goldenResult("worktrees.list")
+        let list: WorktreesListResult = try golden("worktrees.list")
         XCTAssertGreaterThan(list.worktrees.count, 1)
         let walks = CountingWalks()
         let workspace = WindowWorkspace(
@@ -52,7 +52,7 @@ final class SpaceClosedDuringScanTests: XCTestCase {
 @MainActor
 final class CleanupClosedBeforeItsFirstReadTests: XCTestCase {
     func testALoadQueuedForADiscardedCleanupScreenDoesNotRun() async throws {
-        let candidates: CandidatesResult = try goldenResult("cleanup.candidates")
+        let candidates: CandidatesResult = try golden("cleanup.candidates")
         let workspace = WindowWorkspace(
             client: DaemonClient(socketPath: "/tmp/made-up-cleanup-close.sock"),
             cleanupPerformer: ScriptedCleanupPerformer(lists: [candidates]), worktreesSource: ScriptedSpaceSource(lists: [[]]))

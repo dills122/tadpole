@@ -60,6 +60,17 @@ fn live_server(sb: &Sandbox, config: live::LiveConfig) -> Server {
     server
 }
 
+/// A live subscriber to `topics`. Keep the `Conn` alive while the events are expected.
+fn subscribe_live(server: &Server, topics: Value) -> (Conn, std::sync::mpsc::Receiver<String>) {
+    let (conn, rx) = server.connect();
+    let out = server.handle_line(
+        &conn,
+        &req(1, "events.subscribe", json!({"topics": topics})),
+    );
+    server.activate(&out);
+    (conn, rx)
+}
+
 #[test]
 fn a_worktree_made_after_enroll_is_listed_without_pause_and_resume() {
     let sb = Sandbox::new();
@@ -94,6 +105,13 @@ fn a_worktree_with_the_creation_marker_reports_managed() {
     let wt = sb.linked(&main, "wts/made", "made");
     let server = live_server(&sb, manual());
     let id = enroll(&server, &main);
+    // Settle the first pass, which records the startup snapshot without announcements.
+    server.reconcile_now();
+    let wid = row_for(&server, &id, &wt).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_conn, rx) = subscribe_live(&server, json!(["worktrees"]));
 
     // What the clone backend leaves when a creation finishes (reconcile.rs MANAGED_MARKER).
     let admin = main.join(".git/worktrees/made");
@@ -102,6 +120,30 @@ fn a_worktree_with_the_creation_marker_reports_managed() {
     let row = row_for(&server, &id, &wt).unwrap();
     assert_eq!(row["coverage"]["state"], "managed", "{row}");
     assert_eq!(row["coverage"]["reason"], Value::Null);
+    let ev = find_event(
+        &sent_so_far(&rx),
+        "an update naming coverage for the newly managed worktree",
+        |n| {
+            from_the_pass(n)
+                && n["params"]["worktree_id"] == wid
+                && n["params"]["change"] == "updated"
+                && n["params"]["fields"]
+                    .as_array()
+                    .is_some_and(|f| f.iter().any(|x| x == "coverage"))
+        },
+    );
+    assert_eq!(ev["params"]["repo_id"], id);
+
+    // An unchanged pass says nothing about coverage.
+    server.reconcile_now();
+    let unchanged = sent_so_far(&rx);
+    assert!(
+        unchanged.iter().all(|n| !(from_the_pass(n)
+            && n["params"]["fields"]
+                .as_array()
+                .is_some_and(|f| f.iter().any(|x| x == "coverage")))),
+        "an unchanged pass announced coverage: {unchanged:?}"
+    );
 }
 
 #[test]
@@ -427,7 +469,9 @@ fn a_worktrees_subscriber_sees_git_derived_updates_and_removals() {
     assert_eq!(ev["params"]["change"], "updated");
     assert_eq!(ev["params"]["repo_id"], id);
     let fields = ev["params"]["fields"].as_array().unwrap();
-    assert!(fields.contains(&json!("merge")), "{ev}");
+    for field in ["local_changes", "merge", "cleanup"] {
+        assert!(fields.contains(&json!(field)), "missing {field}: {ev}");
+    }
 
     // A new worktree is announced as added.
     let other = sb.linked(&main, "wts/other", "other");
@@ -437,6 +481,18 @@ fn a_worktrees_subscriber_sees_git_derived_updates_and_removals() {
     });
     let other_id = row_for(&server, &id, &other).unwrap()["id"].clone();
     assert_eq!(added["params"]["worktree_id"], other_id);
+    assert_eq!(
+        added["params"]["fields"],
+        json!([
+            "presence",
+            "coverage",
+            "local_changes",
+            "merge",
+            "activity",
+            "cleanup",
+            "space"
+        ])
+    );
 
     // `git worktree remove` takes the row away: a removal names the worktree.
     sb.run(&main, &["worktree", "remove", "--force", s(&wt)]);
@@ -566,4 +622,200 @@ fn the_running_daemon_reports_existing_worktrees_and_keeps_the_report_current() 
     let again = server.adoption_report();
     assert_eq!(again["summary"]["existing"], 1);
     assert_eq!(again, before);
+}
+
+// ---- live event diffing and spool polling ------------------------------------
+
+#[test]
+fn an_unchanged_pass_announces_no_worktree_change() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let _wt = sb.linked(&main, "wts/quiet", "quiet");
+    let server = live_server(&sb, manual());
+    let _id = enroll(&server, &main);
+    // Settle the first pass over the enrolled repository so its snapshot exists.
+    server.reconcile_now();
+    let (_conn, rx) = subscribe_live(&server, json!(["worktrees"]));
+
+    // Two passes with nothing changed between them: the second announces nothing.
+    server.reconcile_now();
+    let _ = sent_so_far(&rx);
+    server.reconcile_now();
+    let pass_events: Vec<Value> = sent_so_far(&rx).into_iter().filter(from_the_pass).collect();
+    assert!(
+        pass_events.is_empty(),
+        "an unchanged pass announced worktree changes: {pass_events:?}"
+    );
+}
+
+#[test]
+fn the_first_pass_after_restart_announces_a_removal_made_before_it() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/restart", "restart");
+    // A sibling keeps the parent directory populated, so dropping the missing row is
+    // vouched for on the first pass (reconcile.rs vouches_for_missing).
+    let _keep = sb.linked(&main, "wts/keep", "keep");
+    let server = live_server(&sb, manual());
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let wid = row_for(&server, &id, &wt).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drop(server);
+
+    // While no daemon runs, the worktree leaves Git; the registry still holds its row.
+    sb.run(&main, &["worktree", "remove", "--force", s(&wt)]);
+    {
+        let reg = sb.registry();
+        assert!(
+            reg.worktrees(&RepoId::new(id.clone()))
+                .unwrap()
+                .iter()
+                .any(|w| w.id.as_str() == wid),
+            "the startup registry still has the removed worktree's row"
+        );
+    }
+
+    // Subscribe before the live loops start, so the first pass's event is heard.
+    let server = sb.server();
+    let (_conn, rx) = subscribe_live(&server, json!(["worktrees"]));
+    server.start_live(manual(), sb.git());
+    server.reconcile_now();
+    let removed = find_event(
+        &sent_so_far(&rx),
+        "a removal from the first pass after restart",
+        |n| {
+            n["method"] == "events.worktreeChanged"
+                && n["params"]["change"] == "removed"
+                && n["params"]["worktree_id"] == wid
+        },
+    );
+    assert_eq!(removed["params"]["repo_id"], id);
+}
+
+#[test]
+fn added_events_are_sent_in_ascending_worktree_id_order() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = live_server(&sb, manual());
+    let _id = enroll(&server, &main);
+    server.reconcile_now();
+    let (_conn, rx) = subscribe_live(&server, json!(["worktrees"]));
+
+    // Eight rows make an accidental ascending HashMap iteration order negligible
+    // (1/8!): removing `added.sort()` fails the order check almost surely.
+    for i in 0..8 {
+        let name = format!("added-{i}");
+        let _ = sb.linked(&main, &format!("wts/{name}"), &name);
+    }
+    server.reconcile_now();
+    let added: Vec<String> = sent_so_far(&rx)
+        .into_iter()
+        .filter(|n| n["method"] == "events.worktreeChanged" && n["params"]["change"] == "added")
+        .map(|n| n["params"]["worktree_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(added.len(), 8, "all new worktrees were added: {added:?}");
+    let mut sorted = added.clone();
+    sorted.sort();
+    assert_eq!(
+        added, sorted,
+        "added events must be sent in ascending worktree id order"
+    );
+}
+
+#[test]
+fn removing_a_worktree_publishes_repo_changed() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/leaving", "leaving");
+    let server = live_server(&sb, manual());
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let (_conn, rx) = subscribe_live(&server, json!(["repos"]));
+
+    sb.run(&main, &["worktree", "remove", "--force", s(&wt)]);
+    server.reconcile_now();
+    let changed = find_event(&sent_so_far(&rx), "events.repoChanged for the repo", |n| {
+        n["method"] == "events.repoChanged" && n["params"]["repo_id"] == id
+    });
+    assert_eq!(changed["params"]["change"], "updated");
+}
+
+#[test]
+fn a_paused_repository_spool_is_not_read() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = live_server(&sb, manual());
+    let id = enroll(&server, &main);
+    ok(&server, "repos.pause", json!({"repo_id": id}));
+    let common = main.join(".git");
+    let now = repos::now_secs();
+    append_spool(
+        &common,
+        &spool_line("8-d", "delegated", now, None, r#","reason":"force_flag""#),
+    );
+    append_spool(
+        &common,
+        &spool_line("8-c", "created", now, Some("claude_cli"), r#","path":"/w""#),
+    );
+    server.spool_poll_now();
+
+    let status = ok(&server, "diagnostics.status", json!({}));
+    assert_eq!(status["delegations"], json!([]));
+    let launchers = status["launchers"].as_array().unwrap();
+    let claude = launchers
+        .iter()
+        .find(|l| l["launcher"] == "claude_cli")
+        .unwrap();
+    assert_eq!(claude["coverage"]["state"], "missed");
+}
+
+#[test]
+fn a_created_spool_event_reaches_the_ledger() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = live_server(&sb, manual());
+    let id = enroll(&server, &main);
+    let now = repos::now_secs();
+    append_spool(
+        &main.join(".git"),
+        &spool_line("9-c", "created", now, None, r#","path":"/w""#),
+    );
+    server.spool_poll_now();
+
+    let rate = lock(&server.observed)
+        .ledger
+        .rate(&RepoId::new(id), repos::now_secs());
+    assert_eq!(rate.created, 1);
+    assert_eq!(rate.delegated, 0);
+}
+
+#[test]
+fn failed_and_declined_spool_events_do_not_count() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = live_server(&sb, manual());
+    let id = enroll(&server, &main);
+    let common = main.join(".git");
+    let now = repos::now_secs();
+    append_spool(&common, &spool_line("11-f", "failed", now, None, ""));
+    append_spool(
+        &common,
+        &spool_line(
+            "11-d",
+            "declined",
+            now,
+            None,
+            r#","why":"refused_path_exists""#,
+        ),
+    );
+    server.spool_poll_now();
+
+    let rate = lock(&server.observed)
+        .ledger
+        .rate(&RepoId::new(id), repos::now_secs());
+    assert_eq!(rate.created, 0);
+    assert_eq!(rate.delegated, 0);
 }

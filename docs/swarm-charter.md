@@ -12,6 +12,7 @@
 ## 2. Concurrency
 
 - **At most 6 workers may run at the same time** (the hard ceiling), counting Track V workers. **The practical number is 4 to 5** (changed 2026-12-10 from the owner's rules of 2026-12-09 on review and CI load: every merge starts a macOS run on `main`, and review and merge, not workers, are the bottleneck; see the [brief](brief.md#2026-12-09-and-2026-12-10-owner-answers)). The orchestrator plans for 4 to 5 and uses the sixth slot only for a short, independent item. *(Superseded: "at most 6 workers" as the working number, and the backlog's wave plan of 5 main slots plus 1 flex slot; kept as the ceiling.)*
+- **Heavy builds and tests** (owner, 2026-12-13 [S127]) have a separate limit. On the 10-core Mac run at most two at a time across workers with `scripts/heavy.sh` and at most two Cargo jobs each. Coordinate one slot when busy. Defer other heavy runs during a full Swift suite, a measurement or thermal pressure. See the [worker build rule and measurements](rust-build-output.md#worker-build-limit).
 - There is no heartbeat. The orchestrator acts when a worker reports, when CI changes, or when the owner writes. A worker that has nothing to report does not ping.
 
 ## 3. Spawn rules

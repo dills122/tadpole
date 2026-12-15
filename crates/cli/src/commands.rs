@@ -209,6 +209,15 @@ pub fn enroll(client: &Client, path: Option<&str>) -> Result<Output, CliError> {
 }
 
 pub fn pause(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
+    // No service means the marker cannot be paused, so the shim still takes over creates.
+    // Say that, not the general "plain Git keeps working" (#631 option 4).
+    pause_via_service(client, reference).map_err(|e| match e {
+        CliError::NotRunning { socket, detail } => CliError::NotRunningPause { socket, detail },
+        other => other,
+    })
+}
+
+fn pause_via_service(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
     let repo = resolve_repo(client, reference)?;
     let result = client.call("repos.pause", json!({ "repo_id": str_of(&repo, "id") }))?;
     let name = str_of(&repo, "display_name");
@@ -474,7 +483,7 @@ pub fn status(client: &Client) -> Result<Output, CliError> {
     let result = client.call("diagnostics.status", json!({}))?;
     let mut text = render::status(&crate::launchers::hide_not_installed(
         &result,
-        &crate::launchers::RealHost,
+        &crate::launchers::RealHost::PASSIVE,
     ));
     if let Some(e) = service_epochs(client) {
         text.push('\n');
@@ -1004,6 +1013,7 @@ pub fn doctor(
             });
             let shim = dir.map(|d| d.join("git"));
             checks.extend(crate::install_permissions::checks(home, shim.as_deref()));
+            checks.extend(crate::setup::shell_inventory::write::doctor(home));
         }
         let code = if code == exit::OK && checks.iter().any(|c| c.status != "pass") {
             exit::ATTENTION
@@ -1023,7 +1033,8 @@ pub fn doctor(
             e @ (CliError::NotRunning { .. }
             | CliError::SocketDenied { .. }
             | CliError::Refused { .. }
-            | CliError::Protocol(_)),
+            | CliError::Protocol(_)
+            | CliError::NotAnswering { .. }),
         ) => {
             // Not running keeps its own code; any other answer is something doctor found.
             let code = match e {
@@ -1297,8 +1308,10 @@ fn unfinished_check(repos: &[Value]) -> Check {
             lines.push(format!(
                 "{name}: creating {} did not finish (operation {}{}). Tadpole finishes it, \
                  or takes it back without touching anything of yours, the next time a worktree \
-                 is created in this repository or the service starts. To have it done now run \
-                 `tadpole service stop` and then `tadpole service start`",
+                 is created in this repository or the service starts. If it holds files Tadpole \
+                 did not write, it stays reported: remove them or restore them to what Git \
+                 committed, and the next creation or service restart finishes it. To have it \
+                 done now run `tadpole service stop` and then `tadpole service start`",
                 u.worktree.display(),
                 u.op_id,
                 u.cause
@@ -1473,7 +1486,7 @@ pub fn coverage(client: &Client) -> Result<Output, CliError> {
     // The text leaves out programs that are not installed; `--json` is the service's answer as it is.
     let text = render::coverage_report(&crate::launchers::hide_not_installed(
         &result,
-        &crate::launchers::RealHost,
+        &crate::launchers::RealHost::PASSIVE,
     ));
     Ok(Output::ok(result, text))
 }
