@@ -30,7 +30,7 @@ One place to check any new behaviour against: if it breaks a rule here, it needs
 | Situation | Behaviour | Where |
 |---|---|---|
 | Shim config missing, unreadable, or pointing at the shim | **fail open**: next real `git` on `PATH`, then `/usr/bin/git`; exit 127 only if none starts | `entry.rs`, `fallback.rs` |
-| Shim nested more than 16 deep | **refuse**: exit 126 | `guard.rs` |
+| Shim depth 16 or higher | **Fail open** by skipping known shims. From depth 32 try only `/usr/bin/git` to break wrapper loops. Exit 126 if no eligible Git can start. | `guard.rs`, `entry.rs`, `fallback.rs` |
 | Unsupported `worktree add` form, `GIT_*` redirect, no marker, `paused`, bare repo | **fail open** | `parse.rs`, `dispatch.rs`, `handler.rs` |
 | Any `Delegate` from eligibility; start point moved; volume unsupported or unknown; no source checkout | **fail open**, nothing created | piece 03 |
 | Path or branch taken in a race | **refuse** (Git then words it) | `PathExists`, `BranchInUse` |

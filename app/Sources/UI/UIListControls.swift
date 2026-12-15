@@ -148,6 +148,13 @@ public struct UIRowMenuButton: View {
 /// Builds and opens a row's actions menu. `make` is pure, so the items are tested without opening anything.
 @MainActor
 public enum UIRowMenu {
+    /// Where a menu opens: under the pointer (a click, or a person's VoiceOver action), or at a point on the screen
+    /// (Control-Return, where the pointer may be anywhere: swift-audit A4).
+    public enum Anchor: Equatable, Sendable {
+        case pointer
+        case screen(CGPoint)
+    }
+
     public static func make(_ items: [UIRowMenuItem?]) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -158,10 +165,29 @@ public enum UIRowMenu {
         return menu
     }
 
-    /// Opens the menu under the pointer, on the screen it is on. Only from a click or a person's VoiceOver action.
-    public static func popUp(_ menu: NSMenu) {
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    /// Opens the menu where `anchor` says, on the screen it is on. Only from a click, a person's key press or a
+    /// person's VoiceOver action. A test replaces `opener`: a real menu would track the mouse until it was dismissed.
+    public static func popUp(_ menu: NSMenu, at anchor: Anchor = .pointer) { opener(menu, anchor) }
+
+    /// What `popUp` does. Only tests change it (and put it back).
+    public static var opener: (NSMenu, Anchor) -> Void = { menu, anchor in
+        switch anchor {
+        case .pointer: menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        case .screen(let point): menu.popUp(positioning: nil, at: point, in: nil)
+        }
     }
+
+    /// The screen point just inside a row's leading edge, near its top, for a row whose frame is in the window's
+    /// global SwiftUI space (origin at the top left of the content). `.pointer` when the frame or the window is
+    /// unknown. Pure apart from reading the window's geometry, so it is tested with a window never shown.
+    public static func screenAnchor(forRowFrame frame: CGRect?, in window: NSWindow?) -> Anchor {
+        guard let frame, let window, let view = window.contentView else { return .pointer }
+        let local = CGPoint(x: frame.minX + inset, y: frame.minY + min(frame.height, inset * 2))
+        let inView = view.isFlipped ? local : CGPoint(x: local.x, y: view.bounds.height - local.y)
+        return .screen(window.convertPoint(toScreen: view.convert(inView, to: nil)))
+    }
+
+    private static let inset: CGFloat = 20
 }
 
 @MainActor
@@ -204,6 +230,8 @@ public struct UIListDisclosure<Label: View>: View {
                 .frame(width: UIShape.iconColumn).accessibilityHidden(true)
             label
         }
+        // At least the minimum target tall: the name line alone is 16 pt (swift audit A9).
+        .frame(minHeight: UIShape.minimumHitTarget)
         .contentShape(Rectangle())
         .onTapGesture { toggle() }
         .accessibilityElement(children: .ignore)
@@ -224,7 +252,9 @@ public struct UIListRowButton: View {
     let isEnabled: Bool
     let accessibilityLabel: String?
     let action: @MainActor () -> Void
-    @State private var pressed = false
+    /// True while a press is down. A gesture state returns to false by itself when the gesture is cancelled (a drag that
+    /// leaves the window, a system alert), where an `@State` set in `onChanged` stayed dimmed (swift-audit Z).
+    @GestureState private var pressed = false
     @State private var size = CGSize.zero
 
     public init(
@@ -245,9 +275,8 @@ public struct UIListRowButton: View {
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in if isEnabled { pressed = true } }
+                    .updating($pressed) { _, state, _ in if isEnabled { state = true } }
                     .onEnded { value in
-                        pressed = false
                         if isEnabled, CGRect(origin: .zero, size: size).contains(value.location) { action() }
                     })
             .accessibilityElement()

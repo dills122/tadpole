@@ -26,6 +26,10 @@ pub struct Options {
 
 /// Releases a repository and removes its state folder, while the service is up.
 pub trait Purger {
+    /// Read-only repos.list result, before uninstall stops the service.
+    fn enrolled(&self) -> Option<Value> {
+        None
+    }
     fn release_purge(&self, repo: &Path) -> Result<(), String>;
 }
 
@@ -46,6 +50,10 @@ fn release_outcome(result: Result<Output, CliError>) -> Result<(), String> {
 }
 
 impl Purger for RealPurger<'_> {
+    fn enrolled(&self) -> Option<Value> {
+        self.client.call("repos.list", json!({})).ok()
+    }
+
     fn release_purge(&self, repo: &Path) -> Result<(), String> {
         release_outcome(crate::commands::release(
             self.client,
@@ -254,6 +262,7 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
     }
     if let Some(pl) = &m.path_line {
         let (file, line, created) = (PathBuf::from(&pl.file), pl.line.clone(), pl.created);
+        let added_newline = pl.added_newline.clone();
         let uncertain = !m.appended && !pl.by_launchers && !pl.created;
         // The line and every launcher record that relies on it go together (audit G11): a stop
         // later in the run must not leave `launchers list` saying "wired" to a line that is gone.
@@ -298,7 +307,7 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
             run: Box::new(move |env, m| {
                 let now=crate::setup::shell_inventory::write::legacy_removal(&env.home,&file,&line)?;
                 if review.as_ref().map_err(Clone::clone)? != &now {return Err("The startup file changed. Review it again.".into());}
-                let removal=if now.is_none(){Removal::NotFound}else{path_line::remove_line(&file,&line,created)?};
+                let removal=if now.is_none(){Removal::NotFound}else{path_line::remove_line(&file,&line,created,added_newline.as_deref())?};
             match removal {
                 Removal::Removed => {
                     drop_line(m);
@@ -491,12 +500,59 @@ fn purge_dirs(home: &Path) -> Vec<PathBuf> {
     ]
 }
 
+/// The registry is advisory only. Never turn a listing into permission to delete.
+fn other_enrollments(purger: &dyn Purger, m: &Manifest) -> Vec<String> {
+    let result = purger.enrolled();
+    let repos = result.as_ref().and_then(|v| v["repos"].as_array());
+    let mut incomplete = repos.is_none();
+    let mut notes = Vec::new();
+    for repo in repos.into_iter().flatten() {
+        let (Some(path), Some(id)) = (repo["primary_path"].as_str(), repo["id"].as_str()) else {
+            incomplete = true;
+            continue;
+        };
+        // A path may contain shell syntax or terminal controls. Use the service's
+        // stable id for the command, and the path only as a display name.
+        if !Path::new(path).is_absolute()
+            || !id
+                .strip_prefix("repo_")
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            incomplete = true;
+            continue;
+        }
+        if m.repos
+            .iter()
+            .any(|r| r == path || same_file(Path::new(r), Path::new(path)))
+        {
+            continue;
+        }
+        let name = path.replace(char::is_control, "�");
+        notes.push(format!(
+            "{name} is outside the setup record. To remove its Tadpole files, run `tadpole release --purge {id}` before uninstalling, while the service is running."
+        ));
+    }
+    if incomplete {
+        notes.push("Tadpole could not check all enrolled repositories. Start the service and run `tadpole uninstall --purge --dry-run` before uninstalling to check what stays.".into());
+    }
+    notes
+}
+
 /// What uninstall never removes, so the text can say so.
 fn leaves(home: &Path, purge: bool) -> Vec<String> {
     let mut v = vec![
         "your repositories and every worktree (they are ordinary files)".to_string(),
         "the Tadpole app, wherever you put it".to_string(),
     ];
+    v.push(format!(
+        "the app's own settings (first-launch flag, sort order, the update-check switch) in `{}`, and, once you have checked for updates, the update client's cache under `{}` and `{}` for that name; `tadpole uninstall`, even with `--purge`, does not remove the app's own files; delete them with the app if you want them gone",
+        tilde(
+            home,
+            &home.join("Library/Preferences/io.github.dills122.tadpole.plist")
+        ),
+        tilde(home, &home.join("Library/Caches")),
+        tilde(home, &home.join("Library/HTTPStorages")),
+    ));
     if purge {
         v.push(
             "the `.git/tadpole` folder of a repository setup enrolled where `release --purge` refused (it is listed above), and of every repository enrolled with `tadpole enroll` (setup has no record of those; run `tadpole release --purge <repo>` in each first, while the service is up)"
@@ -604,7 +660,18 @@ pub fn run(
             detail: p.plan.clone(),
         })
         .collect();
-    let left = leaves(&env.home, opts.purge);
+    let mut left = leaves(&env.home, opts.purge);
+    if opts.purge {
+        let notes = other_enrollments(env.purger, &manifest);
+        // Interactive runs already print the plan before confirmation. Show
+        // this advice before registry removal on an unattended run as well.
+        if opts.yes && !opts.dry_run {
+            for note in &notes {
+                eprintln!("{note}");
+            }
+        }
+        left.extend(notes);
+    }
     let render = |lines: &[Line], tail: &str| -> String {
         let mut t = format!("{heading}\n");
         for (n, l) in lines.iter().enumerate() {
@@ -827,6 +894,7 @@ mod tests {
         calls: RefCell<Vec<String>>,
         answering: Cell<bool>,
         refuse: RefCell<Vec<String>>,
+        enrolled: Option<Value>,
         fail_agent: Cell<bool>,
         /// A home whose `~/.tadpole` lock is looked at each time a step changes something.
         lock_probe: RefCell<Option<PathBuf>>,
@@ -896,6 +964,9 @@ mod tests {
     }
 
     impl Purger for Fake {
+        fn enrolled(&self) -> Option<Value> {
+            self.enrolled.clone()
+        }
         fn release_purge(&self, repo: &Path) -> Result<(), String> {
             let name = repo.display().to_string();
             if self.refuse.borrow().contains(&name) {
@@ -1161,6 +1232,7 @@ mod tests {
             line: line.into(),
             created: false,
             by_launchers: false,
+            added_newline: None,
         });
         m.save(&home.path().join(".tadpole/install.json")).unwrap();
         go(home.path(), &Fake::default(), yes(), false, &mut |q| {
@@ -1181,6 +1253,7 @@ mod tests {
             line: line.into(),
             created: false,
             by_launchers: true,
+            added_newline: None,
         });
         m.launchers.insert(
             "claude_desktop".into(),
@@ -1361,6 +1434,21 @@ mod tests {
     }
 
     #[test]
+    fn both_modes_of_leaves_name_the_apps_preferences_and_update_caches() {
+        let home = tempfile::tempdir().unwrap();
+        for purge in [false, true] {
+            let text = leaves(home.path(), purge).join("\n");
+            for path in [
+                "~/Library/Preferences/io.github.dills122.tadpole.plist",
+                "~/Library/Caches",
+                "~/Library/HTTPStorages",
+            ] {
+                assert!(text.contains(path), "purge={purge}: {path}\n{text}");
+            }
+        }
+    }
+
+    #[test]
     fn the_previous_version_an_upgrade_kept_goes_with_the_install() {
         let home = tempfile::tempdir().unwrap();
         placed(home.path());
@@ -1452,6 +1540,7 @@ mod tests {
             line: ZLINE.into(),
             created: true,
             by_launchers: true,
+            added_newline: None,
         });
         m.launchers.insert(
             "claude_desktop".into(),
@@ -1613,6 +1702,7 @@ mod tests {
             line: ZLINE.into(),
             created: true,
             by_launchers: true,
+            added_newline: None,
         });
         for id in ids {
             m.launchers.insert(
@@ -1770,6 +1860,7 @@ mod tests {
             line: ZLINE.into(),
             created: false,
             by_launchers: false,
+            added_newline: None,
         });
         m.save(&home.path().join(".tadpole/install.json")).unwrap();
         let out = go(
@@ -1807,6 +1898,7 @@ mod tests {
                 line: ZLINE.into(),
                 created: false,
                 by_launchers: false,
+                added_newline: None,
             });
             m.save(&home.path().join(".tadpole/install.json")).unwrap();
             let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
@@ -1846,5 +1938,115 @@ mod tests {
         assert!(m.path_line.is_some(), "{m:?}");
         assert!(m.launchers.contains_key("vscode"), "{m:?}");
         assert!(fs::read_to_string(&rc).unwrap().contains(ZLINE));
+    }
+
+    #[test]
+    fn purge_names_each_enrollment_outside_setup_without_releasing_it() {
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        m.repos.push("/r/setup".into());
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let fake = Fake {
+            enrolled: Some(json!({"repos":[
+                {"primary_path":"/r/setup","id":"repo_a"},
+                {"primary_path":"/r/user's project","id":"repo_b"},
+                {"primary_path":"/r/other","id":"repo_c"}
+            ]})),
+            ..Fake::default()
+        };
+        for dry_run in [true, false] {
+            let out = go(
+                home.path(),
+                &fake,
+                Options {
+                    purge: true,
+                    dry_run,
+                    yes: true,
+                },
+                false,
+                &mut |q| panic!("asked: {q}"),
+            );
+            assert_eq!(out.code, exit::OK, "{}", out.text);
+            let left = out.json["left"].as_array().unwrap();
+            for (name, id) in [("/r/user's project", "repo_b"), ("/r/other", "repo_c")] {
+                let cmd = format!("tadpole release --purge {id}");
+                assert!(
+                    out.text.contains(name) && out.text.contains(&cmd),
+                    "{}",
+                    out.text
+                );
+                assert!(left.iter().any(|l| l
+                    .as_str()
+                    .is_some_and(|s| s.contains(name) && s.contains(&cmd))));
+            }
+            assert!(!out.text.contains("release --purge repo_a"));
+            if dry_run {
+                assert!(fake.calls.borrow().is_empty());
+            }
+        }
+        assert_eq!(*fake.calls.borrow(), ["release_purge /r/setup"]);
+    }
+
+    #[test]
+    fn uninstall_reports_a_failed_shell_rewrite_in_plain_words_and_keeps_the_record() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        wired(home.path(), &["vscode"]);
+        let rc = home.path().join(".zprofile");
+        let body = format!("# mine\n{ZLINE}\n");
+        fs::write(&rc, &body).unwrap();
+        let occupied = rc.with_extension(format!("tadpole-tmp-{}", std::process::id()));
+        fs::write(&occupied, "keep").unwrap();
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+        assert!(
+            !out.text.contains("os error") && !out.json.to_string().contains("os error"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains(".zprofile"));
+        assert_eq!(fs::read_to_string(&rc).unwrap(), body);
+        assert_eq!(fs::read_to_string(&occupied).unwrap(), "keep");
+        assert!(Manifest::load(&home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap()
+            .path_line
+            .is_some());
+    }
+
+    #[test]
+    fn purge_warns_when_the_service_cannot_give_a_complete_list() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        for enrolled in [
+            None,
+            Some(json!({"repos":[{"primary_path":"/r/not safe","id":"repo_a;echo"}]})),
+        ] {
+            let fake = Fake {
+                enrolled,
+                ..Fake::default()
+            };
+            let dry = go(
+                home.path(),
+                &fake,
+                Options {
+                    dry_run: true,
+                    purge: true,
+                    ..yes()
+                },
+                false,
+                &mut |_| unreachable!(),
+            );
+            assert!(
+                dry.text
+                    .contains("could not check all enrolled repositories"),
+                "{}",
+                dry.text
+            );
+            assert!(!dry.text.contains("repo_a;echo"));
+            assert!(fake.calls.borrow().is_empty());
+        }
     }
 }

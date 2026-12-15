@@ -12,7 +12,7 @@ use super::*;
 use crate::error::exit;
 
 const HOME: &str = "/Users/t";
-const SHIM: &str = "/Users/t/.tadpole/shimbin";
+pub(super) const SHIM: &str = "/Users/t/.tadpole/shimbin";
 
 pub(super) struct Fake {
     home: PathBuf,
@@ -27,7 +27,7 @@ pub(super) struct Fake {
     plist_reads: std::cell::Cell<usize>,
 }
 
-fn entries(list: &[&str]) -> PathRead {
+pub(super) fn entries(list: &[&str]) -> PathRead {
     PathRead::Entries(list.iter().map(|s| (*s).to_owned()).collect())
 }
 
@@ -92,6 +92,18 @@ impl Fake {
 
     pub(super) fn login_with_shim(mut self) -> Fake {
         self.login = entries(&[SHIM, "/usr/bin", "/bin"]);
+        self
+    }
+
+    /// The login shell's answer from now on, whatever it is.
+    pub(super) fn login(mut self, read: PathRead) -> Fake {
+        self.login = read;
+        self
+    }
+
+    /// A Mac whose process list cannot be read.
+    pub(super) fn no_process_list(mut self) -> Fake {
+        self.procs = None;
         self
     }
 }
@@ -383,7 +395,8 @@ fn a_login_shell_that_cannot_be_asked_is_unknown_not_ok() {
 
 #[test]
 fn a_partly_new_program_is_not_called_a_relaunch() {
-    // One process has the shim, one is older: not "relaunch needed".
+    // One process has the shim, one is older: not "relaunch needed", but not a pass either
+    // (#766): the older one can still make a worktree Tadpole does not see.
     let f = Fake::new()
         .link(
             "/Users/t/.local/bin/claude",
@@ -400,7 +413,7 @@ fn a_partly_new_program_is_not_called_a_relaunch() {
             entries(&["/usr/bin"]),
         );
     let r = row(&f.login_with_shim(), "claude_cli", Some(false));
-    assert_eq!(r.tiers[1].verdict, Verdict::Ok);
+    assert_eq!(r.tiers[1].verdict, Verdict::Look, "{}", r.tiers[1].reason);
     assert_eq!(r.state, State::WaitingForFirstWorktree);
 }
 

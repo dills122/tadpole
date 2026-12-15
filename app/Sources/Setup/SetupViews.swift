@@ -71,6 +71,16 @@ private struct CodeText: View {
     }
 }
 
+extension SetupRow {
+    /// What VoiceOver reads for the step: "title: state", then the fact and the fix the row shows under it. An explicit
+    /// label replaces the combined one, so the note and the fix have to be in it (swift-audit A12).
+    func spokenLabel(showingNotes: Bool) -> String {
+        var parts = [SetupStrings.a11yStepDone.filled(["title": title, "state": SetupPresentation.chip(for: state).words])]
+        if showingNotes { parts += [note, fix].compactMap { $0 } }
+        return parts.joined(separator: ". ")
+    }
+}
+
 /// One step: its name and chip, what it does, how to undo it, and any fact or fix the program gave.
 private struct StepRow: View {
     /// `full` says everything (the plan and the last look); `progress` is just the name and where it stands;
@@ -104,7 +114,7 @@ private struct StepRow: View {
         }
         .padding(.vertical, UISpacing.scale[0])
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(SetupStrings.a11yStepDone.filled(["title": row.title, "state": SetupPresentation.chip(for: row.state).words]))
+        .accessibilityLabel(row.spokenLabel(showingNotes: detail != .progress))
     }
 }
 

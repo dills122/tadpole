@@ -27,6 +27,32 @@ final class PresentationTests: XCTestCase {
         XCTAssertFalse(disk.isBelowMinimum)
     }
 
+    /// Swift audit C4 (D12): a minimum set from the command line need not be a whole number of GB. The field shows the saved
+    /// value exactly, a whole number can replace it, and the minimum can still be cleared.
+    func testAFractionalMinimumIsShownExactlyAndAWholeNumberCanReplaceIt() throws {
+        let p = try present(settings: { r in
+            var low = (r["app"] as! [String: Any])["low_space"] as! [String: Any]
+            low["volume_minimums"] = [["volume_id": "vol_internal", "minimum_free_bytes": 1_600_000_000]]
+            var app = r["app"] as! [String: Any]
+            app["low_space"] = low
+            r["app"] = app
+        })
+        let row = try XCTUnwrap(p.volumes.first { $0.id == "vol_internal" })
+        XCTAssertEqual(row.minimumText, "Minimum free space: 1.6 GB")
+        XCTAssertEqual(SettingsContentView.fieldText(row, edited: nil), "1.6", "the field shows what is saved, not 2")
+        XCTAssertTrue(SettingsContentView.canSave("2", saved: row.minimumGB), "2 GB differs from the saved 1.6 GB")
+        XCTAssertTrue(row.hasMinimum, "Clear stays offered")
+    }
+
+    func testAWholeMinimumShowsAsAWholeNumber() throws {
+        let row = try XCTUnwrap(try present().volumes.first { $0.id == "vol_internal" })
+        XCTAssertEqual(SettingsContentView.fieldText(row, edited: nil), "20")
+        XCTAssertEqual(SettingsContentView.fieldText(row, edited: "25"), "25", "what the person typed wins")
+        XCTAssertFalse(SettingsContentView.canSave("20", saved: row.minimumGB))
+        XCTAssertTrue(row.hasMinimum)
+        XCTAssertFalse(try XCTUnwrap(try present().volumes.first { $0.id == "vol_external" }).hasMinimum)
+    }
+
     func testBelowMinimumIsFlaggedAndOfflineVolumeSaysOffline() throws {
         let p = try present(status: { r in
             var v = r["volumes"] as! [[String: Any]]

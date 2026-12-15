@@ -250,6 +250,31 @@ mod tests {
         assert_eq!(lines(&root), ["force-remove intent", "force-remove done"]);
     }
 
+    #[test]
+    fn a_closing_line_that_cannot_be_written_is_ignored_after_the_removal() {
+        // The removal already happened; a failed closing write must not panic or lose the
+        // result. Cover both closing states, Removed (Done) and NotRemoved (Undone).
+        for (git_error, registered, folder, want) in [
+            (None, Some(false), Some(false), After::Removed),
+            (
+                Some("fatal: '/x/w' is locked"),
+                Some(true),
+                Some(true),
+                After::NotRemoved,
+            ),
+        ] {
+            let (_dir, root, git) = repo();
+            let wt = root.join("w");
+            let entry = Entry::begin(&git, &root, "remove", &wt).unwrap();
+            let log = root.join(".git/tadpole").join(FILE);
+            // A directory where the log file goes makes the append fail.
+            fs::remove_file(&log).unwrap();
+            fs::create_dir(&log).unwrap();
+            assert_eq!(entry.settle(git_error, registered, folder), want);
+            assert!(log.is_dir(), "the failed append changed the log path");
+        }
+    }
+
     /// Issue #528: the exit code and the listing disagree, or the folder disagrees with
     /// the listing. None of these is "removed" or "nothing was removed": the Intent stays.
     #[test]

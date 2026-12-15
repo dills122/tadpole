@@ -239,13 +239,7 @@ pub(super) fn apply(
                 placement: None,
             });
             if added {
-                let mut body = before.body.clone();
-                let separator = !body.is_empty() && !body.ends_with(b"\n");
-                if separator {
-                    body.push(b'\n');
-                }
-                body.extend_from_slice(r.shell.line().as_bytes());
-                body.push(b'\n');
+                let (body, separator) = super::with_line(&before.body, r.shell.line());
                 line.origin = Origin::Tadpole;
                 line.created = before.identity.is_none();
                 line.placement = Some(Placement {

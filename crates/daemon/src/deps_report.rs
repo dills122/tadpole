@@ -167,6 +167,17 @@ mod tests {
     }
 
     #[test]
+    fn a_small_seed_budget_counts_one_extra_copy_per_worktree() {
+        // A seed too small for DEP_FILES_CAP to mask the count: 2 listed worktrees (the main
+        // checkout and one linked worktree) are one seed copy plus one clone per worktree, 30.
+        // An off-by-one worktree count would make this 40.
+        let d = tempfile::tempdir().unwrap();
+        seed_dir_with_marker(d.path(), &"b".repeat(64), 10);
+        let p = plan(d.path(), 2).expect("a plan");
+        assert_eq!(p.extra_files, 30);
+    }
+
+    #[test]
     fn counts_read_the_events_log() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(counts(d.path(), SystemTime::now()), DepsCounts::default());

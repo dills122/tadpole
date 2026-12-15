@@ -149,9 +149,10 @@ public struct ReposListView: View {
     static func failedMessage(_ reason: String) -> String { "Could not load the repositories: \(reason)" }
 
     /// Control-Return on the focused card: the same menu as its "…".
-    private func showMenu(_ id: String, _ perform: @escaping (RepoActionKind, String) -> Void) {
+    /// It opens at the card, not at the pointer (swift-audit A4).
+    private func showMenu(_ id: String, _ anchor: UIRowMenu.Anchor, _ perform: @escaping (RepoActionKind, String) -> Void) {
         guard let row = presentation.groups.lazy.flatMap(\.rows).first(where: { $0.id == id }) else { return }
-        UIRowMenu.popUp(UIRowMenu.make(RepoRowView.menuItems(row, perform)))
+        UIRowMenu.popUp(UIRowMenu.make(RepoRowView.menuItems(row, perform)), at: anchor)
     }
 
     public var body: some View {
@@ -178,7 +179,9 @@ public struct ReposListView: View {
                 UILongList(
                     "Repositories",
                     sections: presentation.groups.map { UIListSection(id: $0.id, rows: $0.rows) },
-                    onActivate: onSelect, onMenu: onRowAction.map { perform in { id in showMenu(id, perform) } }, expands: false,
+                    onActivate: onSelect, onMenu: onRowAction.map { perform in { id, anchor in showMenu(id, anchor, perform) } },
+                    // What a card's builder captures, so a card is redrawn when it becomes (or stops being) actionable (Y).
+                    rowInputs: [onSelect != nil, onRowAction != nil], expands: false,
                     rowHeight: .selfSizing(minimum: RepoRowView.minHeight),
                     rowSpacing: UISpacing.betweenRows, sectionSpacing: UISpacing.betweenSections - UISpacing.betweenRows
                 ) { section in
@@ -401,7 +404,12 @@ public struct ActionConfirmationView: View {
             HStack(spacing: UISpacing.betweenRows) {
                 Spacer()
                 Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
-                Button(confirmation.confirmLabel, action: onConfirm).keyboardShortcut(.defaultAction)
+                // Return confirms Start managing, Pause and Resume; it never confirms a removal.
+                if confirmation.isDestructive {
+                    Button(confirmation.confirmLabel, action: onConfirm)
+                } else {
+                    Button(confirmation.confirmLabel, action: onConfirm).keyboardShortcut(.defaultAction)
+                }
             }
         }
         .padding(UISpacing.scale[2])

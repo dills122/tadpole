@@ -46,6 +46,8 @@ public struct ActionConfirmation: Equatable, Sendable {
     /// What it does not do. Always says plainly whether any file is deleted.
     public let doesNot: [String]
     public let confirmLabel: String
+    /// Removing a repository from Tadpole is the one action here whose button must never answer Return.
+    public let isDestructive: Bool
 
     public static func make(for action: RepoAction) -> ActionConfirmation {
         switch action {
@@ -61,7 +63,7 @@ public struct ActionConfirmation: Equatable, Sendable {
                     "Does not change, move or delete any file in your working tree.",
                     "Does not touch the worktrees that already exist.",
                 ],
-                confirmLabel: "Start managing")
+                confirmLabel: "Start managing", isDestructive: false)
         case .pause(let repo):
             return ActionConfirmation(
                 title: "Pause \(repo.name)?",
@@ -73,7 +75,7 @@ public struct ActionConfirmation: Equatable, Sendable {
                     "Does not delete, move or change any file, branch or worktree.",
                     "Does not touch the worktrees that already exist.",
                 ],
-                confirmLabel: "Pause")
+                confirmLabel: "Pause", isDestructive: false)
         case .resume(let repo):
             return ActionConfirmation(
                 title: "Resume \(repo.name)?",
@@ -84,7 +86,7 @@ public struct ActionConfirmation: Equatable, Sendable {
                 doesNot: [
                     "Does not delete, move or change any file, branch or worktree.",
                 ],
-                confirmLabel: "Resume")
+                confirmLabel: "Resume", isDestructive: false)
         case .remove(let repo):
             var does = ["Removes \(repo.name) from Tadpole's list and stops managing it."]
             if repo.worktreeCount > 0 {
@@ -99,7 +101,7 @@ public struct ActionConfirmation: Equatable, Sendable {
                     "Does not delete the repository, any worktree, branch, commit or file on disk.",
                     "You can enroll it again at any time.",
                 ],
-                confirmLabel: "Remove from Tadpole")
+                confirmLabel: "Remove from Tadpole", isDestructive: true)
         }
     }
 }

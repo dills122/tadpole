@@ -121,8 +121,13 @@ final class UILongListTests: XCTestCase {
         var toggled: [String] = []
         var activated: [String] = []
         var menus: [String] = []
+        /// Where each menu was asked to open.
+        var anchors: [UIRowMenu.Anchor] = []
+        /// Something besides the row that changes how it looks (Overview's `canAct`).
+        var canAct = false
         /// Row id and expanded flag of every row body the list ran.
         @ObservationIgnored var drawn: [(String, Bool)] = []
+        @ObservationIgnored var drawnCanAct: [(String, Bool)] = []
 
         init(_ n: Int) {
             let rows = (0..<n).map { Item(id: "r\($0)", title: "Row \($0)") }
@@ -139,14 +144,18 @@ final class UILongListTests: XCTestCase {
         let model: Model
         let opens: Bool
         var body: some View {
-            UILongList(
+            // A plain value the row closure captures, as the cards capture `onRowAction`: not observed by the row.
+            let canAct = model.canAct
+            return UILongList(
                 "Test rows", sections: model.sections, selection: model.selection, onToggle: { model.toggle($0) },
-                onActivate: opens ? { model.activated.append($0) } : nil, onMenu: { model.menus.append($0) },
+                onActivate: opens ? { model.activated.append($0) } : nil, onMenu: { id, anchor in model.menus.append(id); model.anchors.append(anchor) },
+                rowInputs: canAct,
                 rowHeight: .selfSizing(minimum: 44), rowSpacing: 8, sectionSpacing: 12
             ) { section in
                 UISectionHeading(section.id)
             } row: { item, context in
                 let _ = model.drawn.append((item.id, context.isExpanded))
+                let _ = model.drawnCanAct.append((item.id, canAct))
                 HStack {
                     UIListCheckbox(isOn: context.isSelected, label: "Select \(item.title)") { context.toggleSelection() }
                     Text(item.title).font(UIType.font(.body))
@@ -250,6 +259,92 @@ final class UILongListTests: XCTestCase {
         keys.send(.expand)
         p.settle()
         XCTAssertEqual(model.drawn.last { $0.0 == "r0" }?.1, true, "Right opened it")
+    }
+
+    // MARK: Review items AA, Y and A4 (swift-audit V2)
+
+    /// AA: a cursor row that left the list (removed elsewhere, or filtered out) is not acted on. Return used to open
+    /// the removed repository; Space, Right and Control-Return had the same hole.
+    func testAKeyOnARowThatLeftTheListDoesNothing() {
+        let model = Model(6)
+        let keys = UIListProbe()
+        let p = probe(model, opens: true, keys)
+        defer { p.close() }
+        keys.send(.move(1))
+        p.settle()
+        XCTAssertEqual(keys.focusedRow, "r0")
+        model.sections = [
+            UIListSection(id: "first", rows: model.sections[0].rows.filter { $0.id != "r0" }), model.sections[1],
+        ]
+        p.settle()
+        for command in [UIListCursor.Command.activate, .toggleSelection, .showMenu, .expand] {
+            keys.send(command)
+            p.settle()
+        }
+        XCTAssertEqual(model.activated, [], "Return did not open a row that is gone")
+        XCTAssertEqual(model.toggled, [])
+        XCTAssertEqual(model.menus, [])
+    }
+
+    func testTheLiveCursorIsTheCursorOnlyWhileItsRowIsListed() {
+        XCTAssertEqual(UIListCursor.live(["a", "b"], "b"), "b")
+        XCTAssertNil(UIListCursor.live(["a", "b"], "c"))
+        XCTAssertNil(UIListCursor.live(["a", "b"], nil))
+        XCTAssertNil(UIListCursor.live([String](), "a"))
+    }
+
+    /// Y: something besides the row that changes its look (a card's "…" when `canAct` flips) redraws the row, though
+    /// the row's data and flags are equal.
+    func testRowInputsRedrawARowWhoseDataDidNotChange() {
+        let model = Model(4)
+        let p = probe(model)
+        defer { p.close() }
+        XCTAssertEqual(model.drawnCanAct.last { $0.0 == "r0" }?.1, false)
+        model.canAct = true
+        p.settle()
+        XCTAssertEqual(model.drawnCanAct.last { $0.0 == "r0" }?.1, true, "r0 was drawn again with the new input")
+    }
+
+    /// A4: Control-Return opens the menu at the focused row, not at the pointer.
+    func testControlReturnAsksForTheMenuAtTheFocusedRow() throws {
+        let model = Model(40)
+        let keys = UIListProbe()
+        let p = probe(model, opens: true, keys)
+        defer { p.close() }
+        keys.window = p.host.window
+        keys.send(.move(1))
+        p.settle()
+        keys.send(.showMenu)
+        p.settle()
+        keys.send(.move(1))
+        p.settle()
+        keys.send(.move(1))
+        p.settle()
+        keys.send(.showMenu)
+        p.settle()
+        XCTAssertEqual(model.menus, ["r0", "r2"])
+        guard case .screen(let first) = model.anchors[0], case .screen(let third) = model.anchors[1] else {
+            return XCTFail("the menu was asked for at the pointer: \(model.anchors)")
+        }
+        let frame = try XCTUnwrap(p.host.window?.frame)
+        XCTAssertTrue(frame.contains(first) && frame.contains(third), "\(first) \(third) in \(frame)")
+        XCTAssertLessThan(third.y, first.y, "two rows further down the page is lower on the screen")
+    }
+
+    func testTheMenuAnchorFollowsTheRowFrameInTheWindow() throws {
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Color.clear)
+        XCTAssertFalse(window.isVisible)
+        let a = UIRowMenu.screenAnchor(forRowFrame: CGRect(x: 10, y: 20, width: 300, height: 40), in: window)
+        let b = UIRowMenu.screenAnchor(forRowFrame: CGRect(x: 10, y: 120, width: 300, height: 40), in: window)
+        guard case .screen(let pa) = a, case .screen(let pb) = b else { return XCTFail("\(a) \(b)") }
+        XCTAssertEqual(pa.y - pb.y, 100, accuracy: 0.5, "100 pt lower in the page is 100 pt lower on the screen")
+        XCTAssertEqual(pa.x, pb.x, accuracy: 0.5)
+        XCTAssertTrue(window.frame.contains(pa) && window.frame.contains(pb))
+        XCTAssertEqual(UIRowMenu.screenAnchor(forRowFrame: .zero, in: nil), .pointer, "no window: the pointer, as before")
+        XCTAssertEqual(UIRowMenu.screenAnchor(forRowFrame: nil, in: window), .pointer, "no frame known: the pointer")
     }
 
     // MARK: L1: the page that holds a long list, hosted as AppKit hosts it

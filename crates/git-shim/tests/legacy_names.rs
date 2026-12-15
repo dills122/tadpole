@@ -293,22 +293,24 @@ fn when_both_guard_names_are_set_the_deeper_one_counts() {
 }
 
 #[test]
-fn the_depth_limits_apply_under_either_name() {
+fn inherited_depths_under_either_name_match_plain_git() {
+    let f = Fixture::new();
+    let args = ["rev-parse", "HEAD"];
+    let plain = f.command(REAL_GIT).args(args).output().unwrap();
+    assert!(plain.status.success());
     for var in ["TADPOLE_GIT_SHIM_ACTIVE", "TREEPOOL_GIT_SHIM_ACTIVE"] {
-        // legacy-name: old name still limits depth
-        let f = Fixture::new();
-        // At the depth limit the pinned real Git still runs (audit C F10).
-        let deep = f.shim(&["rev-parse", "--is-inside-work-tree"], &[(var, "16")]);
-        assert_eq!(deep.code, Some(0), "{var}: {}", deep.stderr);
-        assert_eq!(deep.stdout.trim(), "true", "{var}");
-        // At the hard limit nothing runs.
-        let out = f.shim(&["status"], &[(var, "32")]);
-        assert_eq!(out.code, Some(126), "{var}");
-        assert!(
-            out.stderr.contains("tadpole git shim nested too deeply"),
-            "{var}: {}",
-            out.stderr
-        );
+        // legacy-name: the pre-rename guard can leak into a shell too (#634).
+        for depth in ["16", "32", "40", "4294967295"] {
+            let out = f.shim(&args, &[(var, depth)]);
+            assert_eq!(
+                out.code,
+                plain.status.code(),
+                "{var}={depth}: {}",
+                out.stderr
+            );
+            assert_eq!(out.stdout.as_bytes(), plain.stdout, "{var}={depth}");
+            assert_eq!(out.stderr.as_bytes(), plain.stderr, "{var}={depth}");
+        }
     }
 }
 

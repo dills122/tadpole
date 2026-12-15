@@ -45,6 +45,7 @@ fn full_manifest() -> Manifest {
         line: "export PATH=\"$HOME/x:$PATH\" # added by Tadpole".into(),
         created: true,
         by_launchers: false,
+        added_newline: None,
     });
     m.agents.push(AgentEntry {
         label: "io.github.dills122.tadpole.service".into(),
@@ -3685,7 +3686,7 @@ fn removing_the_line_reaches_the_disk_in_order_and_keeps_the_file_mode() {
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     crate::durable::take_events();
     assert_eq!(
-        path_line::remove_line(&file, line, false).unwrap(),
+        path_line::remove_line(&file, line, false, None).unwrap(),
         path_line::Removal::Removed
     );
     assert_placed_durably(&crate::durable::take_events(), "/.zprofile");
@@ -3709,7 +3710,7 @@ fn removing_the_line_removes_only_the_exact_line_not_a_whitespace_variant() {
     let mine = format!(" {line}\n{line} \n\t{line}\n");
     std::fs::write(&file, format!("{mine}{line}\n")).unwrap();
     assert_eq!(
-        path_line::remove_line(&file, line, false).unwrap(),
+        path_line::remove_line(&file, line, false, None).unwrap(),
         path_line::Removal::Removed
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
@@ -3726,7 +3727,7 @@ fn removing_the_line_from_a_symlinked_startup_file_keeps_the_link() {
     std::fs::write(&real, format!("# mine\n{line}\n")).unwrap();
     std::os::unix::fs::symlink(&real, &file).unwrap();
     assert_eq!(
-        path_line::remove_line(&file, line, false).unwrap(),
+        path_line::remove_line(&file, line, false, None).unwrap(),
         path_line::Removal::Removed
     );
     assert!(std::fs::symlink_metadata(&file)
@@ -4659,6 +4660,7 @@ fn launchers_setup_by_hand(home: &Path) {
         line: ZLINE.into(),
         created: true,
         by_launchers: true,
+        added_newline: None,
     });
     m.launchers.insert(
         "claude_desktop".into(),
@@ -5170,4 +5172,132 @@ fn rollback_to_a_compatible_reader_preserves_shell_records() {
         Manifest::load(&path).unwrap().unwrap().records,
         Some(records)
     );
+}
+
+#[test]
+fn split_upgrade_rejects_a_stale_snapshot_after_the_service_runs_again() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    *host.snapshot.borrow_mut() = Some(snap(2, 7));
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    let step = |ids: &[&str]| {
+        run_as(
+            &s,
+            &host,
+            "1.3.0",
+            Flags {
+                only: only(ids),
+                ..Flags::default()
+            },
+            yes(),
+        )
+    };
+    let prep = step(&["upgrade-prep"]);
+    assert_eq!(prep.code, exit::OK, "{}", prep.text);
+    assert!(!host.answers.get());
+    let installed = step(&["binaries", "shim", "service"]);
+    assert_eq!(installed.code, exit::OK, "{}", installed.text);
+    assert!(host.answers.get());
+    // #605: a worktree appears while the service is up between --only calls.
+    *host.snapshot.borrow_mut() = Some(snap(2, 8));
+    let out = step(&["upgrade-verify"]);
+    assert_eq!(status_of(&out, "upgrade-verify"), "failed", "{}", out.text);
+    assert!(
+        out.text.contains("worktrees was 7 and is now 8"),
+        "{}",
+        out.text
+    );
+    assert_ne!(out.code, exit::OK);
+    let record = before_record(&s, "1.2.3");
+    assert_eq!(record["verified"], false);
+    assert_eq!(record["before"]["worktrees"], 7);
+    assert_eq!(
+        Manifest::load(&s.home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap()
+            .version,
+        "1.2.3"
+    );
+}
+
+#[test]
+fn setup_uninstall_restores_only_an_unchanged_missing_newline() {
+    for (prefix, after, want) in [
+        ("# mine", "", "# mine"),
+        ("# mine", "alias g=git\n", "# mine\nalias g=git\n"),
+        ("# changed", "", "# changed\n"),
+    ] {
+        let s = scratch();
+        let host = Fake::good();
+        let file = s.home.path().join(".zprofile");
+        std::fs::write(&file, "# mine").unwrap();
+        let mut c = with_shell(&s, &host, "zsh");
+        c.flags.add_path_line = true;
+        let out = setup_run(&mut c, yes());
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        let body = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, body.replace("# mine", prefix) + after).unwrap();
+        let out = crate::uninstall::run(
+            &crate::uninstall::Env {
+                home: s.home.path().to_owned(),
+                services: &host,
+                purger: &NoPurge,
+            },
+            crate::uninstall::Options {
+                yes: true,
+                ..Default::default()
+            },
+            false,
+            &mut no_questions(),
+        )
+        .unwrap();
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(bytes(&file), want.as_bytes());
+    }
+}
+
+#[test]
+fn setup_cannot_append_in_place_when_staging_fails() {
+    let s = scratch();
+    let host = Fake::good();
+    let file = s.home.path().join(".zprofile");
+    std::fs::write(&file, "# mine").unwrap();
+    let occupied = s
+        .home
+        .path()
+        .join(format!(".tadpole-shell-{}", std::process::id()));
+    std::fs::write(&occupied, "keep").unwrap();
+    let mut c = with_shell(&s, &host, "zsh");
+    c.flags.add_path_line = true;
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "path-line"), "failed", "{}", out.text);
+    assert_eq!(bytes(&file), b"# mine");
+    assert_eq!(bytes(&occupied), b"keep");
+}
+
+#[test]
+fn published_line_sync_failure_reports_change_in_only_mode() {
+    let s = scratch();
+    let host = Fake::good();
+    installed_without_the_line(&s, &host);
+    let mut c = with_shell(&s, &host, "zsh");
+    c.flags.only = only(&["path-line"]);
+    c.flags.add_path_line = true;
+    shell_inventory::write::FAIL_DIR_SYNC.with(|fail| fail.set(true));
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert_eq!(status_of(&out, "path-line"), "failed");
+    assert!(path_line::has_line(
+        &s.home.path().join(".zprofile"),
+        path_line::Shell::Zsh.line()
+    ));
+    assert!(
+        Manifest::load(&s.home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap()
+            .appended
+    );
+    assert_eq!(out.json["changed"], true, "{}", out.text);
 }

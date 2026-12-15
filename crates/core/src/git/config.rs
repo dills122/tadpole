@@ -132,8 +132,23 @@ impl Git {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testutil::TestRepo;
+    use super::super::testutil::{Scratch, TestRepo};
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn last_entry_wins_for_a_repeated_key() {
+        let r = TestRepo::with_commit("cfg-last");
+        r.g(&["config", "--add", "tadpole.one", "first"]);
+        r.g(&["config", "--add", "tadpole.one", "second"]);
+        let c = r.git().effective_config(&r.dir).unwrap();
+        assert_eq!(
+            c.get("tadpole.one").unwrap().value.as_deref(),
+            Some("second")
+        );
+        assert_eq!(c.get_str("tadpole.one"), Some("second"));
+        assert_eq!(c.get_all("tadpole.one"), vec!["first", "second"]);
+    }
 
     #[test]
     fn reads_local_values_last_wins_and_multi_values() {
@@ -167,7 +182,114 @@ mod tests {
         assert_eq!(c.get_bool("tadpole.junk"), None);
         assert_eq!(c.get_bool("tadpole.bare"), Some(true));
         assert_eq!(c.get("tadpole.bare").unwrap().value, None);
+        assert_eq!(c.get_str("tadpole.bare"), Some(""));
         assert_eq!(c.get_bool("tadpole.nothing"), None);
+        assert_eq!(c.get_str("tadpole.absent"), None);
+    }
+
+    #[test]
+    fn get_bool_accepts_git_boolean_spellings_and_rejects_non_booleans() {
+        let r = TestRepo::with_commit("cfg-bool-table");
+        let cases = [
+            ("true", Some(true)),
+            ("TRUE", Some(true)),
+            ("yes", Some(true)),
+            ("YES", Some(true)),
+            ("on", Some(true)),
+            ("On", Some(true)),
+            ("1", Some(true)),
+            ("false", Some(false)),
+            ("FALSE", Some(false)),
+            ("no", Some(false)),
+            ("NO", Some(false)),
+            ("off", Some(false)),
+            ("OFF", Some(false)),
+            ("0", Some(false)),
+            ("", Some(false)),
+            ("maybe", None),
+        ];
+        let keys: Vec<String> = (0..cases.len())
+            .map(|i| format!("tadpole.case{i}"))
+            .collect();
+        for (key, (value, _)) in keys.iter().zip(cases) {
+            r.g(&["config", key.as_str(), value]);
+        }
+        let c = r.git().effective_config(&r.dir).unwrap();
+        for (i, (key, (value, expected))) in keys.iter().zip(cases).enumerate() {
+            assert_eq!(
+                c.get_bool(key),
+                expected,
+                "case {i}: tadpole.case{i} = {value:?}"
+            );
+            if i == 14 {
+                assert_eq!(c.get(key).unwrap().value, Some(String::new()));
+            }
+        }
+    }
+
+    #[test]
+    fn command_config_override_beats_repository_config() {
+        let r = TestRepo::with_commit("cfg-command");
+        r.g(&["config", "tadpole.x", "repo"]);
+        let handle = r
+            .git()
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "tadpole.x")
+            .env("GIT_CONFIG_VALUE_0", "cmd");
+        let c = handle.effective_config(&r.dir).unwrap();
+        let entry = c.get("tadpole.x").unwrap();
+        assert_eq!(entry.value.as_deref(), Some("cmd"));
+        assert_eq!(entry.scope, ConfigScope::Command);
+        assert_eq!(c.get_str("tadpole.x"), Some("cmd"));
+        assert_eq!(c.get_all("tadpole.x"), vec!["repo", "cmd"]);
+    }
+
+    #[test]
+    fn odd_config_output_is_a_parse_error() {
+        let s = Scratch::new("cfg-odd");
+        let program = s.path().join("fake-git");
+        std::fs::write(&program, "#!/bin/sh\nprintf 'only\\0'\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = Git::new()
+            .program(program)
+            .effective_config(s.path())
+            .unwrap_err();
+        assert_eq!(
+            err,
+            GitError::Parse {
+                command: "config",
+                detail: "output is not scope/entry pairs".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn scrubbed_ignores_global_and_system_config_from_caller_env() {
+        let r = TestRepo::with_commit("cfg-scrub-system");
+        let global = r.home().join(".gitconfig");
+        let system = r.scratch.path().join("system.gitconfig");
+        std::fs::write(&global, "[tadpole]\n\ty = global\n").unwrap();
+        std::fs::write(&system, "[tadpole]\n\tz = system\n").unwrap();
+        let caller_env: [(std::ffi::OsString, std::ffi::OsString); 3] = [
+            ("HOME".into(), r.home().into_os_string()),
+            ("GIT_CONFIG_GLOBAL".into(), global.into_os_string()),
+            ("GIT_CONFIG_SYSTEM".into(), system.into_os_string()),
+        ];
+        let control = Git::new().caller_env(caller_env.clone());
+        let seen = control.effective_config(&r.dir).unwrap();
+        assert_eq!(seen.get("tadpole.y").unwrap().scope, ConfigScope::Global);
+        assert_eq!(seen.get("tadpole.z").unwrap().scope, ConfigScope::System);
+        let scrubbed = Git::new().scrubbed(r.home()).caller_env(caller_env);
+        let c = scrubbed.effective_config(&r.dir).unwrap();
+        assert_eq!(c.get("tadpole.y"), None);
+        assert_eq!(c.get("tadpole.z"), None);
+        assert!(
+            c.entries
+                .iter()
+                .all(|e| !matches!(e.scope, ConfigScope::Global | ConfigScope::System)),
+            "unexpected global or system entries: {:?}",
+            c.entries
+        );
     }
 
     #[test]
