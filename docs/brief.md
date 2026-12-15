@@ -861,3 +861,9 @@ Decided 2026-12-14 by the owner, relayed by the coordinating orchestrator (sessi
 17. **Next-release tracker: create an "alpha.4" tracker for the held-draft landing and the #648 leftovers?** **Yes.** Created as #828.
 
 **What this entry does not do.** No build work starts from these answers: #631 option 1, #564, #452 F4, the #450 archives and the #396 nightly job are ready tasks for later workers, each as its own PR. No frozen contract, setting or measured number changes here.
+
+## 2026-12-14 Owner decision on the Git child environment [S131]
+
+The owner approved both fixes from [#848](https://github.com/dills122/tadpole/issues/848) ([S131](sources.md)). The core Git runner must drop every caller-supplied indexed config key and value in the default inherited environment. In a scrubbed environment, opting into repository selection must never restore caller config injection.
+
+**Implementation choice.** Apply the same limit to repository selection in inherited mode. [inferred] All calls to `honor_repo_env` at `6f9f1b78` are in tests. The [clone engine](../crates/core/src/clone/backend.rs) forwards parsed `-c` options explicitly after filtering.

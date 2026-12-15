@@ -11,15 +11,18 @@
 //!
 //! A child never inherits the caller's environment blindly:
 //!
-//! - Variables that select a repository (`GIT_DIR`, `GIT_WORK_TREE`,
-//!   `GIT_INDEX_FILE`, ...; the list `git rev-parse --local-env-vars` prints)
-//!   are dropped unless [`Git::honor_repo_env`] asks for them. The repository
-//!   is the working directory passed to each wrapper.
+//! - Both modes drop the caller's `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`,
+//!   `GIT_CONFIG_COUNT` and every `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*`.
+//! - The working directory selects the repository by default.
+//!   [`Git::honor_repo_env`] restores only the repository selectors from
+//!   [`REPO_ENV_VARS`] (such as `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`).
 //! - [`Git::scrubbed`] additionally clears everything else: no caller `PATH`,
 //!   no global or system config, a caller-chosen `HOME`.
 //! - `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C` are always set, and every command
 //!   runs with `--no-optional-locks`, so inspection never waits for a prompt,
 //!   never depends on locale and never writes opportunistically.
+//! - Explicit [`Git::env`] overrides apply last, including the clone engine's
+//!   settings for command-line `-c` options.
 //!
 //! Errors carry the Git subcommand, the exit code and a truncated stderr.
 //! Never file contents.
