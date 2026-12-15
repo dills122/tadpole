@@ -219,6 +219,50 @@ final class LaunchersPresentationTests: XCTestCase {
         XCTAssertFalse(try change("launchers-setup-dryrun").needsTerminal)
     }
 
+    /// #766: one process reaching the shim is not a pass, and set up is not the same as seen.
+    private func codexDesktop(reach: String, shimFirst: Int, readable: Int, misses: Bool, wired: Bool) throws -> LaunchersPresentation {
+        let wiredJSON = wired ? #"{"mechanism": "path_line", "file": "~/.config/fish/config.fish"}"# : "null"
+        let json = """
+        {"service_running": true, "missed_worktrees": 5, "launchers": [{"id": "codex_desktop", "name": "Codex (ChatGPT app)",
+          "supported": true, "installed": true, "installed_as": "app", "running": true, "state": "waiting_for_first_worktree",
+          "state_text": "Set up. Waiting for a first worktree", "relaunch_required": false, "wired": \(wiredJSON),
+          "seen_within_7_days": false, "configured": null,
+          "process_reach": {"reach": "\(reach)", "inspected": \(readable + 1), "readable": \(readable), "shim_first": \(shimFirst), "unreadable": 1},
+          "misses_without_observed_creation": \(misses)}]}
+        """
+        guard case .value(let list) = LauncherReply<LauncherList>.parse(stdout: json) else {
+            return try XCTUnwrap(nil as LaunchersPresentation?, "parse")
+        }
+        return LaunchersPresentation.make(list: list, showAll: false)
+    }
+
+    func testMixedReachShowsCountsWithoutAddingSetUp() throws {
+        let p = try codexDesktop(reach: "mixed", shimFirst: 21, readable: 28, misses: false, wired: true)
+        let r = try row(p, "codex_desktop")
+        XCTAssertEqual(r.status, "Set up. Waiting for a first worktree.", "the command line's state words stay")
+        XCTAssertTrue(r.detail.contains("21 of 28 of its processes find Tadpole's Git first"), r.detail)
+        XCTAssertEqual(r.actions, [.undo])
+
+        let unrecorded = try codexDesktop(reach: "mixed", shimFirst: 21, readable: 28, misses: false, wired: false)
+        XCTAssertEqual(try row(unrecorded, "codex_desktop").actions, [])
+    }
+
+    func testUnobservedMissesAreExplainedWithoutBlameOrAddingSetUp() throws {
+        let p = try codexDesktop(reach: "all", shimFirst: 3, readable: 3, misses: true, wired: false)
+        let r = try row(p, "codex_desktop")
+        XCTAssertTrue(r.detail.contains("Set up is not the same as seen"), r.detail)
+        XCTAssertTrue(r.detail.contains("cannot tell which program made them"), r.detail)
+        XCTAssertFalse(r.detail.contains("processes find Tadpole's Git first"), "all reach is not called mixed")
+        XCTAssertEqual(r.actions, [])
+    }
+
+    func testAllReachWithoutMissesKeepsTheEarlierRow() throws {
+        let p = try codexDesktop(reach: "all", shimFirst: 3, readable: 3, misses: false, wired: false)
+        let r = try row(p, "codex_desktop")
+        XCTAssertEqual(r.detail, LauncherStrings.detailWaiting.text)
+        XCTAssertEqual(r.actions, [])
+    }
+
     func testEveryStringIsPlainWords() {
         for s in LauncherStrings.allCases {
             XCTAssertFalse(s.text.contains("tadpole "), "\(s): no command on screen")

@@ -78,7 +78,17 @@ public struct LaunchersPresentation: Equatable, Sendable {
         }
     }
 
+    /// The state's sentence, then what #766 adds: mixed process reach and misses Tadpole never saw it make.
     static func detail(_ item: LauncherItem) -> String {
+        var parts = [stateDetail(item)]
+        if let reach = item.processReach, reach.isMixed {
+            parts.append(LauncherStrings.detailMixedReach.filled(["shim": "\(reach.shimFirst)", "readable": "\(reach.readable)"]))
+        }
+        if item.missesWithoutObservedCreation { parts.append(LauncherStrings.detailUnobservedMisses.text) }
+        return parts.joined(separator: " ")
+    }
+
+    static func stateDetail(_ item: LauncherItem) -> String {
         switch item.state {
         case .working: return LauncherStrings.detailWorking.text
         case .relaunchNeeded:

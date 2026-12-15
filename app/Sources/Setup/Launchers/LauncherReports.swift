@@ -21,11 +21,18 @@ public struct LauncherItem: Decodable, Equatable, Sendable, Identifiable {
     public let wired: LauncherWired?
     /// The service's answer; nil when the service did not answer.
     public let seenWithin7Days: Bool?
+    /// Which of its processes that run Git find Tadpole's Git first (#766); nil from an older program or where no
+    /// process set applies.
+    public let processReach: LauncherProcessReach?
+    /// It reads as set up, Tadpole has not seen it make a worktree, and missed worktrees exist (#766). Says nothing
+    /// about which program made them.
+    public let missesWithoutObservedCreation: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, name, supported, installed, running, state, wired
         case installedAs = "installed_as", stateText = "state_text", relaunchRequired = "relaunch_required"
-        case seenWithin7Days = "seen_within_7_days"
+        case seenWithin7Days = "seen_within_7_days", processReach = "process_reach"
+        case missesWithoutObservedCreation = "misses_without_observed_creation"
     }
 
     public init(from decoder: Decoder) throws {
@@ -41,7 +48,24 @@ public struct LauncherItem: Decodable, Equatable, Sendable, Identifiable {
         relaunchRequired = (try? c.decode(Bool.self, forKey: .relaunchRequired)) ?? false
         wired = try? c.decodeIfPresent(LauncherWired.self, forKey: .wired)
         seenWithin7Days = try? c.decodeIfPresent(Bool.self, forKey: .seenWithin7Days)
+        processReach = try? c.decodeIfPresent(LauncherProcessReach.self, forKey: .processReach)
+        missesWithoutObservedCreation = (try? c.decode(Bool.self, forKey: .missesWithoutObservedCreation)) ?? false
     }
+}
+
+/// `process_reach` in `launchers list`: counts over one program's processes that run Git.
+public struct LauncherProcessReach: Decodable, Equatable, Sendable {
+    /// `all`, `mixed`, `none`, `unreadable` or `unseen`; another word from a newer program is kept as it is.
+    public let reach: String
+    public let readable: Int
+    public let shimFirst: Int
+
+    enum CodingKeys: String, CodingKey {
+        case reach, readable
+        case shimFirst = "shim_first"
+    }
+
+    public var isMixed: Bool { reach == "mixed" }
 }
 
 /// The five states of docs/design/launcher-setup.md 3.2, plus the two the command line adds.

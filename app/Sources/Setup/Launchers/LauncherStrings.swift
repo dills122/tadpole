@@ -27,6 +27,8 @@ public enum LauncherStrings: String, CaseIterable, Sendable {
     case detailUnknown = "Your login shell could not be asked which Git comes first. Check again in a moment."
     case checkedAgain = "Checked again: {name} {status} {detail}"
     case detailNotInstalled = "Not on this Mac."
+    case detailMixedReach = "{shim} of {readable} of its processes find Tadpole's Git first. A worktree made from one of the others is made by plain Git."
+    case detailUnobservedMisses = "Set up is not the same as seen: some worktrees in your repositories were made by plain Git, and Tadpole has not seen this program make one. Tadpole cannot tell which program made them."
 
     // MARK: Buttons
     case buttonSetUp = "Set Up…"
