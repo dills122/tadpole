@@ -1,4 +1,7 @@
 //! Process runner, environment policy and error type shared by every wrapper.
+//!
+//! Both modes strip caller-supplied config injection before considering
+//! repository selection. Explicit [`Git::env`] overrides still apply last.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -15,9 +18,9 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_GIT_PROGRAM: &str = "/usr/bin/git";
 
 /// Variables Git documents as repository-local (`git rev-parse --local-env-vars`,
-/// Git 2.50). Dropped from the child environment unless
-/// [`Git::honor_repo_env`] is set. A test compares this list with the pinned
-/// Git so a new Git version cannot silently add one.
+/// Git 2.50). Includes both repository selectors and config variables.
+/// A test compares this list with the pinned Git so a new Git version
+/// cannot silently add one.
 pub const REPO_ENV_VARS: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
@@ -35,6 +38,17 @@ pub const REPO_ENV_VARS: &[&str] = &[
     "GIT_SHALLOW_FILE",
     "GIT_WORK_TREE",
 ];
+
+/// Git lists the count but not the individual entries. Strip every index
+/// without trusting the caller's count or assuming UTF-8 names.
+fn is_config_injection(key: &OsStr) -> bool {
+    let name = key.as_bytes();
+    matches!(
+        name,
+        b"GIT_CONFIG" | b"GIT_CONFIG_COUNT" | b"GIT_CONFIG_PARAMETERS"
+    ) || name.starts_with(b"GIT_CONFIG_KEY_")
+        || name.starts_with(b"GIT_CONFIG_VALUE_")
+}
 
 /// `PATH` for scrubbed commands: system tools only.
 const SCRUBBED_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -104,7 +118,7 @@ impl std::error::Error for GitError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EnvMode {
-    /// Caller's environment minus repository-selecting variables.
+    /// Filter the caller's environment.
     Inherit,
     /// Nothing from the caller. `home` replaces `HOME`.
     Scrubbed { home: PathBuf },
@@ -132,7 +146,7 @@ impl Default for Git {
 }
 
 impl Git {
-    /// `/usr/bin/git`, caller's environment minus repository-selecting variables.
+    /// `/usr/bin/git`, caller's environment minus repository selection and config injection.
     pub fn new() -> Self {
         Self {
             program: PathBuf::from(DEFAULT_GIT_PROGRAM),
@@ -160,9 +174,9 @@ impl Git {
         self
     }
 
-    /// Keep `GIT_DIR`, `GIT_WORK_TREE` and the rest of [`REPO_ENV_VARS`] from
-    /// the caller's environment. Off by default: callers name the repository
-    /// with the working directory argument.
+    /// Keep repository selectors such as `GIT_DIR` and `GIT_WORK_TREE` in
+    /// either mode. This never restores caller config injection. By default
+    /// the working directory selects the repository.
     #[must_use]
     pub fn honor_repo_env(mut self, honor: bool) -> Self {
         self.honor_repo_env = honor;
@@ -234,9 +248,9 @@ impl Git {
             Some(vars) => vars.clone(),
             None => std::env::vars_os().collect(),
         };
+        let base = base.into_iter().filter(|(k, _)| !is_config_injection(k));
         let mut env: Vec<(OsString, OsString)> = match &self.mode {
             EnvMode::Inherit => base
-                .into_iter()
                 .filter(|(k, _)| {
                     self.honor_repo_env || !REPO_ENV_VARS.iter().any(|v| OsStr::new(v) == k)
                 })
@@ -256,8 +270,7 @@ impl Git {
                 ];
                 if self.honor_repo_env {
                     v.extend(
-                        base.into_iter()
-                            .filter(|(k, _)| REPO_ENV_VARS.iter().any(|r| OsStr::new(r) == k)),
+                        base.filter(|(k, _)| REPO_ENV_VARS.iter().any(|r| OsStr::new(r) == k)),
                     );
                 }
                 v
@@ -1097,35 +1110,65 @@ mod tests {
         }
     }
 
-    #[test]
-    fn inherit_child_drops_every_repo_env_var_and_honors_them_when_asked() {
-        let s = Scratch::new("env-inherit");
+    fn git_with_repo_env(s: &Scratch) -> Git {
         let mut caller: Vec<(String, String)> = vec![
             ("PATH".into(), "/usr/bin:/bin".into()),
             ("GIT_AUTHOR_NAME".into(), "someone".into()),
             ("GIT_CONFIG_KEY_0".into(), "tadpole.injected".into()),
             ("GIT_CONFIG_VALUE_0".into(), "yes".into()),
+            // Even entries beyond GIT_CONFIG_COUNT must be removed.
+            ("GIT_CONFIG_KEY_73".into(), "tadpole.extra".into()),
+            ("GIT_CONFIG_VALUE_73".into(), "extra".into()),
         ];
         for var in REPO_ENV_VARS {
             caller.push(((*var).into(), repo_env_caller_value(var)));
         }
 
-        let dropped = fake_git(s.path(), "/usr/bin/env > child-env.txt").caller_env(caller.clone());
-        let child = captured_child_env(&s, &dropped, "inherit-dropped");
+        fake_git(s.path(), "/usr/bin/env > child-env.txt").caller_env(caller)
+    }
+
+    fn assert_repo_env(child: &[(String, String)], honor: bool) {
         for var in REPO_ENV_VARS {
-            assert_absent(&child, var);
+            if honor && !var.starts_with("GIT_CONFIG") {
+                assert_pinned(child, var, &repo_env_caller_value(var));
+            } else {
+                assert_absent(child, var);
+            }
         }
+        for index in [0, 73] {
+            assert_absent(child, &format!("GIT_CONFIG_KEY_{index}"));
+            assert_absent(child, &format!("GIT_CONFIG_VALUE_{index}"));
+        }
+    }
+
+    #[test]
+    fn inherit_child_drops_repo_env_and_indexed_config() {
+        let s = Scratch::new("env-inherit");
+        let child = captured_child_env(&s, &git_with_repo_env(&s), "inherit-dropped");
+        assert_repo_env(&child, false);
         assert_pinned(&child, "PATH", "/usr/bin:/bin");
         assert_pinned(&child, "GIT_AUTHOR_NAME", "someone");
+    }
 
-        let honored = fake_git(s.path(), "/usr/bin/env > child-env.txt")
-            .caller_env(caller)
-            .honor_repo_env(true);
+    #[test]
+    fn inherit_child_honors_repo_selection_without_config() {
+        let s = Scratch::new("env-inherit-honor");
+        let honored = git_with_repo_env(&s).honor_repo_env(true);
         let child = captured_child_env(&s, &honored, "inherit-honored");
-        for var in REPO_ENV_VARS {
-            assert_pinned(&child, var, &repo_env_caller_value(var));
+        assert_repo_env(&child, true);
+        assert_pinned(&child, "GIT_AUTHOR_NAME", "someone");
+    }
+
+    #[test]
+    fn scrubbed_child_honors_repo_selection_without_config() {
+        let s = Scratch::new("env-scrubbed-honor");
+        let git = git_with_repo_env(&s).scrubbed(s.home());
+        for honor in [false, true] {
+            let git = git.clone().honor_repo_env(honor);
+            let child = captured_child_env(&s, &git, "scrubbed-repo");
+            assert_repo_env(&child, honor);
+            assert_absent(&child, "GIT_AUTHOR_NAME");
+            assert_all_scrubbed_pins(&child, &s.home());
         }
-        assert_pinned(&child, "GIT_CONFIG_KEY_0", "tadpole.injected");
-        assert_pinned(&child, "GIT_CONFIG_VALUE_0", "yes");
     }
 }

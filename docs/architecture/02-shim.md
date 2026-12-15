@@ -35,6 +35,12 @@ Tests: `crates/git-shim/tests/` (`shim.rs`, `clone_create.rs`, `signals.rs`, `de
 - **Lazy cost.** The shim runs on every `git` call of a launcher, so before deciding it only checks the guard, reads the config and parses arguments. Signal handlers are installed only when the form is supported (`entry.rs`). The enrolled marker is read only for a supported form. Apple's `/usr/bin/git` launcher (xcode-select) costs an extra process per call, so `tadpole_core::git::launcher::resolve_unverified` runs the real Git behind it when every check passes (`crates/core/src/git/launcher.rs`). That skip is used only for the Git calls a handler makes; a pass-through runs the selected Git directly, so the launcher's environment (`SDKROOT`, `CPATH`, `LIBRARY_PATH`, `MANPATH`) reaches everything Git starts, as under plain Git (#630; `entry.rs`, `dispatch.rs::Pinned::spawn_git`).
 - **Cooperative cancel.** `signals::install` returns an `Arc<AtomicBool>`, the same type as the clone engine's `CancelToken`. The handler only stores to atomics. After the handler returns, `die_if_signalled` re-raises the signal with the default action so the caller sees a signal exit.
 
+### Environment for internal Git commands
+
+The handler's [core Git runner](../../crates/core/src/git/command.rs) selects the repository by working directory. In both inherited and scrubbed environments it drops the caller's `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` and all `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*` entries, regardless of the count. Even with `honor_repo_env(true)`, only repository selectors such as `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the object directories are restored from Git's repository-local list.
+
+Scrubbed commands also use a fixed search path, a supplied home directory and no global or system Git config. Explicit `Git::env` settings apply after filtering, so the [clone engine](../../crates/core/src/clone/backend.rs) can forward parsed `-c` options. The shim's direct pass-through to real Git bypasses this runner.
+
 ## What is taken over, what passes through
 
 `parse.rs` admits exactly:
