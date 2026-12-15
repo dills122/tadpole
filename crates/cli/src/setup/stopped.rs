@@ -651,6 +651,23 @@ mod launchd_tests {
     use std::cell::{Cell, RefCell};
     use std::os::unix::net::UnixListener;
 
+    // macOS cannot mark a new socket close-on-exec atomically: a concurrent test's fork may
+    // inherit a just-bound listener's descriptor, leaving the dropped socket still answering
+    // (#533). Rebuild the leftover socket until refusal and an empty holder check prove it stale,
+    // as `stale_socket` in the tests above does. Never wait on wall-clock time.
+    fn leftover_stale_socket(socket: &Path) {
+        for _ in 0..100 {
+            drop(UnixListener::bind(socket).unwrap());
+            let refused =
+                matches!(connect(socket), Err(e) if e.kind() == io::ErrorKind::ConnectionRefused);
+            if refused && holders(socket, Instant::now() + LIMIT).unwrap().is_empty() {
+                return;
+            }
+            fs::remove_file(socket).unwrap();
+        }
+        panic!("could not build a stale socket fixture without an inherited server descriptor");
+    }
+
     #[test]
     fn fake_bootout_returns_before_listener_closes_and_barrier_waits() {
         let home = tempfile::tempdir_in("/tmp").unwrap();
@@ -696,10 +713,25 @@ mod launchd_tests {
             },
         )
         .unwrap();
-        assert_eq!(time.get(), Duration::from_millis(300));
+        // `wait` runs on the virtual clock, but each probe inspects the real socket. After the
+        // listener is dropped at 300 ms, the next probe can still see a concurrent test's fork
+        // holding the inherited descriptor (#533) and need an extra step before the socket is
+        // proven stale. The barrier must not end before the drop, and must settle within three
+        // extra 100 ms steps rather than run on toward LIMIT.
+        let dropped_at = Duration::from_millis(300);
+        assert!(
+            time.get() >= dropped_at,
+            "the wait ended before the listener was dropped: {:?}",
+            time.get()
+        );
+        assert!(
+            time.get() <= dropped_at + 3 * INTERVAL,
+            "the wait took more than three extra steps after the drop: {:?}",
+            time.get()
+        );
         assert!(!socket.exists());
         // A half-stopped rerun: a leftover socket and an already unloaded agent.
-        drop(UnixListener::bind(&socket).unwrap());
+        leftover_stale_socket(&socket);
         crate::service::stop_for_upgrade(&env).unwrap();
         assert!(
             socket.exists(),
