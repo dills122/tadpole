@@ -13,11 +13,9 @@ import TadpoleUI
 @MainActor
 final class WorktreesPageNarrowProposalTests: XCTestCase {
     private func rows(_ n: Int) throws -> [WorktreeTableRow] {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
         let all = try TadpoleCoding.makeDecoder().decode(
             RPCResponse<WorktreesListResult>.self,
-            from: Data(contentsOf: url.appendingPathComponent("api/golden/worktrees.list.response.json"))).result.worktrees
+            from: Data(contentsOf: goldenURL("worktrees.list.response.json"))).result.worktrees
         return all.prefix(n).map { WorktreeTableRow.make($0) }
     }
 

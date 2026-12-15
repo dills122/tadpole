@@ -4,11 +4,11 @@
 //! manifest, and removed again only if it is still exactly that line.
 
 use std::fs;
-use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::manifest::PathLine as Recorded;
+use super::manifest::{plain, PathLine as Recorded};
+use super::shell_inventory::write::single;
 use super::steps_files;
 use super::{Check, Consent, Ctx, Problem, Step};
 
@@ -95,25 +95,6 @@ pub(crate) fn has_line(file: &Path, line: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Append `line` to `file` (creating it, and its folder, when needed). A file that does not end
-/// in a newline gets one first. Writes through a link, which the caller has had confirmed.
-pub fn append_line(file: &Path, line: &str) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let existing = fs::read(file).unwrap_or_default();
-    let mut out = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(file)?;
-    if !existing.is_empty() && !existing.ends_with(b"\n") {
-        out.write_all(b"\n")?;
-    }
-    out.write_all(line.as_bytes())?;
-    out.write_all(b"\n")?;
-    out.sync_all()
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum Removal {
     Removed,
@@ -127,16 +108,21 @@ pub enum Removal {
 /// Remove `line`, and nothing else, from `file`. When setup `created` the file and nothing is
 /// left in it without the line, the file goes too, so a created `~/.bash_profile` does not go
 /// on hiding `~/.profile` after uninstall (#516). Works on bytes, whatever the encoding (#517).
-pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, String> {
+pub fn remove_line(
+    file: &Path,
+    line: &str,
+    created: bool,
+    added_newline: Option<&str>,
+) -> Result<Removal, String> {
     let bytes = match fs::read(file) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Removal::NotFound),
-        Err(e) => return Err(format!("Cannot read {}: {e}.", file.display())),
+        Err(e) => return Err(format!("Cannot read {} ({}).", file.display(), plain(&e))),
     };
-    if !lines_of(&bytes).any(|l| l == line.as_bytes()) {
+    if lines_of(&bytes).filter(|l| *l == line.as_bytes()).count() != 1 {
         return Ok(Removal::NotFound);
     }
-    let kept: Vec<u8> = bytes
+    let mut kept: Vec<u8> = bytes
         .split_inclusive(|b| *b == b'\n')
         // The same rule `lines_of` matches by: the piece without its `\n` and then its `\r`, so a
         // CRLF file, a last line without a newline and mixed endings all lose the line (#582).
@@ -147,9 +133,19 @@ pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, St
         .flatten()
         .copied()
         .collect();
+    // Drop only our separator, and only if the file still ends with the
+    // exact append and the prefix is byte-for-byte the one we started with.
+    if let Some(digest) = added_newline {
+        if let Some(original) = bytes.strip_suffix(format!("\n{line}\n").as_bytes()) {
+            if super::sha256::hex(original) == digest {
+                kept.pop();
+            }
+        }
+    }
     let is_plain_file = fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_file());
     if created && kept.is_empty() && is_plain_file {
-        fs::remove_file(file).map_err(|e| format!("Cannot remove {}: {e}.", file.display()))?;
+        fs::remove_file(file)
+            .map_err(|e| format!("Cannot remove {} ({}).", file.display(), plain(&e)))?;
         if let Some(dir) = file.parent() {
             // The removal itself reaches the disk (best effort: the line is already gone).
             let _ = fs::File::open(dir).and_then(|d| d.sync_all());
@@ -161,16 +157,24 @@ pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, St
     // user's startup file empty or half written).
     let real = file
         .canonicalize()
-        .map_err(|e| format!("Cannot resolve {}: {e}.", file.display()))?;
+        .map_err(|e| format!("Cannot resolve {} ({}).", file.display(), plain(&e)))?;
     let mode = fs::metadata(&real)
-        .map(|m| m.permissions().mode())
-        .unwrap_or(0o644);
+        .map_err(|e| format!("Cannot check {} ({}).", file.display(), plain(&e)))?
+        .permissions()
+        .mode();
     let tmp = real.with_extension(format!("tadpole-tmp-{}", std::process::id()));
-    let result = crate::durable::write_synced(&tmp, rewritten(&kept, &bytes), mode & 0o7777)
-        .and_then(|()| crate::durable::rename_synced(&tmp, &real));
-    if let Err(e) = result {
+    let update_error = |e| {
+        format!(
+            "Cannot update {} ({}). Check the file and its folder, then try again.",
+            file.display(),
+            plain(&e)
+        )
+    };
+    crate::durable::write_synced(&tmp, rewritten(&kept, &bytes), mode & 0o7777)
+        .map_err(update_error)?;
+    if let Err(e) = crate::durable::rename_synced(&tmp, &real) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("Cannot update {}: {e}.", real.display()));
+        return Err(update_error(e));
     }
     // Read it back: "removed" is said only when the line is really gone, so a caller never drops
     // its record of a line that is still there (#582).
@@ -242,15 +246,6 @@ pub(crate) fn shim_placed(install_dir: &Path, manifest: &super::manifest::Manife
     file_ok && sha.is_some() && recorded == sha.as_deref()
 }
 
-/// Where `file` leads when it is a symbolic link, or `None` when it is not one. A line is added
-/// through a link only after it is shown and confirmed in a terminal.
-pub(crate) fn link_target(file: &Path) -> Option<PathBuf> {
-    fs::symlink_metadata(file)
-        .ok()
-        .filter(|m| m.file_type().is_symlink())
-        .map(|_| file.canonicalize().unwrap_or_else(|_| file.to_path_buf()))
-}
-
 pub struct PathLine;
 
 impl PathLine {
@@ -280,9 +275,34 @@ impl Step for PathLine {
                 ));
             }
         };
+        let home = ctx.home.as_deref().expect("target needs HOME");
+        let review = match single(home, &ctx.manifest, shell) {
+            Ok(c) if ctx.manifest.records.is_some() => {
+                return c.check_step(ctx.flags.add_path_line)
+            }
+            Ok(c) => c.review(),
+            Err(what) if ctx.flags.add_path_line => {
+                return Check::Refuse(Problem {
+                    what,
+                    fix: "Review the shell files manually.".into(),
+                })
+            }
+            Err(why) => return Check::Skip(why),
+        };
         let line = shell.line();
         let recorded = ctx.manifest.path_line.as_ref();
-        if has_line(&file, line)
+        if recorded.is_some_and(|r| r.line != line || Path::new(&r.file) != file) {
+            let note="A different PATH line is recorded. Use setup --shell-plan with the intended --shell to keep the earlier undo record.";
+            return if ctx.flags.add_path_line {
+                Check::Refuse(Problem {
+                    what: note.into(),
+                    fix: "Preview the shell plan before applying it.".into(),
+                })
+            } else {
+                Check::Skip(note.into())
+            };
+        }
+        if review["present"] == true
             && recorded.is_some_and(|r| r.line == line && Path::new(&r.file) == file)
         {
             // `tadpole launchers setup` added it, and the person now asks setup for it too
@@ -295,7 +315,7 @@ impl Step for PathLine {
             }
             return Check::Done(format!("the line is in {}", ctx.tilde(&file)));
         }
-        if has_line(&file, line) {
+        if review["present"] == true {
             return Check::Todo(format!(
                 "note the line already in {} in the record (nothing is written to it)",
                 ctx.tilde(&file)
@@ -304,26 +324,25 @@ impl Step for PathLine {
         Check::Todo(format!("add one line to {}: {line}", ctx.tilde(&file)))
     }
     fn data(&self, ctx: &Ctx<'_>) -> Option<serde_json::Value> {
-        let (shell, file) = PathLine::target(ctx).ok()?;
-        let link = link_target(&file);
-        Some(serde_json::json!({
-            "file": file.display().to_string(),
-            "line": shell.line(),
-            "shell": shell.name(),
-            "is_symlink": link.is_some(),
-            "link_target": link.map(|t| t.display().to_string()),
-            "present": has_line(&file, shell.line()),
-        }))
+        let (shell, _) = PathLine::target(ctx).ok()?;
+        Some(
+            single(ctx.home.as_deref()?, &ctx.manifest, shell)
+                .ok()?
+                .review(),
+        )
     }
     fn consent(&self, ctx: &Ctx<'_>) -> Consent {
         let Ok((shell, file)) = PathLine::target(ctx) else {
             return Consent::Default;
         };
-        if has_line(&file, shell.line()) {
+        let Some(review) = self.data(ctx) else {
+            return Consent::Default;
+        };
+        if review["present"] == true {
             return Consent::Default; // nothing is written to the file
         }
         let shown = ctx.tilde(&file);
-        let link = link_target(&file);
+        let link = review["link_target"].as_str().map(PathBuf::from);
         let link_note = link
             .as_ref()
             .map(|t| {
@@ -348,40 +367,96 @@ impl Step for PathLine {
         }
     }
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
+        self.apply_reviewed(ctx, self.data(ctx).as_ref(), &mut false)
+    }
+    fn apply_reviewed(
+        &self,
+        ctx: &mut Ctx<'_>,
+        data: Option<&serde_json::Value>,
+        run_changed: &mut bool,
+    ) -> Result<String, Problem> {
         let (shell, file) = PathLine::target(ctx).map_err(|_| Problem {
             what: "Cannot tell which shell file to edit.".into(),
             fix: "Pass `--shell zsh`, `bash` or `fish`.".into(),
         })?;
-        let line = shell.line();
-        // Did setup create the file for the line (#516)? A file that was already there, or a
-        // line only noted, is never "created", so uninstall never removes such a file.
-        let (wrote, created) = if has_line(&file, line) {
-            // The same line already recorded (one `tadpole launchers setup` added): it stays the
-            // file it was, so whether Tadpole created that file is kept.
-            let kept = ctx
-                .manifest
+        let home = ctx.home.as_deref().expect("target needs HOME");
+        let changed = || Problem {
+            what: "The shell target changed since preview.".into(),
+            fix: "Review the shell plan again.".into(),
+        };
+        let choice = single(home, &ctx.manifest, shell).map_err(|_| changed())?;
+        let review = choice.review();
+        if data != Some(&review) || review["file"].as_str() != file.to_str() {
+            return Err(changed());
+        }
+        if ctx.manifest.records.is_some() {
+            return choice
+                .apply_step(home, &mut ctx.manifest)
+                .map_err(|what| Problem {
+                    what,
+                    fix: "Review the shell plan again.".into(),
+                });
+        }
+        let problem = |what: String| Problem {
+            what,
+            fix: "Check the file and its permissions, then run setup again.".into(),
+        };
+        let mut next = ctx.manifest.clone();
+        let append = if review["present"] == true {
+            // Taking over a launcher line preserves both forms of ownership.
+            let previous = next
                 .path_line
                 .as_ref()
-                .is_some_and(|r| r.created && r.line == line && Path::new(&r.file) == file);
-            (false, kept)
+                .filter(|p| p.line == shell.line() && Path::new(&p.file) == file);
+            next.appended = previous.is_some_and(|p| next.appended || p.by_launchers);
+            next.path_line = Some(Recorded {
+                file: file.display().to_string(),
+                line: shell.line().into(),
+                created: previous.is_some_and(|p| p.created),
+                by_launchers: false,
+                added_newline: previous.and_then(|p| p.added_newline.clone()),
+            });
+            None
         } else {
             shim_in_place(ctx)?;
-            let created = fs::symlink_metadata(&file).is_err();
-            append_line(&file, line).map_err(|e| Problem {
-                what: format!("Cannot write {}: {e}.", ctx.tilde(&file)),
-                fix: "Check the file's permissions, or add the line yourself.".into(),
-            })?;
-            (true, created)
+            let staged = choice.stage_line(home, false).map_err(problem)?;
+            next.appended = true;
+            next.path_line = Some(staged.record.clone());
+            Some(staged)
         };
-        ctx.manifest.path_line = Some(Recorded {
-            file: file.display().to_string(),
-            line: line.to_string(),
-            created,
-            by_launchers: false,
-        });
+        // Like launchers setup, save first. After an interruption a record
+        // without its line can be retried, or settled by uninstall.
+        let path = home.join(".tadpole/install.json");
+        next.save(&path).map_err(|e| {
+            problem(format!(
+                "Cannot update ~/.tadpole/install.json ({}).",
+                plain(&e)
+            ))
+        })?;
+        let wrote = append.is_some();
+        if let Some(staged) = append {
+            if let Err((why, published)) = staged.publish(home) {
+                if published {
+                    *run_changed = true;
+                    ctx.manifest = next;
+                    return Err(problem(format!(
+                        "{why} The startup file changed. Tadpole kept the undo record."
+                    )));
+                }
+                ctx.manifest.save(&path).map_err(|e| {
+                    problem(format!(
+                        "Cannot restore ~/.tadpole/install.json ({}).",
+                        plain(&e)
+                    ))
+                })?;
+                return Err(problem(why));
+            }
+            *run_changed = true;
+        }
+        ctx.manifest = next;
         Ok(if wrote {
             format!("added the line to {}", ctx.tilde(&file))
-        } else if created {
+        } else if ctx.manifest.path_line.as_ref().is_some_and(|p| p.created) {
             format!(
                 "the line is in {}; setup keeps it as its own now",
                 ctx.tilde(&file)
@@ -391,6 +466,9 @@ impl Step for PathLine {
         })
     }
     fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem> {
+        if ctx.manifest.records.is_some() {
+            return Ok(()); // journal::apply checked both the resulting file and the saved record
+        }
         match &ctx.manifest.path_line {
             Some(r) if has_line(Path::new(&r.file), &r.line) => Ok(()),
             _ => Err(Problem {
@@ -403,7 +481,7 @@ impl Step for PathLine {
         let Some(r) = ctx.manifest.path_line.clone() else {
             return Ok("setup added no line".into());
         };
-        match remove_line(Path::new(&r.file), &r.line, r.created) {
+        match remove_line(Path::new(&r.file), &r.line, r.created, r.added_newline.as_deref()) {
             Ok(Removal::Removed) => {
                 ctx.manifest.path_line = None;
                 Ok(format!("removed the line from {}", ctx.tilde(Path::new(&r.file))))

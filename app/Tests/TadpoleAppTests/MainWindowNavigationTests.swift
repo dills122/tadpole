@@ -313,8 +313,8 @@ final class CachedFirstPaintTests: XCTestCase {
     // MARK: Review of #334
 
     func twoLists() throws -> (old: CandidatesResult, fresh: CandidatesResult) {
-        let old: CandidatesResult = try goldenResult("cleanup.candidates")
-        let fresh: CandidatesResult = try goldenResult("cleanup.candidates") { r in
+        let old: CandidatesResult = try golden("cleanup.candidates")
+        let fresh: CandidatesResult = try golden("cleanup.candidates") { r in
             r["candidates"] = [[String: Any]](); r["combined_estimate_bytes"] = 0
         }
         return (old, fresh)
@@ -380,7 +380,7 @@ final class CachedFirstPaintTests: XCTestCase {
     }
 
     func spaceLists() throws -> (old: [Worktree], fresh: [Worktree]) {
-        let r: WorktreesListResult = try goldenResult("worktrees.list")
+        let r: WorktreesListResult = try golden("worktrees.list")
         return (r.worktrees, Array(r.worktrees.prefix(1)))
     }
 

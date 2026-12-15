@@ -192,7 +192,8 @@ public struct RemoveWorktreeView: View {
                 }
             case .reviewing(let review):
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    Text(review.path).font(UIType.font(.path)).uiPathLine()
+                    // Wraps in full: two long paths that differ only in the middle must not be cut there (swift audit A11).
+                    Text(review.path).font(UIType.font(.path)).uiWrapping().uiReportFrame("remove.path")
                     UIToneLabel(model.choice.files, symbol: "trash", tone: .critical).uiWrapping()
                 }
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {

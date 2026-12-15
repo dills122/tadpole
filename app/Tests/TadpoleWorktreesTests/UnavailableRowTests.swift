@@ -23,11 +23,9 @@ final class UnavailableRowTests: XCTestCase {
     }
 
     private func golden() throws -> [Worktree] {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        return try TadpoleCoding.makeDecoder().decode(
+        try TadpoleCoding.makeDecoder().decode(
             RPCResponse<WorktreesListResult>.self,
-            from: Data(contentsOf: url.appendingPathComponent("api/golden/worktrees.list.response.json"))).result.worktrees
+            from: Data(contentsOf: goldenURL("worktrees.list.response.json"))).result.worktrees
     }
 
     /// A golden worktree with its presence, and protections, replaced.

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import TadpoleTestSupport
 
 /// A throwaway JSON-RPC server on a Unix socket in a disposable temp directory.
 /// Replies come from the shared golden files. Never touches the real daemon socket.
@@ -20,11 +21,7 @@ final class TestDaemon: @unchecked Sendable {
     }
     typealias Handler = @Sendable (_ method: String) -> Reply
 
-    static var goldenDir: URL {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        return url.appendingPathComponent("api/golden")
-    }
+    static var goldenDir: URL { goldenDirectory }
 
     static let defaultHandler: Handler = { .golden("\($0).response.json") }
 

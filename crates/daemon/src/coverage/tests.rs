@@ -310,6 +310,23 @@ fn classify_table() {
 }
 
 #[test]
+fn found_later_worktrees_report_the_why_their_marker_gave() {
+    assert_eq!(
+        classify(&Origin::FoundLater, Coverage::Unknown, Some(Marker::Paused)),
+        Some((Coverage::Unmanaged, Why::FoundWhilePaused)),
+        "a paused repository's found-later worktree says why it is unmanaged"
+    );
+    assert_eq!(
+        classify(
+            &Origin::FoundLater,
+            Coverage::Unknown,
+            Some(Marker::Enabled)
+        ),
+        Some((Coverage::Missed, Why::FoundWhileEnabled))
+    );
+}
+
+#[test]
 fn classify_table_for_a_worktree_created_before_the_install() {
     use Coverage as C;
     let on = Some(Marker::Enabled);
@@ -630,6 +647,47 @@ fn the_ledger_is_bounded() {
     assert_eq!(l.events.len(), MAX_EVENTS);
 }
 
+#[test]
+fn a_full_ledger_drops_the_oldest_event_first() {
+    let oldest = repo_id("repo_oldest");
+    let newest = repo_id("repo_newest");
+    let now = 8_000_000;
+    let mut l = Ledger::new();
+    l.record_delegated(&oldest, DelegateReason::ForceFlag, now - 10, now);
+    for _ in 0..MAX_EVENTS - 1 {
+        l.record_delegated(&newest, DelegateReason::NoSource, now, now);
+    }
+    assert_eq!(l.events.len(), MAX_EVENTS);
+    assert_eq!(
+        l.counts(now)
+            .iter()
+            .map(|c| (c.repo.clone(), c.reason, c.count))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                newest.clone(),
+                DelegateReason::NoSource,
+                MAX_EVENTS as u64 - 1
+            ),
+            (oldest.clone(), DelegateReason::ForceFlag, 1),
+        ],
+        "at the cap both the oldest and the newest events are still kept"
+    );
+
+    // One event over the cap: the oldest goes, the newest stays.
+    l.record_delegated(&newest, DelegateReason::NoSource, now, now);
+    assert_eq!(l.events.len(), MAX_EVENTS);
+    assert_eq!(
+        l.counts(now),
+        vec![DelegationCount {
+            repo: newest,
+            reason: DelegateReason::NoSource,
+            count: MAX_EVENTS as u64,
+        }],
+        "the oldest event is the one dropped"
+    );
+}
+
 // ---- launchers -----------------------------------------------------------------
 
 #[test]
@@ -659,6 +717,34 @@ fn every_launcher_is_missed_until_observed_and_again_when_stale() {
     assert_eq!(
         book.report(now - 100 + WINDOW_SECS)[1],
         (Launcher::ClaudeCli, Coverage::Missed)
+    );
+}
+
+#[test]
+fn an_older_launcher_hit_does_not_replace_a_newer_one() {
+    let now = 7_000_000;
+    let mut book = LauncherBook::new();
+    book.observe(Launcher::ClaudeCli, now - 100, now);
+    book.observe(Launcher::ClaudeCli, now - 200, now);
+    // Just before the newer hit ages out, the older hit is already stale: only the
+    // newer one can keep the launcher Managed here.
+    let query = now - 100 + WINDOW_SECS - 1;
+    let claude = |book: &LauncherBook, at| {
+        book.report(at)
+            .into_iter()
+            .find(|(l, _)| *l == Launcher::ClaudeCli)
+            .unwrap()
+            .1
+    };
+    assert_eq!(
+        claude(&book, query),
+        Coverage::Managed,
+        "the newer hit was not overwritten by the older one"
+    );
+    assert_eq!(
+        claude(&book, query + 1),
+        Coverage::Missed,
+        "once the newer hit ages out it is Missed"
     );
 }
 

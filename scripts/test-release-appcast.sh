@@ -103,7 +103,7 @@ TAG=v0.1.0-alpha.9; VER=0.1.0-alpha.9; DMG="Tadpole-$VER.dmg"
 
 # A tree with the scripts under test, so the committed public key can be a throwaway one.
 T="$SB/tree"; mkdir -p "$T/scripts"
-cp "$ROOT/scripts/appcast-ci.sh" "$ROOT/scripts/lib-sparkle.sh" "$T/scripts/"
+cp "$ROOT/scripts/appcast-ci.sh" "$ROOT/scripts/lib-sparkle.sh" "$ROOT/scripts/lib-safe-tmp.sh" "$T/scripts/"
 mkdir -p "$T/.github/workflows"; cp "$ROOT/.github/workflows/release.yml" "$T/.github/workflows/"
 
 # A throwaway key (a 32-byte seed in base64, the format Sparkle reads) and its public half.

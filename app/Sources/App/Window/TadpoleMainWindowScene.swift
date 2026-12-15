@@ -44,12 +44,13 @@ struct TadpoleCommands: Commands {
         CommandGroup(replacing: .appSettings) {
             Button(AppShortcuts.settings.title) { show(.settings) }
                 .keyboardShortcut(AppShortcuts.settings.key, modifiers: AppShortcuts.settings.modifiers)
-                .disabled(model.workspace.navigationLocked)
+                // Off while any sheet is up, not only a cleanup removal: it would change the screen under the sheet (W1).
+                .disabled(!model.mayNavigate)
         }
         // The app menu's Quit (Command-Q) goes through the quit guard: AppKit's own Quit is dropped without a word while a
         // sheet is open, and the guard's refusal sentence would never show (FIX-UPDATE-RELAUNCH).
         CommandGroup(replacing: .appTermination) {
-            Button("Quit Tadpole") { QuitRequest.shared.request() }
+            Button("Quit Tadpole") { QuitRequest.shared.request(source: .menu) }
                 .keyboardShortcut("q", modifiers: .command)
         }
         // The app menu's About item: the About sheet (item #348), the standard place people look for the version.
@@ -98,10 +99,10 @@ struct TadpoleCommands: Commands {
                 if let key = section.shortcut {
                     Button(section.title) { show(section) }
                         .keyboardShortcut(KeyEquivalent(key), modifiers: .command)
-                        .disabled(model.workspace.navigationLocked)
+                        .disabled(!model.mayNavigate)
                 } else {
                     Button(section.title) { show(section) }
-                        .disabled(model.workspace.navigationLocked)
+                        .disabled(!model.mayNavigate)
                 }
             }
         }

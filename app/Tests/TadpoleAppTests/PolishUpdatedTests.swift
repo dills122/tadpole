@@ -26,6 +26,6 @@ private final class UpdatedSource: ReposSource {
     var fail = false
     func load() async throws -> ReposListResult {
         if fail { throw ClientError.notConnected }
-        return try goldenResult("repos.list")
+        return try golden("repos.list")
     }
 }

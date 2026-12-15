@@ -197,9 +197,36 @@ Safe to repeat: a step that is already done says `already done`, and a run that 
 
 The menu bar icon and window **[Screenshot S8]** come from the app; if the icon is hidden behind the notch, open Tadpole again and it opens its window.
 
+### Check which Git a shell can find
+
+Run `tadpole doctor --shells` for a separate report, even when the service is down. It lists executable Git paths in order, checks the startup files for the exact Tadpole line and counts readable launcher processes that find the shim path first. Add `--json` for structured output. An unused shell needs no fix. A mixed result means the readable processes disagree. It cannot tell which process created a worktree.
+
+The report starts no shell by default. A login shell can build a different PATH. For example, macOS `path_helper` can put system Git first. Check for a redirected configuration directory (`ZDOTDIR` or `XDG_CONFIG_HOME`) before relying on a file in its usual location.
+
+**Only if you trust your startup code**, run `tadpole doctor --shells --probe-shell zsh` to compare with a fresh non-interactive login shell. You can substitute `bash` or `fish`. The command warns before starting the shell because its startup files can run programs and change files. This samples executable lookup on PATH. Aliases, functions and programs using an absolute Git path can behave differently. Check `command -v git` in the actual creating shell when possible.
+
 ## 7. Using it with agents
 
 An agent (or an IDE) only gets a worktree that shares disk space when **its** `git` is the shim, which means the shim folder must be first on **that program's** `PATH`. Terminals read the PATH line. Programs started from the Dock or by launchd do not read shell files and see a minimal `PATH`, so they run the real Git. Plain Git still makes a correct worktree (the shim fails open), but Tadpole does not manage it. Give such a launcher its own `PATH` that starts with `~/.tadpole/shimbin`.
+
+### Review more than one shell
+
+After installing the shim with `tadpole setup`, you can review one or more startup files. These commands only preview changes.
+
+```sh
+tadpole setup --shells detected
+tadpole setup --shells all --json
+tadpole setup --shell-plan --shell zsh
+tadpole launchers setup codex_desktop --shell zsh --shell fish --dry-run
+```
+
+With repeated `--shell` names in a terminal, omit `--dry-run` to answer separately for each file. Each answer defaults to No. With `--shells detected` or `--shells all`, review the plan first. To apply it without prompts, repeat the command with the same selection and add `--apply-shell-plan` followed by the fingerprint printed in the preview. The fingerprint covers that operation, the launcher, the files and the current install record. If anything changes, preview again. Neither `--yes` nor `--add-path-line` approves a bulk plan.
+
+A line affects every program reading the file. Login zsh reads `~/.zprofile`. Login bash uses the first existing file in `~/.bash_profile`, `~/.bash_login`, `~/.profile` order. Fish uses `~/.config/fish/config.fish`. Missing shells stay disabled. Manage redirected, generated or ambiguous files yourself. An in-home link needs separate confirmation in a terminal. Check `command -v git` in the intended shell after reopening it. A recorded line cannot guarantee which Git a desktop program starts. Only `tadpole launchers verify <name> --probe-login-shell` runs the login shell, which can execute startup code.
+
+Use `tadpole launchers undo <name> --shell zsh` for a single dependency or `tadpole launchers undo <name|all>` to review all dependencies. Setup claims and other launchers keep shared lines in place. Review older records of uncertain origin manually. Uninstall leaves external lines alone. You decide when to relaunch apps.
+
+The first approved change keeps a private recovery copy of the old install record. Older builds cannot change the new format. If the previous version cannot preserve these records, update to a compatible version before trying again. After an interruption, preview again and check the completed files. Unexpected edits need manual review. These CLI changes follow the [multi-shell decisions](design/multi-shell-setup.md) and remain [unverified] on a real installation.
 
 *Built (2026-12-10, launcher setup slice 2):* `tadpole launchers setup <name>` and the **Set Up…** button in the app's Launchers section wire one program: they make sure the PATH line is in your login shell's startup file and record in `~/.tadpole/install.json` that the program relies on it. Each shows what it will change first (`--dry-run`, or the sheet in the app) and asks; `--yes` never adds the line, only `--add-path-line` or your answer does. `tadpole launchers undo <name|all>` (or **Undo…**) removes exactly what was recorded: the line goes only when `launchers setup` added it and no other program set up still relies on it. Tadpole never quits or restarts the program; it says when to quit and reopen it. Nothing here was tried on a real Mac with a desktop app yet [unverified on a real Mac]; the hand tests are in section 11 of the [launcher setup design](design/launcher-setup.md).
 
@@ -217,6 +244,8 @@ Launchers (who ran `git worktree add`):
 `not seen in 7 days` means exactly that, not "bypassed": a launcher that has not run `git worktree add` since the shim was installed reads the same. [The sample above was measured with the earlier wording, which printed `missed` for these rows; the words changed on 2026-12-09, owner answer L5, and `--json` still carries the wire word `missed`.] The text of `tadpole status` and `tadpole coverage` leaves out a program that is not installed on this Mac and that Tadpole has not seen; `tadpole launchers list` shows what is installed and `tadpole launchers verify <name>` checks one program.
 
 *Built (read-only, 2026-12-09):* `tadpole launchers list [--all]` and `tadpole launchers verify <name|all>` (with `--json`) find the agent programs on this Mac and say, from facts, whether each one's `git` is the shim. They change nothing. Set up and Undo are described above.
+
+*Built (2026-12-14, [#766](https://github.com/dills122/tadpole/issues/766)):* a program can run some processes that find the shim's `git` and others that find another one, for example a login zsh child that `path_helper` reorders. `verify` now prints the process reach (all, mixed, none, unreadable or unseen) with counts, and mixed is a look (exit 5), not a pass. Configuration is not observation: when enrolled repositories hold missed worktrees and Tadpole has not seen a set-up program make a worktree, `verify` says so, names no program as the cause, and points to `tadpole doctor --shells`, `command -v git` in the creating shell, the zsh line via `tadpole launchers setup <name> --shell zsh --dry-run` and `TADPOLE_GIT_SHIM_EXPLAIN=1` for the next add. `--json` adds `configured`, `process_reach`, `misses_without_observed_creation` and `missed_worktrees`; `state` and `state_text` are unchanged. Tested with fake process tables only, [unverified] on a real Mac.
 
 **Codex desktop and other apps started from the Dock** [measured on 2026-12-09: a Dock-started app showed `PATH=/usr/bin:/bin:/usr/sbin:/sbin`; a Codex relaunch has not been run, [unverified] on a real Mac]. They do not see `~/.tadpole/shimbin`, so their Git is the real one and the launcher stays `not seen in 7 days` (`missed` on the wire). To bring one in, quit it and start it again with the shim first on its `PATH` and its name set, for example `open --env PATH="$HOME/.tadpole/shimbin:/usr/bin:/bin:/usr/sbin:/sbin" --env TADPOLE_LAUNCHER=codex_desktop -a <app>`. The name matters: Tadpole cannot tell a Codex desktop process from any other node or Electron program by its parent process alone. Tadpole changes neither the app nor your login settings; the relaunch is yours to do.
 

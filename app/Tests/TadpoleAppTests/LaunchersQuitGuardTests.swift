@@ -4,6 +4,7 @@ import TadpoleCore
 import TadpoleSettings
 import TadpoleSetup
 import XCTest
+import TadpoleTestSupport
 @testable import TadpoleApp
 
 /// A launcher Set Up or Undo edits a shell file: quit and an update's relaunch wait for it, and its sheet counts as a

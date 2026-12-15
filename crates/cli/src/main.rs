@@ -105,6 +105,10 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             let path = std::env::var_os("PATH");
             shim::install(dir, shim.as_deref(), path.as_deref())
         }
+        Command::ShellPlan(request) => {
+            use std::io::IsTerminal;
+            request.run(std::io::stdin().is_terminal(), &mut ask)
+        }
         Command::Setup {
             dry_run,
             yes,
@@ -126,7 +130,13 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
                 dry_run: *dry_run,
                 yes: *yes,
             };
-            setup::run(&mut ctx, opts, std::io::stdin().is_terminal(), &mut ask)
+            let mut out = setup::run(&mut ctx, opts, std::io::stdin().is_terminal(), &mut ask)?;
+            if *dry_run && !flags.rollback && flags.only.is_empty() {
+                if let Some(home) = ctx.home.as_deref().filter(|p| p.is_absolute()) {
+                    setup::shell_inventory::append(&mut out, home, flags.shell.as_deref());
+                }
+            }
+            Ok(out)
         }
         Command::Uninstall {
             dry_run,
@@ -187,8 +197,15 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::Space { repo } => commands::space(&client, repo.as_deref()),
         Command::Remove { target, yes } => commands::remove(&client, target, *yes, ask_typed),
         Command::Coverage => commands::coverage(&client),
-        Command::LaunchersList { all } => launchers::list(&launchers::RealHost, &client, *all),
-        Command::LaunchersVerify { name } => launchers::verify(&launchers::RealHost, &client, name),
+        Command::LaunchersList { all } => {
+            launchers::list(&launchers::RealHost::PASSIVE, &client, *all)
+        }
+        Command::LaunchersProbe { name } => {
+            launchers::verify(&launchers::RealHost { probe_login: true }, &client, name)
+        }
+        Command::LaunchersVerify { name } => {
+            launchers::verify(&launchers::RealHost::PASSIVE, &client, name)
+        }
         Command::LaunchersSetup {
             name,
             dry_run,
@@ -197,7 +214,23 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             shell,
         } => {
             use std::io::IsTerminal;
-            let w = launchers::Wire::real(&launchers::RealHost, &client, shell.clone());
+            let w = launchers::Wire::real(&launchers::RealHost::PASSIVE, &client, shell.clone());
+            if versioned_shells() {
+                let selected = w
+                    .shell
+                    .as_deref()
+                    .and_then(setup::path_line::Shell::from_name)
+                    .ok_or_else(|| CliError::Usage("Choose --shell zsh, bash or fish.".into()))?;
+                let request = setup::shell_inventory::write::Request {
+                    selection: setup::shell_inventory::Selection::Named(vec![selected]),
+                    launcher: Some(name.clone()),
+                    undo: false,
+                    fingerprint: None,
+                    prompt: !*dry_run && !*yes,
+                    grant_single: !*dry_run && *yes && *add_path_line,
+                };
+                return request.run(std::io::stdin().is_terminal(), &mut ask);
+            }
             let opts = launchers::WireOptions {
                 dry_run: *dry_run,
                 yes: *yes,
@@ -213,7 +246,18 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             expect_remove_line,
         } => {
             use std::io::IsTerminal;
-            let w = launchers::Wire::real(&launchers::RealHost, &client, None);
+            if expect_remove_line.is_none() && versioned_shells() {
+                let request = setup::shell_inventory::write::Request {
+                    selection: setup::shell_inventory::Selection::All,
+                    launcher: Some(name.clone()),
+                    undo: true,
+                    fingerprint: None,
+                    prompt: !*dry_run && !*yes,
+                    grant_single: !*dry_run && *yes,
+                };
+                return request.run(std::io::stdin().is_terminal(), &mut ask);
+            }
+            let w = launchers::Wire::real(&launchers::RealHost::PASSIVE, &client, None);
             let opts = launchers::WireOptions {
                 dry_run: *dry_run,
                 yes: *yes,
@@ -226,6 +270,7 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             let env = trust::Env::real(*paths)?;
             trust::run(&client, &env, &trust::RealTools)
         }
+        Command::ShellDoctor { probe } => launchers::shell_doctor::run(*probe),
         Command::Doctor { shim_dir } => {
             let path = std::env::var_os("PATH");
             let probe = restart::Probe {
@@ -293,6 +338,15 @@ fn main() -> ExitCode {
 
 fn pretty(v: &serde_json::Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
+}
+
+fn versioned_shells() -> bool {
+    std::env::var_os("HOME").is_some_and(|home| {
+        setup::manifest::Manifest::load(&PathBuf::from(home).join(".tadpole/install.json"))
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.records.is_some())
+    })
 }
 
 #[cfg(test)]

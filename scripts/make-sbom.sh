@@ -32,6 +32,8 @@ set -eu
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=lib-sparkle.sh
 . "$HERE/scripts/lib-sparkle.sh"
+# shellcheck source=lib-safe-tmp.sh
+. "$HERE/scripts/lib-safe-tmp.sh"
 ROOT="$HERE"
 OUT=""
 VERSION=""
@@ -75,8 +77,8 @@ SPARKLE_RESOLVED_VER="$(printf '%s' "$RESOLVED" | sed -n 's/.*"identity":"sparkl
 # The checksum of the binary SwiftPM downloads, when the package is already checked out (it is after a build).
 SPARKLE_SUM="$(sed -n 's/^let checksum = "\([0-9a-f]\{64\}\)".*/\1/p' "$APP_DIR/.build/checkouts/Sparkle/Package.swift" 2>/dev/null | head -n 1)"
 
-T="$(mktemp -d "${TMPDIR:-/tmp}/tadpole-sbom.XXXXXX")" || die "cannot make a scratch folder"
-trap 'rm -rf "$T"' EXIT
+T="$(safe_tmp_dir tadpole-sbom)" || die "cannot make a scratch folder"
+trap 'safe_rm_rf "$T"' EXIT
 
 # The crates each program links, from cargo (offline, lock unchanged).
 PROGS="tadpole-cli tadpole-daemon tadpole-git-shim"

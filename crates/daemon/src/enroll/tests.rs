@@ -430,6 +430,55 @@ fn a_moved_repository_without_linked_worktrees_is_recognised_by_commit_and_name(
     assert_eq!(reg.repos().unwrap()[0].id, repo_of(&first).id);
 }
 
+/// #814 item 1: `confirm_move` refuses a repository never flagged `Moved`, even when
+/// its old path is gone and the new path looks like the same repository.
+#[test]
+fn confirm_move_refuses_a_repository_never_flagged_moved() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("a/proj");
+    let id = repo_of(&enroll(&sb, &mut reg, &main)).id.clone();
+    let new_main = sb.root.join("b/proj");
+    std::fs::create_dir_all(new_main.parent().unwrap()).unwrap();
+    std::fs::rename(&main, &new_main).unwrap();
+    let before = reg.snapshot().unwrap();
+
+    let err = sb
+        .enroller()
+        .confirm_move(&mut reg, &id, &new_main)
+        .expect_err("must be flagged Moved first");
+
+    assert!(matches!(err, EnrollError::NotMoved { .. }), "{err:?}");
+    let rec = reg.repo(&id).unwrap().unwrap();
+    assert_eq!(rec.availability, Availability::Available);
+    assert_eq!(rec.primary_path, main, "old location kept");
+    assert_eq!(reg.snapshot().unwrap(), before, "nothing was changed");
+}
+
+/// #814 item 2: a gone repository's HEAD commit in a differently named repository is
+/// not a move; a move also requires the same directory name.
+#[test]
+fn a_gone_repositorys_commit_in_a_differently_named_repository_is_not_a_move() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("one/proj");
+    enroll(&sb, &mut reg, &main);
+    let other = sb.root.join("one/other");
+    let st = Command::new("/bin/cp")
+        .arg("-R")
+        .arg(&main)
+        .arg(&other)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    std::fs::rename(&main, sb.root.join("one/gone")).unwrap();
+
+    let out = enroll(&sb, &mut reg, &other);
+
+    assert!(matches!(out, EnrollOutcome::Enrolled { .. }), "{out:?}");
+    assert_eq!(reg.repos().unwrap().len(), 2);
+}
+
 #[test]
 fn a_copy_while_the_original_exists_is_a_separate_enrollment() {
     let sb = Sandbox::new();

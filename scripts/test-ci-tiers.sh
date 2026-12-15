@@ -197,6 +197,9 @@ ratchet_case "below the baseline passes (and says to lower it)" pass 3 "$W/A.swi
 ratchet_case "the committed baseline fails on one more site than it" fail "$SWIFT_WARNING_BASELINE" \
     "$(i=0; while [ "$i" -le "$SWIFT_WARNING_BASELINE" ]; do echo "$W/A.swift:$i:1: warning: x"; i=$((i + 1)); done)"
 
+# The worker wrapper around check.sh has its own isolated slot and signal tests.
+"$ROOT/scripts/test-heavy.sh" || exit 1
+
 if [ "$FAILS" -ne 0 ]; then
     echo "$FAILS case(s) failed" >&2
     exit 1

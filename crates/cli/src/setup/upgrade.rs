@@ -839,9 +839,17 @@ pub fn rollback(
     };
     // Start from the record on disk: it holds the app path and the files placed.
     if let Some(path) = ctx.manifest_path() {
-        if let Ok(Some(existing)) = super::manifest::Manifest::load(&path) {
-            ctx.manifest = existing;
-            ctx.manifest_on_disk = true;
+        match super::manifest::Manifest::load(&path) {
+            Ok(Some(existing)) => {
+                ctx.manifest = existing;
+                ctx.manifest_on_disk = true;
+            }
+            Ok(None) => {}
+            Err(why) => {
+                return Ok(refused(format!(
+                    "Cannot read the install record: {why}. Check ~/.tadpole/install.json with the version that wrote it. Nothing was changed."
+                )))
+            }
         }
     }
     if let Some(p) = several_kept(ctx) {
@@ -855,6 +863,14 @@ pub fn rollback(
     let home = ctx
         .install_dir()
         .ok_or_else(|| CliError::Usage("HOME is not set.".into()))?;
+    let incompatible = || {
+        ctx.manifest.records.is_some()
+            && !super::manifest::reads_shell_records(&prev.dir.join("bin/tadpole"))
+    };
+    let keep = "Cannot roll back because the previous command cannot keep the recorded PATH lines. Stay on this version. Nothing was changed.";
+    if incompatible() {
+        return Ok(refused(keep.into()));
+    }
     let plan = format!(
         "Roll back to version {}: stop the service, put its programs and shim back from ~/.tadpole/previous/{}, and start it. The service's state is left as it is, unless {}; then a copy of it is kept in ~/.tadpole/previous/{}/ first, and the state saved before the upgrade is put back.",
         prev.version,
@@ -903,6 +919,9 @@ pub fn rollback(
             })
         }
     };
+    if incompatible() {
+        return Ok(refused(keep.into()));
+    }
     let fail = |what: String, state_restored: bool| {
         Output {
         json: json!({"outcome": "failed", "reason": what, "state_restored": state_restored}),
@@ -938,7 +957,10 @@ pub fn rollback(
         let kept = prev.dir.join(rel);
         if kept.is_file() {
             let mode = if rel.ends_with(".conf") { 0o644 } else { 0o755 };
-            if let Err(e) = copy_checked(&kept, &home.join(rel), mode) {
+            let require_reader = ctx.manifest.records.is_some() && rel == "bin/tadpole";
+            if let Err(e) =
+                super::steps_files::copy_program(&kept, &home.join(rel), mode, require_reader)
+            {
                 return Ok(fail(e, false));
             }
             if let Err(p) = record(ctx, &home.join(rel)) {

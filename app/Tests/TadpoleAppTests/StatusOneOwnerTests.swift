@@ -10,13 +10,13 @@ import TadpoleTestSupport
 final class StatusOneOwnerTests: XCTestCase {
     /// Serves the settings page's own reads. It has no `status()`: the page cannot ask for one.
     private final class Settings: SettingsPerformer, @unchecked Sendable {
-        func settings() async throws -> SettingsGetResult { try goldenResult("settings.get") }
-        func repos() async throws -> [Repo] { (try goldenResult("repos.list") as ReposListResult).repos }
-        func set(_ app: AppSettingsPatch) async throws -> SettingsView { try goldenResult("settings.set") }
+        func settings() async throws -> SettingsGetResult { try golden("settings.get") }
+        func repos() async throws -> [Repo] { (try golden("repos.list") as ReposListResult).repos }
+        func set(_ app: AppSettingsPatch) async throws -> SettingsView { try golden("settings.set") }
     }
 
     private func status(attention: Int) throws -> StatusResult {
-        try goldenResult("diagnostics.status") { r in
+        try golden("diagnostics.status") { r in
             r["attention"] = Array((r["attention"] as! [[String: Any]]).prefix(attention))
         }
     }

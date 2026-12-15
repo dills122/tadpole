@@ -683,6 +683,51 @@ mod tests {
         );
     }
 
+    /// #814 item 3: an `admin_id` that is not a single plain path component can never
+    /// count as a finished creation, even when a marker sits at the joined path outside
+    /// `worktrees/`. When in doubt the worktree stays busy and nothing changes.
+    #[test]
+    fn a_malformed_admin_id_stays_busy_and_changes_nothing() {
+        let sb = Sandbox::new();
+        let (main, wt) = sb.repo_with_worktree();
+        let mut reg = sb.registry();
+        let repo = sb.enroll(&mut reg, &main);
+        let linked = reg
+            .worktrees(&repo.id)
+            .unwrap()
+            .into_iter()
+            .find(|w| !w.admin_id.is_empty())
+            .unwrap();
+        let mut malformed = linked.clone();
+        malformed.admin_id = "../outside".into();
+        reg.upsert_worktree(&malformed).unwrap();
+        reg.set_coverage(
+            &malformed.id,
+            Coverage::Pending {
+                reason: PendingReason::OperationInProgress,
+            },
+        )
+        .unwrap();
+        // `worktrees/../outside` resolves here: the mutant would read this marker.
+        let outside = repo.common_dir.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join(MANAGED_MARKER), "backend=clone\nop=op_1\n").unwrap();
+        let before_reg = reg.snapshot().unwrap();
+        let before_fs = (snapshot(&main), snapshot(&wt));
+
+        let err = leave(&mut reg, &repo.id, false).expect_err("malformed admin_id is busy");
+
+        assert!(
+            matches!(&err, LeaveError::Busy(why) if why == &[Busy::OperationInProgress(wt.clone())]),
+            "{err:?}"
+        );
+        assert!(reg.repo(&repo.id).unwrap().is_some(), "still registered");
+        assert_eq!(reg.snapshot().unwrap(), before_reg);
+        assert_eq!(marker::read(&repo.common_dir), Some(Marker::Enabled));
+        assert_eq!((snapshot(&main), snapshot(&wt)), before_fs);
+        assert!(outside.join(MANAGED_MARKER).is_file());
+    }
+
     #[test]
     fn purge_removes_only_the_state_directory() {
         let sb = Sandbox::new();
@@ -708,29 +753,123 @@ mod tests {
         );
     }
 
+    /// #814 item 7: both `conflicts/` and `swap/` hold kept copies, and either blocks a
+    /// purge before anything changes.
     #[test]
     fn purge_is_refused_before_anything_changes_when_kept_copies_exist() {
+        for sub in ["conflicts", "swap"] {
+            let sb = Sandbox::new();
+            let (main, _wt) = sb.repo_with_worktree();
+            let mut reg = sb.registry();
+            let repo = sb.enroll(&mut reg, &main);
+            let state = repo.common_dir.join("tadpole");
+            fs::create_dir_all(state.join(sub)).unwrap();
+            let kept = state.join(sub).join("a.txt");
+            fs::write(&kept, "the other version").unwrap();
+
+            let err = leave(&mut reg, &repo.id, true).expect_err("blocked");
+
+            assert!(
+                matches!(&err, LeaveError::PurgeBlocked(_)),
+                "{sub}: {err:?}"
+            );
+            assert!(
+                reg.repo(&repo.id).unwrap().is_some(),
+                "{sub}: still registered"
+            );
+            assert_eq!(marker::read(&repo.common_dir), Some(Marker::Enabled));
+            assert_eq!(
+                fs::read_to_string(&kept).unwrap(),
+                "the other version",
+                "{sub}: kept copy intact"
+            );
+            // Without a purge the same repository can still leave.
+            let left = leave(&mut reg, &repo.id, false).expect("leave");
+            assert_eq!(left.purged, Purged::NotAsked);
+            assert!(kept.is_file(), "{sub}: kept copies stay");
+        }
+    }
+
+    /// #814 item 8: a kept copy nested in a subdirectory of `conflicts/` is still a kept
+    /// copy and blocks the purge.
+    #[test]
+    fn purge_is_refused_when_a_kept_copy_is_nested_in_a_subdirectory() {
         let sb = Sandbox::new();
         let (main, _wt) = sb.repo_with_worktree();
         let mut reg = sb.registry();
         let repo = sb.enroll(&mut reg, &main);
         let state = repo.common_dir.join("tadpole");
-        fs::create_dir_all(state.join("conflicts")).unwrap();
-        fs::write(state.join("conflicts/a.txt"), "the other version").unwrap();
+        let kept = state.join("conflicts/sub/a.txt");
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(&kept, "the only copy").unwrap();
 
         let err = leave(&mut reg, &repo.id, true).expect_err("blocked");
 
         assert!(matches!(&err, LeaveError::PurgeBlocked(_)), "{err:?}");
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "the only copy");
+        assert!(kept.is_file(), "nested kept copy intact");
         assert!(reg.repo(&repo.id).unwrap().is_some(), "still registered");
         assert_eq!(marker::read(&repo.common_dir), Some(Marker::Enabled));
+    }
+
+    /// #814 item 5: a missing `tadpole/` state directory means nothing to purge, not a
+    /// refusal. The marker write recreates the directory with `paused`.
+    #[test]
+    fn purge_without_a_state_directory_reports_nothing_there() {
+        let sb = Sandbox::new();
+        let (main, wt) = sb.repo_with_worktree();
+        let mut reg = sb.registry();
+        let repo = sb.enroll(&mut reg, &main);
+        fs::remove_dir_all(repo.common_dir.join("tadpole")).unwrap();
+        let (before_main, before_wt) = (snapshot(&main), snapshot(&wt));
+
+        let left = leave(&mut reg, &repo.id, true).expect("nothing to purge is not blocked");
+
+        assert_eq!(left.purged, Purged::NothingThere);
+        assert!(reg.repo(&repo.id).unwrap().is_none());
+        assert_eq!(marker::read(&repo.common_dir), Some(Marker::Paused));
+        assert_eq!((snapshot(&main), snapshot(&wt)), (before_main, before_wt));
         assert_eq!(
-            fs::read_to_string(state.join("conflicts/a.txt")).unwrap(),
-            "the other version"
+            fs::read_to_string(wt.join("untracked.txt")).unwrap(),
+            "untracked\n"
         );
-        // Without a purge the same repository can still leave.
-        let left = leave(&mut reg, &repo.id, false).expect("leave");
-        assert_eq!(left.purged, Purged::NotAsked);
-        assert!(state.join("conflicts/a.txt").is_file(), "kept copies stay");
+    }
+
+    /// #814 item 6: a plain file named `tadpole` is refused before anything changes, not
+    /// only a symlink.
+    #[test]
+    fn purge_refuses_a_plain_file_in_place_of_the_state_directory() {
+        let sb = Sandbox::new();
+        let (main, wt) = sb.repo_with_worktree();
+        let mut reg = sb.registry();
+        let repo = sb.enroll(&mut reg, &main);
+        let state = repo.common_dir.join("tadpole");
+        fs::remove_dir_all(&state).unwrap();
+        fs::write(&state, "not a directory").unwrap();
+        let before_reg = reg.snapshot().unwrap();
+        let before_fs = (snapshot(&main), snapshot(&wt));
+
+        // `leave` refuses before the purge target is examined: an unreadable
+        // `tadpole/ops` counts as holding an unfinished creation.
+        let err = leave(&mut reg, &repo.id, true).expect_err("blocked");
+        assert!(matches!(err, LeaveError::Busy(_)), "{err:?}");
+        assert_eq!(fs::read_to_string(&state).unwrap(), "not a directory");
+        assert_eq!(marker::read(&repo.common_dir), None, "no marker written");
+        assert!(reg.repo(&repo.id).unwrap().is_some(), "still registered");
+        assert_eq!(reg.snapshot().unwrap(), before_reg);
+        assert_eq!((snapshot(&main), snapshot(&wt)), before_fs);
+
+        // The purge-target guard itself refuses a plain file, not only a symlink.
+        let repo_now = reg.repo(&repo.id).unwrap().unwrap();
+        let err = purge_target(&repo_now).expect_err("blocked");
+        let LeaveError::PurgeBlocked(why) = &err else {
+            panic!("{err:?}")
+        };
+        assert!(why.contains("is not a plain directory"), "{why}");
+        assert_eq!(fs::read_to_string(&state).unwrap(), "not a directory");
+        assert_eq!(marker::read(&repo.common_dir), None, "no marker written");
+        assert!(repo.common_dir.join("HEAD").is_file());
+        assert!(repo.common_dir.join("objects").is_dir());
     }
 
     /// Issue #531 F10: the removal journal is the only record that a removal stopped
@@ -775,23 +914,44 @@ mod tests {
         assert_eq!(left.purged, Purged::Removed(state.clone()));
     }
 
+    /// #814 item 4: both `HEAD` (a file) and `objects/` (a directory) are required; a
+    /// directory with only one of them is not a Git directory and nothing changes.
     #[test]
     fn purge_refuses_a_directory_that_is_not_a_git_directory() {
-        let sb = Sandbox::new();
-        let (main, _wt) = sb.repo_with_worktree();
-        let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
-        // The registry points at a directory with no HEAD or objects.
-        let bogus = sb.root.join("not-git");
-        fs::create_dir_all(bogus.join("tadpole")).unwrap();
-        let mut moved = repo.clone();
-        moved.common_dir = bogus.clone();
-        reg.upsert_repo(&moved).unwrap();
+        enum Shape {
+            Neither,
+            HeadOnly,
+            ObjectsOnly,
+        }
+        for shape in [Shape::Neither, Shape::HeadOnly, Shape::ObjectsOnly] {
+            let sb = Sandbox::new();
+            let (main, _wt) = sb.repo_with_worktree();
+            let mut reg = sb.registry();
+            let repo = sb.enroll(&mut reg, &main);
+            let bogus = sb.root.join("not-git");
+            fs::create_dir_all(bogus.join("tadpole")).unwrap();
+            match shape {
+                Shape::Neither => {}
+                Shape::HeadOnly => fs::write(bogus.join("HEAD"), "ref: refs/heads/main\n").unwrap(),
+                Shape::ObjectsOnly => fs::create_dir_all(bogus.join("objects")).unwrap(),
+            }
+            let state = bogus.join("tadpole/keep");
+            fs::write(&state, "state").unwrap();
+            let mut moved = repo.clone();
+            moved.common_dir = bogus.clone();
+            reg.upsert_repo(&moved).unwrap();
+            let main_before = snapshot(&main);
 
-        let err = leave(&mut reg, &repo.id, true).expect_err("blocked");
+            let err = leave(&mut reg, &repo.id, true).expect_err("blocked");
 
-        assert!(matches!(err, LeaveError::PurgeBlocked(_)));
-        assert!(bogus.join("tadpole").is_dir());
-        assert!(reg.repo(&repo.id).unwrap().is_some());
+            let LeaveError::PurgeBlocked(why) = &err else {
+                panic!("{err:?}")
+            };
+            assert!(why.contains("does not look like a Git directory"), "{why}");
+            assert_eq!(fs::read_to_string(&state).unwrap(), "state");
+            assert_eq!(marker::read(&bogus), None, "no marker written");
+            assert!(reg.repo(&repo.id).unwrap().is_some(), "still registered");
+            assert_eq!(snapshot(&main), main_before);
+        }
     }
 }

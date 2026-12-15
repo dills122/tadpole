@@ -22,6 +22,7 @@ Own the registry of repositories and worktrees, publish it over the `tadpole/0` 
 | `recovery.rs`, `migrate.rs`, `install_epoch.rs` | restart recovery; R1 state migration; the install date |
 | `space_report.rs`, `space_policy.rs`, `deps_report.rs` | space numbers, low-space policy, Tier B accounting |
 | `remove.rs`, `cleanup.rs`, `force.rs`, `collect.rs`, `adopt.rs` | removal engines, bulk cleanup, force removal, collection of vanished worktrees, adoption report |
+| `removal_journal.rs` | the removal journal: `Entry` writes an `Intent` to `<common>/tadpole/removals.log` (and the `removals.paths` side record) before a destructive Git call and closes it from Git's listing and the disk (piece 08) |
 
 ## Technology and patterns
 
@@ -130,11 +131,12 @@ erDiagram
   }
 ```
 
-- **v1** (initial): `repository`, `worktree`, `pending_adoption`, `journal`, `app_setting`, `repo_setting`, `counter`. All `STRICT` tables with `CHECK` constraints (for example `coverage = 'pending'` exactly when `coverage_reason` is set). Paths are `BLOB`: the exact bytes Git shows, no normalization, so two Unicode forms of one name are two keys.
+- **v1** (initial): `repository`, `worktree`, `pending_adoption`, `journal`, `app_setting`, `repo_setting`, `counter`. All tables except `journal` are `STRICT`; `CHECK` constraints (for example `coverage = 'pending'` exactly when `coverage_reason` is set) guard the values. Paths are `BLOB`: the exact bytes Git shows, no normalization, so two Unicode forms of one name are two keys.
 - **v2** (2026-12-08): `ALTER TABLE repository ADD COLUMN enrolled_at INTEGER`, for the install-date rule.
 - **What is Git-derived and what is not.** Repository identity, worktree path, admin id, HEAD, presence are mirrors that `Registry::apply_facts` and `rebuild_from` recreate from Git plus the disk. Management, backend, coverage, last activity, pending adoptions, settings, counters and the journal are registry-owned. After a rebuild they return to conservative defaults: repositories `Paused`, coverage `Unknown`.
 - **Ids.** `derive_repo_id(common_dir)` and `derive_worktree_id(repo, admin_id)`; the wire shows them with the prefixes `repo_` and `wt_` (`id_with_prefix` validates).
 - **The `journal` table is a mirror**, never the authority (piece 04). Its `CHECK` length limits (`op_id` ≤ 128, `step` ≤ 64) make it impossible to park file contents there by accident. **[inferred]** from `recovery.rs`: mirroring operation ids into it "is not done"; the table exists and `Registry` implements `JournalReader`, but the shim's operations are not copied in today.
+- **The removal journal is a separate file, not this table.** Before a destructive Git call, `remove.rs` and `force.rs` write an `Intent` line (`remove` or `force-remove`) to `<common>/tadpole/removals.log` through `removal_journal::Entry`; the `<common>` directory and the log are flushed first, and if either fails nothing is removed. Git's own worktree listing and the disk close the line `Done` or `Undone`; a partial delete or an unreadable answer leaves the `Intent` open for `tadpole doctor`. The worktree path goes in a best-effort side record, `removals.paths`, written before the `Intent`. It is separate from `journal.log`, so creation recovery never mistakes a removal for a half-built worktree (issues #373, #528, #531 F8; piece 08).
 - **Settings** are `app_setting` (key, JSON value) with per-repository overrides in `repo_setting`; `Registry::resolve_setting` gives the app value and the override. The install date is stored as `internal.installed_at`.
 - **Nothing deletes data on disk, and no method prunes a worktree because a path is missing.**
 
@@ -193,6 +195,7 @@ Notes on the order, from `main.rs`: the socket is bound **before** the database 
 |---|---|---|
 | Shim | shim → disk → daemon | spool lines (`<common>/tadpole/spool/`), `journal.log` and `ops/` as read by recovery |
 | Daemon → shim | disk | `enabled` / `paused` marker (`marker.rs`: atomic write, never follows a symlinked `tadpole` directory) |
+| Daemon → disk | disk | removal journal (`<common>/tadpole/removals.log` and `removals.paths`) written before a removal; `tadpole doctor` reads it (piece 08) |
 | App and CLI | JSON-RPC over `tadpole.sock` | piece 06 |
 | `tadpole-core` | in-process | Git wrappers, `CloneBackend::recover_repo`, classification, space inventory |
 | Real Git | subprocess | read-only for observation; `git worktree remove` for removal only |
@@ -204,7 +207,7 @@ Notes on the order, from `main.rs`: the socket is bound **before** the database 
 
 ## Failure and recovery behaviour
 
-- **Crash or kill:** nothing in memory matters. The next start re-reads Git and the disk (reconcile), settles creations (recovery), rewrites markers from the registry, and rebuilds caches lazily. Dry-run reviews kept for removal are in memory only and are lost: the user previews again (piece 08).
+- **Crash or kill:** nothing in memory matters. The next start re-reads Git and the disk (reconcile), settles creations (recovery), rewrites markers from the registry, and rebuilds caches lazily. Dry-run reviews kept for removal are in memory only and are lost: the user previews again (piece 08). A removal stopped part-way leaves its `Intent` open in `<common>/tadpole/removals.log`; start-up recovery does not touch removals, and `tadpole doctor` reports each open one (piece 08, #528).
 - **Registry unavailable:** the methods that need it answer `registry_unavailable`; `diagnostics.status` says `registry.state`.
 - **Reconcile failing repeatedly:** three failed passes in a row raise a `daemon_trouble` attention item (`Attention::in_trouble`); a later success clears it.
 - **Slow client:** each connection has a bounded outbound queue (256). When full, events are dropped (their `seq` is consumed, so the client sees a gap) and the next delivery is preceded by `events.resync`.
@@ -218,4 +221,4 @@ Notes on the order, from `main.rs`: the socket is bound **before** the database 
 - `Enroller::confirm_move` and `allows_new_work` are not exposed over RPC (`main.rs` carries `#[allow(dead_code)]` for them): a moved repository is flagged and surfaced as an attention item, but the owner cannot confirm the move from the app.
 - Adoption of existing worktrees: `adopt.rs` detects and reports only; it never moves bytes (piece 07).
 - Mirroring operation ids into the SQLite journal (see above).
-- Two comments are stale. `main.rs` says `leave` is "not wired into repos.remove yet" and carries `#[allow(dead_code)]` for `registry` ("wired into the server by item 2.2"); in fact `repos.remove` calls `leave::leave` and the registry is the server's store. `recovery.rs` says the startup call "is a change request"; `main.rs` already calls `recovery::at_startup`. [stale-comment findings]
+- **Stale-comment findings, superseded.** The 2026-12-09 note here listed two comments that did not match the code: `main.rs` on `leave` and `registry`, and `recovery.rs` on the startup call. Both were fixed in #417, and #595 removed the remaining stale comment notes; `repos.remove` calls `leave::leave`, the registry is the server's store, and `main.rs` calls `recovery::at_startup`. [superseded]

@@ -152,7 +152,9 @@ Undo any time: tadpole uninstall. Nothing was changed.
 
 ### 5.3 The PATH line
 
-It is the only edit to a file the user owns outside `~/.tadpole`, so it is the most carefully handled step.
+**Amended 2026-12-13 ([S128](../sources.md)).** [Multi-shell setup](multi-shell-setup.md) supersedes the single-file limit and the single-question wording below. Show the target and exact line for each selected supported file, default No. A separate explicit bulk opt-in may approve the reviewed plan. Plain `--yes` cannot. Preserve exact undo per file. Safe in-home links require terminal confirmation. Managed, redirected and ambiguous files get copy-only advice.
+
+**Original single-file design, retained for history.** It is the only edit to a file the user owns outside `~/.tadpole`, so it is the most carefully handled step.
 
 - **One line, two folders.** `export PATH="$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH" # added by Tadpole`. The shim folder comes first so `git` is the shim; the bin folder makes `tadpole` itself available. For fish the same meaning in fish syntax (`fish_add_path --global --move --prepend …`, the form `doctor` already prints, one call with both folders). Other shells: setup prints the line and edits nothing.
 - **Which file** *(owner decision 2 in [section 11](#11-owner-decisions))*: zsh `~/.zprofile`, bash `~/.bash_profile`, fish `~/.config/fish/config.fish`. **Amended 2026-12-09 (#516, a fix, not a new owner decision):** for bash, setup writes to the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists, and creates `~/.bash_profile` only when none does, because a bash login shell reads only the first of them and a new `~/.bash_profile` would hide the user's `~/.profile`. A file setup created is recorded (`created` in the manifest), and uninstall removes it when nothing but the line was in it. Reason for `.zprofile` over `.zshenv`: macOS runs `path_helper` for login shells and it can reorder a PATH set earlier, and Terminal.app starts login shells, so a line at the end of `.zprofile` runs after it [inferred; [unverified] on the owner's current macOS]. The shell is detected from `$SHELL`, shown to the user, and can be overridden with `--shell`.
@@ -363,7 +365,7 @@ Filed on dills122/tadpole with `release` and P0 or P1. Existing issues are linke
 | 5 | [#347](https://github.com/dills122/tadpole/issues/347) | First-run setup screen | L | P1 | `app/Sources/Setup/` | #335 to #338, #341 | wording review |
 | 5 | [#348](https://github.com/dills122/tadpole/issues/348) | About, Check for updates link, Finish updating banner | S | P1 | `app/Sources/Settings/` (About) | #340, #342 | credit wording ([#297](https://github.com/dills122/tadpole/issues/297)) |
 | 6 | [#349](https://github.com/dills122/tadpole/issues/349) | `docs/install.md`, README quick start, screenshots | M | P1 | `docs/install.md`, `docs/install/`, README quick start | #338, #345, #347 | screenshots need a real Mac |
-| 7 | [#351](https://github.com/dills122/tadpole/issues/351) | Clean-account walkthrough of the first image | S (human, about an hour) | P1 | `docs/usability/install-click-check.md` | #345, #347 | **yes** |
+| 7 | [#351](https://github.com/dills122/tadpole/issues/351) | Clean-account walkthrough of the first image | S (human, about an hour) | P1 | docs/usability/install-click-check.md (planned, not written) | #345, #347 | **yes** |
 | any time after #345 | [#352](https://github.com/dills122/tadpole/issues/352) | Owner steps: environment, secrets, tag, publish click | S (owner) | P0 | none | #345 (code); the checklist itself can start now | **all** ([owner checklist](../release/owner-signing-checklist.md)) |
 | tracker | [#353](https://github.com/dills122/tadpole/issues/353) | Build order tracker | n/a | P0 | none | n/a | n/a |
 
@@ -409,7 +411,7 @@ No auto-update, no Intel, no `.pkg`, cask or `install.sh`, no Mac App Store, no 
 | # | Question | Answer |
 |---|---|---|
 | 1 | Distribution | **Approved:** DMG with the programs carried in `Tadpole.app`, the first-run screen and `tadpole setup` as one engine; `.pkg`, cask and `install.sh` deferred. (Earlier the same day: one signed and notarized download only.) |
-| 2 | The PATH line | **Approved:** yes; one reversible line, preview, default No, removal by exact line, zsh, bash and fish ([5.3](#53-the-path-line)). |
+| 2 | The PATH line | **Amended 2026-12-13 ([S128](../sources.md)):** one reversible line per selected zsh, bash or fish file, preview, default No and exact removal. Supersedes the 2026-12-08 limit of one line total ([5.3](#53-the-path-line)). |
 | 3 | Where the app lives | **Approved:** drag to Applications; programs copied to `~/.tadpole/bin`; the login agent follows the recorded app path ([#341](https://github.com/dills122/tadpole/issues/341)). |
 | 4 | Defaults at the questions | **Approved as written:** service now yes, at login yes, app at login **no**, self-test yes; each a visible question. |
 | 5 | Updates | **Approved:** manual only (About, a button to the Releases page, no network call from the app). |

@@ -1,7 +1,8 @@
 //! `tadpole trust`: every field is present, a pasted report carries no repository path unless
 //! `--paths` is given, nothing is changed, and the service is never started. The home folder is a
-//! temporary one with made-up files; the daemon is the golden-replay fake; no system tool runs
-//! (there is no app bundle in the fake home, so `codesign` and the others are SKIPped).
+//! temporary one with made-up files; the daemon is the golden-replay fake; no app bundle is there,
+//! so `codesign` and the others are SKIPped, and the pinned `/usr/bin/git` is the only program
+//! run (for its version).
 
 mod support;
 
@@ -13,6 +14,8 @@ use support::{tadpole_with, Daemon};
 
 /// SHA-256 of the three bytes "abc" (FIPS 180-4 test vector).
 const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+/// SHA-256 of the fixture's `git-shim.conf`, `real_git = /usr/bin/git\n`, as setup would record it.
+const CONF: &str = "ebb1db1f1dba5270c460aa5c541b9da208b1d135649a1dfbd0f1977c51890468";
 
 /// A fake home with a shim whose checksum the install record states, and one repository whose
 /// journal has two entries. The repository's folder name is the made-up secret the report must
@@ -25,7 +28,9 @@ fn fake_home(home: &Path, repo: &Path, record_sha: &str) {
     let record = json!({
         "schema": 1, "version": "0.0.0", "created_at": "2026-12-09T00:00:00Z",
         "created_by": "tadpole setup 0.0.0",
-        "files": [{"path": shimbin.join("git").display().to_string(), "sha256": record_sha}],
+        "files": [{"path": shimbin.join("git").display().to_string(), "sha256": record_sha},
+                  {"path": shimbin.join("git-shim.conf").display().to_string(),
+                   "sha256": CONF}],
         "path_line": {"file": home.join(".zshrc").display().to_string(),
                       "line": "export PATH=\"$HOME/.tadpole/shimbin:$PATH\""},
         "agents": [{"label": "io.example.tadpole.service",
@@ -164,6 +169,7 @@ fn json_has_a_stable_documented_shape() {
     assert_eq!(shim["matches_install_record"], true);
     assert_eq!(doc["shim"]["installed"], true);
     assert_eq!(doc["shim"]["real_git"], "/usr/bin/git");
+    assert_eq!(doc["shim"]["conf_matches_install_record"], true);
     assert_eq!(doc["app"]["found"], false);
     assert_eq!(doc["app"]["checks"][0]["status"], "skip");
     assert_eq!(doc["service"]["running"], true);

@@ -153,10 +153,17 @@ Refuses: nothing. Exit code 3 means the service is not running.";
 
 const DOCTOR_HELP: &str = "\
 tadpole doctor [--shim-dir <dir>]
+tadpole doctor --shells [--probe-shell zsh|bash|fish]
 
 Check the shim, the service and the repository markers, and say what to fix.
-Writes: nothing.
-Refuses: nothing. Exit code 5 means something needs a look.
+  --shells           Separate, informational view of executable Git order on this PATH,
+                     startup files and running launcher PATHs. No service or shell required.
+                     A file alone cannot tell which Git a new login shell will find.
+  --probe-shell      Only with --shells. Start one non-interactive login shell after a warning.
+                     Its startup code may change files or run programs. Uses /bin/zsh,
+                     /bin/bash or fish in /opt/homebrew/bin or /usr/local/bin.
+Writes: Tadpole changes nothing. A requested probe runs your startup code.
+Refuses: an unsupported probe. Ordinary doctor exits 5 when something needs a look.
   --shim-dir <dir>   Also check the shim installed in <dir> (default: look along PATH).";
 
 const TRUST_HELP: &str = "\

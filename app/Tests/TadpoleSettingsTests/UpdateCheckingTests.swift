@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import TadpoleSettings
+import TadpoleTestSupport
 
 /// A stand-in for the update client: records every call, makes none of its own. No test reaches the real update address.
 @MainActor
@@ -196,9 +197,7 @@ final class UpdateCheckingTests: XCTestCase {
 
     /// #549 F8: after Install Update the image downloads from GitHub, which also sees the internet address. Say so.
     func testTheUpdateNoteNamesTheDownloadHost() throws {
-        var dir = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { dir.deleteLastPathComponent() }
-        let text = try String(contentsOf: dir.appendingPathComponent("scripts/lib-sparkle.sh"), encoding: .utf8)
+        let text = try String(contentsOf: repoRoot().appendingPathComponent("scripts/lib-sparkle.sh"), encoding: .utf8)
         let line = try XCTUnwrap(text.split(separator: "\n").first { $0.hasPrefix("SPARKLE_DOWNLOAD_BASE=") })
         let url = line.dropFirst("SPARKLE_DOWNLOAD_BASE=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
         let host = try XCTUnwrap(URL(string: url)?.host)
@@ -209,9 +208,7 @@ final class UpdateCheckingTests: XCTestCase {
 
     func testTheNamedAddressIsTheOneTheReleaseScriptsBake() throws {
         // scripts/lib-sparkle.sh holds the feed address once; the words shown to the person must name its host.
-        var dir = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { dir.deleteLastPathComponent() }
-        let text = try String(contentsOf: dir.appendingPathComponent("scripts/lib-sparkle.sh"), encoding: .utf8)
+        let text = try String(contentsOf: repoRoot().appendingPathComponent("scripts/lib-sparkle.sh"), encoding: .utf8)
         let line = try XCTUnwrap(text.split(separator: "\n").first { $0.hasPrefix("SPARKLE_FEED_URL=") })
         let url = line.dropFirst("SPARKLE_FEED_URL=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
         let host = try XCTUnwrap(URL(string: url)?.host)

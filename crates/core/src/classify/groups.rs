@@ -627,6 +627,42 @@ mod tests {
     }
 
     #[test]
+    fn g6_selectable_requires_no_protection_even_for_a_ready_group() {
+        let protected = Classification {
+            group: Group::ReadyToRemove,
+            protection: Some(Protection::MainCheckout),
+            reasons: vec![],
+        };
+        assert!(!protected.selectable());
+        let unprotected = Classification {
+            group: Group::ReadyToRemove,
+            protection: None,
+            reasons: vec![],
+        };
+        assert!(unprotected.selectable());
+    }
+
+    #[test]
+    fn g7_same_busy_source_from_activity_and_idle_is_reported_once() {
+        let ev = Evidence {
+            activity: Some(Activity::Active(ActiveReason::InUse(Busy::RecentChange))),
+            idle: Some(Idle::No(Busy::RecentChange)),
+            ..ready_evidence()
+        };
+        let c = classify(&ev);
+        assert_eq!(c.group, Group::Current);
+        assert_eq!(
+            c.reasons
+                .iter()
+                .filter(|r| matches!(r, Reason::InUse(_)))
+                .count(),
+            1,
+            "{:?}",
+            c.reasons
+        );
+    }
+
+    #[test]
     fn nothing_known_is_unknown_never_ready() {
         let c = classify(&Evidence::default());
         assert_eq!(c.group, Group::Unknown);
@@ -756,6 +792,23 @@ mod tests {
     }
 
     #[test]
+    fn g1_unanswered_input_wins_over_a_review_finding() {
+        let ev = Evidence {
+            merge: Some(assessment(
+                MergeVerdict::NotConfirmed,
+                "aaa",
+                BranchHistory::Unknown,
+            )),
+            idle: None,
+            ..ready_evidence()
+        };
+        let c = classify(&ev);
+        assert_eq!(c.group, Group::Unknown, "{:?}", c.reasons);
+        assert!(c.reasons.contains(&Reason::MergeNotConfirmed));
+        assert!(c.reasons.contains(&Reason::IdleNotChecked));
+    }
+
+    #[test]
     fn not_confirmed_merge_needs_review_and_says_so() {
         let ev = Evidence {
             merge: Some(assessment(
@@ -876,6 +929,34 @@ mod tests {
     }
 
     #[test]
+    fn g3_protected_worktrees_are_current_not_review() {
+        for (prot, reason) in [
+            (Protection::MainCheckout, Reason::MainCheckout),
+            (Protection::Locked, Reason::Locked),
+        ] {
+            let mut ev = ready_evidence();
+            match prot {
+                Protection::MainCheckout => ev.protections.main_checkout = Check::Found,
+                Protection::Locked => ev.protections.locked = Check::Found,
+            }
+            let c = classify(&ev);
+            assert_eq!(c.group, Group::Current, "{prot:?}: {:?}", c.reasons);
+            assert!(c.reasons.contains(&reason));
+        }
+    }
+
+    #[test]
+    fn g4_first_protection_wins_when_both_are_found() {
+        let mut ev = ready_evidence();
+        ev.protections.main_checkout = Check::Found;
+        ev.protections.locked = Check::Found;
+        let c = classify(&ev);
+        assert_eq!(c.protection, Some(Protection::MainCheckout));
+        assert!(c.reasons.contains(&Reason::MainCheckout));
+        assert!(c.reasons.contains(&Reason::Locked));
+    }
+
+    #[test]
     fn head_moved_since_merge_check_discards_included() {
         // The PR 101 finding: assessed at A (included), worktree is at B now.
         let ev = Evidence {
@@ -976,6 +1057,24 @@ mod tests {
             ..ready_evidence()
         };
         assert_eq!(classify(&ev).group, Group::Unknown);
+    }
+
+    #[test]
+    fn g5_head_not_observed_is_reported_with_an_unresolved_assessment_head() {
+        let mut merge = assessment(MergeVerdict::Unknown, "aaa", BranchHistory::Unknown);
+        merge.head = None;
+        merge.notes = vec![Note::NoTarget];
+        let ev = Evidence {
+            merge: Some(merge),
+            live_head: None,
+            ..ready_evidence()
+        };
+        let c = classify(&ev);
+        assert_eq!(c.group, Group::Unknown);
+        assert!(c
+            .reasons
+            .contains(&Reason::MergeUnknown(vec![Note::NoTarget])));
+        assert!(c.reasons.contains(&Reason::HeadNotObserved));
     }
 
     #[test]

@@ -14,6 +14,8 @@ public enum AppLog {
     public static let connection = Logger(subsystem: subsystem, category: "connection")
     /// The cleanup and removal screens.
     public static let cleanup = Logger(subsystem: subsystem, category: "cleanup")
+    /// Quit decisions: whether a quit went ahead and, if it was refused, why (`QuitLogEntry`, #663).
+    public static let quit = Logger(subsystem: subsystem, category: "quit")
 
     /// The type of an error ("ClientError"), never its text: the text can carry a path or a daemon message.
     public static func kind(_ error: Error) -> String { String(describing: type(of: error)) }

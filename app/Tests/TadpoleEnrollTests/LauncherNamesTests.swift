@@ -19,9 +19,7 @@ final class LauncherNamesTests: XCTestCase {
     }
 
     func testEveryProgramOfTheCommandLineCatalogHasTheSameNameHere() throws {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { url.deleteLastPathComponent() }
-        let source = try String(contentsOf: url.appendingPathComponent("crates/cli/src/launchers/catalog.rs"), encoding: .utf8)
+        let source = try String(contentsOf: repoRoot().appendingPathComponent("crates/cli/src/launchers/catalog.rs"), encoding: .utf8)
         let pairs = source.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
             .reduce(into: [(String, String)]()) { out, line in
                 if line.hasPrefix("id: \""), line != "id: \"\"," { out.append((Self.quoted(line), "")) }

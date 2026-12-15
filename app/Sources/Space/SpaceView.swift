@@ -29,6 +29,32 @@ enum SpaceColumns {
     static let scan: CGFloat = 56
 }
 
+/// One line or two (swift audit A2). The one-line row keeps about 492 pt of fixed columns, so at the narrowest supported
+/// content width (an 860 pt window with the sidebar dragged to its 280 pt maximum: 540 pt, 525 pt beside a legacy scroller)
+/// the worktree's name was left 33 to 48 pt. Narrower than `compactBelow` the bar is left out (it is a picture beside the
+/// number) and Scan moves to the line under the name, so the name keeps `titleMinimum`, the floor Cleanup's two-line row
+/// uses (#665). The header and every row read the same rule at the same width, so they line up.
+enum SpaceColumnsLayout {
+    static let titleMinimum: CGFloat = 180
+    /// A vertical legacy scroller takes this much from the list's width.
+    static let scrollerAllowance: CGFloat = 16
+    /// The chevron, its gap, the columns after the name and the gaps between them, in the one-line row.
+    static var fixedWidth: CGFloat {
+        let c = SpaceColumns.self
+        return UIShape.iconColumn + UISpacing.betweenRows + c.bar + c.number * 2 + c.reclaimable + c.scan + UISpacing.betweenRows * 5
+    }
+    static var compactBelow: CGFloat { fixedWidth + titleMinimum + scrollerAllowance }
+
+    static func isCompact(width: CGFloat) -> Bool { width < compactBelow }
+}
+
+/// A worktree's row in the list: the section and the layout it is drawn in.
+struct SpaceListRow: Identifiable, Equatable, Sendable {
+    let section: SpacePresentation.Section
+    let isCompact: Bool
+    var id: String { section.id }
+}
+
 /// The pure view over a presentation, so a render test needs no model or daemon.
 public struct SpaceContentView: View {
     let presentation: SpacePresentation
@@ -42,6 +68,7 @@ public struct SpaceContentView: View {
     /// The failed first load's button: reads the list again (issue #669).
     let onRetry: (() -> Void)?
     @State private var showsNotice = false
+    @State private var isCompact = false
 
     public init(
         presentation: SpacePresentation, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil, isFromLastTime: Bool = false,
@@ -96,7 +123,8 @@ public struct SpaceContentView: View {
                 // row), one keyboard stop; the list keeps which rows are open.
                 UILongList(
                     "Worktrees by disk space",
-                    sections: [UIListSection(id: "worktrees", rows: presentation.sections)],
+                    // The layout is part of the row's value: the list rebuilds a row only when its value changes.
+                    sections: [UIListSection(id: "worktrees", rows: presentation.sections.map { SpaceListRow(section: $0, isCompact: isCompact) })],
                     onMenu: { id, anchor in showMenu(id, anchor) },
                     rowHeight: .selfSizing(minimum: SpaceRowView.minimumHeight)
                 ) { _ in
@@ -104,14 +132,16 @@ public struct SpaceContentView: View {
                         header
                         Divider()
                     }
-                } row: { section, context in
+                } row: { row, context in
                     SpaceRowView(
-                        section: section, isExpanded: context.isExpanded, onToggle: { context.toggleExpansion() }, onScan: onScan)
+                        section: row.section, isExpanded: context.isExpanded, isCompact: row.isCompact,
+                        onToggle: { context.toggleExpansion() }, onScan: onScan)
                 }
                 Text(SpacePresentation.snapshotCaveat).uiExplanation()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: Bool.self) { SpaceColumnsLayout.isCompact(width: $0.size.width) } action: { isCompact = $0 }
         .presenceMark("space")
     }
 
@@ -152,10 +182,13 @@ public struct SpaceContentView: View {
         HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
             Text("Worktree").frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
-            Text("Private").frame(width: SpaceColumns.bar + SpaceColumns.number + UISpacing.betweenRows, alignment: .trailing)
+                .uiReportFrame("space.header.worktree")
+            Text("Private")
+                .frame(width: isCompact ? SpaceColumns.number : SpaceColumns.bar + SpaceColumns.number + UISpacing.betweenRows,
+                       alignment: .trailing)
             Text("Shared").frame(width: SpaceColumns.number, alignment: .trailing)
             Text("Reclaimable").frame(width: SpaceColumns.reclaimable, alignment: .trailing)
-            Color.clear.frame(width: SpaceColumns.scan, height: 1)
+            if !isCompact { Color.clear.frame(width: SpaceColumns.scan, height: 1) }
         }
         .font(UIType.font(.subheadline).weight(.medium))
         .foregroundStyle(.primary)
@@ -169,6 +202,8 @@ public struct SpaceContentView: View {
 struct SpaceRowView: View, Equatable {
     let section: SpacePresentation.Section
     let isExpanded: Bool
+    /// Narrow list: no bar, and Scan on the second line (`SpaceColumnsLayout`).
+    var isCompact = false
     let onToggle: @MainActor () -> Void
     let onScan: (String) -> Void
 
@@ -181,7 +216,7 @@ struct SpaceRowView: View, Equatable {
     }
 
     nonisolated static func == (a: SpaceRowView, b: SpaceRowView) -> Bool {
-        a.section == b.section && a.isExpanded == b.isExpanded
+        a.section == b.section && a.isExpanded == b.isExpanded && a.isCompact == b.isCompact
     }
 
     var body: some View {
@@ -195,9 +230,12 @@ struct SpaceRowView: View, Equatable {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityValue(AccessibilityWords.disclosure(isExpanded))
+                .uiReportFrame("space.disclosure.\(section.id)")
                 if section.isMeasured {
-                    SpaceBar(fraction: section.barFraction).frame(width: SpaceColumns.bar, height: 8)
-                        .accessibilityHidden(true)
+                    if !isCompact {
+                        SpaceBar(fraction: section.barFraction).frame(width: SpaceColumns.bar, height: 8)
+                            .accessibilityHidden(true)
+                    }
                     Text(section.privateText).font(UIType.font(.body)).monospacedDigit().accessibilityLabel(section.privateLabel)
                         .frame(width: SpaceColumns.number, alignment: .trailing)
                     Text(section.sharedText).font(UIType.font(.body)).monospacedDigit().accessibilityLabel(section.sharedLabel).foregroundStyle(UITextColor.content)
@@ -208,16 +246,17 @@ struct SpaceRowView: View, Equatable {
                             ? "This is the main checkout. Tadpole never removes it." : "")
                 } else {
                     Text(section.privateText).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
-                        .frame(width: SpaceColumns.bar + SpaceColumns.number * 2 + SpaceColumns.reclaimable
-                            + UISpacing.betweenRows * 3, alignment: .trailing)
+                        .frame(width: (isCompact ? 0 : SpaceColumns.bar + UISpacing.betweenRows) + SpaceColumns.number * 2
+                            + SpaceColumns.reclaimable + UISpacing.betweenRows * 2, alignment: .trailing)
                 }
-                UIListRowButton(
-                    "Scan", style: .bordered, isEnabled: section.canScan,
-                    accessibilityLabel: "Scan ignored folders of \(section.title)", action: { onScan(section.id) })
-                    .frame(width: SpaceColumns.scan, alignment: .trailing)
+                if !isCompact { scanButton }
             }
-            Text(section.foldersText).font(UIType.font(.callout)).foregroundStyle(UITextColor.content).uiWrapping()
-                .padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
+            HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                Text(section.foldersText).font(UIType.font(.callout)).foregroundStyle(UITextColor.content).uiWrapping()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if isCompact { scanButton }
+            }
+            .padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
             if isExpanded {
                 SpaceSectionView(section: section, showsHeader: false)
                     .padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
@@ -226,6 +265,14 @@ struct SpaceRowView: View, Equatable {
         .padding(.vertical, UISpacing.scale[1])
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityElement(children: .contain)
+    }
+
+    private var scanButton: some View {
+        UIListRowButton(
+            "Scan", style: .bordered, isEnabled: section.canScan,
+            accessibilityLabel: "Scan ignored folders of \(section.title)", action: { onScan(section.id) })
+            .frame(width: SpaceColumns.scan, alignment: .trailing)
+            .uiReportFrame("space.scan.\(section.id)")
     }
 }
 

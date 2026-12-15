@@ -62,8 +62,8 @@ struct PolishWorktreesSource: WorktreesSource {
 
 @MainActor
 func populatedPolishModel() throws -> AppModel {
-    let list: WorktreesListResult = try goldenResult("worktrees.list")
-    let candidates: CandidatesResult = try goldenResult("cleanup.candidates")
+    let list: WorktreesListResult = try golden("worktrees.list")
+    let candidates: CandidatesResult = try golden("cleanup.candidates")
     let source = PolishWorktreesSource(rows: list.worktrees)
     return AppModel(client: DaemonClient(socketPath: "/tmp/made-up-polish-host.sock"), registrar: NoLaunchd(),
                     firstLaunch: MemoryFirstLaunchStore(), reposSource: FakeReposSource(empty: false),

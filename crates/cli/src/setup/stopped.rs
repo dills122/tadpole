@@ -118,10 +118,21 @@ pub(super) fn holders(socket: &Path, deadline: Instant) -> Result<String, String
 }
 
 fn holders_using(program: &Path, socket: &Path, deadline: Instant) -> Result<String, String> {
+    // lsof matches Unix sockets by the bound path string, so a listener bound as /tmp/x is not
+    // found when queried as /private/tmp/x (and a listener bound as /var/folders/x is not found
+    // as /private/var/folders/x). Ask under both spellings so either one finds the holder
+    // (#655); when the path is gone it cannot be resolved, and the given spelling still
+    // answers "no holder" honestly.
+    let mut spellings = vec![socket.to_path_buf()];
+    if let Ok(resolved) = fs::canonicalize(socket) {
+        if resolved != socket {
+            spellings.push(resolved);
+        }
+    }
     // Suppress nonfatal mount warnings; ordinary errors still fail the checks below.
     let mut child = Command::new(program)
         .args(["-w", "-nP", "-a", "-U", "-Fpc", "--"])
-        .arg(socket)
+        .args(&spellings)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -144,7 +155,9 @@ fn holders_using(program: &Path, socket: &Path, deadline: Instant) -> Result<Str
     if out.status.code() == Some(1) && out.stdout.is_empty() && out.stderr.is_empty() {
         return Ok(String::new());
     }
-    if !out.status.success() || !out.stderr.is_empty() {
+    // Exit 1 with process lines still names the holder: lsof reports it when one of the two
+    // spellings does not exist. A real failure writes to stderr, which is still refused.
+    if !(out.status.success() || out.status.code() == Some(1)) || !out.stderr.is_empty() {
         return Err(format!(
             "Could not check socket holders: {}",
             String::from_utf8_lossy(&out.stderr).trim()
@@ -168,6 +181,29 @@ fn holders_using(program: &Path, socket: &Path, deadline: Instant) -> Result<Str
         })
         .collect::<Vec<_>>()
         .join(" "))
+}
+
+/// Remove the stale socket only if the pathname still names the inode that was checked: a
+/// daemon that starts in the meantime and binds its own socket keeps it. The re-check and the
+/// unlink are two system calls, so a start in that microsecond gap could still lose its socket;
+/// after bootout nothing restarts the service, so that residue is theoretical (#655).
+fn remove_if_same_inode(socket: &Path, expected: (u64, u64)) -> Result<(), String> {
+    let now = match fs::symlink_metadata(socket) {
+        Ok(m) if m.file_type().is_socket() => m,
+        Ok(_) => {
+            return Err(format!(
+                "The service socket {} changed while checking it; it was left alone.",
+                socket.display()
+            ))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Cannot recheck {}: {e}", socket.display())),
+    };
+    if (now.dev(), now.ino()) != expected {
+        return Err("The service socket changed while checking it; it was left alone.".into());
+    }
+    fs::remove_file(socket)
+        .map_err(|e| format!("Cannot remove the stale socket {}: {e}", socket.display()))
 }
 
 pub(super) fn probe(
@@ -242,8 +278,9 @@ pub(super) fn probe(
         return Err("The service socket changed while checking it; it was left alone.".into());
     }
     match connect(socket) {
-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(socket)
-            .map_err(|e| format!("Cannot remove the stale socket {}: {e}", socket.display())),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+            remove_if_same_inode(socket, (after.dev(), after.ino()))
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         result => Err(format!(
             "The service socket changed while checking it ({result:?}); it was left alone."
@@ -375,6 +412,43 @@ exit 1
     }
 
     #[test]
+    fn holder_lookup_resolves_the_socket_path_before_querying() {
+        // lsof matches Unix sockets by the bound path string: a listener bound as /tmp/x is
+        // not found when queried as /private/tmp/x. Both spellings are queried so a holder
+        // bound under either one is found (#655). /tmp is a symlink on macOS, so it exercises
+        // the difference.
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = dir.path().join("s");
+        drop(stale_socket(&socket, false));
+        let seen = dir.path().join("queried");
+        let body = format!(
+            "#!/bin/sh\nshift 6\nprintf '%s\\n' \"$@\" > '{}'\nprintf 'p1\\ncfixture\\n'\n",
+            seen.display()
+        );
+        let program = tool(dir.path(), &body);
+        holders_using(&program, &socket, Instant::now() + LIMIT).unwrap();
+        let queried: Vec<String> = fs::read_to_string(&seen)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let resolved = fs::canonicalize(&socket).unwrap().display().to_string();
+        assert!(
+            queried.iter().any(|q| q == &resolved),
+            "the resolved spelling must be queried: {queried:?}"
+        );
+        assert!(
+            queried.iter().any(|q| q == &socket.display().to_string()),
+            "the given spelling must be queried too: {queried:?}"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(
+            resolved.starts_with("/private/tmp/"),
+            "the /tmp spelling resolves to /private/tmp: {resolved}"
+        );
+    }
+
+    #[test]
     fn a_holder_tool_error_still_refuses_and_keeps_the_socket() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("s");
@@ -482,6 +556,28 @@ exit 1
         .unwrap();
         probe(&socket, None, |_| Ok(String::new())).unwrap();
         assert!(!socket.exists());
+    }
+
+    #[test]
+    fn a_replacement_socket_is_kept_by_the_final_inode_check() {
+        // Between the last refused connect and the unlink, a daemon that starts can unlink the
+        // old path and bind a new socket. The final check compares the inode again and leaves
+        // the replacement alone (#655).
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        drop(stale_socket(&socket, false));
+        let stale = fs::symlink_metadata(&socket).unwrap();
+        fs::rename(&socket, dir.path().join("old")).unwrap();
+        drop(UnixListener::bind(&socket).unwrap());
+        let err = remove_if_same_inode(&socket, (stale.dev(), stale.ino())).unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+        assert!(socket.exists(), "the replacement socket was removed");
+        // The same inode still goes: prove the fixture is the stale one.
+        let old = dir.path().join("old");
+        remove_if_same_inode(&old, (stale.dev(), stale.ino())).unwrap();
+        assert!(!old.exists());
+        // A path that vanished needs no unlink.
+        remove_if_same_inode(&old, (stale.dev(), stale.ino())).unwrap();
     }
 
     #[test]

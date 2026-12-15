@@ -7,6 +7,7 @@ import TadpoleCleanup
 import TadpoleRepos
 import TadpoleUI
 @testable import TadpoleApp
+import TadpoleTestSupport
 
 /// Holds every read until the test opens it, so a test sees the window while the service has not answered yet.
 final class ReadGate: @unchecked Sendable {
@@ -54,10 +55,10 @@ final class GatedCandidatesPerformer: CleanupPerformer, @unchecked Sendable {
     init(gate: ReadGate) { self.gate = gate }
     func candidates(repoId: String?) async throws -> CandidatesResult {
         await gate.pass()
-        return try goldenResult("cleanup.candidates")
+        return try golden("cleanup.candidates")
     }
     func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
-        try goldenResult("cleanup.remove") { r in
+        try golden("cleanup.remove") { r in
             r["dry_run"] = dryRun
             r["skipped"] = []
             r["failed"] = []
@@ -116,7 +117,7 @@ final class SectionSwapTests: XCTestCase {
     }
 
     private func makeModel() throws -> AppModel {
-        let list: WorktreesListResult = try goldenResult("worktrees.list")
+        let list: WorktreesListResult = try golden("worktrees.list")
         let model = makeWindowTestModel(
             emptyRepos: false, cleanup: GatedCandidatesPerformer(gate: gate),
             space: GatedSpaceSource(list: list.worktrees, gate: gate))

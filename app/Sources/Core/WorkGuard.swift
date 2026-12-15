@@ -49,6 +49,9 @@ public final class WorkGuard {
     /// True while a setup, removal or cleanup sheet is open: the work may be over, but its outcome is on screen and the
     /// person has not closed it yet (#547). It holds an update's relaunch back; it does not stop the person's own Quit.
     @ObservationIgnored public var outcomeOnScreen: @MainActor () -> Bool = { false }
+    /// Where the quit log goes. The real one is `QuitLogEntry.writeToSystemLog`; tests collect entries. Only a quit that
+    /// names its source is written, so the guard stays silent for internal asks.
+    @ObservationIgnored public var logQuit: @MainActor (QuitLogEntry) -> Void = QuitLogEntry.writeToSystemLog
     /// Where an update the person started stands.
     public var update: PendingUpdate = .none
     /// Set while `update` is `.awaitingAnswer`: answers the update window with "cancel this update" (`WaitingUpdate`).
@@ -68,14 +71,20 @@ public final class WorkGuard {
     /// The answer to a quit (`QuitDecision`): nil means quit now, a sentence means refused. When a downloaded update waits
     /// for an answer and nothing runs, the update is cancelled first (#546): Sparkle would install it on this quit, and its
     /// "Ready to Install" window cannot be closed, so quitting is the person's only other way out. The next quit goes ahead.
-    public func answerQuit() -> String? {
+    ///
+    /// `source` names where the quit came from: the decision is then written to the quit log (`QuitLogEntry`, #663), once.
+    /// A caller that asks with no source (tests, an internal check) writes nothing.
+    public func answerQuit(source: QuitSource? = nil) -> String? {
         // The update's own final quit also waits for an outcome that is still on screen, as the relaunch gate did (#547);
         // the person's own quit does not (swift-audit B3, R).
         let busy = update == .installing ? holdsRelaunch : isBusy()
-        guard let sentence = QuitDecision.refusal(busy: busy, update: update) else { return nil }
+        // The stage the quit met, before a refusal cancels the update or arms the gate.
+        let stage = update
+        let refusal = QuitDecision.refusalKind(busy: busy, update: update)
         if !busy, update == .awaitingAnswer { cancelWaitingUpdate?() }
         if busy, update == .installing { onUpdateQuitRefused?() }
-        return sentence
+        if let source { logQuit(QuitLogEntry(source: source, refusal: refusal, update: stage)) }
+        return refusal?.sentence
     }
 
     /// The sentence shown when a quit is refused. Plain words: what is happening, what to do.
@@ -96,18 +105,44 @@ public final class WorkGuard {
         "An update is waiting. It installs when Tadpole has finished and you have closed this result."
 }
 
+/// Why a quit was refused, as the log names it (#663). A closed set: the reason kind the decision used, never the
+/// sentence shown on screen. `sentence` is that sentence.
+public enum QuitRefusal: String, CaseIterable, Sendable {
+    /// A setup or a removal runs (the person's own quit).
+    case busy
+    /// A chosen update's own quit met work, or a result that is still on screen: the update waits for it (`RelaunchGate`).
+    case updateInstallingBusy = "update_installing_busy"
+    /// A downloaded update waits for the person's answer, so the quit cancels it first and is refused once (#546).
+    case updateAwaitingAnswer = "update_awaiting_answer"
+    /// A chosen update waits for a result to be closed (audit G7).
+    case updateHeld = "update_held"
+
+    /// The sentence shown when a quit is refused. Plain words: what is happening, what to do.
+    public var sentence: String {
+        switch self {
+        case .busy: WorkGuard.stillWorkingSentence
+        case .updateInstallingBusy: WorkGuard.updateWaitsForWorkSentence
+        case .updateAwaitingAnswer: WorkGuard.updateCancelledForQuitSentence
+        case .updateHeld: WorkGuard.updateHeldQuitSentence
+        }
+    }
+}
+
 /// Whether a quit may go ahead, from what runs and where an update stands. Pure. Nil means quit now; a sentence means the
 /// quit is refused, and the sentence says why in plain words.
 public enum QuitDecision {
-    public static func refusal(busy: Bool, update: PendingUpdate) -> String? {
-        if busy {
-            return update == .installing ? WorkGuard.updateWaitsForWorkSentence : WorkGuard.stillWorkingSentence
-        }
-        if update == .awaitingAnswer { return WorkGuard.updateCancelledForQuitSentence }
+    /// The refusal's kind: nil means quit now. `QuitRefusal` says why and carries the sentence to show.
+    public static func refusalKind(busy: Bool, update: PendingUpdate) -> QuitRefusal? {
+        if busy { return update == .installing ? .updateInstallingBusy : .busy }
+        if update == .awaitingAnswer { return .updateAwaitingAnswer }
         // Audit G7: the person chose to install, and it waits for a result to be closed. A quit now would install it at
         // once, also the quit a Terminal `tadpole setup` or `--rollback` sends before it copies programs from this bundle.
-        if update == .heldForWork { return WorkGuard.updateHeldQuitSentence }
+        if update == .heldForWork { return .updateHeld }
         return nil
+    }
+
+    public static func refusal(busy: Bool, update: PendingUpdate) -> String? {
+        refusalKind(busy: busy, update: update)?.sentence
     }
 }
 

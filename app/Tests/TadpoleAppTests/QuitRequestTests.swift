@@ -27,29 +27,49 @@ final class QuitRequestTests: XCTestCase {
         return (QuitRequest(workGuard: g, sheets: steps, notice: steps, terminate: { steps.terminate() }), steps, g)
     }
 
+    /// Collects what the guard logs. The real log call is `QuitLogEntry.writeToSystemLog`.
+    @MainActor final class QuitLogBox {
+        private(set) var entries: [QuitLogEntry] = []
+        func add(_ entry: QuitLogEntry) { entries.append(entry) }
+    }
+
+    /// The real entry points, with the guard's log going to a box. The fake terminate does not ask the delegate.
+    func loggedDelegate(busy: Bool, update: PendingUpdate = .none) -> (TadpoleAppDelegate, Steps, QuitLogBox) {
+        let g = WorkGuard()
+        g.isBusy = { busy }
+        g.update = update
+        let box = QuitLogBox()
+        g.logQuit = { box.add($0) }
+        let steps = Steps()
+        let quit = QuitRequest(workGuard: g, sheets: steps, notice: steps, terminate: { steps.terminate() })
+        let d = TadpoleAppDelegate(
+            requests: ShowWindowRequests(loadWait: .seconds(3), sleep: { _ in }), workGuard: g, notice: steps, quit: quit)
+        return (d, steps, box)
+    }
+
     func testAQuitThatMayGoAheadClosesTheSheetsFirstThenQuits() {
         let (quit, steps, _) = make()
-        XCTAssertTrue(quit.request())
+        XCTAssertTrue(quit.request(source: .menu))
         XCTAssertEqual(steps.log, ["close sheets", "terminate"], "a sheet left attached makes AppKit drop the quit")
     }
 
     /// The update's own quit after Install and Relaunch, with nothing running: allowed, also with the About sheet open.
     func testTheUpdatesOwnQuitGoesAheadWhenNothingRuns() {
         let (quit, steps, g) = make(update: .installing)
-        XCTAssertTrue(quit.request())
+        XCTAssertTrue(quit.request(source: .menu))
         XCTAssertEqual(steps.log, ["close sheets", "terminate"])
         XCTAssertEqual(g.update, .installing)
     }
 
     func testAQuitDuringWorkIsRefusedWithTheSentenceAndLeavesTheSheetsAlone() {
         let (quit, steps, _) = make(busy: true)
-        XCTAssertFalse(quit.request())
+        XCTAssertFalse(quit.request(source: .menu))
         XCTAssertEqual(steps.log, ["tell: \(WorkGuard.stillWorkingSentence)"])
     }
 
     func testTheUpdatesQuitDuringWorkIsRefusedWithTheUpdateSentence() {
         let (quit, steps, _) = make(busy: true, update: .installing)
-        XCTAssertFalse(quit.request())
+        XCTAssertFalse(quit.request(source: .menu))
         XCTAssertEqual(steps.log, ["tell: \(WorkGuard.updateWaitsForWorkSentence)"])
     }
 
@@ -61,16 +81,16 @@ final class QuitRequestTests: XCTestCase {
             cancelled += 1
             g.update = .none
         }
-        XCTAssertFalse(quit.request())
+        XCTAssertFalse(quit.request(source: .menu))
         XCTAssertEqual(cancelled, 1)
         XCTAssertEqual(steps.log, ["tell: \(WorkGuard.updateCancelledForQuitSentence)"])
-        XCTAssertTrue(quit.request(), "the next quit goes ahead")
+        XCTAssertTrue(quit.request(source: .menu), "the next quit goes ahead")
         XCTAssertEqual(steps.log.suffix(2), ["close sheets", "terminate"])
     }
 
     func testAQuitWhileAChosenUpdateIsHeldIsRefused() {
         let (quit, steps, _) = make(update: .heldForWork)
-        XCTAssertFalse(quit.request())
+        XCTAssertFalse(quit.request(source: .menu))
         XCTAssertEqual(steps.log, ["tell: \(WorkGuard.updateHeldQuitSentence)"])
     }
 
@@ -131,5 +151,55 @@ final class QuitRequestTests: XCTestCase {
             let text = try String(contentsOf: url, encoding: .utf8)
             XCTAssertFalse(text.contains(call) || text.contains(call2), "\(url.lastPathComponent) quits around QuitRequest")
         }
+    }
+
+    // MARK: one log line per quit decision (#663)
+
+    func testTheWindowQuitEntriesLogPopoverAndMenu() {
+        for (source, word) in [(QuitSource.popover, "popover"), (.menu, "menu")] {
+            let box = QuitLogBox()
+            let g = WorkGuard()
+            g.logQuit = { box.add($0) }
+            let quit = QuitRequest(workGuard: g, sheets: NoAttachedSheets(), notice: NoQuitNotice(), terminate: {})
+            XCTAssertTrue(quit.request(source: source), "\(word)")
+            XCTAssertEqual(box.entries.map(\.text), ["quit: source=\(word) allowed=true reason=none"])
+        }
+    }
+
+    func testTheQuitEventIsLoggedAsAnAppleEvent() {
+        let (d, steps, box) = loggedDelegate(busy: false)
+        let (event, reply) = quitEvent()
+        d.handleQuitEvent(event, withReplyEvent: reply)
+        XCTAssertEqual(steps.log, ["close sheets", "terminate"])
+        XCTAssertEqual(box.entries.map(\.text), ["quit: source=apple_event allowed=true reason=none"])
+    }
+
+    /// Any terminate that AppKit sends itself, without `QuitRequest`, is decided and logged here, from the same guard.
+    func testTheDelegatesFallbackLogsTheSystemSource() {
+        let (d, _, box) = loggedDelegate(busy: true)
+        XCTAssertEqual(d.applicationShouldTerminate(NSApplication.shared), .terminateCancel)
+        XCTAssertEqual(box.entries.map(\.text), ["quit: source=system allowed=false reason=busy"])
+    }
+
+    /// One press is one decision: the terminate `QuitRequest` sends asks the delegate again for the same quit, and that
+    /// last word writes no second line.
+    func testOneQuitLogsOneLineEvenThoughTheDelegateAnswersLast() {
+        let g = WorkGuard()
+        let box = QuitLogBox()
+        g.logQuit = { box.add($0) }
+        let delegate = Box<TadpoleAppDelegate>()
+        let quit = QuitRequest(workGuard: g, sheets: NoAttachedSheets(), notice: NoQuitNotice(), terminate: {
+            XCTAssertEqual(delegate.value?.applicationShouldTerminate(NSApplication.shared), .terminateNow)
+        })
+        delegate.value = TadpoleAppDelegate(
+            requests: ShowWindowRequests(loadWait: .seconds(3), sleep: { _ in }), workGuard: g, notice: NoQuitNotice(),
+            quit: quit)
+        XCTAssertTrue(quit.request(source: .menu))
+        XCTAssertEqual(box.entries.map(\.text), ["quit: source=menu allowed=true reason=none"])
+    }
+
+    /// Holds one value so a fake terminate can reach the delegate built after it.
+    @MainActor final class Box<Value> {
+        var value: Value?
     }
 }
