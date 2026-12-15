@@ -144,19 +144,23 @@ public enum SetupPresentation {
 
     // MARK: Result
 
-    public static func summary(_ report: SetupReport, pathLineAdded: Bool) -> SetupSummary {
+    public static func summary(_ report: SetupReport, pathLineAdded: Bool, usesLegacyShell: Bool = true) -> SetupSummary {
         let title: String, body: String
         switch report.outcome {
         case .done: (title, body) = (SetupStrings.resultDoneTitle.text, SetupStrings.resultDoneBody.text)
         case .nothingToDo: (title, body) = (SetupStrings.resultNothingTitle.text, SetupStrings.resultDoneBody.text)
+        case .skipped: (title, body) = (SetupStrings.resultSkippedTitle.text, SetupStrings.resultSkippedBody.text)
         case .refused: (title, body) = (SetupStrings.resultRefusedTitle.text, SetupStrings.resultRefusedBody.text)
         default: (title, body) = (SetupStrings.resultStoppedTitle.text, SetupStrings.resultStoppedBody.text)
         }
-        let finished = report.outcome == .done || report.outcome == .nothingToDo
-        let whatNow = finished
-            ? [pathLineAdded ? SetupStrings.whatNowNewTerminal.text : SetupStrings.whatNowNoLine.text,
-               SetupStrings.whatNowTryIt.text, SetupStrings.whatNowMenuBar.text, SetupStrings.whatNowPause.text]
-            : []
+        let finished = report.outcome.installationReady
+        var whatNow: [String] = []
+        if finished {
+            if usesLegacyShell {
+                whatNow.append(pathLineAdded ? SetupStrings.whatNowNewTerminal.text : SetupStrings.whatNowNoLine.text)
+            }
+            whatNow += [SetupStrings.whatNowTryIt.text, SetupStrings.whatNowMenuBar.text, SetupStrings.whatNowPause.text]
+        }
         // The health check ran inside the app, whose PATH is not the Terminal's, so a line it raises about the PATH or the
         // Git helper may be about the app. It is shown with that said; it never turns a good run into a bad one.
         let doctorNeeds = (report.doctor?.exitCode ?? 0) != 0

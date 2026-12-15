@@ -37,7 +37,7 @@ public final class SetupModel: MutatingFlow {
     public private(set) var hasActiveRun = false
     public var isWaitingForSetup: Bool { screen == .working && isBusy }
     /// `MutatingFlow`: the app is waiting for the setup program (after Stop waiting, it no longer holds the quit, #662).
-    public var mutationInProgress: Bool { isWaitingForSetup }
+    public var mutationInProgress: Bool { isWaitingForSetup || shells?.phase == .applying }
     /// `MutatingFlow`: the setup sheet is up, at any screen.
     public var outcomeNeedsAcknowledgement: Bool { isOpen }
     private var waitWasStopped = false
@@ -81,6 +81,41 @@ public final class SetupModel: MutatingFlow {
     public private(set) var screen: SetupScreen = .welcome
     public private(set) var isOpen = false
     public var choices = SetupChoices()
+    private(set) var shells: ShellChecklist?
+    var supportsShells: Bool { plan?.shellPlanVersion == 1 }
+    var usesLegacyShell: Bool { plan?.shellPlanVersion == nil }
+
+    private func installationArguments(dryRun: Bool) -> [String] {
+        var install = choices
+        if !usesLegacyShell { install.addPathLine = false }
+        return install.arguments(dryRun: dryRun, appPath: appPath)
+    }
+
+    var shellCandidates: [ShellCandidate] {
+        let candidates = plan?.inventory ?? []
+        guard Set(candidates.map(\.shell)).count == candidates.count else { return [] }
+        return candidates
+    }
+
+    var proposedFiles: [ShellCandidate] {
+        shellCandidates.filter { $0.canChoose && choices.shellFiles.contains($0.shell) }
+    }
+
+    func reviewShells() async {
+        guard isOpen, screen == .result, supportsShells, !hasActiveRun, !isBusy,
+              shells == nil, result?.outcome.installationReady == true else { return }
+        let model = ShellChecklist(runner: runner)
+        shells = model
+        let proposed = proposedFiles
+        await model.load()
+        guard shells === model else { return }
+        for file in model.rows where proposed.contains(where: {
+            $0.shell == file.shell && $0.file == file.file && $0.line == file.line && $0.action == file.action
+        }) {
+            model.select(file, enabled: true)
+        }
+    }
+
     /// The plan: a dry run with every optional step switched on, so each step's exact words are known.
     public private(set) var plan: SetupReport?
     /// The look at the chosen answers, shown on the last screen before anything changes.
@@ -135,6 +170,9 @@ public final class SetupModel: MutatingFlow {
 
     /// Opens at the welcome screen. Runs nothing. The answers already chosen are kept.
     public func open() {
+        guard shells?.phase != .applying else { return }
+        shells?.cancel()
+        shells = nil
         isOpen = true
         if hasActiveRun || waitWasStopped { return }
         screen = .welcome
@@ -151,7 +189,9 @@ public final class SetupModel: MutatingFlow {
     @discardableResult
     public func close() -> Bool {
         if isBusy, screen != .working { abandonLook() }
-        guard !isBusy, screen != .working else { return false }
+        guard !isBusy, screen != .working, shells?.phase != .applying else { return false }
+        shells?.cancel()
+        shells = nil
         isOpen = false
         return true
     }
@@ -221,7 +261,7 @@ public final class SetupModel: MutatingFlow {
         result = nil
         runGeneration += 1
         let generation = runGeneration
-        let arguments = choices.arguments(dryRun: false, appPath: appPath)
+        let arguments = installationArguments(dryRun: false)
         let runner = self.runner, sleeper = self.waitSleeper
         // The caller returns on completion OR confirmed Stop waiting. The helper's task has its
         // own lifetime and never gets cancelled when that app-side continuation is resumed.
@@ -259,7 +299,7 @@ public final class SetupModel: MutatingFlow {
 
     /// After a stopped run: look again from the plan, with the same answers. Finished steps show as already done.
     public func runAgain() async {
-        guard isOpen, !isBusy, !hasActiveRun else { return }
+        guard isOpen, !isBusy, !hasActiveRun, shells == nil else { return }
         waitWasStopped = false
         result = nil
         review = nil
@@ -279,7 +319,10 @@ public final class SetupModel: MutatingFlow {
 
     // MARK: What the screens read
 
-    public var planRows: [SetupRow] { plan.map(SetupPresentation.planRows) ?? [] }
+    public var planRows: [SetupRow] {
+        let rows = plan.map(SetupPresentation.planRows) ?? []
+        return usesLegacyShell ? rows : rows.filter { $0.id != "path-line" }
+    }
     public var reviewRows: [SetupRow] { review.map(SetupPresentation.planRows) ?? [] }
     public var runningRows: [SetupRow] { review.map(SetupPresentation.runningRows(from:)) ?? [] }
     public var resultRows: [SetupRow] { result.map(SetupPresentation.resultRows) ?? [] }
@@ -292,7 +335,9 @@ public final class SetupModel: MutatingFlow {
         return status == .done || status == .alreadyDone
     }
 
-    public var summary: SetupSummary? { result.map { SetupPresentation.summary($0, pathLineAdded: pathLineAdded) } }
+    public var summary: SetupSummary? {
+        result.map { SetupPresentation.summary($0, pathLineAdded: pathLineAdded, usesLegacyShell: usesLegacyShell) }
+    }
 
     // MARK: Finishing an update
 
@@ -351,6 +396,7 @@ public final class SetupModel: MutatingFlow {
     // MARK: The sheet's title and buttons
 
     public var spec: SheetSpec {
+        if let shells { return shells.spec(title: "Shell files") }
         if showsStopWaitingConfirmation {
             return SheetSpec(title: SetupWaitWording.confirmTitle, buttons: [
                 SheetButtonSpec("keepWaiting", "Keep waiting", .cancel),
@@ -400,7 +446,7 @@ public final class SetupModel: MutatingFlow {
         switch screen {
         case .welcome: return SetupStrings.welcomeTitle.text
         case .plan: return SetupStrings.planTitle.text
-        case .pathLine: return SetupStrings.pathTitle.text
+        case .pathLine: return supportsShells ? "Which shells should use Tadpole’s Git?" : SetupStrings.pathTitle.text
         case .questions: return SetupStrings.questionsTitle.text
         case .repositories: return SetupStrings.reposTitle.text
         case .review: return SetupStrings.reviewTitle.text
@@ -417,6 +463,13 @@ public final class SetupModel: MutatingFlow {
 
     /// A button of the sheet was pressed.
     public func perform(_ id: String) {
+        if let shells, id != "cancel", id != "done" {
+            Task { [weak self] in
+                guard self?.shells === shells else { return }
+                await shells.perform(id)
+            }
+            return
+        }
         switch id {
         case "askStopWaiting": requestStopWaiting()
         case "keepWaiting": showsStopWaitingConfirmation = false
@@ -450,11 +503,21 @@ public final class SetupModel: MutatingFlow {
         problem = nil
         lookGeneration += 1
         let look = lookGeneration
-        let asked = await ask(SetupChoices.planArguments(appPath: appPath))
+        let arguments = SetupChoices.planArguments(appPath: appPath)
+        var answer = await ask(arguments)
         guard look == lookGeneration else { return }
-        switch asked {
+        // A single managed or redirected profile cannot prevent installing the shim.
+        // Ask for the other steps without that edit, preserving every other refusal.
+        if case .report(let initial) = answer, initial.shellPlanVersion == 1,
+           initial.step("path-line")?.status == .refused {
+            answer = await ask(arguments.filter { $0 != "--add-path-line" })
+            guard look == lookGeneration else { return }
+        }
+        switch answer {
         case .report(let report):
             plan = report
+            choices.shellFiles = []
+            if !usesLegacyShell { choices.addPathLine = false }
             if SetupPresentation.upgradePending(report) {
                 // The run would quit this app: not from here.
                 updatePending = true
@@ -473,7 +536,7 @@ public final class SetupModel: MutatingFlow {
         problem = nil
         lookGeneration += 1
         let look = lookGeneration
-        let asked = await ask(choices.arguments(dryRun: true, appPath: appPath))
+        let asked = await ask(installationArguments(dryRun: true))
         guard look == lookGeneration else { return }
         switch asked {
         case .report(let report):

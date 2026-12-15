@@ -3,10 +3,11 @@ import TadpoleUI
 
 /// A button a launcher row can carry.
 public enum LauncherAction: String, Equatable, Sendable, CaseIterable {
-    case setUp, undo, checkAgain
+    case setUp, undo, checkAgain, reviewShells
 
     public var title: String {
         switch self {
+        case .reviewShells: return "Review shells…"
         case .setUp: return LauncherStrings.buttonSetUp.text
         case .undo: return LauncherStrings.buttonUndo.text
         case .checkAgain: return LauncherStrings.buttonCheckAgain.text
@@ -16,6 +17,7 @@ public enum LauncherAction: String, Equatable, Sendable, CaseIterable {
     /// VoiceOver names the program, so "Set Up…" is never read without saying which.
     public func accessibilityLabel(_ name: String) -> String {
         switch self {
+        case .reviewShells: return "Review shells for \(name)"
         case .setUp: return LauncherStrings.sheetSetUpTitle.filled(["name": name])
         case .undo: return LauncherStrings.sheetUndoTitle.filled(["name": name])
         case .checkAgain: return LauncherStrings.labelCheckAgain.filled(["name": name])
@@ -47,17 +49,28 @@ public struct LaunchersPresentation: Equatable, Sendable {
         let shown = list.launchers.filter { showAll || $0.installed }
         let found = list.foundNotSupported.filter(\.installed).map(\.name)
         return LaunchersPresentation(
-            rows: shown.map(row),
+            rows: shown.map { row($0, offersReview: list.shellPlanVersion == 1) },
             hiddenCount: list.launchers.count - shown.count,
             notSupportedLine: found.isEmpty ? nil : LauncherStrings.notSupported.filled(["names": found.joined(separator: ", ")]),
             serviceLine: list.serviceRunning ? nil : LauncherStrings.serviceDown.text)
     }
 
-    static func row(_ item: LauncherItem) -> LauncherRowPresentation {
-        LauncherRowPresentation(
-            id: item.id, name: item.name, status: status(item), symbol: symbol(item.state), detail: detail(item),
-            wiredNote: item.wired.map { LauncherStrings.wiredBy.filled(["file": $0.file]) },
-            actions: actions(item))
+    static func row(_ item: LauncherItem, offersReview: Bool = false) -> LauncherRowPresentation {
+        let use = offersReview && item.installed ? observation(item) : ""
+        return LauncherRowPresentation(
+            id: item.id, name: item.name, status: status(item), symbol: symbol(item.state), detail: detail(item) + use,
+            wiredNote: item.wired.map { wiring in
+                offersReview ? "Recorded shell files · " + wiring.file : LauncherStrings.wiredBy.filled(["file": wiring.file])
+            },
+            actions: actions(item, offersReview: offersReview))
+    }
+
+    private static func observation(_ item: LauncherItem) -> String {
+        switch item.seenWithin7Days {
+        case .some(true): return " Tadpole saw a worktree creation in the last 7 days."
+        case .some(false): return " No worktree creation seen in the last 7 days."
+        case nil: return " Recent worktree use is unknown."
+        }
     }
 
     /// The command line's state words, ended as a sentence.
@@ -105,12 +118,16 @@ public struct LaunchersPresentation: Equatable, Sendable {
 
     /// Set Up only for an installed, supported program that Tadpole did not set up and that is not already reaching
     /// the shim; Undo only for what `launchers setup` recorded; Check Again while a relaunch is needed.
-    static func actions(_ item: LauncherItem) -> [LauncherAction] {
+    static func actions(_ item: LauncherItem, offersReview: Bool = false) -> [LauncherAction] {
         var out: [LauncherAction] = []
         if item.state == .relaunchNeeded { out.append(.checkAgain) }
         let canSetUp = item.supported && item.installed && item.wired == nil && item.installedAs != "inside_app"
             && (item.state == .notSetUp || item.state == .unknown)
-        if canSetUp { out.append(.setUp) }
+        if offersReview && item.supported && item.installed && item.installedAs != "inside_app" {
+            out.append(.reviewShells)
+        } else if canSetUp {
+            out.append(.setUp)
+        }
         if item.wired != nil { out.append(.undo) }
         return out
     }

@@ -12,12 +12,18 @@ public struct SetupReport: Decodable, Equatable, Sendable {
     /// The program's own "what now" lines, kept for the copied report.
     public let whatNow: [String]
 
+    let shellPlanVersion: Int?
+    let inventory: [ShellCandidate]
+
     enum CodingKeys: String, CodingKey {
+        case shellPlanVersion = "shell_plan_version", inventory = "shell_inventory"
         case dryRun = "dry_run", outcome, changed, steps, doctor, whatNow = "what_now"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        shellPlanVersion = c.contains(.shellPlanVersion) ? (try? c.decode(Int.self, forKey: .shellPlanVersion)) ?? 0 : nil
+        inventory = (try? c.decode([ShellCandidate].self, forKey: .inventory)) ?? []
         dryRun = try c.decode(Bool.self, forKey: .dryRun)
         outcome = (try? c.decode(SetupOutcome.self, forKey: .outcome)) ?? .unknown
         changed = (try? c.decode(Bool.self, forKey: .changed)) ?? false
@@ -32,11 +38,15 @@ public struct SetupReport: Decodable, Equatable, Sendable {
 public enum SetupOutcome: String, Decodable, Equatable, Sendable {
     case wouldChange = "would_change"
     case nothingToDo = "nothing_to_do"
+    case skipped
     case refused
     case declined
     case done
     case stopped
     case unknown
+
+    /// With no pending work, the helper reports skipped when optional steps were left out.
+    var installationReady: Bool { self == .done || self == .nothingToDo || self == .skipped }
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -109,5 +119,27 @@ public enum SetupReply: Equatable, Sendable {
         }
         if let failure = try? JSONDecoder().decode(Failure.self, from: data) { return .failure(message: failure.error.message) }
         return .unreadable
+    }
+}
+
+/// Passive evidence from the initial setup preview. It carries no permission to write.
+struct ShellCandidate: Decodable, Equatable, Sendable, Identifiable {
+    let shell: String
+    let detected: Bool
+    let file: String?
+    let line: String?
+    let action: String
+    let blocker: String?
+    let reason: String?
+
+    var id: String { shell }
+    var canChoose: Bool {
+        detected && ["zsh", "bash", "fish"].contains(shell) && file != nil && line != nil &&
+        ["create", "append"].contains(action) && blocker == nil
+    }
+
+    var detail: String {
+        if action == "present" { return "This line is already present. No edit is needed." }
+        return blocker ?? reason ?? "Optional"
     }
 }

@@ -19,6 +19,7 @@ public final class LaunchersModel: MutatingFlow {
     public var showAll = false
     /// The open Set Up or Undo sheet.
     public private(set) var sheet: LauncherSheet?
+    private(set) var shells: ShellChecklist?
     /// Only a successful Check Again in this sheet can vouch for the cached row.
     public private(set) var sheetChecked = false
     public private(set) var sheetCheckProblem: String?
@@ -38,7 +39,7 @@ public final class LaunchersModel: MutatingFlow {
     public var presentation: LaunchersPresentation? { list.map { LaunchersPresentation.make(list: $0, showAll: showAll) } }
     public var isOpen: Bool { sheet != nil }
     /// The real run is changing a file: the sheet cannot be closed and the app should not quit under it.
-    public var isWorking: Bool { sheet?.phase == .working }
+    public var isWorking: Bool { sheet?.phase == .working || shells?.phase == .applying }
     /// `MutatingFlow`: a launcher set up or undo edits a shell file, so it counts as work in flight while it runs.
     public var mutationInProgress: Bool { isWorking }
     /// `MutatingFlow`: its sheet is up.
@@ -100,7 +101,7 @@ public final class LaunchersModel: MutatingFlow {
     /// A row's button was pressed.
     public func perform(_ action: LauncherAction, id: String) {
         switch action {
-        case .setUp: Task { await begin(.setUp, id: id) }
+        case .setUp, .reviewShells: Task { await begin(.setUp, id: id) }
         case .undo: Task { await begin(.undo, id: id) }
         case .checkAgain: Task { await refresh() }
         }
@@ -115,6 +116,16 @@ public final class LaunchersModel: MutatingFlow {
         sheetCheckProblem = nil
         let name = list?.launchers.first { $0.id == id }?.name ?? id
         sheet = LauncherSheet(kind: kind, id: id, name: name, phase: .loading)
+        if let version = list?.shellPlanVersion {
+            guard version == 1 else {
+                sheet?.phase = .problem("This helper uses a different shell plan version. Review the files in Terminal.")
+                return
+            }
+            let model = ShellChecklist(runner: runner, launcher: id, undo: kind == .undo)
+            shells = model
+            await model.load()
+            return
+        }
         let answer = await ask(Self.dryRunArguments(kind, id: id), as: LauncherChange.self)
         // The person may have pressed Cancel while the dry run ran, and opened a sheet again.
         guard mine == session else { return }
@@ -145,12 +156,22 @@ public final class LaunchersModel: MutatingFlow {
     public func close() -> Bool {
         guard !isWorking else { return false }
         session += 1
+        shells?.cancel()
+        shells = nil
         sheet = nil
         return true
     }
 
     /// A sheet button was pressed.
     public func sheetPerform(_ id: String) {
+        if let shells, id != "cancel", id != "done" {
+            Task { [weak self] in
+                guard self?.shells === shells else { return }
+                await shells.perform(id)
+                if id == "shellApply" { await self?.refresh() }
+            }
+            return
+        }
         switch id {
         case "cancel", "done": close()
         case "confirm": Task { await confirm() }
