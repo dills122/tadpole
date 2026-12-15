@@ -61,10 +61,14 @@ public struct SettingsPresentation: Equatable, Sendable {
         public let id: String
         public let name: String
         public let freeText: String
-        /// Whole decimal GB, the unit the field edits. Nil: no minimum set.
+        /// Whole decimal GB, the unit the field edits. Nil: no minimum set, or one set from the command line that is not a
+        /// whole number of GB (`minimumFieldText` has it exactly).
         public let minimumGB: Int?
+        /// The saved minimum in GB as the field shows it ("20", "1.6"). Nil: no minimum set.
+        public let minimumFieldText: String?
         public let minimumText: String
         public let isBelowMinimum: Bool
+        public var hasMinimum: Bool { minimumFieldText != nil }
         public var setMinimumLabel: String { "Set minimum free space for \(name)" }
         public var clearMinimumLabel: String { "Clear minimum for \(name)" }
     }
@@ -118,6 +122,12 @@ public struct SettingsPresentation: Equatable, Sendable {
 
     public static let bytesPerGB = 1_000_000_000
 
+    /// Decimal GB to 0.001 GB, without trailing zeros: 20_000_000_000 is "20", 1_600_000_000 is "1.6".
+    static func gigabytesText(_ bytes: Int) -> String {
+        let text = String(format: "%.3f", Double(bytes) / Double(bytesPerGB))
+        return String(text.reversed().drop { $0 == "0" }.drop { $0 == "." }.reversed())
+    }
+
     /// What is true today (issue #371): the minimum raises a warning on the Attention screen and nothing stops a new
     /// worktree. A stored "decline" is kept for later and says so; the screen offers no way to choose it.
     static func lowSpaceText(_ mode: LowSpaceMode) -> String {
@@ -142,7 +152,8 @@ public struct SettingsPresentation: Equatable, Sendable {
             let below = min.map { m in v.freeBytes.map { $0 < m } ?? false } ?? false
             return VolumeRow(
                 id: v.id, name: v.mountPath, freeText: free,
-                minimumGB: min.map { Int((Double($0) / Double(bytesPerGB)).rounded()) },
+                minimumGB: min.flatMap { $0 % bytesPerGB == 0 ? $0 / bytesPerGB : nil },
+                minimumFieldText: min.map(gigabytesText),
                 minimumText: min.map { "Minimum free space: \(ByteFormat.string($0))" } ?? "No minimum set",
                 isBelowMinimum: below)
         }
