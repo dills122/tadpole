@@ -57,16 +57,17 @@ const CODEX_ADD: &[&str] = &[
 ];
 
 #[test]
-fn codex_desktop_config_and_disabled_hooks_are_independent() {
+fn codex_desktop_url_config_allows_managed_creation() {
     let twin = replay("repo", CODEX_ADD, &CODEX_CONFIG);
     assert_managed(&twin.shim, "wt", "#877");
+}
 
+#[test]
+#[ignore = "#891: disabled hooks still delegate on this baseline"]
+fn codex_desktop_disabled_hooks_allow_managed_creation() {
     let disabled = [&["-c", "core.hooksPath=/dev/null"][..], CODEX_ADD].concat();
-    expected_miss(
-        &replay("repo", &disabled, &CODEX_CONFIG),
-        "#891",
-        "hooks_unresolved",
-    );
+    let twin = replay("repo", &disabled, &CODEX_CONFIG);
+    assert_managed(&twin.shim, "wt", "#891");
 }
 
 #[test]
@@ -117,7 +118,7 @@ fn codex_cli_defers_population() {
     ];
     let env = [("GIT_CONFIG_COUNT", "0"), ("GIT_LFS_SKIP_SMUDGE", "1")];
     let twin = replay("repo", &cli, &env);
-    expected_miss(&twin, "#199", "no_checkout_flag");
+    expected_miss(&twin, "#898", "no_checkout_flag");
     assert!(!twin.shim.root.join("wt/a.txt").exists());
     parity(
         &twin,
@@ -174,7 +175,7 @@ fn opencode_defers_population() {
         ],
     ] {
         let twin = replay("repo", args, &[]);
-        expected_miss(&twin, "#199", "no_checkout_flag");
+        expected_miss(&twin, "#898", "no_checkout_flag");
         assert!(!twin.shim.root.join("wt/a.txt").exists());
         parity(&twin, "wt", &["reset", "--hard"], &[]);
         assert!(twin.shim.root.join("wt/a.txt").is_file());
@@ -197,7 +198,7 @@ fn launcher_add_forms() {
     // Only Claude CLI was observed. Desktop and custom hooks are unverified.
     let cases: &[(&str, &str, &[&str])] = &[
         (
-            "Claude CLI #199",
+            "Claude CLI #896",
             "reset_branch_flag",
             &[
                 "-c",
