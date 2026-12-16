@@ -147,6 +147,180 @@ fn linked_helper_compatibility_tracks_the_source_setup_would_copy() {
     fs::write(&destination, "keep").unwrap();
     fs::write(&source, "old").unwrap();
     assert!(!reads_shell_records(&link));
-    assert!(crate::setup::steps_files::copy_program(&link, &destination, 0o755, true).is_err());
+    assert!(
+        crate::setup::steps_files::copy_program(&link, &destination, 0o755, Need::Reader).is_err()
+    );
     assert_eq!(fs::read(&destination).unwrap(), b"keep");
+}
+
+// ---- #871: the version-1 layout with a carrier entry ------------------------------------------
+
+/// v2 records: the earlier bash line (Cursor relies on it alone) and a zsh line Tadpole wrote
+/// that Cursor and Codex rely on.
+fn mixed() -> Manifest {
+    let mut m = Manifest::from_json(&legacy().to_string()).unwrap();
+    m.foreign.clear();
+    let mut records = m.shell_records();
+    records.lines.insert(
+        "/h/.zprofile".into(),
+        records::Line {
+            shell: Some(Shell::Zsh),
+            line: Shell::Zsh.line().into(),
+            created: true,
+            setup: false,
+            origin: Origin::Tadpole,
+            placement: Some(records::Placement {
+                target: "/h/.zprofile".into(),
+                device: 1,
+                inode: 2,
+                separator: false,
+                before: "ab".repeat(32),
+                after: "cd".repeat(32),
+            }),
+        },
+    );
+    let mut codex = records.launchers["cursor"].clone();
+    codex.files = ["/h/.zprofile".to_string()].into();
+    records.launchers.insert("codex_desktop".into(), codex);
+    m.path_line = None;
+    m.launchers.clear();
+    m.records = Some(records);
+    m
+}
+
+#[test]
+fn the_older_layout_round_trips_and_keeps_alpha3s_own_fields() {
+    let v2 = mixed();
+    let mut m = v2.clone();
+    m.project_v1().unwrap();
+    assert!(m.carried());
+    assert_eq!(m.need(), Need::Keeper);
+    let doc = m.to_json();
+    assert_eq!(doc["schema"], 1);
+    assert!(doc.get("shell_records").is_none());
+    assert_eq!(doc["path_line"]["file"], "/h/.profile");
+    assert_eq!(doc["launchers"]["cursor"], legacy()["launchers"]["cursor"]);
+    let carried = &doc["launchers"][CARRIER_ID]["records"];
+    assert_eq!(carried["lines"].as_object().unwrap().len(), 1);
+    assert!(carried["launchers"]["codex_desktop"].is_object());
+    let back = Manifest::from_json(&doc.to_string()).unwrap();
+    assert_eq!(back, m);
+    assert_eq!(back.shell_records(), v2.shell_records());
+    let old = alpha3_codec::Manifest::from_json(&doc.to_string()).unwrap();
+    assert_eq!(old.to_json(), doc);
+    assert_eq!(old.foreign_launchers().collect::<Vec<_>>(), [CARRIER_ID]);
+}
+
+#[test]
+fn a_damaged_or_overlapping_carrier_needs_review_and_a_stranger_stays_foreign() {
+    let mut m = mixed();
+    m.project_v1().unwrap();
+    let doc = m.to_json();
+    let carrier = format!(
+        "/launchers/{}",
+        CARRIER_ID.replace('~', "~0").replace('/', "~1")
+    );
+    let zline = Shell::Zsh.line();
+    for (pointer, bad) in [
+        // Claims the single line's file as well.
+        (
+            format!("{carrier}/records/lines/~1h~1.profile"),
+            json!({"shell":"bash","line":Shell::Bash.line(),"created":false,"setup":true,"origin":"external","placement":null}),
+        ),
+        // A launcher in both places.
+        (
+            format!("{carrier}/records/launchers/cursor"),
+            doc["launchers"][CARRIER_ID]["records"]["launchers"]["codex_desktop"].clone(),
+        ),
+        // A second earlier line has no single place in the older layout.
+        (
+            format!("{carrier}/records/lines/~1h~1.zprofile/origin"),
+            json!("legacy"),
+        ),
+        (format!("{carrier}/records/extra"), json!(true)),
+        (format!("{carrier}/note"), json!("added by hand")),
+        (
+            format!("{carrier}/records/lines/~1h~1.zprofile/line"),
+            json!(format!("{zline} ")),
+        ),
+        ("/path_line/appended".to_string(), json!(true)),
+    ] {
+        let mut corrupted = doc.clone();
+        match corrupted.pointer_mut(&pointer) {
+            Some(v) => *v = bad,
+            None => {
+                let (parent, key) = pointer.rsplit_once('/').unwrap();
+                corrupted.pointer_mut(parent).unwrap()[key.replace("~1", "/").replace("~0", "~")] =
+                    bad;
+            }
+        }
+        assert!(
+            Manifest::from_json(&corrupted.to_string()).is_err(),
+            "{pointer}"
+        );
+    }
+    let mut empty = doc.clone();
+    empty["launchers"][CARRIER_ID]["records"] = json!({"lines":{},"launchers":{},"pending":null});
+    assert!(Manifest::from_json(&empty.to_string()).is_err());
+    // Another id, or another mechanism, is an entry this version does not know.
+    for (id, mechanism) in [("other", CARRIER_MECHANISM), (CARRIER_ID, "future")] {
+        let mut stranger = legacy();
+        stranger["launchers"]["other"] = Value::Null;
+        stranger["launchers"]
+            .as_object_mut()
+            .unwrap()
+            .remove("other");
+        stranger["launchers"][id] = json!({"mechanism": mechanism, "records": {}});
+        let m = Manifest::from_json(&stranger.to_string()).unwrap();
+        assert!(!m.carried() && m.records.is_none());
+        assert_eq!(m.foreign_launchers().collect::<Vec<_>>(), [id]);
+    }
+}
+
+#[test]
+fn the_older_layout_refuses_an_interrupted_change_and_a_second_earlier_line() {
+    let mut pending = mixed();
+    pending.records.as_mut().unwrap().pending = Some(json!({"kind":"shell-delta-1"}));
+    let before = pending.clone();
+    assert!(pending.project_v1().is_err());
+    assert_eq!(pending, before);
+    let mut two = mixed();
+    two.records
+        .as_mut()
+        .unwrap()
+        .lines
+        .get_mut("/h/.zprofile")
+        .unwrap()
+        .origin = Origin::Legacy;
+    assert!(two.project_v1().is_err());
+    // Nothing beyond the single line: a plain version-1 record, as alpha.3 wrote it.
+    let mut single = Manifest::from_json(&legacy().to_string()).unwrap();
+    single.foreign.clear();
+    let plain = single.to_json();
+    single.records = Some(single.shell_records());
+    single.path_line = None;
+    single.launchers.clear();
+    single.project_v1().unwrap();
+    assert!(!single.carried() && single.records.is_none());
+    assert_eq!(single.to_json(), plain);
+}
+
+#[test]
+fn a_helper_may_replace_the_installed_one_only_if_it_keeps_the_record() {
+    let keeper = b"x set up in a way this version does not know y".as_slice();
+    let reader = b"Tadpole:install.json:shell-records:v2".as_slice();
+    let alpha1 = b"older".as_slice();
+    for (need, ok) in [
+        (Need::Nothing, [true, true, true]),
+        (Need::Reader, [false, true, false]),
+        (Need::Keeper, [true, true, false]),
+    ] {
+        assert_eq!(
+            [keeper, reader, alpha1].map(|b| need.accepts(b)),
+            ok,
+            "{need:?}"
+        );
+    }
+    assert_eq!(Manifest::new("x", UNIX_EPOCH).need(), Need::Nothing);
+    assert_eq!(mixed().need(), Need::Reader);
 }

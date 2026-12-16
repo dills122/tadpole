@@ -433,8 +433,10 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
             .into(),
         run: Box::new(|env, _| {
             let dir = env.home.join(".tadpole");
-            // The one previous version that an upgrade keeps is setup's own, and goes with it.
+            // The one previous version that an upgrade keeps is setup's own, and goes with it,
+            // as does a copy `setup --retire-rollback` moved aside (#871).
             let _ = fs::remove_dir_all(dir.join("previous"));
+            let _ = fs::remove_dir_all(dir.join("retired"));
             // Empty folders left by an interrupted run (never one with something in it).
             for sub in ["bin", "shimbin"] {
                 let _ = fs::remove_dir(dir.join(sub));
@@ -1021,6 +1023,68 @@ mod tests {
             yes: true,
             ..Options::default()
         }
+    }
+
+    #[test]
+    fn a_record_a_rollback_left_in_the_older_layout_uninstalls_from_the_newer_version() {
+        use crate::setup::manifest::records::{Line, Origin};
+        use crate::setup::path_line::Shell;
+        // #871: after rollback and an update again, the carrier is this version's record, not
+        // an unknown program: uninstall reads it and leaves lines it did not write.
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let mut m = placed(h);
+        let fish = Shell::Fish.file(h);
+        fs::create_dir_all(fish.parent().unwrap()).unwrap();
+        fs::write(&fish, format!("{}\n", Shell::Fish.line())).unwrap();
+        let zsh = h.join(".zprofile");
+        fs::write(&zsh, format!("# mine\n{}\n", Shell::Zsh.line())).unwrap();
+        m.path_line = Some(crate::setup::manifest::PathLine {
+            file: fish.display().to_string(),
+            line: Shell::Fish.line().into(),
+            created: false,
+            by_launchers: false,
+            added_newline: None,
+        });
+        let mut records = m.shell_records();
+        records.lines.insert(
+            zsh.display().to_string(),
+            Line {
+                shell: Some(Shell::Zsh),
+                line: Shell::Zsh.line().into(),
+                created: false,
+                setup: true,
+                origin: Origin::External,
+                placement: None,
+            },
+        );
+        m.path_line = None;
+        m.records = Some(records);
+        m.project_v1().unwrap();
+        assert!(m.carried());
+        let path = h.join(".tadpole/install.json");
+        m.save(&path).unwrap();
+        let (fish_before, zsh_before) = (fs::read(&fish).unwrap(), fs::read(&zsh).unwrap());
+        let fake = Fake::default();
+        let dry = go(
+            h,
+            &fake,
+            Options {
+                dry_run: true,
+                yes: false,
+                purge: false,
+            },
+            false,
+            &mut |_| panic!(),
+        );
+        assert_eq!(dry.code, exit::OK, "{}", dry.text);
+        assert!(dry.text.contains(".zprofile"), "{}", dry.text);
+        assert!(!dry.text.contains("newer Tadpole"), "{}", dry.text);
+        let out = go(h, &fake, yes(), false, &mut |_| panic!());
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert!(!path.exists());
+        assert_eq!(fs::read(&fish).unwrap(), fish_before);
+        assert_eq!(fs::read(&zsh).unwrap(), zsh_before);
     }
 
     #[test]

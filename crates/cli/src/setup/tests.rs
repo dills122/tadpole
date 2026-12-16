@@ -5301,3 +5301,250 @@ fn published_line_sync_failure_reports_change_in_only_mode() {
     );
     assert_eq!(out.json["changed"], true, "{}", out.text);
 }
+
+// ---- #871: rollback to a version-1 helper that keeps unknown entries (option B) -------------
+
+const KEEPER: &str =
+    "lists programs that a newer Tadpole set up in a way this version does not know";
+
+/// Version 1.2.3 (kept) keeps unknown launcher entries; 1.3.0 recorded the zsh line from
+/// 1.2.3 and a bash line it wrote itself, which Codex relies on together with the zsh line.
+fn upgraded_with_a_newer_line(
+    s: &Scratch,
+    host: &Fake,
+) -> (OldInstall, super::manifest::records::Records) {
+    use super::manifest::records::{Dependency, Line, Origin, Placement};
+    new_build(s, KEEPER);
+    let old = verified_upgrade(s, host);
+    launchers_setup_by_hand(s.home.path());
+    let path = s.home.path().join(".tadpole/install.json");
+    let mut m = Manifest::load(&path).unwrap().unwrap();
+    let mut records = m.shell_records();
+    let bash = s.home.path().join(".bash_profile").display().to_string();
+    let zsh = s.home.path().join(".zprofile").display().to_string();
+    records.lines.insert(
+        bash.clone(),
+        Line {
+            shell: Some(path_line::Shell::Bash),
+            line: path_line::Shell::Bash.line().into(),
+            created: true,
+            setup: false,
+            origin: Origin::Tadpole,
+            placement: Some(Placement {
+                target: bash.clone(),
+                device: 1,
+                inode: 2,
+                separator: false,
+                before: "ab".repeat(32),
+                after: "cd".repeat(32),
+            }),
+        },
+    );
+    records.launchers.insert(
+        "codex_desktop".into(),
+        Dependency {
+            files: [bash.clone(), zsh].into(),
+            unresolved: None,
+            set_up_at: "2027-01-16T08:00:00Z".into(),
+            relaunch_required: false,
+        },
+    );
+    std::fs::write(&bash, format!("{}\n", path_line::Shell::Bash.line())).unwrap();
+    m.records = Some(records.clone());
+    m.path_line = None;
+    m.launchers.clear();
+    m.save(&path).unwrap();
+    host.calls.borrow_mut().clear();
+    (old, records)
+}
+
+#[test]
+fn rollback_to_a_keeper_hands_it_the_older_layout_and_says_what_it_will_refuse() {
+    let s = scratch();
+    let host = Fake::good();
+    let (old, records) = upgraded_with_a_newer_line(&s, &host);
+    let path = s.home.path().join(".tadpole/install.json");
+    let before = bytes(&path);
+    let mut c = ctx(&s, &host);
+    c.flags.rollback = true;
+    c.version = "1.3.0";
+    let dry = setup_run(
+        &mut c,
+        Options {
+            yes: true,
+            dry_run: true,
+        },
+    );
+    assert_eq!(dry.code, exit::OK, "{}", dry.text);
+    assert_eq!(bytes(&path), before);
+    assert!(dry.text.contains("~/.bash_profile"), "{}", dry.text);
+    assert!(dry.text.contains("refuse until you update"), "{}", dry.text);
+    assert!(
+        dry.text.contains("--remove-added-shell-lines"),
+        "{}",
+        dry.text
+    );
+    let bash = s.home.path().join(".bash_profile").display().to_string();
+    assert_eq!(dry.json["shell_records"]["carried"], json!([bash]));
+
+    let mut c = ctx(&s, &host);
+    c.flags.rollback = true;
+    c.version = "1.3.0";
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_rolled_back_to(&s, &old);
+    assert!(out.text.contains("# added by Tadpole"), "{}", out.text);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(doc["schema"], 1);
+    assert_eq!(doc["version"], "1.2.3");
+    assert_eq!(doc["launchers"]["claude_desktop"]["mechanism"], "path_line");
+    let old_reader = super::manifest::alpha3_codec::Manifest::from_json(&text).unwrap();
+    assert_eq!(old_reader.to_json(), doc);
+    assert_eq!(
+        old_reader.foreign_launchers().collect::<Vec<_>>(),
+        [super::manifest::CARRIER_ID]
+    );
+    // Forward again: everything is back, in this version's view.
+    let forward = Manifest::load(&path).unwrap().unwrap();
+    assert!(forward.carried());
+    assert_eq!(forward.shell_records(), records);
+}
+
+#[test]
+fn rollback_refuses_before_stopping_when_the_records_cannot_take_the_older_layout() {
+    let s = scratch();
+    let host = Fake::good();
+    upgraded_with_a_newer_line(&s, &host);
+    let path = s.home.path().join(".tadpole/install.json");
+    let mut m = Manifest::load(&path).unwrap().unwrap();
+    m.records.as_mut().unwrap().pending = Some(json!({"kind": "shell-delta-1"}));
+    m.save(&path).unwrap();
+    let before = bytes(&path);
+    let cli = bytes(&s.home.path().join(".tadpole/bin/tadpole"));
+    for dry_run in [true, false] {
+        let mut c = ctx(&s, &host);
+        c.flags.rollback = true;
+        let out = setup_run(&mut c, Options { yes: true, dry_run });
+        assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+        assert!(out.text.contains("interrupted PATH change"), "{}", out.text);
+        assert!(host.calls.borrow().is_empty());
+        assert_eq!(bytes(&path), before);
+        assert_eq!(bytes(&s.home.path().join(".tadpole/bin/tadpole")), cli);
+    }
+}
+
+#[test]
+fn removing_the_added_lines_stops_before_any_program_returns_when_a_line_changed() {
+    let s = scratch();
+    let host = Fake::good();
+    upgraded_with_a_newer_line(&s, &host);
+    let tad = s.home.path().join(".tadpole");
+    let cli = bytes(&tad.join("bin/tadpole"));
+    let bash = s.home.path().join(".bash_profile");
+    let line = bytes(&bash);
+    // The recorded placement does not match this file, so the exact line is not provably ours.
+    let mut c = ctx(&s, &host);
+    c.flags.rollback = true;
+    c.flags.remove_added_shell_lines = true;
+    let out = setup_run(&mut c, yes());
+    assert_ne!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(
+        bytes(&tad.join("bin/tadpole")),
+        cli,
+        "no program was put back"
+    );
+    assert_eq!(bytes(&bash), line);
+    assert!(Manifest::load(&tad.join("install.json"))
+        .unwrap()
+        .unwrap()
+        .records
+        .is_some());
+}
+
+#[test]
+fn removing_added_lines_without_newer_lines_is_refused() {
+    let s = scratch();
+    let host = Fake::good();
+    verified_upgrade(&s, &host);
+    let path = s.home.path().join(".tadpole/install.json");
+    let before = bytes(&path);
+    let mut c = ctx(&s, &host);
+    c.flags.rollback = true;
+    c.flags.remove_added_shell_lines = true;
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(
+        out.text.contains("leave out --remove-added-shell-lines"),
+        "{}",
+        out.text
+    );
+    assert_eq!(bytes(&path), before);
+}
+
+#[test]
+fn retire_rollback_moves_the_kept_version_aside_only_when_asked() {
+    let s = scratch();
+    let host = Fake::good();
+    verified_upgrade(&s, &host);
+    let tad = s.home.path().join(".tadpole");
+    let kept = tad.join("previous/1.2.3");
+    let retire = |dry_run: bool| {
+        let mut c = ctx(&s, &host);
+        c.flags.retire_rollback = true;
+        setup_run(&mut c, Options { yes: true, dry_run })
+    };
+    let dry = retire(true);
+    assert_eq!(dry.code, exit::OK, "{}", dry.text);
+    assert!(
+        dry.text.contains("no longer roll back to 1.2.3"),
+        "{}",
+        dry.text
+    );
+    assert!(kept.join("before.json").is_file());
+    let mut c = ctx(&s, &host);
+    c.flags.retire_rollback = true;
+    let ask = Options {
+        yes: false,
+        dry_run: false,
+    };
+    assert!(
+        run(&mut c, ask, false, &mut no_questions()).is_err(),
+        "no terminal and no --yes"
+    );
+    let mut c = ctx(&s, &host);
+    c.flags.retire_rollback = true;
+    let declined = run(&mut c, ask, true, &mut |_| Ok(false)).unwrap();
+    assert_eq!(declined.json["outcome"], "declined");
+    assert!(kept.join("before.json").is_file());
+    let out = retire(false);
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert!(!kept.exists());
+    let moved: Vec<_> = std::fs::read_dir(tad.join("retired"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(moved.len(), 1);
+    assert!(moved[0].file_name().to_string_lossy().starts_with("1.2.3-"));
+    assert!(moved[0].path().join("bin/tadpole").is_file());
+    let rollback = roll_back(&s, &host, false);
+    assert_eq!(rollback.code, exit::REFUSED, "{}", rollback.text);
+    assert_eq!(retire(false).code, exit::REFUSED);
+}
+
+#[test]
+fn retire_rollback_waits_for_an_unfinished_rollback() {
+    let s = scratch();
+    let host = Fake::good();
+    verified_upgrade(&s, &host);
+    let record = s.home.path().join(".tadpole/previous/1.2.3/before.json");
+    let mut doc: Value = serde_json::from_slice(&bytes(&record)).unwrap();
+    doc["rolling_back"] = json!(true);
+    std::fs::write(&record, doc.to_string()).unwrap();
+    let mut c = ctx(&s, &host);
+    c.flags.retire_rollback = true;
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(out.text.contains("has not finished"), "{}", out.text);
+    assert!(record.is_file());
+}

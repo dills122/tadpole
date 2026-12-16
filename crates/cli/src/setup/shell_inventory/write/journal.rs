@@ -141,25 +141,32 @@ fn keep_backup(backup: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub(super) fn migrate(home: &Path, m: &mut Manifest, records: Records) -> Result<(), String> {
-    if m.records.is_none() {
-        let dir = home.join(".tadpole");
-        let path = dir.join("install.json");
-        let bytes = fs::read(&path).map_err(|_| "Cannot read the old install record.")?;
-        if Manifest::from_json(std::str::from_utf8(&bytes).map_err(|_| UNCERTAIN)?)? != *m {
-            return Err(UNCERTAIN.into());
-        }
-        let backup = dir.join(format!("install.v1-{}.json", sha256::hex(&bytes)));
-        keep_backup(&backup, &bytes)
-            .map_err(|_| "Cannot keep a private recovery copy. No startup file was changed.")?;
-        fs::File::open(&dir)
-            .and_then(|f| f.sync_all())
-            .map_err(|_| "Cannot flush the private recovery copy.")?;
+    if m.records.is_none() || m.carried() {
+        keep_v1_copy(home, m)?;
         m.path_line = None;
         m.appended = false;
         m.launchers.clear();
+        m.promote();
     }
     m.records = Some(records);
     save(home, m)
+}
+
+/// Before the first version-2 write over a version-1 record, keep the exact bytes privately.
+/// The record on disk must still be the one this change was planned from.
+fn keep_v1_copy(home: &Path, m: &Manifest) -> Result<(), String> {
+    let dir = home.join(".tadpole");
+    let path = dir.join("install.json");
+    let bytes = fs::read(&path).map_err(|_| "Cannot read the old install record.")?;
+    if Manifest::from_json(std::str::from_utf8(&bytes).map_err(|_| UNCERTAIN)?)? != *m {
+        return Err(UNCERTAIN.into());
+    }
+    let backup = dir.join(format!("install.v1-{}.json", sha256::hex(&bytes)));
+    keep_backup(&backup, &bytes)
+        .map_err(|_| "Cannot keep a private recovery copy. No startup file was changed.")?;
+    fs::File::open(&dir)
+        .and_then(|f| f.sync_all())
+        .map_err(|_| "Cannot flush the private recovery copy.".into())
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -222,6 +229,13 @@ pub(super) fn apply(
     op: &Operation,
     index: usize,
 ) -> Result<(), String> {
+    // #871: a record a rollback left in the version-1 layout takes the version-2 layout
+    // before any shell change, so the journal never lives in the carrier.
+    if m.carried() {
+        keep_v1_copy(home, m)?;
+        m.promote();
+        save(home, m)?;
+    }
     let mut records = m.shell_records();
     let file = r.file.to_str().ok_or(UNCERTAIN)?;
     let before = r.snapshot.as_ref().ok_or(UNCERTAIN)?;

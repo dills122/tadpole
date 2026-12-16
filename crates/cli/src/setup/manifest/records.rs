@@ -1,6 +1,6 @@
 //! Version two uses the absolute logical filename as the stable line ID. A launcher
 //! references that ID, never a copy of its ownership flags or a reference count.
-use super::{Manifest, PATH_LINE_MECHANISM};
+use super::{LauncherRecord, Manifest, PathLine, PATH_LINE_MECHANISM};
 use crate::setup::path_line::Shell;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,39 +83,169 @@ impl Manifest {
         if let Some(records) = &self.records {
             return records.clone();
         }
-        let mut records = Records::default();
-        if let Some(p) = &self.path_line {
-            records.lines.insert(
-                p.file.clone(),
-                Line {
-                    shell: family(&p.file, &p.line),
-                    line: p.line.clone(),
-                    created: p.created,
-                    setup: !p.by_launchers,
-                    // v1 could note an existing literal. Even a created flag cannot
-                    // establish today's target identity after a symlink change.
-                    origin: Origin::Legacy,
-                    placement: None,
-                },
-            );
-        }
-        for (id, r) in &self.launchers {
-            let matched = records.lines.get(&r.file).is_some_and(|p| p.line == r.line);
-            records.launchers.insert(
-                id.clone(),
-                Dependency {
-                    files: matched.then(|| r.file.clone()).into_iter().collect(),
-                    unresolved: (!matched).then(|| (r.file.clone(), r.line.clone())),
-                    set_up_at: r.set_up_at.clone(),
-                    relaunch_required: r.relaunch_required,
-                },
-            );
-        }
-        records
+        v1_view(self.path_line.as_ref(), &self.launchers)
     }
 }
 
+/// The version-1 fields as shell records: the single line is `legacy`, because a version-1
+/// record cannot prove who wrote it, and a launcher whose file and line differ is unresolved.
+pub(super) fn v1_view(
+    path_line: Option<&PathLine>,
+    launchers: &BTreeMap<String, LauncherRecord>,
+) -> Records {
+    let mut records = Records::default();
+    if let Some(p) = path_line {
+        records.lines.insert(
+            p.file.clone(),
+            Line {
+                shell: family(&p.file, &p.line),
+                line: p.line.clone(),
+                created: p.created,
+                setup: !p.by_launchers,
+                // v1 could note an existing literal. Even a created flag cannot
+                // establish today's target identity after a symlink change.
+                origin: Origin::Legacy,
+                placement: None,
+            },
+        );
+    }
+    for (id, r) in launchers {
+        let matched = records.lines.get(&r.file).is_some_and(|p| p.line == r.line);
+        records.launchers.insert(
+            id.clone(),
+            Dependency {
+                files: matched.then(|| r.file.clone()).into_iter().collect(),
+                unresolved: (!matched).then(|| (r.file.clone(), r.line.clone())),
+                set_up_at: r.set_up_at.clone(),
+                relaunch_required: r.relaunch_required,
+            },
+        );
+    }
+    records
+}
+
+/// Shell records in the version-1 layout (#871): what stays in `path_line` and `launchers`,
+/// and what goes into the carrier entry.
+pub(crate) struct Split {
+    pub path_line: Option<PathLine>,
+    pub launchers: BTreeMap<String, LauncherRecord>,
+    pub carrier: Records,
+}
+
 impl Records {
+    /// The version-1 layout of these records, or why it would lose something. The one `legacy`
+    /// line goes back into `path_line`, with the launchers that rely on it alone. Every other
+    /// line and launcher goes into the carrier, unchanged. Reading the result back gives the
+    /// same records.
+    pub(crate) fn split(&self) -> Result<Split, String> {
+        if self.pending.is_some() {
+            return Err("An interrupted PATH change needs review first. Preview the shell plan to resolve it.".into());
+        }
+        let legacy = self
+            .lines
+            .values()
+            .filter(|l| l.origin == Origin::Legacy)
+            .count();
+        if legacy > 1 {
+            return Err("More than one earlier PATH line needs review first.".into());
+        }
+        let split = self.split_unchecked();
+        let mut back = v1_view(split.path_line.as_ref(), &split.launchers);
+        if !split.carrier.lines.is_empty() || !split.carrier.launchers.is_empty() {
+            back = Records::merge_carrier(back, &split.carrier.json()).ok_or(
+                "These PATH records cannot be kept in the older layout. Stay on this version.",
+            )?;
+        }
+        if back != *self {
+            return Err(
+                "These PATH records cannot be kept in the older layout. Stay on this version."
+                    .into(),
+            );
+        }
+        Ok(split)
+    }
+
+    /// [`Records::split`] without its checks. Only for records that passed them, or were read
+    /// from that layout.
+    pub(crate) fn split_unchecked(&self) -> Split {
+        let legacy = self.lines.iter().find(|(_, l)| l.origin == Origin::Legacy);
+        let path_line = legacy.map(|(file, l)| PathLine {
+            file: file.clone(),
+            line: l.line.clone(),
+            created: l.created,
+            by_launchers: !l.setup,
+            added_newline: None,
+        });
+        let mut launchers = BTreeMap::new();
+        let mut carrier = Records {
+            pending: self.pending.clone(),
+            ..Records::default()
+        };
+        for (id, d) in &self.launchers {
+            let only_legacy = legacy.filter(|(file, _)| {
+                d.unresolved.is_none() && d.files.len() == 1 && d.files.contains(*file)
+            });
+            let single = match (&d.unresolved, only_legacy) {
+                (Some((file, line)), _) => Some((file.clone(), line.clone())),
+                (None, Some((file, l))) => Some((file.clone(), l.line.clone())),
+                _ => None,
+            };
+            match single {
+                Some((file, line)) => {
+                    launchers.insert(
+                        id.clone(),
+                        LauncherRecord {
+                            mechanism: PATH_LINE_MECHANISM.into(),
+                            file,
+                            line,
+                            set_up_at: d.set_up_at.clone(),
+                            relaunch_required: d.relaunch_required,
+                        },
+                    );
+                }
+                None => {
+                    carrier.launchers.insert(id.clone(), d.clone());
+                }
+            }
+        }
+        for (file, l) in &self.lines {
+            if l.origin != Origin::Legacy {
+                carrier.lines.insert(file.clone(), l.clone());
+            }
+        }
+        Split {
+            path_line,
+            launchers,
+            carrier,
+        }
+    }
+
+    /// The version-1 records with the carrier entry's records added. `None` when the carrier
+    /// is malformed, overlaps the version-1 fields, holds a `legacy` line, or would not be
+    /// written back exactly.
+    pub(crate) fn merge_carrier(base: Records, carrier: &Value) -> Option<Records> {
+        let entry = carrier.get("records").unwrap_or(carrier);
+        let lines = entry["lines"].as_object()?;
+        let launchers = entry["launchers"].as_object()?;
+        if entry.as_object()?.len() != 3
+            || lines.is_empty() && launchers.is_empty()
+            || lines.keys().any(|f| base.lines.contains_key(f))
+            || launchers.keys().any(|id| base.launchers.contains_key(id))
+            || lines.values().any(|l| l["origin"] == "legacy")
+        {
+            return None;
+        }
+        let mut merged = base.json();
+        for (file, l) in lines {
+            merged["lines"][file] = l.clone();
+        }
+        for (id, d) in launchers {
+            merged["launchers"][id] = d.clone();
+        }
+        merged["pending"] = entry["pending"].clone();
+        Records::decode(&merged)
+    }
+
     pub fn dependants(&self, file: &str) -> Vec<&str> {
         self.launchers
             .iter()

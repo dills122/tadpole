@@ -867,3 +867,15 @@ Decided 2026-12-14 by the owner, relayed by the coordinating orchestrator (sessi
 The owner approved both fixes from [#848](https://github.com/dills122/tadpole/issues/848) ([S131](sources.md)). The core Git runner must drop every caller-supplied indexed config key and value in the default inherited environment. In a scrubbed environment, opting into repository selection must never restore caller config injection.
 
 **Implementation choice.** Apply the same limit to repository selection in inherited mode. [inferred] All calls to `honor_repo_env` at `6f9f1b78` are in tests. The [clone engine](../crates/core/src/clone/backend.rs) forwards parsed `-c` options explicitly after filtering.
+
+## 2026-12-15 Owner decision: shell lines after an alpha.3 upgrade (#871) [S134]
+
+The owner chose option B of the read-only [#871](https://github.com/dills122/tadpole/issues/871) design options ([S134](sources.md)), and that their own hand-added zsh line is removed by hand before rc2 so that setup places it.
+
+1. **Keep writing version-2 shell records** when every version kept in `~/.tadpole/previous` either reads them or keeps launcher entries it does not know (0.1.0-alpha.2 and alpha.3, #581 item 3). This narrows the 2026-12-13 rule "ship a compatible reader first" ([S128](#2026-12-13-owner-decisions-on-multi-shell-setup-s128), question 6): the kept version reads what the rollback hands it.
+2. **`setup --rollback` converts.** Before any program is put back, it writes the version-1 layout. The single earlier line goes back into `path_line` with the launchers that rely on it alone. Every other line and dependency goes, unchanged, into one carrier entry. The older version keeps it and refuses `uninstall` and `launchers` until the user updates again. Undo is delayed, never lost, and the record is never shortened. The rollback prints the manual way out.
+3. **Removal only on request.** `--remove-added-shell-lines` removes each exact line Tadpole wrote before converting. Lines Tadpole did not write stay.
+4. **A kept 0.1.0-alpha.1** cannot keep the carrier. Writes stay refused until the user runs `setup --retire-rollback`, which moves the kept copy to `~/.tadpole/retired/` after consent (option C as a fallback).
+5. **Adopting lines of uncertain origin** (#869 and the owner's zsh line) is a separate follow-up, not part of this decision.
+
+This entry changes no frozen contract. The install record keeps layout numbers 1 and 2.
