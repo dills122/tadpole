@@ -44,7 +44,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -184,7 +184,13 @@ impl SpaceReporter {
         wanted: &WorktreeRecord,
     ) -> u64 {
         let plan = Self::plan(repo, siblings, &self.inner.opts);
-        if let Ok(gate) = self.inner.gate.try_lock() {
+        // As in server::lock, a previous scanner panic leaves a usable gate.
+        let gate = match self.inner.gate.try_lock() {
+            Ok(gate) => Some(gate),
+            Err(TryLockError::Poisoned(err)) => Some(err.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some(gate) = gate {
             self.inner.scan(&plan, gate);
         }
         match self.fresh_state(&plan, wanted) {
@@ -788,6 +794,22 @@ mod tests {
             1,
             "never two scans of one repository"
         );
+    }
+
+    #[test]
+    fn removal_can_still_measure_after_a_panic_poisoned_the_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let (ctl, r) = blocking(CACHE_TTL);
+        std::thread::scope(|scope| {
+            let scan = scope.spawn(|| {
+                let _gate = lock(&r.inner.gate);
+                panic!("scan failed while holding the gate");
+            });
+            assert!(scan.join().is_err());
+        });
+        ctl.release();
+        assert_eq!(r.removal_estimate(&repo, &[a.clone(), b], &a), 1);
     }
 
     #[test]

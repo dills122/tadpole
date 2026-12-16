@@ -330,6 +330,10 @@ fn normal_removal_refuses_what_it_should_and_changes_nothing() {
 
     let server = sb.server();
     let (_repo, ids) = enroll(&server, &main);
+    // A known positive estimate for #573, independent of concurrent list scans.
+    let (ctl, reporter) = crate::space_report::controlled::blocking(crate::space_report::CACHE_TTL);
+    ctl.release();
+    let server = server.with_space(Box::leak(Box::new(reporter)));
     let before = sb.git_state(&main);
 
     // Local files and unmerged work: skipped, kept for review. The preview names the data.
