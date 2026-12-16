@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::injected::IndexedConfig;
+use crate::injected::{IndexedConfig, Rejection};
 use crate::parse::{
     parse, parse_globals, unreproducible_flag, Globals, Parsed, Reason, WorktreeAdd,
 };
@@ -74,7 +74,14 @@ pub trait AddHandler {
     fn worktree_add(&self, ctx: &Context, add: &WorktreeAdd) -> Dispatch;
 
     /// Best-effort bookkeeping only, before handing an add to plain Git.
-    fn early_decline(&self, _ctx: &Context, _why: &'static str) {}
+    fn early_decline(
+        &self,
+        _ctx: &Context,
+        _why: &'static str,
+        _key: Option<&str>,
+        _add: Option<&WorktreeAdd>,
+    ) {
+    }
 
     /// A `worktree add` the parser leaves to Git carried a flag the clone backend
     /// cannot reproduce (`reason` is its delegation name, for example
@@ -104,7 +111,7 @@ pub enum Decision {
 pub fn explain(args: &[OsString], get_env: &dyn Fn(&str) -> Option<OsString>) -> Option<Reason> {
     match parse(args) {
         Parsed::Passthrough(reason) => Some(reason),
-        Parsed::WorktreeAdd { .. } => IndexedConfig::read(get_env).err(),
+        Parsed::WorktreeAdd { .. } => IndexedConfig::read(get_env).err().map(|r| r.reason),
     }
 }
 
@@ -139,11 +146,16 @@ pub fn decide(
         child_marker: pinned.child_marker.clone(),
         report: pinned.report.clone(),
     };
-    let decline = |reason, globals: Option<Globals>| {
-        let why = parse_decline(reason);
+    let decline = |rejection: Rejection, globals: Option<Globals>, add: Option<&WorktreeAdd>| {
+        let why = parse_decline(rejection.reason);
         pinned.report.set(Outcome::Declined { why });
         if let Some(globals) = globals {
-            handler.early_decline(&context(globals, IndexedConfig::default()), why);
+            handler.early_decline(
+                &context(globals, IndexedConfig::default()),
+                why,
+                rejection.key.as_deref(),
+                add,
+            );
         }
         Decision::Passthrough
     };
@@ -153,7 +165,7 @@ pub fn decide(
             let globals = || parse_globals(args).ok().map(|(g, _)| g);
             let indexed = match IndexedConfig::read(get_env) {
                 Ok(indexed) => indexed,
-                Err(reason) => return decline(reason, globals()),
+                Err(rejection) => return decline(rejection, globals(), None),
             };
             if let Some((globals, flag)) = unreproducible_flag(args) {
                 pinned.report.set(Outcome::Declined {
@@ -162,13 +174,13 @@ pub fn decide(
                 handler.unreproducible_flag(&context(globals, indexed), flag);
                 return Decision::Passthrough;
             }
-            return decline(Reason::UnsupportedAddForm, globals());
+            return decline(Reason::UnsupportedAddForm.into(), globals(), None);
         }
-        Parsed::Passthrough(reason) => return decline(reason, None),
+        Parsed::Passthrough(reason) => return decline(reason.into(), None, None),
     };
     let indexed = match IndexedConfig::read(get_env) {
         Ok(indexed) => indexed,
-        Err(reason) => return decline(reason, Some(globals)),
+        Err(rejection) => return decline(rejection, Some(globals), Some(&add)),
     };
     let ctx = context(globals, indexed);
     match handler.worktree_add(&ctx, &add) {

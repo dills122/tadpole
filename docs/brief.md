@@ -899,3 +899,7 @@ The owner chose option B of the read-only [#871](https://github.com/dills122/tad
 5. **Adopting lines of uncertain origin** (#869 and the owner's zsh line) is a separate follow-up, not part of this decision.
 
 This entry changes no frozen contract. The install record keeps layout numbers 1 and 2.
+
+## 2026-12-16 Owner decision on launcher settings and declined adds [S135]
+
+The owner authorized the [#890](https://github.com/dills122/tadpole/issues/890) follow-up to [#874](https://github.com/dills122/tadpole/issues/874) ([S135](sources.md)). Accept the additional settings Codex Desktop needs under a narrow rule, and leave other unapproved settings to plain Git. For a rejected key, record its name and the requested worktree path when known. Never record a config value. This supersedes the reason-only rule in S133 for rejected keys. The [scope and redaction rules](architecture/02-shim.md#indexed-settings-and-codex-desktop) are implementation choices.

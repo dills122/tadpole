@@ -815,13 +815,28 @@ fn indexed_config_absent_or_zero_still_allows_cloning() {
     }
 }
 
+fn check_forwarded_config<'a>(
+    side: &Side,
+    vars: &'a [(String, OsString)],
+) -> Vec<(&'a str, &'a OsString)> {
+    let wrapper = wrapper_git(side, None, "");
+    let mut script = String::from("#!/bin/sh\nset -u\n");
+    for (name, value) in vars {
+        script.push_str(&format!(
+            "[ \"${name}\" = '{}' ] || exit 90\n",
+            value.to_str().unwrap()
+        ));
+    }
+    script.push_str("exec /usr/bin/git \"$@\"\n");
+    fs::write(wrapper, script).unwrap();
+    vars.iter().map(|(k, v)| (k.as_str(), v)).collect()
+}
+
 #[test]
 fn indexed_config_reaches_every_git_child_even_with_dash_c() {
     let twin = Twin::new();
     twin.enable();
-    let wrapper = wrapper_git(&twin.shim, None, "");
     let mut vars = vec![("GIT_CONFIG_COUNT".to_string(), OsString::from("10"))];
-    let mut script = String::from("#!/bin/sh\nset -u\n");
     for i in 0..10 {
         let key = if i % 2 == 0 {
             format!("credential.https://site{i}.example.invalid.helper")
@@ -834,15 +849,7 @@ fn indexed_config_reaches_every_git_child_even_with_dash_c() {
             format!("opaque = {i}").into(),
         ));
     }
-    for (name, value) in &vars {
-        script.push_str(&format!(
-            "[ \"${name}\" = '{}' ] || exit 90\n",
-            value.to_str().unwrap()
-        ));
-    }
-    script.push_str("exec /usr/bin/git \"$@\"\n");
-    fs::write(wrapper, script).unwrap();
-    let env: Vec<_> = vars.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    let env = check_forwarded_config(&twin.shim, &vars);
     let (shim, plain) = twin.run_both(
         "repo",
         &["-c", "core.abbrev=10", "worktree", "add", "-d", "../wt"],
@@ -855,7 +862,36 @@ fn indexed_config_reaches_every_git_child_even_with_dash_c() {
 }
 
 #[test]
-fn indexed_config_declines_match_git_and_record_only_a_reason() {
+fn indexed_config_codex_desktop_replay() {
+    let twin = Twin::new();
+    twin.enable();
+    // Desktop appends two groups to the inherited count. All data here is synthetic.
+    let mut pairs = Vec::new();
+    for host in ["chatgpt.com", "chatgpt-staging.com"] {
+        let scope = format!("https://{host}/backend-api/codex/sites/git/");
+        pairs.extend([
+            (format!("credential.{scope}.helper"), ""),
+            (format!("credential.{scope}.helper"), "fake-sentinel"),
+            (format!("credential.{scope}.useHttpPath"), "true"),
+            (format!("http.{scope}.proactiveAuth"), "basic"),
+            (format!("http.{scope}.followRedirects"), "false"),
+        ]);
+    }
+    let mut vars = vec![("GIT_CONFIG_COUNT".to_string(), OsString::from("10"))];
+    for (i, (name, value)) in pairs.into_iter().enumerate() {
+        vars.push((format!("GIT_CONFIG_KEY_{i}"), name.into()));
+        vars.push((format!("GIT_CONFIG_VALUE_{i}"), value.into()));
+    }
+    let env = check_forwarded_config(&twin.shim, &vars);
+    let (shim, plain) = twin.run_both("repo", &["worktree", "add", "--detach", "../wt"], &env);
+    assert_eq!(shim, plain);
+    twin.assert_same_state("wt", "Codex Desktop");
+    assert_managed(&twin.shim, "wt", "Codex Desktop");
+    assert!(!format!("{:?}", twin.shim.spool()).contains("fake-sentinel"));
+}
+
+#[test]
+fn indexed_config_declines_match_git_and_record_safe_details() {
     let malformed = "malformed_injected_config";
     let denied = "injected_config_not_allowed";
     let key = ("GIT_CONFIG_KEY_0", "credential.https://site.invalid.helper");
@@ -895,11 +931,13 @@ fn indexed_config_declines_match_git_and_record_only_a_reason() {
     ];
     for name in [
         "test.unknown",
+        "x.0",
         "credential.helper",
         "http.extraHeader",
         "include.path",
         "core.hooksPath",
         "http.https://site.invalid.hooksPath",
+        "http.https://private-sentinel@site.invalid/path.hooksPath",
     ] {
         cases.push((denied, vec![count, ("GIT_CONFIG_KEY_0", name), value]));
     }
@@ -923,7 +961,30 @@ fn indexed_config_declines_match_git_and_record_only_a_reason() {
         assert_eq!(events.len(), 1, "{why}");
         assert_eq!(events[0]["kind"], "declined");
         assert_eq!(events[0]["why"], why);
-        assert!(events[0].get("path").is_none());
+        if why == denied {
+            assert_eq!(
+                events[0]["path"],
+                twin.shim.root.join("wt").to_str().unwrap()
+            );
+            let name = vars
+                .iter()
+                .rev()
+                .find(|(k, _)| k.starts_with("GIT_CONFIG_KEY_"))
+                .unwrap()
+                .1
+                .to_str()
+                .unwrap();
+            match name {
+                "x.0" => assert!(events[0].get("key").is_none()),
+                scoped if scoped.starts_with("http.https://") => {
+                    assert_eq!(events[0]["key"], "http.<scope>.hooksPath");
+                }
+                _ => assert_eq!(events[0]["key"], name),
+            }
+        } else {
+            assert!(events[0].get("path").is_none());
+            assert!(events[0].get("key").is_none());
+        }
         assert!(events[0].get("repo").is_none());
         assert!(events[0].get("launcher").is_none());
         for secret in ["private-sentinel", "site.invalid", "../wt"] {

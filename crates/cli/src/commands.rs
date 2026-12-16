@@ -1202,11 +1202,16 @@ pub fn doctor(
         for repo in &repos {
             if str_of(repo, "management") == "enabled"
                 && str_of(repo, "availability") == "available"
-                && attention.iter().any(|a| str_of(a, "kind") == "missed_coverage"
-                    && str_of(a, "repo_id") == str_of(repo, "id"))
+                && attention.iter().any(|a| {
+                    str_of(a, "kind") == "missed_coverage"
+                        && str_of(a, "repo_id") == str_of(repo, "id")
+                })
             {
-                if let Some(reason) = last_shim_decline(Path::new(str_of(repo, "common_dir"))) {
-                    lines.push(format!("The shim in {} passed an add to plain Git because of {reason}. The record does not identify the worktree.", str_of(repo, "display_name")));
+                if let Some(hint) = last_shim_decline(Path::new(str_of(repo, "common_dir"))) {
+                    lines.push(format!(
+                        "The shim in {} passed an add to plain Git because of {hint}",
+                        str_of(repo, "display_name")
+                    ));
                 }
             }
         }
@@ -1264,9 +1269,9 @@ pub fn doctor(
     Ok(finish(checks, code, crate::restart::ServiceState::Running))
 }
 
-/// Repository-level hint only. Read at most the two capped v1 spool files,
-/// newest complete line first. Never render text from an untrusted event.
-fn last_shim_decline(common: &Path) -> Option<&'static str> {
+/// Read at most the two capped v1 spool files, newest complete line first.
+/// A requested path does not establish that Git completed the add.
+fn last_shim_decline(common: &Path) -> Option<String> {
     use std::fs::{symlink_metadata, OpenOptions};
     use std::io::{Read, Seek, SeekFrom};
     use std::os::unix::fs::OpenOptionsExt;
@@ -1312,19 +1317,35 @@ fn last_shim_decline(common: &Path) -> Option<&'static str> {
                 if event["v"] != 1 || event["kind"] != "declined" {
                     return None;
                 }
-                match str_of(&event, "why") {
-                    "injected_config_not_allowed" => {
-                        Some("injected Git config outside the allowed list")
-                    }
-                    "malformed_injected_config" => {
-                        Some("incomplete or invalid injected Git config")
-                    }
-                    "redirected_environment" => Some("a Git environment override"),
-                    "unsupported_form" => Some("an unsupported worktree add form"),
-                    _ => None,
-                }
+                decline_hint(&event)
             })
         })
+}
+
+fn decline_hint(event: &Value) -> Option<String> {
+    let why = str_of(event, "why");
+    let reason = match why {
+        "injected_config_not_allowed" => "injected Git config outside the allowed list",
+        "malformed_injected_config" => "incomplete or invalid injected Git config",
+        "redirected_environment" => "a Git environment override",
+        "unsupported_form" => "an unsupported worktree add form",
+        _ => return None,
+    };
+    let mut hint = format!("{reason}.");
+    if why == "injected_config_not_allowed" {
+        // The spool is untrusted. Revalidate the name and quote the path for
+        // display only. Neither field is a command or a filesystem input.
+        if let Some(key) = tadpole_core::git::diagnostic_key_name(str_of(event, "key")) {
+            hint.push_str(&format!(" The first rejected key was {key}."));
+        }
+        let path = str_of(event, "path");
+        if Path::new(path).is_absolute() && path.len() <= 512 && !path.contains(char::is_control) {
+            hint.push_str(&format!(" The requested worktree was {path:?}."));
+            return Some(hint);
+        }
+    }
+    hint.push_str(" The record does not identify the worktree.");
+    Some(hint)
 }
 
 /// Does each available repository's marker file say what the registry says? The shim reads

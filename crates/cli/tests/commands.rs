@@ -577,6 +577,31 @@ fn doctor_reports_a_repository_hint_without_echoing_spool_text() {
         .stdout
         .contains("acme-web passed an add to plain Git because of injected Git config"));
     assert!(!run.stdout.contains("private-sentinel"));
+    assert!(run
+        .stdout
+        .contains("The record does not identify the worktree"));
+    let denied = |key: &str, path: &str| {
+        let event = json!({"v":1, "kind":"declined", "id":"2","at":2,
+            "why":"injected_config_not_allowed", "key":key, "path":path,
+            "value":"private-sentinel"});
+        std::fs::write(&events, format!("{event}\n")).unwrap();
+        let out = tadpole(&d.socket, &["doctor"], None).stdout;
+        assert!(!out.contains("private-sentinel"));
+        out
+    };
+    let detail = denied("http.<scope>.newSetting", "/tmp/a worktree");
+    assert!(detail.contains("http.<scope>.newSetting"), "{detail}");
+    assert!(detail.contains("/tmp/a worktree"));
+    assert!(!detail.contains("The record does not identify the worktree"));
+    let forged = denied(
+        "http.https://private-sentinel.secret",
+        "/tmp/\nprivate-sentinel\x1b",
+    );
+    assert!(forged.contains("The record does not identify the worktree"));
+    denied(
+        "core.hooksPath=private-sentinel",
+        "relative/private-sentinel",
+    );
     // Rotation is checked before the append. The newest whole line can
     // extend past 256 KiB and still explain a handoff after rotation.
     let crossing = format!(
