@@ -76,6 +76,8 @@ public struct SettingsPresentation: Equatable, Sendable {
     /// Nil until the service has answered: no number of our own is shown in its place.
     public let inactivityDays: Int?
     public let inactivityText: String
+    /// "1 repository uses its own number.", the part of `inactivityText` about per-repository numbers; nil when none.
+    public let overridesLine: String?
     public let lowSpaceMode: LowSpaceMode
     public let lowSpaceText: String
     public let volumes: [VolumeRow]
@@ -85,6 +87,10 @@ public struct SettingsPresentation: Equatable, Sendable {
     public let startup: StartupRow
     public let pausedText: String
     public let shimText: String
+    /// The Git shim's folded line: where it is, in a few words ("Installed in ~/.tadpole/shimbin").
+    public let shimSummary: String
+    /// The shim is not first on PATH, or not installed: the folded line carries a marker (owner decision 2026-12-15).
+    public let shimNeedsLook: Bool
     public let attention: [AttentionLine]
 
     public var attentionCount: Int { attention.count }
@@ -100,6 +106,12 @@ public struct SettingsPresentation: Equatable, Sendable {
         public let isOn: Bool
         public let canChange: Bool
         public let text: String
+
+        /// The one line under the switch (owner decision 2026-12-15); `text`, word for word, is behind its "?".
+        public var shortText: String {
+            guard canChange else { return text }
+            return isOn ? "Opens when you log in." : "Does not open when you log in."
+        }
 
         static func make(_ s: LoginItemState) -> StartupRow {
             switch s {
@@ -117,8 +129,9 @@ public struct SettingsPresentation: Equatable, Sendable {
 
     /// The state before anything has loaded.
     public static let empty = SettingsPresentation(
-        inactivityDays: nil, inactivityText: "", lowSpaceMode: .warn, lowSpaceText: "", volumes: [],
-        pausedRepos: [], pausedRows: [], startup: .make(.unavailable("")), pausedText: "", shimText: "", attention: [])
+        inactivityDays: nil, inactivityText: "", overridesLine: nil, lowSpaceMode: .warn, lowSpaceText: "", volumes: [],
+        pausedRepos: [], pausedRows: [], startup: .make(.unavailable("")), pausedText: "", shimText: "", shimSummary: "",
+        shimNeedsLook: false, attention: [])
 
     public static let bytesPerGB = 1_000_000_000
 
@@ -161,16 +174,18 @@ public struct SettingsPresentation: Equatable, Sendable {
         let pausedRepos = repos.filter { $0.management == .paused }.sorted { $0.displayName < $1.displayName }
         let paused = pausedRepos.map(\.displayName)
         let overrides = overrides.filter { $0.inactivityDays != nil }.count
+        let overridesLine = overrides > 0 ? "\(overrides) repositor\(overrides == 1 ? "y uses its" : "ies use their") own number." : nil
         let inactivityText: String = {
             guard let d = days else { return "" }
             return "A worktree with no activity for \(d) day\(d == 1 ? "" : "s") counts as idle."
-                + (overrides > 0 ? " \(overrides) repositor\(overrides == 1 ? "y uses its" : "ies use their") own number." : "")
-                + " Idle alone never makes a worktree ready to remove."
+                + (overridesLine.map { " " + $0 } ?? "")
+                + " " + idleNeverRemoves
         }()
 
         return SettingsPresentation(
             inactivityDays: days,
             inactivityText: inactivityText,
+            overridesLine: days == nil ? nil : overridesLine,
             lowSpaceMode: mode,
             lowSpaceText: lowSpaceText(mode),
             volumes: volumes,
@@ -181,6 +196,8 @@ public struct SettingsPresentation: Equatable, Sendable {
                 ? "No repository is paused."
                 : "Paused: new worktrees in \(paused.joined(separator: ", ")) use plain Git. Resume them from the repository list.",
             shimText: shimText(shim),
+            shimSummary: shimSummary(shim),
+            shimNeedsLook: shimNeedsLook(shim),
             attention: attentionLines(status: status, repos: repos, shim: shim, serviceDown: serviceDown))
     }
 
@@ -200,6 +217,26 @@ public struct SettingsPresentation: Equatable, Sendable {
             return "No Tadpole shim is installed, and none is on this app's PATH. " + shimCaveat
         }
     }
+
+    static func shimSummary(_ s: ShimState) -> String {
+        switch s {
+        case .first: return "First on this app's PATH"
+        case .notFirst: return "Not first on this app's PATH"
+        case .installed(let dir): return "Installed in \((dir as NSString).abbreviatingWithTildeInPath)"
+        case .notFound: return "Not installed"
+        }
+    }
+
+    static func shimNeedsLook(_ s: ShimState) -> Bool {
+        switch s {
+        case .first, .installed: return false
+        case .notFirst, .notFound: return true
+        }
+    }
+
+    /// The sentence that stays in sight under the idle-days stepper (owner decision 2026-12-15); `inactivityText`, word
+    /// for word, is under "Cleanup details".
+    public static let idleNeverRemoves = "Idle alone never makes a worktree ready to remove."
 
     static let shimCaveat =
         "This app checks its own PATH. A terminal or an agent program can have a different one."

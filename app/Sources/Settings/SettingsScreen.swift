@@ -35,25 +35,38 @@ public struct SettingsScreen: View {
             if let e = model.loginError {
                 InlineBanner(tone: .caution, message: e)
             }
+            // Everyday controls first (the service being down is said at their top, never folded) (owner decision 2026-12-15): start at login, idle days, the update check.
             if model.hasLoaded {
-                SettingsContentView(
+                SettingsEverydayView(
                     presentation: model.presentation, saved: model.saved, isSaving: model.isSaving,
-                    onResume: onResume, onStartAtLogin: { on in Task { await model.setStartAtLogin(on) } },
-                    onInactivityDays: { d in Task { await model.setInactivityDays(d) } },
-                    onMode: { m in Task { await model.setLowSpaceMode(m) } },
-                    onMinimum: { id, g in Task { await model.setMinimum(volumeId: id, gigabytes: g) } })
+                    onStartAtLogin: { on in Task { await model.setStartAtLogin(on) } },
+                    onInactivityDays: { d in Task { await model.setInactivityDays(d) } })
             } else if model.loadError == nil {
                 LoadingRow("Loading settings")
             }
             // Updates and Help and information need no service: shown even while it is down and the form could not load.
             if let updates {
-                Divider()
                 UpdatesSectionView(model: updates).frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let info {
-                Divider()
-                HelpInfoSectionView(presentation: info.helpInfo, open: { info.openLink(id: $0) })
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            Divider()
+            // The rest, each folded behind one line that says its current value.
+            VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                if model.hasLoaded {
+                    SettingsFoldedSections(
+                        presentation: model.presentation, saved: model.saved, isSaving: model.isSaving,
+                        isOpen: { model.isOpen($0) }, setOpen: { model.setOpen($0, $1) }, onResume: onResume,
+                        onMinimum: { id, g in Task { await model.setMinimum(volumeId: id, gigabytes: g) } })
+                }
+                if let updates {
+                    SettingsFold(.updateNote, summary: nil, marker: nil, isExpanded: open(.updateNote)) {
+                        UpdateNoteView(model: updates)
+                    }
+                }
+                if let info {
+                    SettingsFold(.help, summary: model.presentation.summary(.help), marker: nil, isExpanded: open(.help)) {
+                        HelpInfoSectionView(presentation: info.helpInfo, open: { info.openLink(id: $0) }, showsHeading: false)
+                    }
+                }
             }
             // About is always reachable, even while the service is down and the form could not load.
             if let onAbout {
@@ -63,26 +76,88 @@ public struct SettingsScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .updatedAt(model.lastUpdated)
     }
+
+    private func open(_ section: SettingsSection) -> Binding<Bool> {
+        Binding(get: { model.isOpen(section) }, set: { model.setOpen(section, $0) })
+    }
 }
 
-/// The pure content, so a render test needs no model or daemon.
+/// One folded section (owner decision 2026-12-15): its title, what it holds now in a few words, and a marker chip when
+/// something in it needs a look (never colour alone). Its content is inline, so its buttons and fields work with the
+/// keyboard and VoiceOver and its words can be selected.
+public struct SettingsFold<Content: View>: View {
+    let section: SettingsSection
+    let summary: String?
+    let marker: String?
+    let isExpanded: Binding<Bool>
+    let content: Content
+
+    public init(
+        _ section: SettingsSection, summary: String?, marker: String?, isExpanded: Binding<Bool>, @ViewBuilder content: () -> Content
+    ) {
+        self.section = section
+        self.summary = summary
+        self.marker = marker
+        self.isExpanded = isExpanded
+        self.content = content()
+    }
+
+    public var body: some View {
+        DisclosureGroup(isExpanded: isExpanded) {
+            VStack(alignment: .leading, spacing: UISpacing.betweenRows) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, UISpacing.scale[0])
+        } label: {
+            UIFlowLayout {
+                Text(section.title).font(UIType.font(.body).weight(.medium))
+                if let summary { Text(summary).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint) }
+                if let marker {
+                    StatusChip(StatusDescriptor(marker, symbol: "exclamationmark.triangle", tone: .caution, style: .chip))
+                }
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// A "?" beside a control: its longer explanation, which carries no button (the disclosure rule, 2026-12-15).
+struct SettingsHelpButton: View {
+    let label: String
+    let text: String
+    @State private var shows = false
+
+    var body: some View {
+        Button { shows.toggle() } label: {
+            Image(systemName: "questionmark.circle").foregroundStyle(UITextColor.hint)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(label)
+        .help(text)
+        .popover(isPresented: $shows, arrowEdge: .bottom) {
+            Text(text).uiExplanation().textSelection(.enabled)
+                .padding(UISpacing.scale[3])
+                .frame(width: 320, alignment: .leading)
+        }
+    }
+}
+
+/// The pure content, so a render test needs no model or daemon: the everyday controls, then the folded sections.
 public struct SettingsContentView: View {
     let presentation: SettingsPresentation
     let saved: SettingsField?
     /// A change is on its way to the service. The stepper waits: a click made now would be dropped.
     let isSaving: Bool
+    let isOpen: (SettingsSection) -> Bool
+    let setOpen: (SettingsSection, Bool) -> Void
     let onResume: (String) -> Void
     let onStartAtLogin: (Bool) -> Void
     let onInactivityDays: (Int) -> Void
     let onMode: (LowSpaceMode) -> Void
     let onMinimum: (String, Int?) -> Void
 
-    /// What is typed in a minimum field. A field starts with the saved value in it, so it reads as editable;
-    /// its button is enabled only when the text differs from what is saved and is a whole number.
-    @State private var minimumText: [String: String] = [:]
-
     public init(
         presentation: SettingsPresentation, saved: SettingsField? = nil, isSaving: Bool = false,
+        isOpen: @escaping (SettingsSection) -> Bool = { _ in false }, setOpen: @escaping (SettingsSection, Bool) -> Void = { _, _ in },
         onResume: @escaping (String) -> Void = { _ in }, onStartAtLogin: @escaping (Bool) -> Void = { _ in },
         onInactivityDays: @escaping (Int) -> Void = { _ in }, onMode: @escaping (LowSpaceMode) -> Void = { _ in },
         onMinimum: @escaping (String, Int?) -> Void = { _, _ in }
@@ -90,6 +165,8 @@ public struct SettingsContentView: View {
         self.presentation = presentation
         self.saved = saved
         self.isSaving = isSaving
+        self.isOpen = isOpen
+        self.setOpen = setOpen
         self.onResume = onResume
         self.onStartAtLogin = onStartAtLogin
         self.onInactivityDays = onInactivityDays
@@ -99,33 +176,16 @@ public struct SettingsContentView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-            cleanup
+            SettingsEverydayView(
+                presentation: presentation, saved: saved, isSaving: isSaving, onStartAtLogin: onStartAtLogin,
+                onInactivityDays: onInactivityDays)
             Divider()
-            lowSpace
-            Divider()
-            paused
-            Divider()
-            startup
-            Divider()
-            section("Git shim", presentation.shimText)
-            if presentation.isServiceDown {
-                Divider()
-                section("Tadpole service", ServiceGuidance.start + " " + ServiceGuidance.stop)
-            }
+            SettingsFoldedSections(
+                presentation: presentation, saved: saved, isSaving: isSaving, isOpen: isOpen, setOpen: setOpen,
+                onResume: onResume, onMinimum: onMinimum)
         }
         // No width of its own: the form fills the page's column like every other screen (FIX-PAGE-WIDTH).
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func section(_ title: String, _ text: String) -> some View {
-        UISection(title) { Text(text).uiExplanation().textSelection(.enabled) }
-    }
-
-    /// "Saved" beside the control the service last accepted a change for.
-    @ViewBuilder private func savedMark(_ field: SettingsField) -> some View {
-        if saved == field {
-            UIToneLabel("Saved", symbol: "checkmark", tone: .good, font: UIType.font(.subheadline))
-        }
     }
 
     /// A number field's button is enabled only when there is something to save: the text is a
@@ -144,73 +204,163 @@ public struct SettingsContentView: View {
     /// Clear waits for a running save for the same reason.
     static func canClearMinimum(isSaving: Bool) -> Bool { !isSaving }
 
-    // MARK: Cleanup
+    /// What the minimum field holds: what the person typed, else the saved value exactly (a minimum set from the command
+    /// line can be 1.6 GB; showing 2 would offer a value that cannot be saved over it).
+    static func fieldText(_ v: SettingsPresentation.VolumeRow, edited: String?) -> String {
+        edited ?? v.minimumFieldText ?? ""
+    }
+}
 
-    private var cleanup: some View {
-        UISection("Cleanup") {
-            if let days = presentation.inactivityDays {
-                HStack(spacing: UISpacing.betweenRows) {
-                    Stepper(
-                        "Flag a worktree as idle after \(days) day\(days == 1 ? "" : "s")",
-                        value: Binding(get: { days }, set: { onInactivityDays($0) }), in: SettingsPresentation.inactivityDaysRange)
-                        .disabled(isSaving)
-                    savedMark(.inactivityDays)
-                    Spacer(minLength: 0)
-                }
-                Text(presentation.inactivityText).uiExplanation()
-            } else {
-                Text("Waiting for the Tadpole service to say how many days.").uiExplanation()
-            }
+/// "Saved" beside the control the service last accepted a change for.
+struct SavedMark: View {
+    let saved: SettingsField?
+    let field: SettingsField
+
+    var body: some View {
+        if saved == field {
+            UIToneLabel("Saved", symbol: "checkmark", tone: .good, font: UIType.font(.subheadline))
         }
     }
+}
 
-    // MARK: Paused repositories
+/// The controls people change: start at login and the idle days, each with one short line (owner decision 2026-12-15).
+/// The service being down is said above them, never folded.
+public struct SettingsEverydayView: View {
+    let presentation: SettingsPresentation
+    let saved: SettingsField?
+    let isSaving: Bool
+    let onStartAtLogin: (Bool) -> Void
+    let onInactivityDays: (Int) -> Void
 
-    private var paused: some View {
-        UISection("Paused repositories") {
-            if presentation.pausedRows.isEmpty {
-                Text(presentation.pausedText).uiExplanation()
-            } else {
-                Text("New worktrees in these repositories use plain Git. Existing ones keep working.").uiExplanation()
-                ForEach(presentation.pausedRows) { r in
-                    HStack(spacing: UISpacing.betweenRows) {
-                        Text(r.name).font(UIType.font(.body).weight(.medium)).uiPathLine()
-                        Spacer(minLength: UISpacing.betweenRows)
-                        Button("Resume…") { onResume(r.id) }
-                            .accessibilityLabel("Resume \(r.name)")
-                    }
-                }
-            }
-        }
+    public init(
+        presentation: SettingsPresentation, saved: SettingsField?, isSaving: Bool, onStartAtLogin: @escaping (Bool) -> Void,
+        onInactivityDays: @escaping (Int) -> Void
+    ) {
+        self.presentation = presentation
+        self.saved = saved
+        self.isSaving = isSaving
+        self.onStartAtLogin = onStartAtLogin
+        self.onInactivityDays = onInactivityDays
     }
 
-    // MARK: Start at login
+    public var body: some View {
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
+            if presentation.isServiceDown {
+                InlineBanner(tone: .caution, message: ServiceGuidance.start + " " + ServiceGuidance.stop)
+            }
+            startup
+            cleanup
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     private var startup: some View {
-        UISection("Startup") {
+        VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
             HStack(spacing: UISpacing.betweenRows) {
                 Toggle(
                     "Start Tadpole at login",
                     isOn: Binding(get: { presentation.startup.isOn }, set: { onStartAtLogin($0) }))
                     .toggleStyle(.switch)
                     .disabled(!presentation.startup.canChange)
-                savedMark(.startAtLogin)
+                SavedMark(saved: saved, field: .startAtLogin)
+                if presentation.startup.shortText != presentation.startup.text {
+                    SettingsHelpButton(label: "About start at login", text: presentation.startup.text)
+                }
                 Spacer(minLength: 0)
             }
-            Text(presentation.startup.text).uiExplanation()
+            Text(presentation.startup.shortText).uiExplanation()
+        }
+    }
+
+    private var cleanup: some View {
+        VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+            if let days = presentation.inactivityDays {
+                HStack(spacing: UISpacing.betweenRows) {
+                    Stepper(
+                        "Flag a worktree as idle after \(days) day\(days == 1 ? "" : "s")",
+                        value: Binding(get: { days }, set: { onInactivityDays($0) }), in: SettingsPresentation.inactivityDaysRange)
+                        .disabled(isSaving)
+                    SavedMark(saved: saved, field: .inactivityDays)
+                    Spacer(minLength: 0)
+                }
+                Text(SettingsPresentation.idleNeverRemoves).uiExplanation()
+            } else {
+                Text("Waiting for the Tadpole service to say how many days.").uiExplanation()
+            }
+        }
+    }
+}
+
+/// What is changed rarely, each folded behind one line that says its current value (owner decision 2026-12-15). A
+/// section that needs a look (a volume below its minimum, the shim not first or missing) carries a marker and opens
+/// itself until the person folds it.
+public struct SettingsFoldedSections: View {
+    let presentation: SettingsPresentation
+    let saved: SettingsField?
+    let isSaving: Bool
+    let isOpen: (SettingsSection) -> Bool
+    let setOpen: (SettingsSection, Bool) -> Void
+    let onResume: (String) -> Void
+    let onMinimum: (String, Int?) -> Void
+
+    /// What is typed in a minimum field. A field starts with the saved value in it, so it reads as editable;
+    /// its button is enabled only when the text differs from what is saved and is a whole number.
+    @State private var minimumText: [String: String] = [:]
+
+    public init(
+        presentation: SettingsPresentation, saved: SettingsField?, isSaving: Bool, isOpen: @escaping (SettingsSection) -> Bool,
+        setOpen: @escaping (SettingsSection, Bool) -> Void, onResume: @escaping (String) -> Void,
+        onMinimum: @escaping (String, Int?) -> Void
+    ) {
+        self.presentation = presentation
+        self.saved = saved
+        self.isSaving = isSaving
+        self.isOpen = isOpen
+        self.setOpen = setOpen
+        self.onResume = onResume
+        self.onMinimum = onMinimum
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            fold(.lowSpace) { lowSpace }
+            fold(.paused) { paused }
+            if presentation.inactivityDays != nil {
+                fold(.cleanup) { Text(presentation.inactivityText).uiExplanation().textSelection(.enabled) }
+            }
+            fold(.shim) { Text(presentation.shimText).uiExplanation().textSelection(.enabled) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func fold<C: View>(_ section: SettingsSection, @ViewBuilder _ content: () -> C) -> some View {
+        SettingsFold(
+            section, summary: presentation.summary(section), marker: presentation.marker(section),
+            isExpanded: Binding(get: { isOpen(section) }, set: { setOpen(section, $0) }), content: content)
+    }
+
+    // MARK: Paused repositories
+
+    @ViewBuilder private var paused: some View {
+        if presentation.pausedRows.isEmpty {
+            Text(presentation.pausedText).uiExplanation()
+        } else {
+            Text("New worktrees in these repositories use plain Git. Existing ones keep working.").uiExplanation()
+            ForEach(presentation.pausedRows) { r in
+                HStack(spacing: UISpacing.betweenRows) {
+                    Text(r.name).font(UIType.font(.body).weight(.medium)).uiPathLine()
+                    Spacer(minLength: UISpacing.betweenRows)
+                    Button("Resume…") { onResume(r.id) }
+                        .accessibilityLabel("Resume \(r.name)")
+                }
+            }
         }
     }
 
     // MARK: Low free space
 
     private func minimum(_ v: SettingsPresentation.VolumeRow) -> String {
-        Self.fieldText(v, edited: minimumText[v.id])
-    }
-
-    /// What the minimum field holds: what the person typed, else the saved value exactly (a minimum set from the command
-    /// line can be 1.6 GB; showing 2 would offer a value that cannot be saved over it).
-    static func fieldText(_ v: SettingsPresentation.VolumeRow, edited: String?) -> String {
-        edited ?? v.minimumFieldText ?? ""
+        SettingsContentView.fieldText(v, edited: minimumText[v.id])
     }
 
     private func minimumValue(_ v: SettingsPresentation.VolumeRow) -> Int? {
@@ -218,7 +368,7 @@ public struct SettingsContentView: View {
     }
 
     private func canSetMinimum(_ v: SettingsPresentation.VolumeRow) -> Bool {
-        Self.canSetMinimum(minimum(v), saved: v.minimumGB, isSaving: isSaving)
+        SettingsContentView.canSetMinimum(minimum(v), saved: v.minimumGB, isSaving: isSaving)
     }
 
     private func setMinimum(_ v: SettingsPresentation.VolumeRow) {
@@ -227,42 +377,40 @@ public struct SettingsContentView: View {
         minimumText[v.id] = nil
     }
 
-    private var lowSpace: some View {
-        UISection("Low free space") {
-            // No mode picker: its decline choice promised protection nothing gives yet (issue #371). The stored
-            // setting and `onMode` stay, so the choice returns when the shim enforces it.
-            Text(presentation.lowSpaceText).uiExplanation()
-            ForEach(presentation.volumes) { v in
-                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    Text("\(v.name): \(v.freeText)").font(UIType.font(.body).weight(.medium)).uiPathLine()
-                    if v.isBelowMinimum {
-                        UIToneLabel(v.minimumText, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping()
-                    } else {
-                        Text(v.minimumText).uiExplanation()
-                    }
-                    HStack(spacing: UISpacing.betweenRows) {
-                        UINumberField(
-                            "Minimum free GB for \(v.name)",
-                            text: Binding(get: { minimum(v) }, set: { minimumText[v.id] = $0 }),
-                            placeholder: "e.g. 20", unit: "GB", onSubmit: { setMinimum(v) })
-                        Button("Set minimum") { setMinimum(v) }.disabled(!canSetMinimum(v))
-                            .accessibilityLabel(v.setMinimumLabel)
-                        if v.hasMinimum {
-                            Button("Clear") {
-                                guard Self.canClearMinimum(isSaving: isSaving) else { return }
-                                onMinimum(v.id, nil)
-                                minimumText[v.id] = nil
-                            }
-                            .disabled(!Self.canClearMinimum(isSaving: isSaving))
-                            .accessibilityLabel(v.clearMinimumLabel)
-                        }
-                        savedMark(.minimum(volumeId: v.id))
-                        Spacer(minLength: 0)
-                    }
+    @ViewBuilder private var lowSpace: some View {
+        // No mode picker: its decline choice promised protection nothing gives yet (issue #371). The stored
+        // setting and `onMode` stay, so the choice returns when the shim enforces it.
+        Text(presentation.lowSpaceText).uiExplanation()
+        ForEach(presentation.volumes) { v in
+            VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                Text("\(v.name): \(v.freeText)").font(UIType.font(.body).weight(.medium)).uiPathLine()
+                if v.isBelowMinimum {
+                    UIToneLabel(v.minimumText, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping()
+                } else {
+                    Text(v.minimumText).uiExplanation()
                 }
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel(v.name)
+                HStack(spacing: UISpacing.betweenRows) {
+                    UINumberField(
+                        "Minimum free GB for \(v.name)",
+                        text: Binding(get: { minimum(v) }, set: { minimumText[v.id] = $0 }),
+                        placeholder: "e.g. 20", unit: "GB", onSubmit: { setMinimum(v) })
+                    Button("Set minimum") { setMinimum(v) }.disabled(!canSetMinimum(v))
+                        .accessibilityLabel(v.setMinimumLabel)
+                    if v.hasMinimum {
+                        Button("Clear") {
+                            guard SettingsContentView.canClearMinimum(isSaving: isSaving) else { return }
+                            onMinimum(v.id, nil)
+                            minimumText[v.id] = nil
+                        }
+                        .disabled(!SettingsContentView.canClearMinimum(isSaving: isSaving))
+                        .accessibilityLabel(v.clearMinimumLabel)
+                    }
+                    SavedMark(saved: saved, field: .minimum(volumeId: v.id))
+                    Spacer(minLength: 0)
+                }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(v.name)
         }
     }
 }

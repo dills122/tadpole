@@ -216,10 +216,16 @@ public final class AppModel {
         return moved
     }
 
-    /// The Launchers page starts with every disclosure folded each time it is opened from another screen: nothing is
-    /// remembered (owner decision 2026-12-15). Re-selecting the page it is on keeps what the person opened.
+    /// The Launchers and Settings pages start with every disclosure folded each time they are opened from another
+    /// screen: nothing is remembered (owner decision 2026-12-15). Re-selecting the page it is on keeps what the person
+    /// opened.
     private func foldOnArrival(from: MainSection, moved: Bool) {
-        if moved, from != .launcherCoverage, workspace.section == .launcherCoverage { launchers.foldDetails() }
+        guard moved, from != workspace.section else { return }
+        switch workspace.section {
+        case .launcherCoverage: launchers.foldDetails()
+        case .settings: workspace.settings?.foldSections()
+        default: break
+        }
     }
 
     /// `navigate(to:)`, then waits for the section's first load.

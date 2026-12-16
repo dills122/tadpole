@@ -454,6 +454,8 @@ Changes from today, each deliberate: a one-sentence purpose first; "your worktre
 
 #### 4.6.9 Settings
 
+> **Layout superseded 2026-12-15 (owner decision; recorded in [the brief](../brief.md) by [#872](https://github.com/dills122/tadpole/pull/872)).** Settings shows its everyday controls first, each with one short line: start at login, the idle days and the daily update check. The rarely changed parts (low free space, paused repositories, cleanup details, the Git shim, what an update check sends, help and information) are each folded behind one line that says their current value. They start folded each time the page is opened. A part that needs a look (a volume below its minimum, the shim not first or missing) carries a marker and opens itself. The service being down and errors are said above everything. Every sentence is kept word for word. The form below is kept as the record of the earlier layout.
+
 A grouped `Form` in the window (not a separate `Settings` scene, see F16 and question 6.2), in the order of what people change. Few settings, good defaults (F6).
 
 ```

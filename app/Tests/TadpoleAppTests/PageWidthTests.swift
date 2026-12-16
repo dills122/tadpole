@@ -156,6 +156,10 @@ final class PageWidthTests: XCTestCase {
     func testSettingsUsesTheFullWidthAtEveryWindowWidth() async throws {
         let model = makeWindowTestModel()
         await model.open(section: .settings)
+        // Folded (owner decision 2026-12-15) the page fits the window; with every section open it is taller again, so
+        // the legacy scroller still has to sit beside the column.
+        let settings = try XCTUnwrap(model.workspace.settings)
+        for section in SettingsSection.allCases { settings.setOpen(section, true) }
         for (style, scroller) in [(NSScroller.Style.overlay, CGFloat(0)), (.legacy, ScrollerStyle.legacyWidth)] {
             try await ScrollerStyle.with(style) {
                 for width in Self.widths {
