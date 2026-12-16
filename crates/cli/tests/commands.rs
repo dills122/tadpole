@@ -3,6 +3,7 @@
 mod support;
 
 use serde_json::{json, Value};
+use std::fs;
 use support::{golden, tadpole, tadpole_with, Daemon};
 
 fn params_of_golden(name: &str) -> Value {
@@ -729,4 +730,39 @@ fn a_daemon_that_cannot_list_worktrees_leaves_a_clean_not_found() {
         "{}",
         run.stderr
     );
+}
+
+// #869 item 4: `doctor --shells` labels the zsh row with the file zsh reads under $ZDOTDIR.
+#[test]
+fn doctor_shells_labels_the_zsh_row_with_the_zdotdir_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let zdotdir = tmp.path().join("zdotdir");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&zdotdir).unwrap();
+    let socket = tmp.path().join("none.sock");
+    let env = [("HOME", home.as_os_str()), ("ZDOTDIR", zdotdir.as_os_str())];
+    let want = zdotdir.join(".zprofile").display().to_string();
+    let home_profile = home.join(".zprofile").display().to_string();
+
+    let json = tadpole_with(&socket, &["doctor", "--shells", "--json"], None, &env, None);
+    assert_eq!(json.code, 0, "{}{}", json.stdout, json.stderr);
+    let doc = json.json();
+    let zsh = doc["shells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["shell"] == "zsh")
+        .unwrap_or_else(|| panic!("no zsh row in {doc}"));
+    assert_eq!(zsh["file"], want, "{doc}");
+
+    let text = tadpole_with(&socket, &["doctor", "--shells"], None, &env, None);
+    assert_eq!(text.code, 0, "{}{}", text.stdout, text.stderr);
+    let row = text
+        .stdout
+        .lines()
+        .find(|l| l.trim_start().starts_with("zsh  "))
+        .unwrap_or_else(|| panic!("no zsh row in\n{}", text.stdout));
+    assert!(row.contains(&want), "{}", text.stdout);
+    assert!(!row.contains(&home_profile), "{}", text.stdout);
 }

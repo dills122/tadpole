@@ -248,6 +248,18 @@ fn no_service_is_a_fact_not_a_failure_and_the_service_is_not_started() {
     );
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("not running"), "{}", run.stdout);
+    // #790/#869: the shim stays active in enrolled repositories, so do not claim plain Git.
+    assert!(
+        !run.stdout.contains("plain Git keeps working"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("the shim is still active in enrolled repositories"),
+        "{}",
+        run.stdout
+    );
     assert!(run.stdout.contains("no install record"), "{}", run.stdout);
     assert!(!socket.exists(), "the report must not start a service");
 }
