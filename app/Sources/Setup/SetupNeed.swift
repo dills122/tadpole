@@ -27,22 +27,43 @@ enum SemanticVersion {
     static func isOlder(_ a: String, than b: String) -> Bool { compare(a, b) == .orderedAscending }
 
     static func compare(_ a: String, _ b: String) -> ComparisonResult {
-        let (coreA, preA) = split(a), (coreB, preB) = split(b)
-        let core = coreA.compare(coreB, options: .numeric)
+        let x = split(a), y = split(b)
+        let core = x.core.compare(y.core, options: .numeric)
         if core != .orderedSame { return core }
-        switch (preA, preB) {
+        let pre: ComparisonResult
+        switch (x.pre, y.pre) {
+        case (nil, nil): pre = .orderedSame
+        case (nil, _): pre = .orderedDescending
+        case (_, nil): pre = .orderedAscending
+        case (let p?, let q?): pre = comparePreRelease(p, q)
+        }
+        if pre != .orderedSame { return pre }
+        // A rehearsal (`-rc<N>`, docs/release.md) sorts before the same version without it; rc numbers are numeric.
+        switch (x.rc, y.rc) {
+        case (let m?, let n?): return m == n ? .orderedSame : (m < n ? .orderedAscending : .orderedDescending)
+        case (_?, nil): return .orderedAscending
+        case (nil, _?): return .orderedDescending
         case (nil, nil): return .orderedSame
-        case (nil, _): return .orderedDescending
-        case (_, nil): return .orderedAscending
-        case (let x?, let y?): return comparePreRelease(x, y)
         }
     }
 
-    private static func split(_ version: String) -> (core: String, pre: [Substring]?) {
+    private static func split(_ version: String) -> (core: String, pre: [Substring]?, rc: Int?) {
         let noBuild = version.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)[0]
-        let parts = noBuild.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        // Strip a trailing `-rc<digits>` (as scripts/appcast-ci.sh's rehearsal rule does) before the SemVer split.
+        var text = noBuild
+        var rc: Int?
+        if let dash = text.lastIndex(of: "-"), dash > text.startIndex {
+            let tail = text[text.index(after: dash)...]
+            let digits = tail.dropFirst(2)
+            if tail.hasPrefix("rc"), !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+               let number = Int(digits) {
+                text = text[..<dash]
+                rc = number
+            }
+        }
+        let parts = text.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
         let pre = parts.count > 1 ? parts[1].split(separator: ".", omittingEmptySubsequences: false) : nil
-        return (String(parts[0]), pre)
+        return (String(parts[0]), pre, rc)
     }
 
     private static func comparePreRelease(_ a: [Substring], _ b: [Substring]) -> ComparisonResult {

@@ -868,8 +868,22 @@ The owner approved both fixes from [#848](https://github.com/dills122/tadpole/is
 
 **Implementation choice.** Apply the same limit to repository selection in inherited mode. [inferred] All calls to `honor_repo_env` at `6f9f1b78` are in tests. The [clone engine](../crates/core/src/clone/backend.rs) forwards parsed `-c` options explicitly after filtering.
 
-## 2026-12-15 Owner decision on indexed Git config in the shim [S132]
+## 2026-12-15 Owner decisions: a lighter Launchers page and Settings page [S132]
 
-The owner approved a narrow allowlist and logging for [#874](https://github.com/dills122/tadpole/issues/874) ([S132](sources.md)). A supported add may proceed with validated URL-scoped credential and HTTP settings. Keep those settings intact for Git. Leave malformed or unapproved settings and repository redirects to plain Git. Record a reason for early handoffs without recording the settings or arguments.
+After using alpha.4-rc1 the owner said the Launchers and Settings pages carry too much text and data at once ("break it down in sections and have some hidden either by a show more or another way"). A design review (worker session treepool-554, mockups kept outside Git) proposed two layouts for each page with five questions. The owner chose the recommended answers ([S132](sources.md)):
+
+1. **Launchers: one list (variant A).** Each program is listed once. Its row has its name, its state, what the service saw, one short line and at most one button. Every other sentence and button (Undo… included, which still opens the same dry-run confirm sheet) goes in an inline "Details" disclosure on the row. The old second list ("Programs", under the question heading) is merged into these rows. Programs that cannot be set up from the page (not installed, inside another app, not supported yet) are folded under "Other programs". This replaces the "Show programs that are not installed" checkbox and keeps owner answer L5 (hidden unless asked for).
+2. **Settings: everyday controls first, the rest folded (variant B).** The everyday controls stay visible. The rarely changed sections fold behind lines that show their current value. Every section starts folded each time and nothing is remembered.
+3. **Disclosure rule.** Anything with a button or a warning goes in an inline disclosure (keyboard, VoiceOver, selectable text). A "?" popover is used only for a page or section explanation that has no button.
+4. **Undo… moves into the row's Details** on the Launchers page.
+5. **Wording.** Short lines replace long ones on screen. The long text is kept word for word one click away, and no sentence is deleted. The question heading "Which programs make your worktrees, and does Tadpole see them?" is dropped. The owner-approved footnote ("Covered means…", [app-ui 4.6.8](design/app-ui.md)) and the Orchestrator relaunch warning (L6) stay on screen word for word.
+
+**Safety rule kept.** Every safety warning stays on screen, or one click away with a marker on the folded line. Examples are the service being down, a read error, the relaunch warning, "assume it bypasses Tadpole" and a volume below its minimum.
+
+**What this does not change.** No program, sheet, schema or setting changes. The Set Up, Undo and Review shells sheets are as they were. The decisions are built in two pull requests, one per page, each held for the owner's visual review in rc2. [unverified] on a real Mac until that review.
+
+## 2026-12-15 Owner decision on indexed Git config in the shim [S133]
+
+The owner approved a narrow allowlist and logging for [#874](https://github.com/dills122/tadpole/issues/874) ([S133](sources.md)). A supported add may proceed with validated URL-scoped credential and HTTP settings. Keep those settings intact for Git. Leave malformed or unapproved settings and repository redirects to plain Git. Record a reason for early handoffs without recording the settings or arguments.
 
 This supersedes the shim's blanket refusal when `GIT_CONFIG_COUNT` was set. The [core runner decision](#2026-12-14-owner-decision-on-the-git-child-environment-s131) still applies. The specific names and count limit are [implementation choices](architecture/02-shim.md#indexed-settings-and-codex-desktop).

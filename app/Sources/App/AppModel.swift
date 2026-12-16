@@ -210,14 +210,26 @@ public final class AppModel {
     @discardableResult
     public func navigate(to target: MainSection) -> Bool {
         personAsked()
-        return workspace.navigate(to: target)
+        let from = workspace.section
+        let moved = workspace.navigate(to: target)
+        foldOnArrival(from: from, moved: moved)
+        return moved
+    }
+
+    /// The Launchers page starts with every disclosure folded each time it is opened from another screen: nothing is
+    /// remembered (owner decision 2026-12-15). Re-selecting the page it is on keeps what the person opened.
+    private func foldOnArrival(from: MainSection, moved: Bool) {
+        if moved, from != .launcherCoverage, workspace.section == .launcherCoverage { launchers.foldDetails() }
     }
 
     /// `navigate(to:)`, then waits for the section's first load.
     @discardableResult
     public func open(section target: MainSection) async -> Bool {
         personAsked()
-        return await workspace.open(section: target)
+        let from = workspace.section
+        let moved = await workspace.open(section: target)
+        foldOnArrival(from: from, moved: moved)
+        return moved
     }
 
     /// A repository row's deep link: opens that repository in the window, on its worktrees unless

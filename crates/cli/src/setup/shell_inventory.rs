@@ -416,12 +416,19 @@ pub(crate) fn profiles(home: &Path) -> Vec<Profile> {
 }
 
 fn profiles_from(home: &Path, sources: &Sources) -> Vec<Profile> {
+    // zsh reads its startup files from $ZDOTDIR when set, so label the file it reads (#869).
+    let zsh_dir = sources.zdotdir.as_ref().filter(|p| p.as_path() != home);
     rows(home, sources, &Selection::All)
         .into_iter()
         .filter_map(|row| {
+            let shell = Shell::from_name(&row.name)?;
+            let file = match (shell, zsh_dir) {
+                (Shell::Zsh, Some(dir)) => dir.join(".zprofile"),
+                _ => row.file?,
+            };
             Some(Profile {
-                shell: Shell::from_name(&row.name)?,
-                file: row.file?,
+                shell,
+                file,
                 present: match row.action {
                     Action::Present => Some(true),
                     Action::Create | Action::Append => Some(false),

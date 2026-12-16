@@ -586,6 +586,16 @@ fn list_all_includes_the_programs_that_are_not_installed() {
     assert_eq!(cursor["installed"], false);
 }
 
+/// The app offers its shell review (Review shells…, #807) only when the list says which shell plan it speaks (#868):
+/// both the default list and `--all` carry it.
+#[test]
+fn list_json_carries_the_shell_plan_version_the_app_reads() {
+    for all in [false, true] {
+        let out = list_with(&mac(), seen(&[]), all).unwrap();
+        assert_eq!(out.json["shell_plan_version"], json!(1), "all: {all}");
+    }
+}
+
 #[test]
 fn list_puts_unsupported_programs_under_found_not_supported_yet() {
     let out = list_with(&mac(), seen(&[]), false).unwrap();
