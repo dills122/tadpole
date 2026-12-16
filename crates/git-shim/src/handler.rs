@@ -217,7 +217,13 @@ impl AddHandler for CloneHandler {
         }
     }
 
-    fn early_decline(&self, ctx: &Context, why: &'static str) {
+    fn early_decline(
+        &self,
+        ctx: &Context,
+        why: &'static str,
+        key: Option<&str>,
+        add: Option<&WorktreeAdd>,
+    ) {
         let dir = ctx.globals.base_dir(&ctx.cwd);
         let mut cmd = git_read(ctx, &dir);
         // A malformed count can prevent even rev-parse from starting. Ignore
@@ -230,11 +236,12 @@ impl AddHandler for CloneHandler {
         }
         if let Some((common, _)) = read_repo_facts(ctx, cmd) {
             if read_marker(&common) == Marker::Enabled {
-                spool::record(
-                    &common,
-                    &Outcome::Declined { why },
-                    &spool::Launcher::current(),
-                );
+                let path = if why == "injected_config_not_allowed" {
+                    add.and_then(|add| absolute_path(&dir, &add.path))
+                } else {
+                    None
+                };
+                spool::record_early_decline(&common, why, key, path.as_deref());
             }
         }
     }

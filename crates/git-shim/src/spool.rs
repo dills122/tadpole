@@ -135,17 +135,64 @@ fn last_component(path: &str) -> Option<String> {
 /// Appends the line for `outcome` to the spool of the repository whose Git
 /// common directory is `common`. Every failure is dropped.
 pub fn record(common: &Path, outcome: &Outcome, launcher: &Launcher) {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    if let Some(line) = build_line(common, outcome, launcher, now_ms, std::process::id(), seq) {
+    let (now_ms, pid, seq) = stamp();
+    if let Some(line) = build_line(common, outcome, launcher, now_ms, pid, seq) {
         append(&common.join("tadpole").join("spool"), line.as_bytes());
     }
 }
 
+fn stamp() -> (u128, u32, u32) {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    (now_ms, std::process::id(), seq)
+}
+
 /// Per-process counter: two events of one process never share an id.
 static SEQ: AtomicU32 = AtomicU32::new(0);
+
+fn header(kind: &str, now_ms: u128, pid: u32, seq: u32) -> String {
+    let mut out = String::with_capacity(512);
+    out.push_str("{\"v\":1,\"id\":");
+    string(&mut out, &format!("{now_ms}-{pid}-{seq}"));
+    out.push_str(&format!(",\"at\":{}", now_ms / 1000));
+    out.push_str(",\"kind\":");
+    string(&mut out, kind);
+    out
+}
+
+/// The spool location identifies the repository. Never persist a redirect
+/// (such as GIT_DIR) or launcher metadata on an early handoff.
+pub(crate) fn record_early_decline(
+    common: &Path,
+    why: &'static str,
+    key: Option<&str>,
+    path: Option<&Path>,
+) {
+    let (now_ms, pid, seq) = stamp();
+    let mut out = header("declined", now_ms, pid, seq);
+    out.push_str(",\"why\":");
+    string(&mut out, why);
+    if why == "injected_config_not_allowed" {
+        if let Some(name) = key {
+            out.push_str(",\"key\":");
+            string(&mut out, name);
+        }
+        // A truncated path could name a different worktree.
+        if let Some(path) = path
+            .and_then(Path::to_str)
+            .filter(|s| s.len() <= MAX_STR && !s.contains(char::is_control))
+        {
+            out.push_str(",\"path\":");
+            string(&mut out, path);
+        }
+    }
+    out.push_str("}\n");
+    if out.len() <= MAX_LINE {
+        append(&common.join("tadpole").join("spool"), out.as_bytes());
+    }
+}
 
 /// The finished line (with its newline), or `None` if it would exceed
 /// [`MAX_LINE`]. `now_ms` is unix milliseconds.
@@ -163,12 +210,7 @@ pub fn build_line(
         Outcome::Declined { .. } => "declined",
         Outcome::Failed { .. } => "failed",
     };
-    let mut out = String::with_capacity(512);
-    out.push_str("{\"v\":1,\"id\":");
-    string(&mut out, &format!("{now_ms}-{pid}-{seq}"));
-    out.push_str(&format!(",\"at\":{}", now_ms / 1000));
-    out.push_str(",\"kind\":");
-    string(&mut out, kind);
+    let mut out = header(kind, now_ms, pid, seq);
     // The spool location identifies the repository. An early pass-through
     // must not persist a redirect (such as GIT_DIR) or any launcher paths.
     if let Outcome::Declined { why } = outcome {

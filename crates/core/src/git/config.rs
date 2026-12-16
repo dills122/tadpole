@@ -6,6 +6,25 @@ use std::path::Path;
 use super::command::{parse_err, split_nul, text, RunOpts};
 use super::{Git, GitError};
 
+/// A bounded display name for an untrusted Git key. A subsection can be
+/// arbitrary data (including a URL with credentials), so never copy it.
+/// Shared by the spool writer and reader, which must distrust the file.
+pub fn diagnostic_key_name(key: &str) -> Option<String> {
+    let (section, rest) = key.split_once('.')?;
+    let (separator, name) = match rest.rsplit_once('.') {
+        Some((_, name)) => (".<scope>.", name),
+        None => (".", rest),
+    };
+    let valid = |part: &str| {
+        (1..=64).contains(&part.len())
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    if !valid(section) || !valid(name) || !name.as_bytes()[0].is_ascii_alphabetic() {
+        return None;
+    }
+    Some(format!("{section}{separator}{name}"))
+}
+
 /// Which config file an entry came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigScope {
@@ -135,6 +154,29 @@ mod tests {
     use super::super::testutil::{Scratch, TestRepo};
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn diagnostic_key_names_never_include_subsections_or_assignments() {
+        for key in ["core.hooksPath", "http.<scope>.followRedirects"] {
+            assert_eq!(diagnostic_key_name(key).as_deref(), Some(key));
+        }
+        assert_eq!(
+            diagnostic_key_name("http.https://user@host.invalid/private.extraHeader").as_deref(),
+            Some("http.<scope>.extraHeader")
+        );
+        for key in [
+            "key",
+            "core.",
+            ".key",
+            "x.y=z",
+            "foo.\nbar",
+            "x.\x1b[1m",
+            "x.0",
+        ] {
+            assert!(diagnostic_key_name(key).is_none());
+        }
+        assert!(diagnostic_key_name(&format!("core.{}", "a".repeat(65))).is_none());
+    }
 
     #[test]
     fn last_entry_wins_for_a_repeated_key() {

@@ -41,7 +41,7 @@ mod worktree;
 pub use attr::{Attr, AttrEntry, AttrSource};
 pub(crate) use command::{wait_or_cancel_polling, Waited};
 pub use command::{Git, GitError, DEFAULT_GIT_PROGRAM, REPO_ENV_VARS};
-pub use config::{ConfigEntry, ConfigScope, EffectiveConfig};
+pub use config::{diagnostic_key_name, ConfigEntry, ConfigScope, EffectiveConfig};
 pub use rev::RepoPaths;
 pub use status::{
     BranchInfo, Status, StatusCode, StatusEntry, StatusOptions, SubmoduleState, UntrackedMode,
