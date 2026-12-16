@@ -93,6 +93,8 @@ pub enum Reason {
     UnsupportedAddForm,
     /// Repository-local variables in the environment may redirect Git.
     RedirectedEnvironment,
+    InjectedConfigNotAllowed,
+    MalformedInjectedConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,7 +115,7 @@ const HARMLESS_FLAGS: &[&str] = &[
 
 /// The global options before the subcommand: `Ok((globals, index of the
 /// subcommand))`, or why they are not ours.
-fn parse_globals(args: &[OsString]) -> Result<(Globals, usize), Reason> {
+pub(crate) fn parse_globals(args: &[OsString]) -> Result<(Globals, usize), Reason> {
     let mut globals = Globals::default();
     let mut i = 0;
     while i < args.len() {

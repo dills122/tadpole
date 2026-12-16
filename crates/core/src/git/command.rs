@@ -126,7 +126,7 @@ enum EnvMode {
 
 /// Handle on one pinned Git binary plus the environment policy for its children.
 /// Cheap to clone. Holds no process state.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Git {
     program: PathBuf,
     mode: EnvMode,
@@ -137,6 +137,15 @@ pub struct Git {
     extra_env: Vec<(OsString, OsString)>,
     /// Stops every run of this handle. See [`Git::with_cancel`].
     cancel: Option<Arc<AtomicBool>>,
+}
+
+// Both environment lists can contain credentials.
+impl fmt::Debug for Git {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Git")
+            .field("program", &self.program)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Git {
@@ -189,6 +198,14 @@ impl Git {
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.extra_env.push((key.into(), value.into()));
         self
+    }
+
+    /// Only explicit overrides survive the caller config scrub. The clone
+    /// backend must not overwrite a shim-validated block when forwarding -c.
+    pub(crate) fn has_explicit_config_count(&self) -> bool {
+        self.extra_env
+            .iter()
+            .any(|(name, _)| name == "GIT_CONFIG_COUNT")
     }
 
     /// Replaces the environment treated as the caller's, instead of reading

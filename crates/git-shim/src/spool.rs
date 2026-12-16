@@ -169,6 +169,24 @@ pub fn build_line(
     out.push_str(&format!(",\"at\":{}", now_ms / 1000));
     out.push_str(",\"kind\":");
     string(&mut out, kind);
+    // The spool location identifies the repository. An early pass-through
+    // must not persist a redirect (such as GIT_DIR) or any launcher paths.
+    if let Outcome::Declined { why } = outcome {
+        if matches!(
+            *why,
+            "injected_config_not_allowed"
+                | "malformed_injected_config"
+                | "redirected_environment"
+                | "unsupported_form"
+                | "not_utf8"
+                | "path_form"
+        ) {
+            out.push_str(",\"why\":");
+            string(&mut out, why);
+            out.push_str("}\n");
+            return Some(out);
+        }
+    }
     out.push_str(",\"repo\":");
     string(&mut out, &common.to_string_lossy());
     out.push_str(",\"launcher\":{\"label\":");

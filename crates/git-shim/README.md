@@ -31,7 +31,9 @@ values, and checkout of an existing branch (`add <path> <branch>`,
 Orchestrator's second shape). Also any invocation
 with a repository-redirecting variable set (`GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, object-store variables, `GIT_NAMESPACE`,
-`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`).
+`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG`). Indexed config must pass the
+[URL-scoped allowlist](../../docs/architecture/02-shim.md#indexed-settings-and-codex-desktop).
+An enabled repository can record an early handoff reason in its spool.
 
 A handler may also decline (`Dispatch::Passthrough`). It must do so before it
 mutates anything.

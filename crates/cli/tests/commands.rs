@@ -551,6 +551,52 @@ fn inventory_with_no_repositories_says_how_to_start() {
 }
 
 #[test]
+fn doctor_reports_a_repository_hint_without_echoing_spool_text() {
+    let d = Daemon::start();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut list = golden("repos.list.response")["result"].clone();
+    list["repos"][0]["common_dir"] = json!(tmp.path());
+    d.override_result("repos.list", list);
+    let dir = tmp.path().join("tadpole/spool");
+    std::fs::create_dir_all(&dir).unwrap();
+    let events = dir.join("events.jsonl");
+    let line = |why| json!({"v":1, "kind":"declined", "id":"1", "at":1, "why":why}).to_string();
+    std::fs::write(
+        &events,
+        format!(
+            "{}\n{}\n{}",
+            line("injected_config_not_allowed"),
+            line("private-sentinel"),
+            line("malformed_injected_config")
+        ),
+    )
+    .unwrap();
+    let run = tadpole(&d.socket, &["doctor"], None);
+    assert_eq!(run.code, 5);
+    assert!(run
+        .stdout
+        .contains("acme-web passed an add to plain Git because of injected Git config"));
+    assert!(!run.stdout.contains("private-sentinel"));
+    // Rotation is checked before the append. The newest whole line can
+    // extend past 256 KiB and still explain a handoff after rotation.
+    let crossing = format!(
+        "{}\n{}\n",
+        "x".repeat(256 * 1024 - 10),
+        line("malformed_injected_config")
+    );
+    std::fs::write(&events, crossing).unwrap();
+    std::fs::rename(&events, dir.join("events.old.jsonl")).unwrap();
+    assert!(tadpole(&d.socket, &["doctor"], None)
+        .stdout
+        .contains("incomplete or invalid injected Git config"));
+    std::fs::rename(dir.join("events.old.jsonl"), dir.join("other")).unwrap();
+    std::os::unix::fs::symlink("other", events).unwrap();
+    assert!(!tadpole(&d.socket, &["doctor"], None)
+        .stdout
+        .contains("injected Git config"));
+}
+
+#[test]
 fn doctor_reports_attention_and_exits_5() {
     let d = Daemon::start();
     let run = tadpole(&d.socket, &["doctor"], None);

@@ -882,6 +882,12 @@ After using alpha.4-rc1 the owner said the Launchers and Settings pages carry to
 
 **What this does not change.** No program, sheet, schema or setting changes. The Set Up, Undo and Review shells sheets are as they were. The decisions are built in two pull requests, one per page, each held for the owner's visual review in rc2. [unverified] on a real Mac until that review.
 
+## 2026-12-15 Owner decision on indexed Git config in the shim [S133]
+
+The owner approved a narrow allowlist and logging for [#874](https://github.com/dills122/tadpole/issues/874) ([S133](sources.md)). A supported add may proceed with validated URL-scoped credential and HTTP settings. Keep those settings intact for Git. Leave malformed or unapproved settings and repository redirects to plain Git. Record a reason for early handoffs without recording the settings or arguments.
+
+This supersedes the shim's blanket refusal when `GIT_CONFIG_COUNT` was set. The [core runner decision](#2026-12-14-owner-decision-on-the-git-child-environment-s131) still applies. The specific names and count limit are [implementation choices](architecture/02-shim.md#indexed-settings-and-codex-desktop).
+
 ## 2026-12-15 Owner decision: shell lines after an alpha.3 upgrade (#871) [S134]
 
 The owner chose option B of the read-only [#871](https://github.com/dills122/tadpole/issues/871) design options ([S134](sources.md)), and that their own hand-added zsh line is removed by hand before rc2 so that setup places it.
