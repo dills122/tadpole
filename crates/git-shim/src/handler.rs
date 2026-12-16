@@ -524,17 +524,18 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     // complete: ask Git which file it would run from this directory (nothing is
     // changed yet), and hand the request to plain Git on any doubt.
     // The hook's `GIT_PREFIX` is read here too, for the same reason.
-    let mut recovery_backend = None;
+    let mut maintenance_git = ctx.git();
     let hook = match backend.resolve_post_checkout(&dir, &ctx.globals.config) {
         HookLookup::Absent => None,
-        HookLookup::Disabled => {
+        HookLookup::Disabled { registration_root } => {
+            opts.registration_root = registration_root;
             // Recovery refreshes an earlier index before create applies its -c
             // options. Git can run an FSMonitor script outside hooksPath, so
             // force a full scan for this repair. Never forward caller scripts.
-            recovery_backend = Some(make_backend(ctx.git().env(
+            maintenance_git = maintenance_git.env(
                 "GIT_CONFIG_PARAMETERS",
                 "'core.hooksPath'='/dev/null' 'core.fsmonitor'='false'",
-            )));
+            );
             None
         }
         HookLookup::Found(file) => match show_prefix(ctx, &dir) {
@@ -559,10 +560,7 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     // failure) is finished or rolled back before this one starts, so a retry
     // meets a settled repository. Best effort and silent: it never changes what
     // Git is told, and an operation that cannot be proven safe stays reported.
-    let _ = recovery_backend
-        .as_ref()
-        .unwrap_or(&backend)
-        .settle_unfinished(&req.repo);
+    let _ = make_backend(maintenance_git.clone()).settle_unfinished(&req.repo);
 
     let check = || leftovers(ctx, &dir, &worktree_path);
     match create(&backend, &req, &opts, &check, ctx.indexed.present()) {
@@ -610,7 +608,7 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
                 }
             }
             // Tier B (opt-in, off by default): after Git's own lines, never changes them.
-            crate::deps_hook::after_create(ctx, &common, &worktree_path);
+            crate::deps_hook::after_create(ctx, &common, &worktree_path, &maintenance_git);
             Some(0)
         }
         Created::Delegate(reason) => {

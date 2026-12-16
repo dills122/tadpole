@@ -1263,6 +1263,7 @@ fn options(case: &ParityCase, arm: &Arm) -> CreateOptions {
         // `None` is the implicit `HEAD`; an id typed on the command line is a
         // start point like any other.
         start_point: (!case.add.implicit_head).then(|| typed_start(case, arm)),
+        registration_root: None,
         cancel: None,
         caller_runs_post_checkout: false,
         // `-B` stays a delegation here (`add_flags.reset_branch`), and
@@ -1351,6 +1352,9 @@ fn create_all(
             .backend()
             .resolve_post_checkout(&subject_ref.repo, &opts.git_config);
         opts.caller_runs_post_checkout = hook != HookLookup::Unknown;
+        if let HookLookup::Disabled { registration_root } = &hook {
+            opts.registration_root.clone_from(registration_root);
+        }
         match clone.add(&req, &opts) {
             AddResult::Created(v) => {
                 let mut created = outcome_of(subject_ref, case, i, None);

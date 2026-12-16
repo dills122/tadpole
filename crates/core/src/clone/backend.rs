@@ -225,6 +225,9 @@ pub struct CreateOptions {
     /// setup, line endings) hold exactly as they would for plain Git. A bare
     /// `-c name` is passed as `true`.
     pub git_config: Vec<OsString>,
+    /// For worktree-specific configuration, check eligibility and register
+    /// from the caller's checkout so Git copies the same persistent settings.
+    pub registration_root: Option<PathBuf>,
     /// The start point as typed (`origin/main`). Given to Git so branch
     /// tracking (`branch.autoSetupMerge`) behaves exactly as plain Git. It must
     /// still name the request's commit, or the request is delegated. `None`
@@ -402,6 +405,17 @@ impl CloneBackend {
         if listed.is_empty() {
             return Ok(delegate(DelegateReason::NoSource));
         }
+        let anchor = match &opts.registration_root {
+            Some(root)
+                if listed.iter().any(|w| {
+                    w.path == *root && !matches!(w.head, crate::git::WorktreeHead::Bare)
+                }) =>
+            {
+                root.clone()
+            }
+            Some(_) => return Ok(delegate(DelegateReason::FactsUnavailable)),
+            None => anchor,
+        };
 
         // 1. Eligibility, read-only and outside the lock.
         let facts = match gather_facts(&git, &anchor, commit, opts.add_flags) {

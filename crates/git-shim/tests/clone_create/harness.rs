@@ -81,6 +81,93 @@ fn codex_desktop_rc2_config_allows_managed_creation() {
 }
 
 #[test]
+fn codex_desktop_worktree_config_preserves_the_callers_settings() {
+    let config = codex_desktop_config();
+    let vars: Vec<_> = config.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    let args = [&["-c", "core.hooksPath=/dev/null"][..], CODEX_ADD].concat();
+    for cwd in ["repo", "linked"] {
+        let twin = Twin::new();
+        twin.enable();
+        for side in [&twin.plain, &twin.shim] {
+            side.git(&["config", "extensions.worktreeConfig", "true"]);
+            side.git(&["worktree", "add", "-qd", "../linked", "HEAD"]);
+            for name in ["repo", "linked"] {
+                side.git_in(
+                    &side.root.join(name),
+                    &["config", "--worktree", "test.source", name],
+                );
+            }
+            put_hook(
+                side,
+                ".git/hooks",
+                "post-index-change",
+                &format!("#!/bin/sh\necho ran >> '{}/ran'\n", side.root.display()),
+            );
+        }
+        check_desktop_children(&twin.shim);
+        fs::write(twin.shim.common().join("tadpole/deps-share"), "auto\n").unwrap();
+        let (shim, plain) = twin.run_both(cwd, &args, &vars);
+        assert_eq!(plain.code, Some(0), "{plain:?}");
+        assert_eq!(shim, plain);
+        assert!(!twin.shim.root.join("missing-flags").exists());
+        let calls = fs::read_to_string(twin.shim.root.join("checked")).unwrap();
+        assert_eq!(calls.lines().last(), Some("worktree"), "{calls}");
+        for side in [&twin.plain, &twin.shim] {
+            assert!(!side.root.join("ran").exists());
+            let copied = side.git_in(
+                &side.root.join("wt"),
+                &["config", "--worktree", "test.source"],
+            );
+            assert_eq!(copied.stdout.trim(), cwd);
+        }
+        // Snapshot runs status without the opt-out, so check the marker first.
+        twin.assert_same_state("wt", "#904");
+        assert_managed(&twin.shim, "wt", "#904");
+    }
+}
+
+#[test]
+fn codex_desktop_worktree_config_checks_every_admin_directory() {
+    let args = [&["-c", "core.hooksPath=/dev/null"][..], CODEX_ADD].concat();
+    for (admin, contents) in [
+        ("", "[core]\n hooksPath = /dev/null\n"),
+        ("worktrees/linked", "[CoRe]\n FsMonitor = false\n"),
+        (
+            "worktrees/linked",
+            "[hook \"example\"]\n event = post-index-change\n",
+        ),
+        ("worktrees/other", "[core]\n hooksPath = hidden\n"),
+        (
+            "worktrees/other",
+            "[includeIf \"onbranch:missing\"]\n path = missing\n",
+        ),
+        ("worktrees/other", "[include]\n path = missing\n"),
+        ("worktrees/other", "[invalid\n"),
+        ("worktrees/other", "dangling symlink"),
+        ("worktrees/other", "unreadable"),
+    ] {
+        let twin = Twin::new();
+        twin.enable();
+        for side in [&twin.plain, &twin.shim] {
+            side.git(&["config", "extensions.worktreeConfig", "true"]);
+            side.git(&["worktree", "add", "-qd", "../linked", "HEAD"]);
+            side.git(&["worktree", "add", "-qd", "../other", "HEAD"]);
+            let file = side.common().join(admin).join("config.worktree");
+            if contents == "dangling symlink" {
+                symlink("missing", file).unwrap();
+            } else if contents == "unreadable" {
+                fs::write(&file, "[test]\n source = private\n").unwrap();
+                fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap();
+            } else {
+                fs::write(file, contents).unwrap();
+            }
+        }
+        parity(&twin, "repo", &args, &CODEX_CONFIG);
+        expected_miss(&twin, contents, "hooks_unresolved");
+    }
+}
+
+#[test]
 fn codex_http_settings_on_an_unrelated_host_still_decline() {
     // The original placeholder host deliberately falls outside #890's exact scopes.
     let other_host = [
