@@ -750,7 +750,16 @@ fn unsupported_forms_pass_through_even_when_enabled() {
             "{root}/wt",
             "{head}",
         ],
-        &["worktree", "add", "-B", "feat", "{root}/wt", "{head}"],
+        &[
+            "worktree",
+            "add",
+            "--track",
+            "--no-track",
+            "-B",
+            "feat",
+            "{root}/wt",
+            "{head}",
+        ],
         &["worktree", "add", "{root}/wt", "existing"],
         &[
             "worktree",
@@ -1891,9 +1900,9 @@ fn commit_less_requests_plain_git_refuses_or_decides_itself_get_plain_gits_answe
             &["worktree", "add", "--force", "-b", "feat", "{root}/wt"],
         ),
         (
-            "-B, no commit",
+            "-B, no commit, branch checked out in the main worktree",
             &|_| {},
-            &["worktree", "add", "-B", "feat", "{root}/wt"],
+            &["worktree", "add", "-B", "main", "{root}/wt"],
         ),
         (
             "--no-checkout, no commit",
@@ -2014,8 +2023,8 @@ fn explain_prints_one_line_and_changes_nothing_else() {
             "unreproducible flag",
             &|_| {},
             true,
-            &["worktree", "add", "-B", "feat", "{root}/wt"],
-            "reset_branch_flag",
+            &["worktree", "add", "--force", "-b", "feat", "{root}/wt"],
+            "force_flag",
         ),
         (
             "unsupported form, repository not enrolled",
@@ -2270,9 +2279,12 @@ fn flags_the_backend_cannot_reproduce_append_a_delegated_line() {
             "force_flag",
         ),
         (
+            // `-B` the parser does not take (with `--track` and `--no-track`
+            // together) is still named as the flag Git is left with.
             &[
                 "worktree",
                 "add",
+                "--track",
                 "--no-track",
                 "-B",
                 "feat",
@@ -2906,8 +2918,9 @@ fn tracking_forms_the_shim_cannot_word_exactly_are_left_to_plain_git() {
     assert_eq!(shim, plain);
     assert!(!twin.shim.root.join("wt").exists());
     assert_not_ours(&twin.shim, "wt", "bogus autoSetupMerge");
-    // Explicit --no-track stays Git's (`--track` where Git tracks anyway is
-    // taken over, issue #199; the other `--track` cases are tested below).
+    // Explicit --no-track is taken over: Git, given it at registration, sets
+    // up no upstream (`--track` where Git tracks anyway is taken over too,
+    // issue #199; the other `--track` cases are tested below).
     remote_case(
         "--no-track",
         "repo",
@@ -2921,7 +2934,7 @@ fn tracking_forms_the_shim_cannot_word_exactly_are_left_to_plain_git() {
             "origin/main",
         ],
         "feat",
-        false,
+        true,
         none,
     );
     // Leftover tracking config for the new name: Git overwrites or keeps it.
@@ -3813,5 +3826,322 @@ fn track_where_it_changes_what_git_does_is_plain_gits() {
                 s.git(&["config", "branch.autoSetupMerge", value]);
             },
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `-B` and `--no-track`: the Claude Code CLI and VS Code shapes
+//
+// Each case runs on twins with a remote, and compares with plain Git
+// everything `deep` reads: the branch, its reflog and its `branch.*` settings
+// (upstream or none), `HEAD` and its reflog, the worktree and the output.
+// ---------------------------------------------------------------------------
+
+/// The Claude Code CLI's exact invocation, with `{name}` for the branch.
+fn claude_shape(name: &str) -> Vec<String> {
+    [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "checkout.workers=10",
+        "worktree",
+        "add",
+        "--no-track",
+        "-B",
+        name,
+        "{root}/wt",
+        "HEAD^{commit}",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect()
+}
+
+/// (label, arguments, branch to compare, setup of both sides)
+type RemoteCase<'a> = (&'a str, &'a [&'a str], &'a str, &'a dyn Fn(&Side));
+
+/// A second commit on `main`, so a branch can be reset from somewhere else.
+fn with_second_commit(s: &Side) {
+    s.git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "second commit subject",
+    ]);
+}
+
+#[test]
+fn claude_code_and_vscode_shapes_are_created_by_clones_and_equal_plain_git() {
+    let none: &dyn Fn(&Side) = &|_| {};
+    let claude = claude_shape("worktree-probe");
+    let claude: Vec<&str> = claude.iter().map(String::as_str).collect();
+    let cases: &[RemoteCase] = &[
+        (
+            "Claude Code CLI, new branch",
+            &claude,
+            "worktree-probe",
+            none,
+        ),
+        (
+            "Claude Code CLI, an existing branch no worktree has: reset",
+            &claude,
+            "worktree-probe",
+            &|s: &Side| {
+                s.git(&["branch", "worktree-probe"]);
+                with_second_commit(s);
+            },
+        ),
+        (
+            "Claude Code CLI, reset keeps the branch's own upstream settings",
+            &claude,
+            "worktree-probe",
+            &|s: &Side| {
+                s.git(&["branch", "--track", "worktree-probe", "origin/main"]);
+                with_second_commit(s);
+            },
+        ),
+        (
+            "Claude Code CLI, autoSetupMerge=always does not track",
+            &claude,
+            "worktree-probe",
+            &|s: &Side| {
+                s.git(&["config", "branch.autoSetupMerge", "always"]);
+            },
+        ),
+        (
+            "VS Code, new branch at a remote-tracking ref, no upstream",
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat",
+                "--no-track",
+                "{root}/wt",
+                "origin/main",
+            ],
+            "feat",
+            none,
+        ),
+        (
+            "VS Code, issue #892's form: relative path, HEAD",
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feature",
+                "--no-track",
+                "../wt",
+                "HEAD",
+            ],
+            "feature",
+            none,
+        ),
+        (
+            "VS Code, remote-tracking ref while autoSetupMerge=always",
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat",
+                "--no-track",
+                "{root}/wt",
+                "origin/main",
+            ],
+            "feat",
+            &|s: &Side| {
+                s.git(&["config", "branch.autoSetupMerge", "always"]);
+            },
+        ),
+        (
+            "VS Code, new branch at a local branch while autoSetupMerge is set",
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat",
+                "--no-track",
+                "{root}/wt",
+                "existing",
+            ],
+            "feat",
+            &|s: &Side| {
+                s.git(&["config", "branch.autoSetupMerge", "always"]);
+            },
+        ),
+        (
+            "-B with no commit resets to the implicit HEAD",
+            &[
+                "worktree",
+                "add",
+                "--no-track",
+                "-B",
+                "existing",
+                "{root}/wt",
+            ],
+            "existing",
+            &with_second_commit,
+        ),
+        (
+            "-B at a remote-tracking ref: Git's tracking line",
+            &["worktree", "add", "-B", "feat", "{root}/wt", "origin/main"],
+            "feat",
+            none,
+        ),
+        (
+            "-q -B resetting an existing branch",
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-B",
+                "existing",
+                "{root}/wt",
+                "HEAD",
+            ],
+            "existing",
+            &with_second_commit,
+        ),
+    ];
+    for (label, args, branch, setup) in cases {
+        remote_case(label, "repo", args, branch, true, setup);
+    }
+}
+
+#[test]
+fn reset_and_no_track_cases_plain_git_words_differently_are_left_to_it() {
+    let claude = claude_shape("dup");
+    let claude: Vec<&str> = claude.iter().map(String::as_str).collect();
+    // Plain Git succeeds in every one; the shim must pass through.
+    let cases: &[RemoteCase] = &[
+        (
+            "a tag of the same name at another commit: Git says 'was at' the tag",
+            &claude,
+            "dup",
+            &|s: &Side| {
+                s.git(&["branch", "dup"]);
+                with_second_commit(s);
+                s.git(&["tag", "dup", "HEAD"]);
+            },
+        ),
+        (
+            "a tag of the same name at the same commit: Git warns it is ambiguous",
+            &claude,
+            "dup",
+            &|s: &Side| {
+                with_second_commit(s);
+                s.git(&["branch", "dup"]);
+                s.git(&["tag", "dup"]);
+            },
+        ),
+        (
+            "no such branch, but a tag of that name: Git says 'resetting'",
+            &claude,
+            "dup",
+            &|s: &Side| {
+                s.git(&["tag", "dup"]);
+            },
+        ),
+        (
+            "no such branch, but a remote-tracking branch of that name",
+            &[
+                "worktree",
+                "add",
+                "--no-track",
+                "-B",
+                "origin/main",
+                "{root}/wt",
+                "HEAD",
+            ],
+            "origin/main",
+            &|_: &Side| {},
+        ),
+    ];
+    for (label, args, branch, setup) in cases {
+        remote_case(label, "repo", args, branch, false, setup);
+    }
+}
+
+#[test]
+fn reset_and_no_track_requests_plain_git_refuses_get_its_answer_and_leave_nothing() {
+    type Prep = &'static dyn Fn(&Side);
+    let claude = claude_shape("taken");
+    let claude: Vec<&str> = claude.iter().map(String::as_str).collect();
+    let main = claude_shape("main");
+    let main: Vec<&str> = main.iter().map(String::as_str).collect();
+    let cases: Vec<(&str, Prep, Vec<&str>)> = vec![
+        (
+            "-B of the branch the main worktree has checked out",
+            &|_| {},
+            main.clone(),
+        ),
+        (
+            "-B of a branch a linked worktree has checked out",
+            &|s| {
+                s.git(&["worktree", "add", "-q", "-b", "taken", "../other", "HEAD"]);
+            },
+            claude.clone(),
+        ),
+        (
+            "-B at a tree, not a commit",
+            &|_| {},
+            vec![
+                "worktree",
+                "add",
+                "--no-track",
+                "-B",
+                "t",
+                "{root}/wt",
+                "HEAD^{tree}",
+            ],
+        ),
+        (
+            "--no-track without a new branch",
+            &|_| {},
+            vec!["worktree", "add", "--no-track", "-d", "{root}/wt", "HEAD"],
+        ),
+        (
+            "-b and -B together",
+            &|_| {},
+            vec!["worktree", "add", "-b", "x", "-B", "y", "{root}/wt", "HEAD"],
+        ),
+        (
+            "-B with a bad branch name",
+            &|_| {},
+            vec![
+                "worktree",
+                "add",
+                "--no-track",
+                "-B",
+                "bad..name",
+                "{root}/wt",
+                "HEAD",
+            ],
+        ),
+    ];
+    for (label, prep, args) in &cases {
+        let twin = Twin::new();
+        twin.enable();
+        prep(&twin.shim);
+        prep(&twin.plain);
+        let (shim, plain) = twin.run_both("repo", args, &[]);
+        assert_ne!(
+            plain.code,
+            Some(0),
+            "{label}: plain Git must refuse: {plain:?}"
+        );
+        assert_eq!(
+            shim, plain,
+            "{label}: message and status must equal plain Git"
+        );
+        twin.assert_same_state("wt", label);
+        for b in ["main", "taken"] {
+            assert_eq!(
+                twin.shim.deep(&twin.shim.root.join("wt"), Some(b)),
+                twin.plain.deep(&twin.plain.root.join("wt"), Some(b)),
+                "{label}: branch {b}"
+            );
+        }
+        assert_not_ours(&twin.shim, "wt", label);
     }
 }

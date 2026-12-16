@@ -240,6 +240,18 @@ pub struct CreateOptions {
     /// this call returns `Created`. The default, `false`, keeps delegating on an
     /// enabled `post-checkout` hook: the backend never starts user code.
     pub caller_runs_post_checkout: bool,
+    /// `-B` instead of `-b` for a [`Target::NewBranch`]: registration runs
+    /// `git worktree add -B`, so Git creates the branch or resets an existing
+    /// one, with its own reflog text. An existing branch that a registered
+    /// worktree has checked out is `BranchInUse` before anything is changed
+    /// (Git refuses it too); any other refusal of Git's (a branch being rebased
+    /// or bisected) stops registration with nothing created. A take-back after
+    /// a lost start-point race never deletes a branch that existed before.
+    /// Unlike `add_flags.reset_branch`, which only asks for a delegation.
+    pub force_branch: bool,
+    /// `--no-track` for a [`Target::NewBranch`]: given to Git's registration,
+    /// so Git sets up no upstream whatever `branch.autoSetupMerge` says.
+    pub no_track: bool,
 }
 
 /// The clone backend.
@@ -424,17 +436,27 @@ impl CloneBackend {
                 path: req.worktree_path.clone(),
             });
         }
-        if let Some(name) = branch {
-            if branch_exists(&git, &anchor, name, opts.cancel.as_deref())? {
-                return Err(BackendError::BranchInUse {
-                    name: name.to_owned(),
-                });
-            }
-        }
         // Source selection sees the world as it is under the lock.
         let listed = git
             .worktree_list(&anchor)
             .map_err(|e| map_git("list worktrees", &e))?;
+        let mut branch_existed = false;
+        if let Some(name) = branch {
+            if branch_exists(&git, &anchor, name, opts.cancel.as_deref())? {
+                // `-B` resets an existing branch only where Git would: never one
+                // a worktree has checked out.
+                let full = format!("refs/heads/{name}");
+                let checked_out = listed
+                    .iter()
+                    .any(|w| matches!(&w.head, crate::git::WorktreeHead::Branch(r) if *r == full));
+                if !opts.force_branch || checked_out {
+                    return Err(BackendError::BranchInUse {
+                        name: name.to_owned(),
+                    });
+                }
+                branch_existed = true;
+            }
+        }
         let scan = scan_op_records(&common);
         // A final name another unfinished operation is building toward is taken,
         // even while nothing exists under it yet (hidden publication).
@@ -493,6 +515,11 @@ impl CloneBackend {
             common: common.clone(),
             cancel: opts.cancel.clone(),
             layout: layout.clone(),
+            branch_args: BranchArgs {
+                force: opts.force_branch,
+                no_track: opts.no_track,
+                existed: branch_existed,
+            },
         };
         if let Err(e) = cx.intent("register") {
             // Nothing was registered and nothing is journaled: do not leave a
@@ -1141,6 +1168,19 @@ struct Cx<'a> {
     common: PathBuf,
     cancel: Option<CancelToken>,
     layout: Layout,
+    branch_args: BranchArgs,
+}
+
+/// How registration names a new branch to Git.
+#[derive(Debug, Clone, Copy, Default)]
+struct BranchArgs {
+    /// `-B` rather than `-b`.
+    force: bool,
+    /// `--no-track`.
+    no_track: bool,
+    /// The branch existed under the lock before registration (`-B` resets it):
+    /// a take-back never deletes it.
+    existed: bool,
 }
 
 impl Cx<'_> {
@@ -1303,8 +1343,11 @@ impl Cx<'_> {
         ];
         match branch {
             Some(name) => {
-                args.push(OsStr::new("-b"));
+                args.push(OsStr::new(if self.branch_args.force { "-B" } else { "-b" }));
                 args.push(OsStr::new(name));
+                if self.branch_args.no_track {
+                    args.push(OsStr::new("--no-track"));
+                }
             }
             None => args.push(OsStr::new("--detach")),
         }
@@ -1421,7 +1464,8 @@ impl Cx<'_> {
     /// Takes back the registration `register` just made: the worktree directory
     /// (only if it holds nothing but Git's `.git` file), its admin entry, and
     /// the branch Git created for it (only if it still points where Git put
-    /// it). Anything else found is left as found and the failure says so.
+    /// it, and did not exist before: a branch `-B` reset stays where Git reset
+    /// it, and the plain Git that runs next resets it again). Anything else found is left as found and the failure says so.
     ///
     /// Never `git worktree remove --force`, which deletes whatever is in the
     /// folder: in-place, the folder is visible under its final name, and an
@@ -1470,7 +1514,7 @@ impl Cx<'_> {
             &[OsStr::new("worktree"), OsStr::new("remove"), wt.as_os_str()],
             None,
         )?;
-        if let Some(name) = branch {
+        if let Some(name) = branch.filter(|_| !self.branch_args.existed) {
             let ours = self
                 .git
                 .rev_parse(anchor, &format!("refs/heads/{name}"))

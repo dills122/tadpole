@@ -126,6 +126,7 @@ fn why_text(why: &str) -> &str {
         "git_version_unverified" => "this git's tracking wording was not checked",
         "branch_exists" => "the branch exists, git checks it out",
         "branch_name_invalid" => "the branch name is not valid",
+        "branch_name_ambiguous" => "-B names more than the one branch, git words its own lines",
         "remote_branch_guess" => "a remote branch has this name, git may track it",
         "unsupported_form" => "unsupported worktree add form",
         "not_a_worktree_add" => "not a worktree add",
