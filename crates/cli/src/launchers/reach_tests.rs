@@ -249,6 +249,79 @@ fn misses_with_no_observed_creation_are_said_and_point_to_the_shell_checks() {
     );
 }
 
+/// A temporary home with a setup-recorded PATH line in `shell`'s startup file.
+fn home_with_recorded_line(shell: crate::setup::path_line::Shell) -> tempfile::TempDir {
+    use crate::setup::manifest::{Manifest, PathLine};
+    use std::time::{Duration, UNIX_EPOCH};
+    let home = tempfile::tempdir().unwrap();
+    let file = shell.file(home.path());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, format!("{}\n", shell.line())).unwrap();
+    let mut m = Manifest::new(
+        "0.0.0-test",
+        UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+    );
+    m.path_line = Some(PathLine {
+        file: file.display().to_string(),
+        line: shell.line().into(),
+        created: true,
+        by_launchers: false,
+        added_newline: None,
+    });
+    m.save(&home.path().join(".tadpole/install.json")).unwrap();
+    home
+}
+
+#[test]
+fn the_preview_hint_uses_the_shell_plan_when_the_line_was_recorded_in_another_shell() {
+    let home = home_with_recorded_line(crate::setup::path_line::Shell::Fish);
+    let shim = home.path().join(".tadpole/shimbin");
+    let shim = shim.to_str().unwrap();
+    let f = chatgpt()
+        .at_home(home.path())
+        .proc(20, BUNDLED_CODEX, entries(&[shim, "/usr/bin", "/bin"]))
+        .proc(21, HELPER, entries(&[shim, "/usr/bin", "/bin"]))
+        .proc(22, HELPER, system_first())
+        .proc(23, HELPER, unreadable());
+    let out = verify(&f, Some(&status(5, &[])));
+    assert!(
+        out.text.contains("tadpole setup --shell-plan --shell zsh"),
+        "{}",
+        out.text
+    );
+    assert!(
+        !out.text
+            .contains("tadpole launchers setup codex_desktop --shell zsh --dry-run"),
+        "{}",
+        out.text
+    );
+}
+
+#[test]
+fn the_preview_hint_stays_launchers_setup_when_no_line_is_recorded_elsewhere() {
+    let home = home_with_recorded_line(crate::setup::path_line::Shell::Zsh);
+    let shim = home.path().join(".tadpole/shimbin");
+    let shim = shim.to_str().unwrap();
+    let f = chatgpt()
+        .at_home(home.path())
+        .proc(20, BUNDLED_CODEX, entries(&[shim, "/usr/bin", "/bin"]))
+        .proc(21, HELPER, entries(&[shim, "/usr/bin", "/bin"]))
+        .proc(22, HELPER, system_first())
+        .proc(23, HELPER, unreadable());
+    let out = verify(&f, Some(&status(5, &[])));
+    assert!(
+        out.text
+            .contains("tadpole launchers setup codex_desktop --shell zsh --dry-run"),
+        "{}",
+        out.text
+    );
+    assert!(
+        !out.text.contains("tadpole setup --shell-plan"),
+        "{}",
+        out.text
+    );
+}
+
 #[test]
 fn no_misses_note_when_seen_without_misses_or_without_the_service() {
     let note = "Set up is not the same as seen";
@@ -316,6 +389,7 @@ fn the_commands_the_note_names_are_ones_the_cli_takes() {
     for cmd in [
         "doctor --shells",
         "launchers setup codex_desktop --shell zsh --dry-run",
+        "setup --shell-plan --shell zsh",
         "launchers verify codex_desktop",
     ] {
         let args = cmd.split(' ').map(str::to_owned);

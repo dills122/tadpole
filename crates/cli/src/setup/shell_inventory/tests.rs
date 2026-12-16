@@ -46,6 +46,9 @@ fn shell_doctor_distinguishes_missing_lines_from_redirected_profiles() {
         };
         assert_eq!(profile.present, None);
         assert!(profile.blocker.unwrap().contains(redirect));
+        if profile.shell == Shell::Zsh {
+            assert_eq!(profile.file, home.join("alternate/.zprofile"));
+        }
     }
     assert_eq!(fs::read_to_string(file).unwrap(), Shell::Zsh.line());
 }

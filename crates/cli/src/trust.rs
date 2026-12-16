@@ -532,7 +532,7 @@ fn service(client: &Client) -> Service {
             let _ = e;
             Service {
                 running: false,
-                detail: "not running (plain Git keeps working)".into(),
+                detail: "not running (the shim is still active in enrolled repositories)".into(),
                 pid: None,
                 started_at: None,
                 repos_enrolled: None,

@@ -35,6 +35,7 @@ use super::{home_short, Install, ProcessReach, ReachKind, Row, Scan, State, Verd
 use crate::commands::Output;
 use crate::error::exit;
 use crate::setup::manifest::{records::Dependency, PATH_LINE_MECHANISM};
+use crate::setup::path_line::Shell;
 
 fn installed_as(install: &Install) -> Value {
     match install {
@@ -110,9 +111,33 @@ fn missed_phrase(n: u64) -> String {
     }
 }
 
+/// Whether a recorded PATH line exists in a shell file other than zsh's, where `launchers setup
+/// --shell zsh` refuses and the shell plan is the route that works.
+fn recorded_in_other_shell(scan: &Scan<'_>) -> bool {
+    let home = scan.host.home();
+    if home.as_os_str().is_empty() {
+        return false;
+    }
+    let Ok(Some(m)) = crate::setup::manifest::Manifest::load(&home.join(".tadpole/install.json"))
+    else {
+        return false;
+    };
+    let zsh = Shell::Zsh.file(&home).to_string_lossy().into_owned();
+    let lines = m.shell_records().lines;
+    !lines.is_empty() && !lines.contains_key(&zsh)
+}
+
 /// `verify`'s lines for a program that reads as set up while misses exist that Tadpole never
 /// saw it make. Names no worktree and assigns none to this program.
-fn misses_note(r: &Row, missed: u64, shim: &str) -> Vec<String> {
+fn misses_note(r: &Row, missed: u64, shim: &str, shell_plan: bool) -> Vec<String> {
+    let preview = if shell_plan {
+        "Preview the shell plan: tadpole setup --shell-plan --shell zsh".to_string()
+    } else {
+        format!(
+            "Preview it: tadpole launchers setup {} --shell zsh --dry-run",
+            r.entry.id
+        )
+    };
     vec![
         format!(
             "  Set up is not the same as seen: Tadpole has not seen {} make a worktree in 7 days, and {}. Tadpole cannot tell which program made {}.",
@@ -123,10 +148,7 @@ fn misses_note(r: &Row, missed: u64, shim: &str) -> Vec<String> {
         format!(
             "  Check which git each shell finds: tadpole doctor --shells. In the shell that makes worktrees, `command -v git` should print {shim}/git."
         ),
-        format!(
-            "  A login zsh puts /usr/bin first unless the PATH line is in ~/.zprofile. Preview it: tadpole launchers setup {} --shell zsh --dry-run",
-            r.entry.id
-        ),
+        format!("  A login zsh puts /usr/bin first unless the PATH line is in ~/.zprofile. {preview}"),
         "  For the next add, put TADPOLE_GIT_SHIM_EXPLAIN=1 in front of the git command: the shim says what it decided."
             .to_string(),
     ]
@@ -353,6 +375,7 @@ pub fn verify(rows: &[Row], scan: &Scan<'_>, service: Service, wired: &Wired) ->
 
     let mut lines = Vec::new();
     let mut look = false;
+    let shell_plan_hint = recorded_in_other_shell(scan);
     for r in rows {
         if !lines.is_empty() {
             lines.push(String::new());
@@ -386,7 +409,7 @@ pub fn verify(rows: &[Row], scan: &Scan<'_>, service: Service, wired: &Wired) ->
             r.misses_without_observed_creation(service.missed),
             service.missed,
         ) {
-            lines.extend(misses_note(r, missed, &shim));
+            lines.extend(misses_note(r, missed, &shim, shell_plan_hint));
         }
     }
     lines.push(String::new());

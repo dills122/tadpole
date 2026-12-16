@@ -326,6 +326,43 @@ fn repo_and_worktree_round_trip_exactly() {
 }
 
 #[test]
+fn upsert_existing_repo_refreshes_path_and_availability() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let repo = repo_record("/work/acme web/.git");
+    reg.upsert_repo(&repo).unwrap();
+
+    let replacement = RepoRecord {
+        primary_path: PathBuf::from("/Volumes/Work/acme web"),
+        display_name: "acme (offline)".into(),
+        availability: Availability::VolumeOffline,
+        ..repo.clone()
+    };
+    assert_ne!(replacement, repo);
+    reg.upsert_repo(&replacement).unwrap();
+    assert_eq!(reg.repo(&repo.id).unwrap(), Some(replacement));
+}
+
+#[test]
+fn upsert_existing_worktree_replaces_mutable_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let repo = repo_record("/r/.git");
+    reg.upsert_repo(&repo).unwrap();
+    let w = worktree_record(&repo, "a", Path::new("/r/a"));
+    reg.upsert_worktree(&w).unwrap();
+
+    let replacement = WorktreeRecord {
+        coverage: Coverage::Managed,
+        last_activity: Some(1_800_000_000),
+        ..w.clone()
+    };
+    assert_ne!(replacement, w);
+    reg.upsert_worktree(&replacement).unwrap();
+    assert_eq!(reg.worktree(&w.id).unwrap(), Some(replacement));
+}
+
+#[test]
 fn coverage_and_activity_updates_persist() {
     let dir = tempfile::tempdir().unwrap();
     let mut reg = open(dir.path());
@@ -365,6 +402,18 @@ fn unknown_worktree_or_repo_is_not_found_not_ignored() {
     ));
     assert!(matches!(
         reg.set_coverage(&derive_worktree_id(&ghost, "x"), Coverage::Managed),
+        Err(RegistryError::NotFound(_))
+    ));
+    assert!(matches!(
+        reg.set_last_activity(&derive_worktree_id(&ghost, "x"), Some(1)),
+        Err(RegistryError::NotFound(_))
+    ));
+    assert!(matches!(
+        reg.move_repo(&ghost, Path::new("/ghost2/.git"), Path::new("/ghost2")),
+        Err(RegistryError::NotFound(_))
+    ));
+    assert!(matches!(
+        reg.remove_repo(&ghost),
         Err(RegistryError::NotFound(_))
     ));
     let orphan = WorktreeRecord {
@@ -527,11 +576,18 @@ fn settings_inherit_override_and_clear() {
     reg.set_app_setting("inactivity_days", &json!(30)).unwrap();
     reg.set_repo_setting(&a.id, "inactivity_days", &json!(14))
         .unwrap();
+    // Setting the same override again replaces the stored value.
+    reg.set_repo_setting(&a.id, "inactivity_days", &json!(21))
+        .unwrap();
 
     let ra = reg.resolve_setting(Some(&a.id), "inactivity_days").unwrap();
-    assert_eq!(ra.effective, Some(json!(14)));
+    assert_eq!(ra.effective, Some(json!(21)));
     assert_eq!(ra.app_default, Some(json!(30)));
-    assert_eq!(ra.repo_override, Some(json!(14)));
+    assert_eq!(ra.repo_override, Some(json!(21)));
+    assert_eq!(
+        reg.repo_settings(&a.id).unwrap().get("inactivity_days"),
+        Some(&json!(21))
+    );
 
     let rb = reg.resolve_setting(Some(&b.id), "inactivity_days").unwrap();
     assert_eq!(rb.effective, Some(json!(30)));
@@ -572,6 +628,8 @@ fn apply_settings_writes_app_and_repo_changes_together() {
     reg.upsert_repo(&repo).unwrap();
     reg.set_repo_setting(&repo.id, "inactivity_days", &json!(14))
         .unwrap();
+    reg.set_repo_setting(&repo.id, "merge_target", &json!("origin/main"))
+        .unwrap();
 
     let c = change(
         vec![
@@ -581,8 +639,9 @@ fn apply_settings_writes_app_and_repo_changes_together() {
         Some((
             &repo.id,
             vec![
-                ("inactivity_days", None),
-                ("merge_target", Some(json!("origin/develop"))),
+                ("inactivity_days", Some(json!(21))),
+                ("merge_target", None),
+                ("launch_target", Some(json!("origin/develop"))),
             ],
         )),
     );
@@ -594,11 +653,18 @@ fn apply_settings_writes_app_and_repo_changes_together() {
         Some(json!(true))
     );
     let overrides = reg.repo_settings(&repo.id).unwrap();
-    assert_eq!(overrides.get("inactivity_days"), None, "cleared");
     assert_eq!(
-        overrides.get("merge_target"),
-        Some(&json!("origin/develop"))
+        overrides.get("inactivity_days"),
+        Some(&json!(21)),
+        "existing override replaced"
     );
+    assert_eq!(overrides.get("merge_target"), None, "cleared key deleted");
+    assert_eq!(
+        overrides.get("launch_target"),
+        Some(&json!("origin/develop")),
+        "new override inserted"
+    );
+    assert_eq!(overrides.len(), 2, "clearing one key keeps the other");
 }
 
 #[test]
@@ -748,6 +814,49 @@ fn applying_the_same_facts_twice_changes_nothing() {
     );
     assert_eq!((report.repos_updated, report.worktrees_updated), (2, 5));
     assert_eq!(reg.snapshot().unwrap(), first);
+}
+
+#[test]
+fn apply_facts_updates_existing_worktree_path_and_presence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let mut facts = GitFacts {
+        repos: vec![RepoFacts {
+            common_dir: PathBuf::from("/r/.git"),
+            primary_path: PathBuf::from("/r"),
+            volume: VolumeId(1),
+            availability: Availability::Available,
+            worktrees: vec![wt(
+                "/r",
+                None,
+                Head::Branch {
+                    name: "main".into(),
+                    commit: Some(commit(1)),
+                },
+                Presence::Present,
+            )],
+        }],
+    };
+    reg.apply_facts(&facts, &defaults()).unwrap();
+    let repo = derive_repo_id(Path::new("/r/.git"));
+    let id = derive_worktree_id(&repo, "");
+    let stored = reg.worktree(&id).unwrap().unwrap();
+    assert_eq!(stored.path, PathBuf::from("/r"));
+    assert_eq!(stored.presence, Presence::Present);
+
+    facts.repos[0].worktrees[0].path = PathBuf::from("/r-moved");
+    facts.repos[0].worktrees[0].presence = Presence::Missing;
+    reg.apply_facts(&facts, &defaults()).unwrap();
+    let stored = reg.worktree(&id).unwrap().unwrap();
+    assert_eq!(stored.path, PathBuf::from("/r-moved"));
+    assert_eq!(stored.presence, Presence::Missing);
+
+    facts.repos[0].worktrees[0].presence = Presence::Present;
+    reg.apply_facts(&facts, &defaults()).unwrap();
+    assert_eq!(
+        reg.worktree(&id).unwrap().unwrap().presence,
+        Presence::Present
+    );
 }
 
 #[test]

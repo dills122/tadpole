@@ -839,8 +839,38 @@ fn a_line_recorded_for_another_shell_is_refused_not_silently_reused() {
         "{}",
         out.json["reason"]
     );
-    assert!(out.json["fix"].as_str().unwrap().contains("--shell zsh"));
+    let fix = out.json["fix"].as_str().unwrap();
+    assert!(
+        fix.contains("tadpole setup --shell-plan --shell fish"),
+        "{fix}"
+    );
+    assert!(
+        !fix.contains("undo all") && !fix.contains("uninstall"),
+        "{fix}"
+    );
     assert!(!home.path().join(".config/fish/config.fish").exists());
+    assert_eq!(install_bytes(home.path()), before);
+}
+
+#[test]
+fn a_fish_recorded_line_asked_for_zsh_advises_the_shell_plan_not_undo_or_uninstall() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    let mut fish = wire(&fake);
+    fish.shell = Some("fish".into());
+    let placed = wire::setup(&fish, "orchestrator", app_yes(), false, &mut no_question).unwrap();
+    assert_eq!(placed.json["outcome"], "done", "{}", placed.text);
+    let before = install_bytes(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    let fix = out.json["fix"].as_str().unwrap();
+    assert!(
+        fix.contains("tadpole setup --shell-plan --shell zsh"),
+        "{fix}"
+    );
+    assert!(!fix.contains("undo all"), "{fix}");
+    assert!(!fix.contains("uninstall"), "{fix}");
+    assert!(!home.path().join(".zprofile").exists());
     assert_eq!(install_bytes(home.path()), before);
 }
 
