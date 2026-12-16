@@ -113,8 +113,8 @@ For an enrolled repository, the program creating the worktree must find Tadpole�
 | Agent Orchestrator | The [workspace adapter](launcher-check.md) can use the shim for a new branch. A shell inside the session can have a different `PATH`. |
 | Codex desktop | [Worker probes](launcher-check.md) reached the shim. [Injected settings](https://github.com/dills122/tadpole/issues/890) and [disabled hooks](https://github.com/dills122/tadpole/issues/891) can affect coverage. |
 | Codex CLI and OpenCode | [Two-step creation](https://github.com/dills122/tadpole/issues/898) with `--no-checkout` and a later reset stays with plain Git. |
-| Claude Code CLI | The [observed `--no-track -B` form](https://github.com/dills122/tadpole/issues/896) went to plain Git in testing. |
-| VS Code and Cursor | VS Code’s [`--no-track` form](https://github.com/dills122/tadpole/issues/892) went to plain Git in testing. Cursor’s [reported detached form](https://forum.cursor.com/t/multi-agent-bug-failed-to-create-git-worktree/140278) can share files if it reaches the shim. |
+| Claude Code CLI | The [observed `--no-track -B` form](https://github.com/dills122/tadpole/issues/896) can share files when it reaches the shim, as of [#901](https://github.com/dills122/tadpole/pull/901) (command replays, not a live app probe). `-B` of a branch another worktree has checked out, or of a name that is also a tag, stays with plain Git. |
+| VS Code and Cursor | VS Code’s [`--no-track` form](https://github.com/dills122/tadpole/issues/892) can share files when it reaches the shim, as of [#901](https://github.com/dills122/tadpole/pull/901) (command replays). Cursor’s [reported detached form](https://forum.cursor.com/t/multi-agent-bug-failed-to-create-git-worktree/140278) can share files if it reaches the shim. |
 | Claude Desktop and Xcode | [unverified] We have not confirmed which Git these apps use to create linked worktrees. |
 
 Based on [launcher observations](launcher-check.md) and [command replays](https://github.com/dills122/tadpole/pull/895) against `cc3655ea` on 2026-12-16. The Git executable and options can vary by app version.
