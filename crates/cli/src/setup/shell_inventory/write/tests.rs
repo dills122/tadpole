@@ -852,3 +852,68 @@ fn a_zdotdir_session_neither_flags_nor_blocks_the_recorded_zsh_line_and_still_bl
         .unwrap()
         .is_some());
 }
+
+// ---- #876: a line Tadpole cannot prove it wrote does not block uninstall ---------------------
+
+#[test]
+fn uninstall_skips_an_unproven_line_that_needs_review_but_never_a_blocked_owned_line() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let s = installed(h);
+    let fish = Shell::Fish.file(h);
+    fs::create_dir_all(fish.parent().unwrap()).unwrap();
+    let fish_body = format!(
+        "fish_add_path --prepend $HOME/.tadpole/shimbin # tadpole-shim\n{}\n",
+        Shell::Fish.line()
+    );
+    fs::write(&fish, &fish_body).unwrap();
+    let mut m = load(h);
+    m.path_line = Some(manifest::PathLine {
+        file: fish.display().to_string(),
+        line: Shell::Fish.line().into(),
+        created: false,
+        by_launchers: false,
+        added_newline: None,
+    });
+    m.save(&h.join(".tadpole/install.json")).unwrap();
+    let zprofile = b"export EDITOR=vi\n".to_vec();
+    fs::write(h.join(".zprofile"), &zprofile).unwrap();
+    let p = preview(h, &s, Operation::Setup, Selection::Named(vec![Shell::Zsh]));
+    p.apply(h, &s, Consent::Fingerprint(&p.fingerprint))
+        .unwrap();
+    let m = load(h);
+    let plan = removals(h, &m).unwrap();
+    let skipped: Vec<_> = plan.iter().filter(|r| r.skip).collect();
+    assert_eq!(skipped.len(), 1);
+    assert!(
+        skipped[0].detail.contains("origin legacy"),
+        "{}",
+        skipped[0].detail
+    );
+    assert!(skipped[0]
+        .detail
+        .contains("Review existing Tadpole references"));
+    let mut m = load(h);
+    let mut removed = 0;
+    for r in plan {
+        removed += usize::from(r.run(h, &mut m).unwrap());
+    }
+    assert_eq!(removed, 1);
+    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
+    assert_eq!(fs::read_to_string(&fish).unwrap(), fish_body);
+    // A blocked line Tadpole wrote still stops uninstall: its undo record must not be lost.
+    let other = tempfile::tempdir().unwrap();
+    let o = other.path();
+    let os = installed(o);
+    fs::write(o.join(".zprofile"), b"").unwrap();
+    let p = preview(o, &os, Operation::Setup, Selection::Named(vec![Shell::Zsh]));
+    p.apply(o, &os, Consent::Fingerprint(&p.fingerprint))
+        .unwrap();
+    let mut body = fs::read_to_string(o.join(".zprofile")).unwrap();
+    body.push_str("export PATH=\"$HOME/.tadpole/shimbin:$PATH\"\n");
+    fs::write(o.join(".zprofile"), body).unwrap();
+    let err = removals(o, &load(o))
+        .err()
+        .expect("an owned blocked line refuses");
+    assert!(err.contains("Review"), "{err}");
+}

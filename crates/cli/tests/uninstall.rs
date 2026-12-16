@@ -464,3 +464,77 @@ fn a_zdotdir_session_does_not_flag_or_block_the_recorded_zsh_line() {
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     assert_eq!(std::fs::read(h.join(".zprofile")).unwrap(), before);
 }
+
+/// #876: after an update from alpha.3 the fish line is recorded as `legacy`, and config.fish
+/// also holds an older `# tadpole-shim` line. That file needs review, but Tadpole never removes
+/// a line it cannot prove it wrote, so uninstall reports it with a manual step and still
+/// removes the zsh line it wrote, byte for byte.
+#[test]
+fn an_unproven_fish_line_is_left_with_a_manual_step_and_does_not_block_uninstall() {
+    let home = Home::new();
+    let h = home.path();
+    support::executable(
+        &home.stubs.path().join("tadpole"),
+        "#!/bin/sh\n# Tadpole:install.json:shell-records:v2\n",
+    );
+    let from = home.stubs.path().display().to_string();
+    let fish = h.join(".config/fish/config.fish");
+    std::fs::create_dir_all(fish.parent().unwrap()).unwrap();
+    std::fs::write(&fish, "set -x EDITOR vi\n").unwrap();
+    let fish_setup = home.tadpole(&[
+        "setup",
+        "--from",
+        &from,
+        "--no-service",
+        "--yes",
+        "--add-path-line",
+        "--shell",
+        "fish",
+    ]);
+    assert_eq!(
+        fish_setup.code, 0,
+        "{}{}",
+        fish_setup.stdout, fish_setup.stderr
+    );
+    // An older install's own line, as on the owner's Mac.
+    let mut body = std::fs::read_to_string(&fish).unwrap();
+    body.insert_str(
+        0,
+        "fish_add_path --prepend $HOME/.tadpole/shimbin # tadpole-shim\n",
+    );
+    std::fs::write(&fish, &body).unwrap();
+    let fish_before = std::fs::read(&fish).unwrap();
+    let zsh_before = std::fs::read(h.join(".zprofile")).unwrap();
+    let plan = |extra: &[&str]| {
+        let mut line = vec!["setup", "--shell-plan", "--shell", "zsh", "--json"];
+        line.extend_from_slice(extra);
+        home.tadpole(&line)
+    };
+    let preview = plan(&["--dry-run"]);
+    assert_eq!(preview.code, 0, "{}{}", preview.stdout, preview.stderr);
+    let doc: serde_json::Value = serde_json::from_str(&preview.stdout).unwrap();
+    let fp = doc["shell_plan"]["fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let applied = plan(&["--apply-shell-plan", &fp]);
+    assert_eq!(applied.code, 0, "{}{}", applied.stdout, applied.stderr);
+    assert_ne!(std::fs::read(h.join(".zprofile")).unwrap(), zsh_before);
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(h.join(".tadpole/install.json")).unwrap()).unwrap();
+    assert_eq!(
+        record["shell_records"]["lines"][fish.display().to_string()]["origin"],
+        "legacy"
+    );
+    // Before #876's fix: "Cannot uninstall. Review …/config.fish first. Review existing
+    // Tadpole references. Nothing was changed."
+    let dry = home.tadpole(&["uninstall", "--dry-run"]);
+    assert_eq!(dry.code, 0, "{}{}", dry.stdout, dry.stderr);
+    assert!(dry.stdout.contains("config.fish"), "{}", dry.stdout);
+    assert!(dry.stdout.contains("# tadpole-shim"), "{}", dry.stdout);
+    let out = home.tadpole(&["uninstall", "--yes"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(std::fs::read(h.join(".zprofile")).unwrap(), zsh_before);
+    assert_eq!(std::fs::read(&fish).unwrap(), fish_before);
+    assert!(!h.join(".tadpole/install.json").exists());
+}
