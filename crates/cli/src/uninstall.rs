@@ -500,6 +500,40 @@ fn purge_dirs(home: &Path) -> Vec<PathBuf> {
     ]
 }
 
+/// The same directory after resolving links (a path through `/tmp` and one through
+/// `/private/tmp`, say).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// Whether `repo` (one `repos.list` entry) is the repository a setup record path names.
+///
+/// Setup records the Git top level of the folder it enrolled, which can be a linked worktree,
+/// while `repos.list` gives the repository's primary checkout. Different paths can still be
+/// the same repository: compare the Git common directories they resolve to (read from files,
+/// never by running Git). When that cannot be resolved (a path that is gone), only the exact
+/// path and same-file matches count, so an unknown path never hides a repository that really
+/// is outside the record.
+fn is_recorded_repo(recorded: &str, repo: &Value) -> bool {
+    let primary = repo["primary_path"].as_str().unwrap_or_default();
+    if recorded == primary || same_file(Path::new(recorded), Path::new(primary)) {
+        return true;
+    }
+    let Ok(recorded_common) = crate::deps::common_git_dir(Path::new(recorded)) else {
+        return false;
+    };
+    [Some(primary), repo["common_dir"].as_str()]
+        .into_iter()
+        .flatten()
+        .any(|path| {
+            crate::deps::common_git_dir(Path::new(path))
+                .is_ok_and(|common| same_dir(&common, &recorded_common))
+        })
+}
+
 /// The registry is advisory only. Never turn a listing into permission to delete.
 fn other_enrollments(purger: &dyn Purger, m: &Manifest) -> Vec<String> {
     let result = purger.enrolled();
@@ -521,10 +555,7 @@ fn other_enrollments(purger: &dyn Purger, m: &Manifest) -> Vec<String> {
             incomplete = true;
             continue;
         }
-        if m.repos
-            .iter()
-            .any(|r| r == path || same_file(Path::new(r), Path::new(path)))
-        {
+        if m.repos.iter().any(|r| is_recorded_repo(r, repo)) {
             continue;
         }
         let name = path.replace(char::is_control, "�");
@@ -1985,6 +2016,111 @@ mod tests {
             }
         }
         assert_eq!(*fake.calls.borrow(), ["release_purge /r/setup"]);
+    }
+
+    /// A scratch Git repository and a linked worktree of it. Returns the main checkout, the
+    /// linked worktree path, and the root Git reports from inside the worktree, which is what
+    /// setup records in `install.json` (#836).
+    fn repo_with_linked_worktree(tmp: &Path) -> (PathBuf, PathBuf, String) {
+        let main = tmp.join("main");
+        let linked = tmp.join("linked");
+        fs::create_dir_all(&main).unwrap();
+        let git = |dir: &Path, args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .env("HOME", tmp)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&main, &["init", "-q"]);
+        git(
+            &main,
+            &[
+                "-c",
+                "user.name=Tadpole test",
+                "-c",
+                "user.email=test@invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        );
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                linked.to_str().unwrap(),
+            ],
+        );
+        let recorded = git(&linked, &["rev-parse", "--show-toplevel"]);
+        (main, linked, recorded)
+    }
+
+    #[test]
+    fn purge_preview_does_not_flag_a_repo_setup_enrolled_from_a_linked_worktree() {
+        // #836: setup records the Git top level of the folder it enrolled, so a repository
+        // enrolled from inside a linked worktree is recorded by the worktree path. The preview
+        // must still recognise the enrolled repository (its primary checkout) as in the record,
+        // while a repository that really is outside it is still named.
+        let scratch = tempfile::tempdir().unwrap();
+        let (main, _linked, recorded) = repo_with_linked_worktree(scratch.path());
+        let main = main.canonicalize().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        m.repos.push(recorded.clone());
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let fake = Fake {
+            enrolled: Some(json!({"repos":[
+                {
+                    "primary_path": main.display().to_string(),
+                    "common_dir": main.join(".git").display().to_string(),
+                    "id": "repo_a"
+                },
+                {"primary_path": "/r/outside", "id": "repo_b"}
+            ]})),
+            ..Fake::default()
+        };
+        let out = go(
+            home.path(),
+            &fake,
+            Options {
+                purge: true,
+                dry_run: true,
+                yes: true,
+            },
+            false,
+            &mut |q| panic!("asked: {q}"),
+        );
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert!(
+            !out.text.contains("release --purge repo_a") && !out.text.contains(&recorded),
+            "the linked worktree's repository is in the record: {}",
+            out.text
+        );
+        assert!(
+            out.text.contains("/r/outside is outside the setup record")
+                && out.text.contains("tadpole release --purge repo_b"),
+            "the control repository is still named: {}",
+            out.text
+        );
+        assert!(fake.calls.borrow().is_empty(), "preview changes nothing");
     }
 
     #[test]
