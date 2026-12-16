@@ -131,7 +131,7 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
                 yes: *yes,
             };
             let mut out = setup::run(&mut ctx, opts, std::io::stdin().is_terminal(), &mut ask)?;
-            if *dry_run && !flags.rollback && flags.only.is_empty() {
+            if *dry_run && !flags.rollback && !flags.retire_rollback && flags.only.is_empty() {
                 if let Some(home) = ctx.home.as_deref().filter(|p| p.is_absolute()) {
                     setup::shell_inventory::append(&mut out, home, flags.shell.as_deref());
                 }

@@ -2,7 +2,9 @@
 
 [Owner decisions, 2026-12-13](../brief.md#2026-12-13-owner-decisions-on-multi-shell-setup-s128) · [S128](../sources.md) · [#767](https://github.com/dills122/tadpole/issues/767)
 
-The owner approved one reversible line per selected file, explicit bulk apply and separate opt-in shell diagnostics. The interfaces and implementation sequence below are proposals. Multi-file writes are not available yet.
+The owner approved one reversible line per selected file, explicit bulk apply and separate opt-in shell diagnostics. The interfaces and implementation sequence below were proposals. Since 0.1.0-alpha.4 the CLI writes versioned records and applies reviewed plans ([install guide](../install.md#review-more-than-one-shell)).
+
+**Status, 2026-12-15 ([#871](https://github.com/dills122/tadpole/issues/871), [owner decision](../brief.md#2026-12-15-owner-decision-shell-lines-after-an-alpha3-upgrade-871-s134)).** Upgraders from 0.1.0-alpha.2 or alpha.3 keep that version for rollback, and it cannot read version-2 records. Writes are now allowed when the kept helper keeps unknown launcher entries (#581 item 3). `setup --rollback` then writes the version-1 layout first: the single line in `path_line`, the launchers relying only on it, and every other record in one carrier entry that the older helper keeps byte for byte and refuses to act on. `--remove-added-shell-lines` removes the newer Tadpole lines instead. A kept 0.1.0-alpha.1 cannot keep the carrier, so writes stay refused until `setup --retire-rollback` moves it aside. Options weighed: [871 design options](https://github.com/dills122/tadpole/issues/871) (option B chosen).
 
 ## Why inventory comes first
 
@@ -28,6 +30,6 @@ Recommend the supported login shell, installed zsh and supported families with s
 ## Proposed recovery and delivery
 
 1. Ship passive CLI inventory and typed preview, with no new write path. Test on disposable homes with fake binaries, redirected roots, duplicate versions, stale entries, symlinks and competing profiles. Verify byte preservation and that no discovered shell runs.
-2. Ship compatible readers before enabling versioned writes. Preserve each original file, exact line, creation flag, setup claim and launcher references. Treat uncertain legacy origin as requiring review. Protect rollback from older writers losing records. Never add a shell during updates.
+2. Ship compatible readers before enabling versioned writes. Preserve each original file, exact line, creation flag, setup claim and launcher references. Treat uncertain legacy origin as requiring review. Protect rollback from older writers losing records. Never add a shell during updates. *Amended 2026-12-15 (#871):* for a kept 0.1.0-alpha.2 or alpha.3, the rollback itself hands over a record that version keeps, instead of requiring a version-2 reader first.
 3. Journal each file before acting. Check the shim and target again, read back and persist each result. On interruption distinguish completed, uncertain and untouched files. Never overwrite unrelated edits. Undo drops dependencies per file. Keep shared or setup-owned lines on launcher undo. Uninstall removes only unique exact owned lines and deletes a created regular file only if empty afterwards.
 4. Add the app checklist and per-launcher review, including mixed reach, and the opt-in diagnostics above. Test stale confirmations, interrupted batches, migration, rollback, shared ownership and every #766 process state. The user relaunches apps. Absolute Git paths and embedded Git can still bypass the shim.
