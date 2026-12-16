@@ -140,6 +140,29 @@ fn hung_service_doctor_reports_the_service_check_failed() {
 }
 
 #[test]
+fn hung_service_doctor_footer_gives_the_fail_lines_stop_and_start() {
+    let service = HungService::start();
+    let run = tadpole(service.socket(), &["doctor"], None);
+    assert_eq!(run.code, 5, "{}{}", run.stdout, run.stderr);
+    let text = run.stdout;
+    let command = "tadpole service stop && tadpole service start";
+    let (checks, footer) = text
+        .split_once("After a restart")
+        .unwrap_or_else(|| panic!("no After a restart section in\n{text}"));
+    assert!(checks.contains("[FAIL] service:"), "{text}");
+    assert!(checks.contains(command), "{text}");
+    let step = footer
+        .lines()
+        .skip_while(|l| !l.contains("The Tadpole service"))
+        .take_while(|l| !l.trim_start().starts_with("2."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(step.contains("not answering"), "{text}");
+    assert!(step.contains(&format!("Run: {command}")), "{text}");
+    assert!(!step.contains("Run: tadpole service start"), "{text}");
+}
+
+#[test]
 fn missing_socket_is_explained_for_every_command() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("none.sock");

@@ -1004,7 +1004,7 @@ pub fn doctor(
     shim_dir: Option<&str>,
     probe: &crate::restart::Probe,
 ) -> Result<Output, CliError> {
-    let finish = |mut checks: Vec<Check>, code: u8, service_running: bool| {
+    let finish = |mut checks: Vec<Check>, code: u8, service: crate::restart::ServiceState| {
         if let Some(home) = probe.home.as_deref() {
             let dir = shim_dir.map(PathBuf::from).or_else(|| {
                 crate::shim::path_dirs(path)
@@ -1023,7 +1023,7 @@ pub fn doctor(
         let unfinished = checks
             .iter()
             .any(|c| c.name == "unfinished" && c.status != "pass");
-        let inputs = crate::restart::gather(probe, service_running, unfinished, path, shim_dir);
+        let inputs = crate::restart::gather(probe, service, unfinished, path, shim_dir);
         let steps = crate::restart::steps(&inputs);
         doctor_output(checks, code, &inputs, &steps)
     };
@@ -1041,6 +1041,12 @@ pub fn doctor(
                 CliError::NotRunning { .. } | CliError::SocketDenied { .. } => e.exit_code(),
                 _ => exit::ATTENTION,
             };
+            // A service that accepts connections and does not answer is hung, not stopped:
+            // the "After a restart" footer must give the same stop-then-start advice (#869).
+            let service = match &e {
+                CliError::NotAnswering { .. } => crate::restart::ServiceState::NotAnswering,
+                _ => crate::restart::ServiceState::Stopped,
+            };
             // The shim checks need no service, so they still run.
             let mut checks = vec![Check {
                 name: "service",
@@ -1052,7 +1058,7 @@ pub fn doctor(
             checks.extend(unmoved_service_dir_check(client.socket()));
             checks.extend(crate::shim::doctor_checks(path, shim_dir));
             checks.extend(programs_check(probe.home.as_deref()));
-            return Ok(finish(checks, code, false));
+            return Ok(finish(checks, code, service));
         }
         Err(e) => return Err(e),
     };
@@ -1243,7 +1249,7 @@ pub fn doctor(
     } else {
         exit::ATTENTION
     };
-    Ok(finish(checks, code, true))
+    Ok(finish(checks, code, crate::restart::ServiceState::Running))
 }
 
 /// Does each available repository's marker file say what the registry says? The shim reads

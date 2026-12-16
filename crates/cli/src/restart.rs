@@ -21,9 +21,19 @@ pub enum App {
     NotRunning,
 }
 
+/// What the service probe found: running, stopped, or accepting connections without answering.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum ServiceState {
+    Running,
+    /// Not running, or the socket cannot be used.
+    Stopped,
+    /// The socket accepts connections but sent no reply in time (#869 item 2).
+    NotAnswering,
+}
+
 #[derive(Debug)]
 pub struct Inputs {
-    pub service_running: bool,
+    pub service: ServiceState,
     pub service_agent_installed: bool,
     pub shim: ShimRestart,
     pub app: App,
@@ -62,16 +72,31 @@ pub fn steps(i: &Inputs) -> Vec<Step> {
             then: vec!["It rewrites the agent file and reloads it; nothing else changes (undo: `tadpole service uninstall`).".into()],
         });
     }
-    if !i.service_running {
+    if i.service != ServiceState::Running {
+        let hung = i.service == ServiceState::NotAnswering;
+        let mut then: Vec<String> = Vec::new();
+        if hung {
+            then.push("It may be busy with a large repository.".into());
+        }
+        if i.service_agent_installed {
+            then.push("It goes through the launchd agent you installed.".into());
+        } else {
+            then.push("To make it start by itself after a restart: `tadpole service install` (undo: `tadpole service uninstall`).".into());
+        }
         out.push(Step {
             id: "service",
-            say: "The Tadpole service is not running, so coverage, inventory and the app are blind (plain Git and the shim keep working).".into(),
-            command: "tadpole service start".into(),
-            then: if i.service_agent_installed {
-                vec!["It goes through the launchd agent you installed.".into()]
+            say: if hung {
+                "The Tadpole service is not answering (no reply within 5 seconds), so coverage, inventory and the app are blind (plain Git and the shim keep working).".into()
             } else {
-                vec!["To make it start by itself after a restart: `tadpole service install` (undo: `tadpole service uninstall`).".into()]
+                "The Tadpole service is not running, so coverage, inventory and the app are blind (plain Git and the shim keep working).".into()
             },
+            // A hung service must be stopped before it is started again, as the [FAIL] line says.
+            command: if hung {
+                "tadpole service stop && tadpole service start".into()
+            } else {
+                "tadpole service start".into()
+            },
+            then,
         });
     }
     if let ShimRestart::NotFirst { dir } = &i.shim {
@@ -207,7 +232,7 @@ fn regex_escape(s: &str) -> String {
 
 pub fn gather(
     probe: &Probe,
-    service_running: bool,
+    service: ServiceState,
     unfinished: bool,
     path: Option<&OsStr>,
     shim_dir: Option<&str>,
@@ -238,7 +263,7 @@ pub fn gather(
         _ => None,
     };
     Inputs {
-        service_running,
+        service,
         service_agent_installed,
         shim: shim::restart_state(path, shim_dir, probe.home.as_deref()),
         app,
@@ -321,7 +346,7 @@ mod tests {
 
     fn fine() -> Inputs {
         Inputs {
-            service_running: true,
+            service: ServiceState::Running,
             service_agent_installed: false,
             shim: ShimRestart::FirstOnPath,
             app: App::Running,
@@ -354,7 +379,7 @@ mod tests {
     #[test]
     fn everything_missing_is_listed_in_order_with_exact_commands() {
         let mut i = fine();
-        i.service_running = false;
+        i.service = ServiceState::Stopped;
         i.shim = ShimRestart::NotFirst {
             dir: PathBuf::from("/Users/a/.tadpole/shimbin"),
         };
@@ -387,7 +412,7 @@ mod tests {
     #[test]
     fn each_state_alone() {
         let mut i = fine();
-        i.service_running = false;
+        i.service = ServiceState::Stopped;
         assert_eq!(ids(&i), ["service"]);
         let mut i = fine();
         i.app = App::NotRunning;
@@ -398,6 +423,34 @@ mod tests {
         let mut i = fine();
         i.unfinished = true;
         assert_eq!(ids(&i), ["unfinished"]);
+    }
+
+    #[test]
+    fn a_hung_service_step_says_not_answering_and_gives_the_fail_lines_stop_and_start() {
+        let mut i = fine();
+        i.service = ServiceState::NotAnswering;
+        let s = steps(&i);
+        assert_eq!(ids(&i), ["service"]);
+        assert!(s[0].say.contains("not answering"), "{}", s[0].say);
+        assert_eq!(
+            s[0].command,
+            "tadpole service stop && tadpole service start"
+        );
+        let text = render(&i, &s);
+        assert!(
+            text.contains("Run: tadpole service stop && tadpole service start"),
+            "{text}"
+        );
+        assert!(!text.contains("Run: tadpole service start"), "{text}");
+    }
+
+    #[test]
+    fn a_stopped_service_step_keeps_the_start_only_advice() {
+        let mut i = fine();
+        i.service = ServiceState::Stopped;
+        let s = steps(&i);
+        assert!(s[0].say.contains("not running"), "{}", s[0].say);
+        assert_eq!(s[0].command, "tadpole service start");
     }
 
     #[test]
@@ -421,11 +474,11 @@ mod tests {
             home: Some(home.path().to_path_buf()),
             app_running: &running,
         };
-        let i = gather(&probe, true, false, None, None);
+        let i = gather(&probe, ServiceState::Running, false, None, None);
         assert_eq!(i.app, App::NoBundle);
         assert_eq!(asked.get(), 0);
         std::fs::create_dir_all(app_login::bundle_path(home.path())).unwrap();
-        let i = gather(&probe, true, false, None, None);
+        let i = gather(&probe, ServiceState::Running, false, None, None);
         assert_eq!(i.app, App::NotRunning);
         assert_eq!(asked.get(), 1);
         assert!(!i.app_login_installed && !i.service_agent_installed);
@@ -436,7 +489,7 @@ mod tests {
         std::fs::write(shimbin.join("git-shim.conf"), "real_git = /usr/bin/git\n").unwrap();
         let i = gather(
             &probe,
-            true,
+            ServiceState::Running,
             false,
             Some(std::ffi::OsStr::new("/usr/bin")),
             None,
@@ -451,7 +504,7 @@ mod tests {
             home: Some(home.to_path_buf()),
             app_running: &running,
         };
-        let mut i = gather(&probe, true, false, None, None);
+        let mut i = gather(&probe, ServiceState::Running, false, None, None);
         i.shim = ShimRestart::NotFirst {
             dir: home.join(".tadpole/shimbin"),
         };
@@ -551,7 +604,7 @@ mod tests {
             home: Some(home.to_path_buf()),
             app_running: &running,
         };
-        gather(&probe, true, false, None, None)
+        gather(&probe, ServiceState::Running, false, None, None)
     }
 
     fn touch(p: &Path) {
@@ -698,7 +751,7 @@ mod tests {
     #[test]
     fn a_stale_service_agent_comes_before_the_start_step() {
         let mut i = fine();
-        i.service_running = false;
+        i.service = ServiceState::Stopped;
         i.service_agent_installed = true;
         i.service_agent_stale = Some("points at /x, which is not there".into());
         assert_eq!(ids(&i), ["service_agent", "service"]);
