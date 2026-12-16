@@ -70,6 +70,19 @@ public final class SettingsModel: SectionHost {
     public private(set) var saved: SettingsField?
     /// Set when the login item could not be changed; the toggle shows what is true now.
     public private(set) var loginError: String?
+    /// Which folded sections are open (owner decision 2026-12-15): all folded each time the page is opened, except one
+    /// that needs a look, which opens itself.
+    public private(set) var folds = SettingsFolds()
+
+    /// Open now: opened by the person, or needing a look and not folded by them since the page opened.
+    public func isOpen(_ section: SettingsSection) -> Bool {
+        folds.isOpen(section, needsLook: presentation.needsLook(section))
+    }
+
+    public func setOpen(_ section: SettingsSection, _ open: Bool) { folds.set(section, open: open) }
+
+    /// The page was opened from another screen: every section folded again.
+    public func foldSections() { folds.reset() }
 
     @ObservationIgnored private let performer: SettingsPerformer
     @ObservationIgnored private let status: StatusStore

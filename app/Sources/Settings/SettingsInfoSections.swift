@@ -5,23 +5,31 @@ import TadpoleUI
 /// on), Check now, and what a check asks and sends. A section of its own so it composes with any page layout.
 public struct UpdatesSectionView: View {
     let model: UpdatesModel
-    public init(model: UpdatesModel) { self.model = model }
+    /// Settings (owner decision 2026-12-15, the default): one short line here; the full note is under "What an update
+    /// check sends" (`UpdateNoteView`), and the section has no heading of its own among the everyday controls. False
+    /// shows the full note under the "Updates" heading.
+    let foldsNote: Bool
+    public init(model: UpdatesModel, foldsNote: Bool = true) {
+        self.model = model
+        self.foldsNote = foldsNote
+    }
 
     public var body: some View {
         let p = model.presentation
-        UISection(AboutStrings.updateTitle.text) {
+        UISection(foldsNote ? nil : AboutStrings.updateTitle.text) {
             if p.updatesInApp {
                 HStack(spacing: UISpacing.betweenRows) {
                     Toggle(AboutStrings.dailyCheck.text, isOn: Binding(get: { model.dailyCheckOn }, set: { model.setDailyCheck($0) }))
                         .toggleStyle(.switch)
                         .help(AboutStrings.dailyCheckHelp.text)
+                    if foldsNote { checkNow }
                     Spacer(minLength: 0)
                 }
-                HStack(spacing: UISpacing.betweenRows) {
-                    Button(AboutStrings.checkNow.text) { model.checkNow() }
-                        .help(AboutStrings.checkNowHelp.text)
-                        .accessibilityLabel(AboutStrings.a11yCheckNow.text)
-                    Spacer(minLength: 0)
+                if !foldsNote {
+                    HStack(spacing: UISpacing.betweenRows) {
+                        checkNow
+                        Spacer(minLength: 0)
+                    }
                 }
             } else {
                 HStack(spacing: UISpacing.betweenRows) {
@@ -31,8 +39,12 @@ public struct UpdatesSectionView: View {
                     Spacer(minLength: 0)
                 }
             }
-            Text(p.updateNote).uiExplanation().textSelection(.enabled)
-            if let installed = p.installedLine { Text(installed).uiExplanation() }
+            if foldsNote {
+                Text(p.updatesInApp ? AboutStrings.updateShortNote.text : AboutStrings.openReleasesHelp.text).uiExplanation()
+            } else {
+                UpdateNoteView(model: model)
+            }
+            // Safety: an update waiting to be finished is never folded.
             if p.offersFinishUpdating {
                 Text(AboutStrings.finishUpdatingNote.text).uiExplanation()
                 HStack(spacing: UISpacing.betweenRows) {
@@ -44,6 +56,28 @@ public struct UpdatesSectionView: View {
         // The recorded version is a file: read when the section is shown, never while it draws.
         .onAppear { model.refresh() }
     }
+
+    private var checkNow: some View {
+        Button(AboutStrings.checkNow.text) { model.checkNow() }
+            .help(AboutStrings.checkNowHelp.text)
+            .accessibilityLabel(AboutStrings.a11yCheckNow.text)
+    }
+}
+
+/// What an update check asks and sends (docs/trust.md), word for word, and the installed programs' version when it
+/// differs. Under its own folded line in Settings, in full in the Updates section elsewhere.
+public struct UpdateNoteView: View {
+    let model: UpdatesModel
+    public init(model: UpdatesModel) { self.model = model }
+
+    public var body: some View {
+        let p = model.presentation
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            Text(p.updateNote).uiExplanation().textSelection(.enabled)
+            if let installed = p.installedLine { Text(installed).uiExplanation() }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
 /// Settings' Help and information: the facts About no longer shows (owner, 2026-12-11): how much slower a worktree is to
@@ -52,13 +86,16 @@ public struct UpdatesSectionView: View {
 public struct HelpInfoSectionView: View {
     let presentation: HelpInfoPresentation
     let open: (String) -> Void
-    public init(presentation: HelpInfoPresentation, open: @escaping (String) -> Void) {
+    /// False under Settings' folded line, which already says "Help and information".
+    let showsHeading: Bool
+    public init(presentation: HelpInfoPresentation, open: @escaping (String) -> Void, showsHeading: Bool = true) {
         self.presentation = presentation
         self.open = open
+        self.showsHeading = showsHeading
     }
 
     public var body: some View {
-        UISection(AboutStrings.helpTitle.text) {
+        UISection(showsHeading ? AboutStrings.helpTitle.text : nil) {
             Text(presentation.speedLine).uiExplanation().textSelection(.enabled)
             Text(presentation.licenseLine).uiExplanation()
             // One row when it fits, else rows of two (the problem and license links, then the maker's), else a column.
