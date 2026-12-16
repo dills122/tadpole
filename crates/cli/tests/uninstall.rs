@@ -414,3 +414,53 @@ fn purge_preview_names_a_repository_enrolled_outside_setup() {
     );
     assert!(!daemon.seen_methods().iter().any(|m| m == "repos.remove"));
 }
+
+/// #889: an Orchestrator agent session sets ZDOTDIR to a runtime folder whose `.zprofile`
+/// sources `~/.zprofile`. From such a session ordinary doctor must not call the recorded
+/// zsh line redirected, `doctor --shells` still names ZDOTDIR, and uninstall removes the
+/// exact line.
+#[test]
+fn a_zdotdir_session_does_not_flag_or_block_the_recorded_zsh_line() {
+    let home = Home::new();
+    let h = home.path();
+    let before = std::fs::read(h.join(".zprofile")).unwrap();
+    let setup = home.setup();
+    assert_eq!(setup.code, 0, "{}{}", setup.stdout, setup.stderr);
+    assert_ne!(std::fs::read(h.join(".zprofile")).unwrap(), before);
+    let runtime = h.join("runtime/login-shell");
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::write(
+        runtime.join(".zprofile"),
+        "_ao_zdotdir=\"$ZDOTDIR\"\nZDOTDIR=\"${AO_USER_ZDOTDIR:-$HOME}\"\n[[ -r \"$ZDOTDIR/.zprofile\" ]] && source \"$ZDOTDIR/.zprofile\"\nZDOTDIR=\"$_ao_zdotdir\"\n",
+    )
+    .unwrap();
+    let in_session = |line: &[&str]| {
+        tadpole_with(
+            &h.join("none.sock"),
+            line,
+            Some(h),
+            &[
+                ("HOME", h.as_os_str() as &OsStr),
+                ("ZDOTDIR", runtime.as_os_str()),
+            ],
+            None,
+        )
+    };
+    let doctor = in_session(&["doctor"]);
+    let text = format!("{}{}", doctor.stdout, doctor.stderr);
+    assert!(!text.contains("Redirected"), "{text}");
+    assert!(!text.contains("zsh PATH line"), "{text}");
+    let shells = in_session(&["doctor", "--shells"]);
+    assert!(
+        format!("{}{}", shells.stdout, shells.stderr).contains("ZDOTDIR"),
+        "{}{}",
+        shells.stdout,
+        shells.stderr
+    );
+    let dry = in_session(&["uninstall", "--dry-run"]);
+    assert_eq!(dry.code, 0, "{}{}", dry.stdout, dry.stderr);
+    assert!(!dry.stdout.contains("manual review"), "{}", dry.stdout);
+    let out = in_session(&["uninstall", "--yes"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(std::fs::read(h.join(".zprofile")).unwrap(), before);
+}

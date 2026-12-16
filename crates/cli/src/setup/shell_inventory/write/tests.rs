@@ -770,3 +770,85 @@ fn alpha3_setup_replacing_its_single_line_keeps_the_earlier_record() {
     fs::write(h.join(".tadpole/install.json"), old.to_json().to_string()).unwrap();
     assert!(Manifest::load(&h.join(".tadpole/install.json")).is_err());
 }
+
+// ---- #889: a session that sets ZDOTDIR (the Orchestrator shape) --------------------------------
+
+/// A runtime folder like Orchestrator's: its `.zprofile` sources the user's `~/.zprofile`
+/// and then pins only its own folder on PATH.
+fn orchestrator_zdotdir(h: &Path, s: &Sources) -> Sources {
+    let runtime = h.join("runtime/login-shell");
+    fs::create_dir_all(&runtime).unwrap();
+    fs::write(
+        runtime.join(".zprofile"),
+        "_ao_zdotdir=\"$ZDOTDIR\"\nZDOTDIR=\"${AO_USER_ZDOTDIR:-$HOME}\"\n[[ -r \"$ZDOTDIR/.zprofile\" ]] && source \"$ZDOTDIR/.zprofile\"\nZDOTDIR=\"$_ao_zdotdir\"\n",
+    )
+    .unwrap();
+    let mut redirected = s.clone();
+    redirected.zdotdir = Some(runtime);
+    redirected
+}
+
+#[test]
+fn a_zdotdir_session_neither_flags_nor_blocks_the_recorded_zsh_line_and_still_blocks_adding() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let s = installed(h);
+    let zprofile = b"export EDITOR=vi\n".to_vec();
+    fs::write(h.join(".zprofile"), &zprofile).unwrap();
+    let p = preview(h, &s, Operation::Setup, Selection::Named(vec![Shell::Zsh]));
+    p.apply(h, &s, Consent::Fingerprint(&p.fingerprint))
+        .unwrap();
+    let ao = orchestrator_zdotdir(h, &s);
+    // Ordinary doctor: nothing about zsh (redirects are for `doctor --shells`).
+    let details: Vec<String> = doctor_with(h, ao.clone())
+        .into_iter()
+        .map(|c| c.detail)
+        .collect();
+    assert!(details.iter().all(|d| !d.contains("zsh")), "{details:?}");
+    // Adding a line in that session is still refused: the session may read another file.
+    let fresh = tempfile::tempdir().unwrap();
+    let f = fresh.path();
+    let fs_ = installed(f);
+    let fao = orchestrator_zdotdir(f, &fs_);
+    let add = preview(
+        f,
+        &fao,
+        Operation::Setup,
+        Selection::Named(vec![Shell::Zsh]),
+    );
+    assert_eq!(add.choices[0].action, "blocked");
+    assert!(add.choices[0]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("Redirected"));
+    // Undo and uninstall: the exact recorded line is still removable from that session.
+    let m = load(h);
+    let records = m.shell_records();
+    let zsh = h.join(".zprofile");
+    for op in [
+        Operation::Undo("all".into()),
+        Operation::Uninstall("all".into()),
+    ] {
+        let c = choice(h, &ao, Shell::Zsh, zsh.clone(), true, &records, &op);
+        assert!(c.reason.is_none(), "{op:?}: {:?}", c.reason);
+    }
+    let c = choice(
+        h,
+        &ao,
+        Shell::Zsh,
+        zsh.clone(),
+        true,
+        &records,
+        &Operation::Uninstall("all".into()),
+    );
+    assert_eq!(c.action, "remove");
+    let mut m = load(h);
+    journal::apply(h, &mut m, &c, &Operation::Uninstall("all".into()), 0).unwrap();
+    assert_eq!(fs::read(&zsh).unwrap(), zprofile);
+    // The earlier single-line record is removable from that session as well.
+    fs::write(&zsh, format!("export EDITOR=vi\n{}\n", Shell::Zsh.line())).unwrap();
+    assert!(legacy_removal(h, &zsh, Shell::Zsh.line())
+        .unwrap()
+        .is_some());
+}
