@@ -46,6 +46,17 @@ public struct LauncherPageRow: Equatable, Sendable, Identifiable {
 
     public var hasDetails: Bool { !details.isEmpty || !detailActions.isEmpty }
 
+    /// What VoiceOver reads for the folded "Details": the program, and how many warnings are inside ("Details for
+    /// Orchestrator, 1 note"), so a row with a folded warning never sounds like a healthy one.
+    public var detailsAccessibilityLabel: String {
+        let label = LauncherStrings.labelDetails.filled(["name": name])
+        switch notes {
+        case 0: return label
+        case 1: return "\(label), \(LauncherStrings.oneNote.text)"
+        default: return "\(label), \(LauncherStrings.notes.filled(["count": "\(notes)"]))"
+        }
+    }
+
     /// "Details", "Details · 1 note" or "Details · 2 notes".
     public var detailsTitle: String {
         switch notes {
@@ -114,7 +125,14 @@ public struct LauncherPagePresentation: Equatable, Sendable {
                 others.append(other(item, LauncherStrings.detailNotInstalled.text, words: words, seen: seenById[item.id]))
             } else if item.state == .usedThroughApp || item.installedAs == "inside_app" {
                 let text = "\(LaunchersPresentation.status(item)) \(LauncherStrings.detailInsideApp.text)"
-                others.append(other(item, text, words: words, seen: seenById[item.id]))
+                // A copy inside another app can still be Working (seen in the last 7 days): its own sentence, #766's
+                // warnings and the 7-day observation stay, word for word.
+                var extra: [String] = []
+                if item.state != .usedThroughApp { extra.append(LaunchersPresentation.stateDetail(item)) }
+                extra += LaunchersPresentation.warnings(item)
+                if offersReview { extra.append(LaunchersPresentation.observation(item)) }
+                others.append(other(item, text, words: words, seen: seenById[item.id], extra: extra,
+                                    warns: !LaunchersPresentation.warnings(item).isEmpty))
             } else {
                 rows.append(row(item, words: words, seen: seenById[item.id], offersReview: offersReview))
             }
@@ -178,11 +196,13 @@ public struct LauncherPagePresentation: Equatable, Sendable {
             : StatusDescriptor(seen.label, symbol: "exclamationmark.triangle", tone: .caution, style: .chip)
     }
 
-    private static func other(_ item: LauncherItem, _ text: String, words: LauncherRowPresentation?, seen: LauncherSeen?)
-        -> LauncherOtherLine {
+    private static func other(
+        _ item: LauncherItem, _ text: String, words: LauncherRowPresentation?, seen: LauncherSeen?, extra: [String] = [],
+        warns: Bool = false
+    ) -> LauncherOtherLine {
         LauncherOtherLine(
             id: item.id, name: item.name, text: seen.map { "\(text) \($0.label): \($0.detail)" } ?? text,
-            details: words?.wiredNote.map { [$0] } ?? [], actions: words?.actions ?? [],
-            warns: seen.map { !$0.isCovered } ?? false)
+            details: extra + (words?.wiredNote.map { [$0] } ?? []), actions: words?.actions ?? [],
+            warns: warns || (seen.map { !$0.isCovered } ?? false))
     }
 }

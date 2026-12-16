@@ -196,6 +196,37 @@ final class LauncherPagePresentationTests: XCTestCase {
         XCTAssertEqual(try page(Self.seen + [covered]).othersNotes, 0, "covered is not a warning")
     }
 
+    func testVoiceOverHearsTheFoldedWarningCount() throws {
+        let p = try page()
+        XCTAssertEqual(try row(p, "orchestrator").detailsAccessibilityLabel, "Details for Orchestrator")
+        XCTAssertEqual(try row(p, "codex_desktop").detailsAccessibilityLabel, "Details for Codex (ChatGPT app), 1 note")
+        let json = """
+        {"service_running": true, "launchers": [{"id": "codex_desktop", "name": "Codex (ChatGPT app)", "supported": true,
+          "installed": true, "installed_as": "app", "running": true, "state": "working", "state_text": "Working",
+          "relaunch_required": false, "wired": null, "seen_within_7_days": true,
+          "process_reach": {"reach": "mixed", "inspected": 6, "readable": 5, "shim_first": 3, "unreadable": 1},
+          "misses_without_observed_creation": true}]}
+        """
+        XCTAssertEqual(try row(try page([], json), "codex_desktop").detailsAccessibilityLabel, "Details for Codex (ChatGPT app), 2 notes")
+    }
+
+    func testAWorkingCopyInsideAnotherAppKeepsItsSentencesUnderOtherPrograms() throws {
+        let json = """
+        {"service_running": true, "shell_plan_version": 1, "launchers": [{"id": "codex_cli", "name": "Codex (terminal)",
+          "supported": true, "installed": true, "installed_as": "inside_app", "running": true, "state": "working",
+          "state_text": "Working", "relaunch_required": false, "wired": null, "seen_within_7_days": true,
+          "process_reach": {"reach": "mixed", "inspected": 6, "readable": 5, "shim_first": 3, "unreadable": 1}}]}
+        """
+        let line = try XCTUnwrap(try page([], json).others.first { $0.id == "codex_cli" })
+        XCTAssertEqual(line.text, "Working. This copy runs inside another app. Set up that app instead.")
+        XCTAssertEqual(line.details.first, LauncherStrings.detailWorking.text, "the working sentence is kept")
+        XCTAssertTrue(line.details.contains { $0.contains("3 of 5 of its processes") })
+        XCTAssertTrue(line.details.contains("Tadpole saw a worktree creation in the last 7 days."), "the 7-day observation is kept")
+        XCTAssertTrue(line.warns, "mixed reach is a warning: the folded line is marked")
+        // The usual inside-app copy says only what it is.
+        XCTAssertTrue(try page().others.first { $0.id == "codex_cli" }?.details.isEmpty == true)
+    }
+
     func testWhenTheListCannotBeReadTheServicesRowsStayWithoutButtons() {
         let p = LauncherPagePresentation.make(list: nil, seen: Self.seen)
         XCTAssertEqual(Set(p.rows.map(\.id)), ["orchestrator", "claude_cli", "codex_desktop"])

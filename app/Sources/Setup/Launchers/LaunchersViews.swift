@@ -174,7 +174,7 @@ struct LauncherPageRowView: View {
                     } label: {
                         detailsLabel
                     }
-                    .accessibilityLabel(LauncherStrings.labelDetails.filled(["name": row.name]))
+                    .accessibilityLabel(row.detailsAccessibilityLabel)
                 }
             }
             Spacer(minLength: UISpacing.betweenRows)
