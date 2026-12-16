@@ -5548,3 +5548,39 @@ fn retire_rollback_waits_for_an_unfinished_rollback() {
     assert!(out.text.contains("has not finished"), "{}", out.text);
     assert!(record.is_file());
 }
+
+#[test]
+fn retire_rollback_accepts_an_upgrade_settled_without_the_service_and_waits_for_an_unchecked_one() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    let quiet = Flags {
+        no_service: true,
+        ..Flags::default()
+    };
+    let out = run_as(&s, &host, "1.3.0", quiet, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let tad = s.home.path().join(".tadpole");
+    let record = tad.join("previous/1.2.3/before.json");
+    let mut doc: Value = serde_json::from_slice(&bytes(&record)).unwrap();
+    assert_eq!(doc["verified"], json!("skipped"));
+    // Not checked yet: wait.
+    let settled = doc.clone();
+    doc["verified"] = json!(false);
+    std::fs::write(&record, doc.to_string()).unwrap();
+    let retire = || {
+        let mut c = ctx(&s, &host);
+        c.flags.retire_rollback = true;
+        setup_run(&mut c, yes())
+    };
+    let out = retire();
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(record.is_file());
+    // Settled without the service: done, so it can be retired.
+    std::fs::write(&record, settled.to_string()).unwrap();
+    let out = retire();
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert!(!tad.join("previous/1.2.3").exists());
+}

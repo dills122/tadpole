@@ -860,8 +860,12 @@ pub fn retire(
             "No previous version is kept for rollback (~/.tadpole/previous is empty). Nothing was changed.".into(),
         ));
     };
+    // Unfinished means what `interrupted_upgrade` and the verify step mean: an upgrade not
+    // checked yet (`verified: false`) or a rollback under way. An upgrade made without the
+    // service is settled as `verified: "skipped"` and nothing will revisit it, so it counts as
+    // done (#871 review).
     let unfinished = |p: &Previous| {
-        p.record["verified"] != json!(true) || p.record["rolling_back"] == json!(true)
+        p.record["verified"] == json!(false) || p.record["rolling_back"] == json!(true)
     };
     let finish = "The last upgrade or rollback has not finished. Run `tadpole setup` (or `tadpole setup --rollback` again) to finish it first. Nothing was changed.";
     if unfinished(&prev) {
