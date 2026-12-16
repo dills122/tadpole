@@ -202,7 +202,12 @@ fn choice(
         if op.adding() && !detected {
             return Ok(("unavailable", None));
         }
-        if redirected(home, s, shell) {
+        // A redirect (ZDOTDIR, XDG_CONFIG_HOME) decides which file this session's shell
+        // reads, so it matters only when choosing a file to add a line to. Removing an exact
+        // recorded line is guarded by its target identity and placement, wherever the caller
+        // runs (#889: an Orchestrator session sets ZDOTDIR to a wrapper that still sources
+        // ~/.zprofile).
+        if op.adding() && redirected(home, s, shell) {
             return Err(
                 "Redirected startup file. Copy the line manually in the intended environment."
                     .into(),
@@ -765,11 +770,9 @@ pub(crate) fn legacy_removal(
     {
         return Ok(None);
     }
-    let sources = Sources::current();
-    if snapshot.linked
-        || redirected(home, &sources, shell)
-        || classify(&snapshot.body, line) != Action::Present
-    {
+    // The caller's ZDOTDIR or XDG_CONFIG_HOME does not change which file holds this
+    // recorded line (#889); a link or any other Tadpole reference still needs review.
+    if snapshot.linked || classify(&snapshot.body, line) != Action::Present {
         return Err("Review this earlier PATH line manually before removing it.".into());
     }
     Ok(Some(sha256::hex(
@@ -779,7 +782,16 @@ pub(crate) fn legacy_removal(
 
 /// Only recorded selections are actionable in ordinary doctor. No shells run.
 pub(crate) fn doctor(home: &Path) -> Vec<crate::commands::Check> {
+    doctor_with(home, Sources::current())
+}
+
+/// Ordinary doctor judges each recorded line and its file, not the caller's environment: a
+/// `ZDOTDIR` or `XDG_CONFIG_HOME` redirect is reported only by `doctor --shells` (owner
+/// decision Q7, 2026-12-13; #889).
+fn doctor_with(home: &Path, mut sources: Sources) -> Vec<crate::commands::Check> {
     use crate::commands::Check;
+    sources.zdotdir = None;
+    sources.xdg = None;
     let Ok(Some(m)) = Manifest::load(&home.join(".tadpole/install.json")) else {
         return vec![];
     };
@@ -791,7 +803,6 @@ pub(crate) fn doctor(home: &Path) -> Vec<crate::commands::Check> {
             "An interrupted PATH change needs review. Run tadpole setup --shells all.".into(),
         ));
     }
-    let sources = Sources::current();
     for (file, line) in &records.lines {
         let Some(shell) = line.shell else { continue };
         let c = choice(
