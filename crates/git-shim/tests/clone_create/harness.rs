@@ -194,39 +194,41 @@ fn launcher_add_forms() {
         &[],
     );
     assert_managed(&twin.shim, "wt", "VS Code");
-
     // Only Claude CLI was observed. Desktop and custom hooks are unverified.
+    let twin = replay(
+        "repo",
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "checkout.workers=10",
+            "worktree",
+            "add",
+            "--no-track",
+            "-B",
+            "worktree-probe",
+            "../wt",
+            "HEAD^{commit}",
+        ],
+        &[],
+    );
+    assert_managed(&twin.shim, "wt", "Claude CLI #896");
+    let twin = replay(
+        "repo",
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "topic",
+            "--no-track",
+            "../wt",
+            "HEAD",
+        ],
+        &[],
+    );
+    assert_managed(&twin.shim, "wt", "VS Code #892");
+
     let cases: &[(&str, &str, &[&str])] = &[
-        (
-            "Claude CLI #896",
-            "reset_branch_flag",
-            &[
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "checkout.workers=10",
-                "worktree",
-                "add",
-                "--no-track",
-                "-B",
-                "worktree-probe",
-                "../wt",
-                "HEAD^{commit}",
-            ],
-        ),
-        (
-            "VS Code #892",
-            "unsupported_form",
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "topic",
-                "--no-track",
-                "../wt",
-                "HEAD",
-            ],
-        ),
         (
             "GitHub Desktop via shim #893",
             "unsupported_form",

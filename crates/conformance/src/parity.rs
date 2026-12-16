@@ -1265,6 +1265,10 @@ fn options(case: &ParityCase, arm: &Arm) -> CreateOptions {
         start_point: (!case.add.implicit_head).then(|| typed_start(case, arm)),
         cancel: None,
         caller_runs_post_checkout: false,
+        // `-B` stays a delegation here (`add_flags.reset_branch`), and
+        // `--no-track` is plain Git only in this harness.
+        force_branch: false,
+        no_track: false,
     }
 }
 

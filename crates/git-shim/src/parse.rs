@@ -5,20 +5,24 @@
 //!
 //! - `worktree add --detach|-d <path> [<commit>]`
 //! - `worktree add -b <branch> <path> [<commit>]`
+//! - `worktree add -B <branch> <path> [<commit>]` (create the branch, or reset
+//!   an existing one; the handler and backend leave a branch another worktree
+//!   has checked out to Git, which refuses)
 //! - `worktree add <path>` (a new branch named after the path's last
 //!   component, started at `HEAD`; the handler checks the branch is new)
 //!
 //! plus, in any order, the flags `-q`/`--quiet`, `--lock [--reason <text>]`
-//! (`--reason` only after `--lock`) and, with `-b` only, `--track`; each at
-//! most once, exact tokens.
+//! (`--reason` only after `--lock`) and, with `-b` or `-B` only, one of
+//! `--track` and `--no-track`; each at most once, exact tokens.
 //!
 //! A missing commit is Git's implicit `HEAD`: the parser keeps it as `None`
 //! and the handler resolves `HEAD` like any other commit-ish.
 //!
 //! Anything else is [`Parsed::Passthrough`]: unknown or repository-changing
 //! global options (`--git-dir`, `--work-tree`, `--bare`, ...), other
-//! subcommands, `--force`, `-B`, `--no-checkout` (the Codex restore path),
-//! `--no-track`, checkout of an existing branch (`add <path> <branch>`),
+//! subcommands, `--force`, `-b` with `-B`, `--no-checkout` (the Codex restore
+//! path), `--track` with `--no-track`, either of those without a new branch,
+//! checkout of an existing branch (`add <path> <branch>`),
 //! abbreviated long options, `--`, and empty or option-looking values. Git
 //! permutes options and positionals, so options may follow the positionals.
 
@@ -76,8 +80,13 @@ pub struct WorktreeAdd {
     /// `--lock [--reason <text>]`: `Some(reason)` when the worktree is created
     /// locked; the reason is `None` for Git's own default.
     pub lock: Option<Option<OsString>>,
-    /// `--track` (only with `-b`).
+    /// `--track` (only with `-b` or `-B`).
     pub track: bool,
+    /// `--no-track` (only with `-b` or `-B`): Git sets up no upstream.
+    pub no_track: bool,
+    /// `-B` rather than `-b`: Git creates the branch, or resets an existing one
+    /// that no worktree has checked out. Only with [`AddTarget::NewBranch`].
+    pub reset_branch: bool,
 }
 
 /// Why an invocation is not ours. For diagnostics and tests only.
@@ -190,10 +199,12 @@ pub fn unreproducible_flag(args: &[OsString]) -> Option<(Globals, &'static str)>
 fn parse_add(args: &[OsString]) -> Option<WorktreeAdd> {
     let mut detach = false;
     let mut branch: Option<&OsString> = None;
+    let mut reset_branch = false;
     let mut quiet = false;
     let mut lock = false;
     let mut reason: Option<&OsString> = None;
     let mut track = false;
+    let mut no_track = false;
     let mut positionals: Vec<&OsString> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -204,11 +215,13 @@ fn parse_add(args: &[OsString]) -> Option<WorktreeAdd> {
             }
             detach = true;
             i += 1;
-        } else if arg == "-b" {
+        } else if arg == "-b" || arg == "-B" {
+            // One of them, once: Git refuses `-b` with `-B`.
             if branch.is_some() {
                 return None;
             }
             branch = Some(args.get(i + 1)?);
+            reset_branch = arg == "-B";
             i += 2;
         } else if arg == "-q" || arg == "--quiet" {
             if quiet {
@@ -235,6 +248,12 @@ fn parse_add(args: &[OsString]) -> Option<WorktreeAdd> {
             }
             track = true;
             i += 1;
+        } else if arg == "--no-track" {
+            if no_track {
+                return None;
+            }
+            no_track = true;
+            i += 1;
         } else if arg.as_bytes().first() == Some(&b'-') {
             return None;
         } else {
@@ -250,8 +269,12 @@ fn parse_add(args: &[OsString]) -> Option<WorktreeAdd> {
     if path.is_empty() || commit.is_some_and(|c| c.is_empty()) {
         return None;
     }
-    // `--reason` belongs to `--lock`; `--track` to a new branch.
-    if (reason.is_some() && !lock) || (track && branch.is_none()) {
+    // `--reason` belongs to `--lock`; `--track` and `--no-track` to a new
+    // branch, and together the last one wins in Git: not ours.
+    if (reason.is_some() && !lock)
+        || ((track || no_track) && branch.is_none())
+        || (track && no_track)
+    {
         return None;
     }
     let commit = commit.cloned();
@@ -277,6 +300,8 @@ fn parse_add(args: &[OsString]) -> Option<WorktreeAdd> {
         quiet,
         lock: lock.then(|| reason.cloned()),
         track,
+        no_track,
+        reset_branch,
     })
 }
 
@@ -335,6 +360,8 @@ mod tests {
                 quiet: false,
                 lock: None,
                 track: false,
+                no_track: false,
+                reset_branch: false,
             }
         );
     }
@@ -411,24 +438,143 @@ mod tests {
     }
 
     #[test]
-    fn claude_reset_branch_form_passes_through() {
+    fn claude_reset_branch_form_is_supported() {
         // `-c ... -c checkout.workers=10 worktree add --no-track -B b path HEAD^{commit}`
+        let Parsed::WorktreeAdd { globals, add } = supported(&[
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "checkout.workers=10",
+            "worktree",
+            "add",
+            "--no-track",
+            "-B",
+            "worktree-probe",
+            "/fx/.claude/worktrees/probe",
+            "HEAD^{commit}",
+        ]) else {
+            unreachable!()
+        };
         assert_eq!(
-            passes_through(&[
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "checkout.workers=10",
+            globals.config,
+            argv(&["core.fsmonitor=false", "checkout.workers=10"])
+        );
+        assert_eq!(
+            add,
+            WorktreeAdd {
+                path: "/fx/.claude/worktrees/probe".into(),
+                target: AddTarget::NewBranch {
+                    name: "worktree-probe".into(),
+                    commit: Some("HEAD^{commit}".into())
+                },
+                quiet: false,
+                lock: None,
+                track: false,
+                no_track: true,
+                reset_branch: true,
+            }
+        );
+    }
+
+    #[test]
+    fn vscode_new_branch_without_tracking_is_supported() {
+        // `worktree add -b <branch> --no-track <path> <ref>`
+        let Parsed::WorktreeAdd { add, .. } = supported(&[
+            "worktree",
+            "add",
+            "-b",
+            "feature",
+            "--no-track",
+            "/wt/feature",
+            "origin/main",
+        ]) else {
+            unreachable!()
+        };
+        assert_eq!(
+            add.target,
+            AddTarget::NewBranch {
+                name: "feature".into(),
+                commit: Some("origin/main".into())
+            }
+        );
+        assert!(add.no_track && !add.track && !add.reset_branch);
+        // `-B` alone, with no commit: Git's implicit `HEAD`.
+        let Parsed::WorktreeAdd { add, .. } = supported(&["worktree", "add", "-B", "b", "/wt"])
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            add.target,
+            AddTarget::NewBranch {
+                name: "b".into(),
+                commit: None
+            }
+        );
+        assert!(add.reset_branch && !add.no_track);
+    }
+
+    #[test]
+    fn reset_and_tracking_combinations_git_decides_pass_through() {
+        for args in [
+            // `-b` with `-B`, either order, or `-B` twice: Git refuses.
+            &["worktree", "add", "-b", "a", "-B", "b", "/wt", "HEAD"][..],
+            &["worktree", "add", "-B", "a", "-b", "b", "/wt", "HEAD"],
+            &["worktree", "add", "-B", "a", "-B", "b", "/wt", "HEAD"],
+            // `-B` with `--detach`.
+            &["worktree", "add", "-d", "-B", "b", "/wt", "HEAD"],
+            // `--track` with `--no-track`: last one wins in Git.
+            &[
+                "worktree",
+                "add",
+                "--track",
+                "--no-track",
+                "-b",
+                "b",
+                "/wt",
+                "HEAD",
+            ],
+            &[
                 "worktree",
                 "add",
                 "--no-track",
+                "--track",
                 "-B",
-                "worktree-probe",
-                "/fx/.claude/worktrees/probe",
-                "HEAD^{commit}"
-            ]),
-            Reason::UnsupportedAddForm
-        );
+                "b",
+                "/wt",
+                "HEAD",
+            ],
+            &[
+                "worktree",
+                "add",
+                "--no-track",
+                "--no-track",
+                "-b",
+                "b",
+                "/wt",
+            ],
+            // `--no-track` without a new branch: Git's own error.
+            &["worktree", "add", "--no-track", "-d", "/wt", "HEAD"],
+            &["worktree", "add", "--no-track", "/wt"],
+            // Option-looking or empty `-B` values, a missing one.
+            &["worktree", "add", "-B", "-x", "/wt", "HEAD"],
+            &["worktree", "add", "-B", "", "/wt", "HEAD"],
+            &["worktree", "add", "/wt", "HEAD", "-B"],
+            // Glued or abbreviated forms are not exact tokens.
+            &["worktree", "add", "-Bb", "/wt", "HEAD"],
+            &["worktree", "add", "--no-tr", "-b", "b", "/wt", "HEAD"],
+            &[
+                "worktree",
+                "add",
+                "--track=direct",
+                "-b",
+                "b",
+                "/wt",
+                "HEAD",
+            ],
+            &["worktree", "add", "--force", "-B", "b", "/wt", "HEAD"],
+        ] {
+            assert_eq!(passes_through(args), Reason::UnsupportedAddForm, "{args:?}");
+        }
     }
 
     // --- global options ----------------------------------------------------
@@ -582,7 +728,6 @@ mod tests {
         for args in [
             &["worktree", "add", "/wt", "main"][..],
             &["worktree", "add", "--force", "/wt"],
-            &["worktree", "add", "-B", "b", "/wt"],
             &["worktree", "add", "--no-checkout", "/wt"],
             &["worktree", "add", "-d", "-b", "b", "/wt"],
             &["worktree", "add"],

@@ -32,8 +32,8 @@
 //!
 //! # What is handled, what passes through
 //!
-//! Handled: the forms the parser admits, with `-q`, `--lock [--reason]` and
-//! `--track` (`-b <branch> <path> [<commit>]`,
+//! Handled: the forms the parser admits, with `-q`, `--lock [--reason]`,
+//! `--track` and `--no-track` (`-b|-B <branch> <path> [<commit>]`,
 //! `--detach <path> [<commit>]` and `<path>`; the commit-ish may be a
 //! remote-tracking branch, see below), when the clone backend's own eligibility says
 //! yes. Passed through, nothing changed:
@@ -52,7 +52,10 @@
 //!   other than unset, `true`,
 //!   `always`, `false` or `simple`, any `branch.autoSetupRebase`, tracking
 //!   settings already present for the new branch name, or a Git older than
-//!   [`MIN_TRACKING_WORDING_GIT`]. (`--track` is taken only where Git already tracks, see [`tracks_by_default`]; `--no-track` is never parsed.)
+//!   [`MIN_TRACKING_WORDING_GIT`]. (`--track` is taken only where Git already tracks, see [`tracks_by_default`]; with `--no-track` Git sets up no upstream, so none of this is asked.)
+//! - `-B` with a name Git would read as anything but the one branch it names
+//!   (see [`reset_plan`]), or an existing branch another worktree has checked
+//!   out (the backend refuses before anything changes; plain Git then says so);
 //!   For a remote-tracking start point outside those, the clone backend gives
 //!   Git the start point as typed, so Git writes `branch.<new>.remote`,
 //!   `branch.<new>.merge` and the branch reflog itself; the shim then prints
@@ -453,7 +456,21 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     // Git resolves a symbolic `HEAD` to its branch when it sets up tracking, so the
     // implicit start point is checked like any typed one.
     let mut tracking = Tracking::Off;
-    if let Some(name) = &branch {
+    // `-B`: whether Git will reset an existing branch, and from where, for its
+    // "Preparing worktree" line.
+    let mut reset_from: Option<CommitId> = None;
+    if add.reset_branch {
+        let Some(name) = &branch else {
+            return rec.decline("unsupported_form");
+        };
+        match reset_plan(ctx, &dir, name) {
+            Some(Ok(from)) => reset_from = from,
+            Some(Err(why)) => return rec.decline(why),
+            None => return rec.decline("repo_unreadable"),
+        }
+    }
+    // `--no-track`: Git sets up no upstream, whatever the start point and settings.
+    if let Some(name) = branch.as_ref().filter(|_| !add.no_track) {
         match tracking_plan(ctx, &dir, typed_commit, name) {
             Some(Tracking::Decline(why)) => return rec.decline(why),
             Some(plan) => tracking = plan,
@@ -491,6 +508,8 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
         // stays `None`.
         start_point: branch.as_ref().and(typed).map(|_| typed_commit.to_owned()),
         cancel: Some(ctx.cancel.clone()),
+        force_branch: add.reset_branch,
+        no_track: add.no_track,
         ..CreateOptions::default()
     };
     let backend = CloneBackend::new(Arc::new(FixedResolver {
@@ -545,7 +564,14 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
                 _ => None,
             };
             if !add.quiet {
-                announce(ctx, &dir, &commit, branch.as_deref(), tracked);
+                announce(
+                    ctx,
+                    &dir,
+                    &commit,
+                    branch.as_deref(),
+                    reset_from.as_ref(),
+                    tracked,
+                );
             }
             // `--lock`: Git writes the lock file during the add; `worktree lock`
             // writes the same file once the worktree is in place.
@@ -808,7 +834,21 @@ const POLL: std::time::Duration = std::time::Duration::from_millis(10);
 /// returns `None`, as soon as the shim's cancel token is set (SIGINT or SIGTERM,
 /// item E22): the child leads its own process group and the whole group is
 /// killed, so nothing outlives the shim.
-fn run_read(ctx: &Context, mut cmd: Command) -> Option<(Option<i32>, Vec<u8>)> {
+fn run_read(ctx: &Context, cmd: Command) -> Option<(Option<i32>, Vec<u8>)> {
+    run_read_stream(ctx, cmd, false)
+}
+
+/// [`run_read`], keeping standard error instead of standard output.
+fn run_read_stderr(ctx: &Context, mut cmd: Command) -> Option<(Option<i32>, Vec<u8>)> {
+    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    run_read_stream(ctx, cmd, true)
+}
+
+fn run_read_stream(
+    ctx: &Context,
+    mut cmd: Command,
+    stderr: bool,
+) -> Option<(Option<i32>, Vec<u8>)> {
     use std::os::unix::process::CommandExt;
     use std::sync::atomic::Ordering;
     if ctx.cancel.load(Ordering::SeqCst) {
@@ -816,7 +856,11 @@ fn run_read(ctx: &Context, mut cmd: Command) -> Option<(Option<i32>, Vec<u8>)> {
     }
     cmd.process_group(0);
     let mut child = cmd.spawn().ok()?;
-    let mut pipe = child.stdout.take()?;
+    let mut pipe: Box<dyn Read + Send> = if stderr {
+        Box::new(child.stderr.take()?)
+    } else {
+        Box::new(child.stdout.take()?)
+    };
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = pipe.read_to_end(&mut buf);
@@ -906,6 +950,67 @@ fn resolve_commit(ctx: &Context, dir: &Path, typed: &str) -> Option<CommitId> {
     let id = std::str::from_utf8(&out).ok()?.trim_end_matches('\n');
     let valid = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
     valid.then(|| CommitId::new(id))
+}
+
+/// For `-B <name>`: `Ok(None)` when Git will create a new branch, `Ok(Some(old))`
+/// when it will reset the existing branch from `old`, `Err(why)` for plain Git,
+/// `None` when it could not be read.
+///
+/// Git words its first line by reading `<name>` as a revision, not as
+/// `refs/heads/<name>` ("resetting branch 'x'; was at <abbrev>" whenever the
+/// name resolves, a tag or a remote-tracking branch included), and warns on
+/// stderr when the name is ambiguous. The shim words only the plain cases: no
+/// such branch and the name resolves to nothing, or the branch exists and the
+/// name resolves to it alone, with no warning.
+fn reset_plan(
+    ctx: &Context,
+    dir: &Path,
+    name: &str,
+) -> Option<Result<Option<CommitId>, &'static str>> {
+    let verify = |spec: &str| -> Option<Option<CommitId>> {
+        let mut cmd = git_read(ctx, dir);
+        cmd.args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+            .arg(spec);
+        match run_read(ctx, cmd)? {
+            (Some(0), out) => {
+                let id = std::str::from_utf8(&out).ok()?.trim_end_matches('\n');
+                let valid =
+                    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
+                valid.then(|| Some(CommitId::new(id)))
+            }
+            (Some(1), _) => Some(None),
+            _ => None,
+        }
+    };
+    let branch = verify(&format!("refs/heads/{name}"))?;
+    let as_revision = verify(name)?;
+    let Some(old) = branch else {
+        // No such branch: a name that still resolves (a tag, a remote-tracking
+        // branch, an object id) makes Git say "resetting".
+        return Some(match as_revision {
+            None => Ok(None),
+            Some(_) => Err("branch_name_ambiguous"),
+        });
+    };
+    if as_revision.as_ref() != Some(&old) {
+        return Some(Err("branch_name_ambiguous"));
+    }
+    // Same commit, but Git may still warn (`refname 'x' is ambiguous`): any
+    // stderr at all from the read Git makes is plain Git's to print.
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["rev-parse", "--verify", "--end-of-options"])
+        .arg(name);
+    match run_read_stderr(ctx, cmd)? {
+        (Some(0), err) if err.is_empty() => {}
+        (Some(0), _) => return Some(Err("branch_name_ambiguous")),
+        _ => return None,
+    }
+    // The branch must name a commit for Git to word its line this way.
+    let peeled = verify(&format!("refs/heads/{name}^{{commit}}"))?;
+    if peeled.as_ref() != Some(&old) {
+        return Some(Err("branch_name_ambiguous"));
+    }
+    Some(Ok(Some(old)))
 }
 
 /// What Git will do about tracking for a new branch started at the typed start
@@ -1104,6 +1209,7 @@ pub fn messages_in_english(var: &dyn Fn(&str) -> Option<OsString>) -> bool {
 
 /// Prints what Git prints after creating a worktree, in Git's words.
 ///
+/// `reset_from` is where an existing branch was before `-B` reset it.
 /// `tracked` is `(new branch, tracking branch)` when Git set up tracking: its
 /// line goes to standard output before "HEAD is now at", as Git's does.
 fn announce(
@@ -1111,13 +1217,23 @@ fn announce(
     dir: &Path,
     commit: &CommitId,
     branch: Option<&str>,
+    reset_from: Option<&CommitId>,
     tracked: Option<(&str, &str)>,
 ) {
     let (abbrev, subject) = abbrev_and_subject(ctx, dir, commit);
+    let was_at = reset_from.map(|from| {
+        abbrev_and_subject(ctx, dir, from)
+            .0
+            .unwrap_or_else(|| from.as_str().to_owned())
+    });
     let mut err = std::io::stderr().lock();
-    let _ = match branch {
-        Some(name) => writeln!(err, "Preparing worktree (new branch '{name}')"),
-        None => writeln!(
+    let _ = match (branch, was_at) {
+        (Some(name), Some(was)) => writeln!(
+            err,
+            "Preparing worktree (resetting branch '{name}'; was at {was})"
+        ),
+        (Some(name), None) => writeln!(err, "Preparing worktree (new branch '{name}')"),
+        (None, _) => writeln!(
             err,
             "Preparing worktree (detached HEAD {})",
             abbrev.as_deref().unwrap_or(commit.as_str())
@@ -1423,6 +1539,8 @@ mod tests {
             quiet: true,
             lock: None,
             track: false,
+            no_track: false,
+            reset_branch: false,
         };
         assert_eq!(CloneHandler.worktree_add(&ctx, &add), Dispatch::Passthrough);
         assert_eq!(
@@ -1481,6 +1599,8 @@ mod tests {
             quiet: true,
             lock: None,
             track: false,
+            no_track: false,
+            reset_branch: false,
         };
         assert_eq!(CloneHandler.worktree_add(&ctx, &add), Dispatch::Passthrough);
         assert_eq!(

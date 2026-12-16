@@ -920,6 +920,115 @@ fn a_start_point_that_moves_during_registration_is_taken_back_and_delegated() {
     }
 }
 
+/// `-B` (`force_branch`) of an existing branch no worktree has checked out: Git
+/// resets it at registration, with its own reflog line, and `--no-track` keeps
+/// the branch's settings as Git does.
+#[test]
+fn force_branch_resets_an_existing_branch_that_is_not_checked_out() {
+    for mode in [Publication::InPlace, Publication::Hidden] {
+        let fx = Fx::new("reset-existing");
+        fx.g(
+            &fx.main,
+            &["commit", "-q", "--allow-empty", "-m", "ahead of the branch"],
+        );
+        let head = fx.g(&fx.main, &["rev-parse", "HEAD"]).trim().to_owned();
+        fx.g(&fx.main, &["branch", "old", "HEAD~1"]);
+        fx.g(&fx.main, &["config", "branch.old.remote", "origin"]);
+        let req = CreateRequest {
+            target: Target::NewBranch {
+                name: "old".into(),
+                at: CommitId::new(&head),
+            },
+            ..fx.detached("reset")
+        };
+        let b = fx.backend_with(mode);
+        let opts = CreateOptions {
+            start_point: Some("HEAD^{commit}".into()),
+            force_branch: true,
+            no_track: true,
+            ..CreateOptions::default()
+        };
+        assert!(
+            matches!(b.create(&req, &opts), Ok(CreateOutcome::Created(_))),
+            "{mode:?}"
+        );
+        assert_eq!(
+            fx.g(&fx.main, &["rev-parse", "refs/heads/old"]).trim(),
+            head,
+            "{mode:?}"
+        );
+        let reflog = fx.g(
+            &fx.main,
+            &["reflog", "show", "--format=%gs", "refs/heads/old"],
+        );
+        assert!(
+            reflog.starts_with("branch: Reset to HEAD^{commit}\n"),
+            "{mode:?}: {reflog}"
+        );
+        assert_eq!(
+            fx.g(&fx.main, &["config", "branch.old.remote"]).trim(),
+            "origin",
+            "{mode:?}"
+        );
+    }
+}
+
+/// Without `force_branch` an existing branch is `BranchInUse`; with it, a branch
+/// a worktree has checked out is `BranchInUse` too (Git refuses it), before
+/// anything is journaled.
+#[test]
+fn force_branch_never_takes_a_branch_a_worktree_has_checked_out() {
+    let fx = Fx::new("reset-checked-out");
+    let b = fx.backend_with(Publication::InPlace);
+    let main_branch = fx
+        .g(&fx.main, &["symbolic-ref", "--short", "HEAD"])
+        .trim()
+        .to_owned();
+    fx.g(&fx.main, &["branch", "spare"]);
+    for (name, force) in [(main_branch.as_str(), true), ("spare", false)] {
+        let req = fx.branch("taken", name);
+        let opts = CreateOptions {
+            force_branch: force,
+            ..CreateOptions::default()
+        };
+        assert!(
+            matches!(b.create(&req, &opts), Err(BackendError::BranchInUse { .. })),
+            "{name}"
+        );
+        assert!(!req.worktree_path.exists(), "{name}");
+    }
+    assert!(
+        !fx.journal_text().contains("register"),
+        "{}",
+        fx.journal_text()
+    );
+}
+
+/// `-B` of an existing branch whose start point moves during registration: the
+/// registration is taken back as for `-b`, but the branch, which existed before,
+/// is never deleted. Plain Git, run next, resets it itself.
+#[test]
+fn a_reset_branch_taken_back_after_a_lost_race_is_kept() {
+    let fx = Fx::new("reset-moved");
+    fx.g(&fx.main, &["branch", "kept"]);
+    let req = fx.branch("late", "kept");
+    let b = fx.backend_with(Publication::InPlace);
+    let mut opts = moving_start_point(&fx, &b);
+    opts.force_branch = true;
+    assert_eq!(
+        b.create(&req, &opts).unwrap(),
+        CreateOutcome::Delegate(DelegateReason::StartPointMoved)
+    );
+    assert!(!req.worktree_path.exists());
+    assert_eq!(fx.listed(), vec![fx.main.clone()]);
+    let moved = fx.g(&fx.main, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        fx.g(&fx.main, &["rev-parse", "refs/heads/kept"]),
+        moved,
+        "the branch stays where Git reset it"
+    );
+}
+
 /// The start point moves while `register` runs (the setup of the test above), with
 /// `start_point` given by name so the registration is taken back.
 fn moving_start_point(fx: &Fx, b: &CloneBackend) -> CreateOptions {
