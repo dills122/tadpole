@@ -1262,8 +1262,12 @@ pub fn doctor(
 /// newest complete line first. Never render text from an untrusted event.
 fn last_shim_decline(common: &Path) -> Option<&'static str> {
     use std::fs::{symlink_metadata, OpenOptions};
-    use std::io::Read;
+    use std::io::{Read, Seek, SeekFrom};
     use std::os::unix::fs::OpenOptionsExt;
+
+    // Rotation precedes the append, so one final line can cross the cap.
+    const MAX_LINE: usize = 2048;
+    const MAX_READ: u64 = 256 * 1024 + MAX_LINE as u64;
 
     let state = common.join("tadpole");
     let dir = state.join("spool");
@@ -1276,18 +1280,26 @@ fn last_shim_decline(common: &Path) -> Option<&'static str> {
     ["events.jsonl", "events.old.jsonl"]
         .iter()
         .find_map(|name| {
-            let file = OpenOptions::new()
+            let mut file = OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                 .open(dir.join(name))
                 .ok()?;
-            if !file.metadata().ok()?.is_file() {
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() {
                 return None;
             }
+            let start = meta.len().saturating_sub(MAX_READ);
+            file.seek(SeekFrom::Start(start)).ok()?;
             let mut bytes = Vec::new();
-            file.take(256 * 1024).read_to_end(&mut bytes).ok()?;
-            bytes.rsplit(|b| *b == b'\n').skip(1).find_map(|line| {
-                if line.len() >= 2048 {
+            file.take(MAX_READ).read_to_end(&mut bytes).ok()?;
+            let mut lines = bytes.split(|b| *b == b'\n');
+            if start > 0 {
+                lines.next(); // The first line may start before the window.
+            }
+            lines.next_back(); // Ignore an incomplete final line.
+            lines.rev().find_map(|line| {
+                if line.len() >= MAX_LINE {
                     return None;
                 }
                 let event: Value = serde_json::from_slice(line).ok()?;

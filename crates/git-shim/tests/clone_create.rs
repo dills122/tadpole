@@ -795,7 +795,12 @@ fn redirecting_environment_passes_through_even_when_enabled() {
     let plain = one(&twin.plain, REAL_GIT, &plain_env);
     assert_eq!(shim, plain);
     assert_not_ours(&twin.shim, "wt", "GIT_DIR set");
-    assert_eq!(twin.shim.spool()[0]["why"], "redirected_environment");
+    let event = &twin.shim.spool()[0];
+    assert_eq!(event["why"], "redirected_environment");
+    assert!(!event.to_string().contains(twin.shim.root.to_str().unwrap()));
+    assert!(!event
+        .to_string()
+        .contains(Path::new(SHIM).parent().unwrap().to_str().unwrap()));
 }
 
 #[test]
@@ -919,6 +924,8 @@ fn indexed_config_declines_match_git_and_record_only_a_reason() {
         assert_eq!(events[0]["kind"], "declined");
         assert_eq!(events[0]["why"], why);
         assert!(events[0].get("path").is_none());
+        assert!(events[0].get("repo").is_none());
+        assert!(events[0].get("launcher").is_none());
         for secret in ["private-sentinel", "site.invalid", "../wt"] {
             assert!(!events[0].to_string().contains(secret));
             assert!(!lines[0].contains(secret));
@@ -1278,10 +1285,25 @@ fn wait_exit(child: &mut std::process::Child, limit: Duration, label: &str) -> E
 }
 
 #[test]
+fn indexed_config_is_not_logged_when_listing_stale_registrations_fails() {
+    let twin = Twin::new();
+    twin.enable();
+    // A stale registration is visible to the shim's separate leftovers check.
+    twin.shim.git(&["worktree", "add", "-d", "../wt"]);
+    fs::rename(twin.shim.root.join("wt"), twin.shim.root.join("moved")).unwrap();
+    assert_private_failure(&twin, "worktree list --porcelain -z");
+}
+
+#[test]
 fn indexed_config_is_not_logged_on_backend_failure() {
     let twin = Twin::new();
     twin.enable();
-    let wrapper = wrapper_git(&twin.shim, None, "checkout-index");
+    let out = assert_private_failure(&twin, "checkout-index");
+    assert!(out.stderr.contains("git checkout-index exited 1"));
+}
+
+fn assert_private_failure(twin: &Twin, fail_on: &str) -> Out {
+    let wrapper = wrapper_git(&twin.shim, None, fail_on);
     let script = fs::read_to_string(&wrapper)
         .unwrap()
         .replace("injected failure", "$GIT_CONFIG_VALUE_0");
@@ -1301,9 +1323,10 @@ fn indexed_config_is_not_logged_on_backend_failure() {
         ],
     );
     assert_eq!(out.code, Some(128));
-    assert!(out.stderr.contains("git checkout-index exited 1"));
+    assert_eq!(twin.shim.spool()[0]["kind"], "failed");
     assert!(!out.stderr.contains("private-sentinel"));
     assert!(!format!("{:?}", twin.shim.spool()).contains("private-sentinel"));
+    out
 }
 
 #[test]

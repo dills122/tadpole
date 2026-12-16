@@ -576,7 +576,19 @@ fn doctor_reports_a_repository_hint_without_echoing_spool_text() {
         .stdout
         .contains("acme-web passed an add to plain Git because of injected Git config"));
     assert!(!run.stdout.contains("private-sentinel"));
-    std::fs::rename(&events, dir.join("other")).unwrap();
+    // Rotation is checked before the append. The newest whole line can
+    // extend past 256 KiB and still explain a handoff after rotation.
+    let crossing = format!(
+        "{}\n{}\n",
+        "x".repeat(256 * 1024 - 10),
+        line("malformed_injected_config")
+    );
+    std::fs::write(&events, crossing).unwrap();
+    std::fs::rename(&events, dir.join("events.old.jsonl")).unwrap();
+    assert!(tadpole(&d.socket, &["doctor"], None)
+        .stdout
+        .contains("incomplete or invalid injected Git config"));
+    std::fs::rename(dir.join("events.old.jsonl"), dir.join("other")).unwrap();
     std::os::unix::fs::symlink("other", events).unwrap();
     assert!(!tadpole(&d.socket, &["doctor"], None)
         .stdout

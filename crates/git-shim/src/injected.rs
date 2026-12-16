@@ -55,6 +55,10 @@ impl IndexedConfig {
         Ok(Self(vars))
     }
 
+    pub(crate) fn present(&self) -> bool {
+        !self.0.is_empty()
+    }
+
     /// Restore only the validated entries, after core filters the caller's environment.
     pub(crate) fn apply(&self, mut git: Git) -> Git {
         for (name, value) in &self.0 {

@@ -522,7 +522,7 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     let _ = backend.settle_unfinished(&req.repo);
 
     let check = || leftovers(ctx, &dir, &worktree_path);
-    match create(&backend, &req, &opts, &check) {
+    match create(&backend, &req, &opts, &check, ctx.indexed.present()) {
         Created::Yes => {
             rec.note(Outcome::Created {
                 path: worktree_path.clone(),
@@ -675,6 +675,7 @@ fn create(
     req: &CreateRequest,
     opts: &CreateOptions,
     leftovers: &dyn Fn() -> Option<bool>,
+    indexed_config: bool,
 ) -> Created {
     match backend.create(req, opts) {
         Ok(CreateOutcome::Created(_)) => Created::Yes,
@@ -699,7 +700,9 @@ fn create(
                 Some(true) => Created::Failed {
                     op: None,
                     no_space,
-                    cause: (!no_space).then(|| other.to_string()),
+                    // Before a journal exists, even a failed worktree list
+                    // can reflect credentials in its stderr.
+                    cause: (!no_space && !indexed_config).then(|| other.to_string()),
                 },
                 None => Created::Unknown,
             }
