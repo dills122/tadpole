@@ -625,3 +625,74 @@ fn an_alpha1_kept_version_still_blocks_and_names_the_retire_step() {
     assert_eq!(load(h).to_json(), v1);
     assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
 }
+
+/// #871 review: alpha.3 without any PATH line (shell setup declined), zsh added for Codex by
+/// the newer version, then rollback. alpha.3's own `setup --shell zsh` finds the line and
+/// records it in `path_line` (`PathLine::apply` at the alpha.3 tag: `by_launchers: false`),
+/// keeping the carrier. The newer version must still read that record.
+#[test]
+fn alpha3_setup_noting_a_carried_line_is_read_as_its_setup_claim() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let s = installed(h);
+    let kept = h.join(".tadpole/previous/0.1.0-alpha.3/bin");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join("tadpole"), KEEPER).unwrap();
+    let zprofile = b"export EDITOR=vi\n".to_vec();
+    fs::write(h.join(".zprofile"), &zprofile).unwrap();
+    add_zsh_for_codex(h, &s).unwrap();
+    let zsh = h.join(".zprofile").display().to_string();
+    let before = load(h).shell_records();
+    assert!(!before.lines[&zsh].setup);
+    let mut m = load(h);
+    m.project_v1().unwrap();
+    m.save(&h.join(".tadpole/install.json")).unwrap();
+    assert!(load(h).to_json()["path_line"].is_null());
+    let older = |by_launchers: bool, line: &str, created: bool| {
+        let mut old = alpha3_reads(h);
+        old.path_line = Some(manifest::alpha3_codec::PathLine {
+            file: zsh.clone(),
+            line: line.into(),
+            created,
+            by_launchers,
+        });
+        serde_json::to_string_pretty(&old.to_json()).unwrap()
+    };
+    // What alpha.3's setup saves: read, with the carried evidence and a setup claim.
+    let noted = older(false, Shell::Zsh.line(), false);
+    let carried = fs::read(h.join(".tadpole/install.json")).unwrap();
+    fs::write(h.join(".tadpole/install.json"), &noted).unwrap();
+    let forward = load(h);
+    assert!(forward.carried());
+    let records = forward.shell_records();
+    let line = &records.lines[&zsh];
+    assert!(line.setup);
+    assert_eq!(line.origin, Origin::Tadpole);
+    assert_eq!(line.placement, before.lines[&zsh].placement);
+    assert_eq!(records.launchers, before.launchers);
+    // The next save keeps the carrier's form; reading it again gives the same record.
+    forward.save(&h.join(".tadpole/install.json")).unwrap();
+    assert_eq!(load(h), forward);
+    assert!(load(h).to_json()["path_line"].is_null());
+    alpha3_reads(h);
+    // Uninstall from the newer version still removes exactly the zsh bytes.
+    let mut m = load(h);
+    for r in removals(h, &m).unwrap() {
+        r.run(h, &mut m).unwrap();
+    }
+    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
+    // Anything else on the carried file is not the older setup's write: review.
+    for (by_launchers, line) in [
+        (true, Shell::Zsh.line()),
+        (false, "export PATH=x # added by Tadpole"),
+    ] {
+        fs::write(h.join(".tadpole/install.json"), &carried).unwrap();
+        fs::write(
+            h.join(".tadpole/install.json"),
+            older(by_launchers, line, false),
+        )
+        .unwrap();
+        let err = Manifest::load(&h.join(".tadpole/install.json")).unwrap_err();
+        assert!(err.contains("need review"), "{err}");
+    }
+}

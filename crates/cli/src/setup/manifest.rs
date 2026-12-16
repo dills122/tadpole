@@ -380,6 +380,7 @@ impl Manifest {
             }
             Some(_) => return Err("its `launchers` entry is not a map".into()),
         }
+        let mut noted_by_older: Option<String> = None;
         let carrier = match foreign.get(CARRIER_ID) {
             Some(v) if schema == Some(1) && v["mechanism"] == CARRIER_MECHANISM => {
                 foreign.remove(CARRIER_ID)
@@ -389,9 +390,35 @@ impl Manifest {
         let records = match (schema, doc.get("shell_records")) {
             (Some(1), None) if carrier.is_some() => {
                 let carrier = carrier.as_ref().expect("checked");
-                let base = records::v1_view(path_line.as_ref(), &launchers);
-                let merged = Records::merge_carrier(base, carrier)
-                    .ok_or("its carried shell records need review")?;
+                let review = "its carried shell records need review";
+                // The older helper's `setup` records a line it finds (or adds) in `path_line`,
+                // also when the carrier already records that file (#871 review). That is its
+                // setup claim on the carried line, not a second owner: keep the carrier's
+                // evidence and add the claim. Anything else on the same file needs review.
+                let noted = path_line
+                    .as_ref()
+                    .filter(|p| carrier["records"]["lines"].get(&p.file).is_some());
+                if let Some(p) = noted {
+                    let fields = doc["path_line"].as_object().ok_or(review)?;
+                    if carrier["records"]["lines"][&p.file]["line"] != p.line.as_str()
+                        || p.by_launchers
+                        || launchers.values().any(|r| r.file == p.file)
+                        || fields.keys().any(|k| {
+                            !["file", "line", "created", "by_launchers"].contains(&k.as_str())
+                        })
+                    {
+                        return Err(review.into());
+                    }
+                    noted_by_older = Some(p.file.clone());
+                }
+                let base = records::v1_view(
+                    path_line.as_ref().filter(|_| noted_by_older.is_none()),
+                    &launchers,
+                );
+                let mut merged = Records::merge_carrier(base, carrier).ok_or(review)?;
+                if let Some(file) = &noted_by_older {
+                    merged.lines.get_mut(file).ok_or(review)?.setup = true;
+                }
                 if merged.launchers.keys().any(|id| foreign.contains_key(id)) {
                     return Err("a program has conflicting setup records".into());
                 }
@@ -441,7 +468,14 @@ impl Manifest {
             launchers,
             foreign,
         };
-        if manifest.records.is_some() && manifest.to_json() != doc {
+        // A line the older helper noted is read as a setup claim on the carried line, so the
+        // record is written back in that form: everything else must come back unchanged.
+        let mut expected = doc.clone();
+        if let Some(file) = &noted_by_older {
+            expected["path_line"] = Value::Null;
+            expected["launchers"][CARRIER_ID]["records"]["lines"][file]["setup"] = json!(true);
+        }
+        if manifest.records.is_some() && manifest.to_json() != expected {
             return Err("the install record contains fields this version cannot keep".into());
         }
         Ok(manifest)
