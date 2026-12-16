@@ -12,6 +12,9 @@
 #[path = "../../test_child.rs"]
 mod test_child;
 
+#[path = "clone_create/harness.rs"]
+mod harness;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
