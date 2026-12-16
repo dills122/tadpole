@@ -96,7 +96,13 @@ private struct PageLayoutReporter: ViewModifier {
     let role: PageLayoutProbe.Role
 
     func body(content: Content) -> some View {
-        content.onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { probe?.record(role, $0) }
+        // The column and body move in global coordinates on every scroll step. Only layout tests
+        // need those updates, so skip observation itself when no probe is listening.
+        if let probe {
+            content.onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { probe.record(role, $0) }
+        } else {
+            content
+        }
     }
 }
 
