@@ -1923,6 +1923,128 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         drop(v); // a second release finds nothing left and stays quiet
     }
 
+    /// Detach the test's own real volume by hand for the setup of a test that then
+    /// asserts what `detach_mount` does to a volume that is already gone (#887).
+    /// `hdiutil detach <mount>` can answer "Resource busy" briefly on a loaded runner;
+    /// only that is retried, bounded on `clock` like `detach_within`. The setup's goal
+    /// is a mount that is no longer mounted, so a volume that is already gone is done
+    /// too. Any other failure while it is still mounted is returned.
+    fn detach_by_hand_retrying_busy(
+        tool: &str,
+        mount: &Path,
+        budget: Duration,
+        pause: Duration,
+        mounted: &dyn Fn(&Path) -> bool,
+        clock: &dyn Clock,
+    ) -> Result<(), VolumeError> {
+        if !mounted(mount) {
+            return Ok(());
+        }
+        match hdiutil_while_busy(
+            tool,
+            &["detach".as_ref(), mount.as_os_str()],
+            budget,
+            pause,
+            || {},
+            clock,
+        ) {
+            Ok(()) => Ok(()),
+            // A failed attempt that left the volume unmounted is the state the
+            // setup needs (another detach won the race).
+            Err(_) if !mounted(mount) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The setup detach of the already-gone test must retry a transient "Resource busy"
+    /// (red when the retry is disabled: the first busy answer fails the setup), stop at
+    /// its budget, and accept a volume that is already unmounted (#887).
+    #[test]
+    fn a_busy_manual_detach_in_the_already_gone_setup_is_retried_only_while_mounted() {
+        let dir = ScratchDir::new("phys-manual-detach-busy").unwrap();
+        let (tool, log) = fake_hdiutil(dir.path(), 2);
+        let clock = VirtualClock::new();
+        detach_by_hand_retrying_busy(
+            tool.to_str().unwrap(),
+            Path::new("/mnt/x"),
+            Duration::from_millis(100),
+            TEST_PAUSE,
+            &|_| true,
+            &clock,
+        )
+        .expect("a busy manual detach is retried");
+        assert_eq!(
+            fs::read_to_string(&log).unwrap().lines().count(),
+            3,
+            "two busy answers and the successful attempt"
+        );
+        assert_eq!(clock.waits(), 2);
+
+        // Still mounted and still busy: gives up at the budget with the cause.
+        let stuck_dir = ScratchDir::new("phys-manual-detach-stuck").unwrap();
+        let (stuck_tool, _) = fake_hdiutil(stuck_dir.path(), usize::MAX / 2);
+        let clock = VirtualClock::new();
+        let err = detach_by_hand_retrying_busy(
+            stuck_tool.to_str().unwrap(),
+            Path::new("/mnt/x"),
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+            &|_| true,
+            &clock,
+        )
+        .expect_err("must give up");
+        assert!(err.0.contains("Resource busy"), "{err}");
+        assert_eq!(clock.waits(), 9, "one attempt per step until the budget");
+
+        // Already unmounted: no call, no wait.
+        let empty = ScratchDir::new("phys-manual-detach-gone").unwrap();
+        let (gone_tool, gone_log) = fake_hdiutil(empty.path(), usize::MAX / 2);
+        let clock = VirtualClock::new();
+        detach_by_hand_retrying_busy(
+            gone_tool.to_str().unwrap(),
+            Path::new("/mnt/x"),
+            Duration::from_secs(5),
+            TEST_PAUSE,
+            &|_| false,
+            &clock,
+        )
+        .expect("a volume that is already gone is done");
+        assert_eq!(clock.waits(), 0);
+        assert_eq!(
+            fs::read_to_string(&gone_log).map_or(0, |t| t.lines().count()),
+            0,
+            "no hdiutil call for an already unmounted path"
+        );
+
+        // Any other failure while still mounted fails at once, without waiting.
+        use std::os::unix::fs::PermissionsExt;
+        let final_dir = ScratchDir::new("phys-manual-detach-final").unwrap();
+        let final_log = final_dir.path().join("calls.log");
+        let final_tool = final_dir.path().join("fake-hdiutil");
+        fs::write(
+            &final_tool,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\necho 'hdiutil: detach failed - Permission denied' >&2\nexit 1\n",
+                final_log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&final_tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let clock = VirtualClock::new();
+        let err = detach_by_hand_retrying_busy(
+            final_tool.to_str().unwrap(),
+            Path::new("/mnt/x"),
+            Duration::from_secs(5),
+            TEST_PAUSE,
+            &|_| true,
+            &clock,
+        )
+        .expect_err("a still-mounted volume that fails for another reason is an error");
+        assert!(err.0.contains("Permission denied"), "{err}");
+        assert_eq!(clock.waits(), 0, "a final failure must not wait");
+        assert_eq!(fs::read_to_string(&final_log).unwrap().lines().count(), 1);
+    }
+
     /// The shared detach for test helpers that keep their own images (daemon
     /// `reconcile` tests, `tests/prune.rs`): CI run 47873334162 failed with
     /// `hdiutil: detach failed - No such file or directory` from a private
@@ -1936,12 +2058,19 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             return;
         };
         let mount = v.mount_path().to_path_buf();
-        let st = std::process::Command::new("hdiutil")
-            .arg("detach")
-            .arg(&mount)
-            .status()
-            .unwrap();
-        assert!(st.success());
+        // The setup detach is bounded and retries a transient busy answer (#887: the
+        // raw `hdiutil detach <mount>` status panicked on a hosted runner); any other
+        // failure while still mounted is reported with the hdiutil error.
+        detach_by_hand_retrying_busy(
+            "hdiutil",
+            &mount,
+            DETACH_BUDGET,
+            DETACH_PAUSE,
+            &is_mounted,
+            &RealClock::new(),
+        )
+        .expect("setup: detach by hand");
+        assert!(!is_mounted(&mount), "setup: it is gone");
         detach_mount(&mount).expect("already gone is detached");
         // And without a single retry: the same loop on a virtual clock never waits.
         let clock = VirtualClock::new();
