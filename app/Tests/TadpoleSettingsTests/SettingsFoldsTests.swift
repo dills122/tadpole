@@ -87,6 +87,34 @@ final class SettingsFoldsTests: XCTestCase {
         }
     }
 
+    /// Review of #873: a saved "decline new worktrees" has no effect yet (#371); its sentence is inside the fold, so the
+    /// folded line is marked even when no volume is below its minimum.
+    func testASavedDeclineThatHasNoEffectYetMarksTheFoldedLine() throws {
+        let decline = try present(settings: { r in
+            var app = r["app"] as! [String: Any]
+            var low = app["low_space"] as! [String: Any]
+            low["mode"] = "decline"
+            app["low_space"] = low
+            r["app"] = app
+        })
+        XCTAssertEqual(decline.marker(.lowSpace), "Saved choice has no effect yet")
+        XCTAssertTrue(decline.lowSpaceText.contains("has no effect yet"), "the sentence the marker points at")
+        XCTAssertTrue(decline.needsLook(.lowSpace))
+        XCTAssertNil(try present().marker(.lowSpace), "warn only: nothing to mark")
+    }
+
+    /// Review of #873: a long value (many paused repositories) stays inside the column: it is cut short instead of
+    /// running past the right edge (cut in the middle, like any list of names).
+    func testALongFoldedValueStaysInsideTheColumn() {
+        let long = (1...20).map { "a-rather-long-repository-name-\($0)" }.joined(separator: ", ")
+        for marker: String? in [nil, "Below minimum"] {
+            let fold = SettingsFold(.paused, summary: "20: " + long, marker: marker, isExpanded: .constant(false)) { EmptyView() }
+            let fitted = NSHostingController(rootView: fold).sizeThatFits(in: CGSize(width: 400, height: 10_000))
+            XCTAssertLessThanOrEqual(fitted.width, 400.5, "marker \(marker ?? "none")")
+            XCTAssertLessThan(fitted.height, 60, "one line, not a wall of names")
+        }
+    }
+
     // MARK: Fold rule
 
     func testEverySectionStartsFoldedAndOneThatNeedsALookOpensItself() {

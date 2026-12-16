@@ -108,12 +108,18 @@ public struct SettingsFold<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, UISpacing.scale[0])
         } label: {
-            UIFlowLayout {
-                Text(section.title).font(UIType.font(.body).weight(.medium))
-                if let summary { Text(summary).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint) }
+            // The title and a marker keep their size; the value (names and paths) takes what is left of the column, cut in
+            // the middle when it is longer (many paused repositories, long volume names). The whole value is in its help and inside.
+            HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                Text(section.title).font(UIType.font(.body).weight(.medium)).fixedSize()
                 if let marker {
-                    StatusChip(StatusDescriptor(marker, symbol: "exclamationmark.triangle", tone: .caution, style: .chip))
+                    StatusChip(StatusDescriptor(marker, symbol: "exclamationmark.triangle", tone: .caution, style: .chip)).fixedSize()
                 }
+                if let summary {
+                    Text(summary).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint)
+                        .uiPathLine().help(summary)
+                }
+                Spacer(minLength: 0)
             }
             .accessibilityElement(children: .combine)
         }

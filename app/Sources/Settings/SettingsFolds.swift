@@ -66,7 +66,11 @@ public extension SettingsPresentation {
     /// The marker words of a folded line that needs a look, nil when it needs none.
     func marker(_ section: SettingsSection) -> String? {
         switch section {
-        case .lowSpace: return lowSpaceNeedsLook ? "Below minimum" : nil
+        case .lowSpace:
+            // A volume below its minimum first; else a saved "decline new worktrees" that has no effect yet (#371), whose
+            // sentence is inside the fold and must not be hidden without a mark.
+            if lowSpaceNeedsLook { return "Below minimum" }
+            return lowSpaceMode == .decline ? "Saved choice has no effect yet" : nil
         case .shim: return shimNeedsLook ? shimSummary : nil
         case .paused, .cleanup, .updateNote, .help: return nil
         }
