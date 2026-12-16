@@ -54,6 +54,49 @@ final class LaunchersViewRenderTests: XCTestCase {
         let model = LaunchersModel(runner: FakeRunner([output("launchers-list")]))
         await model.refresh()
         shoot(LaunchersSectionView(model: model), "launchers-section", width: 720)
+        // The page's column at the default window (1100 pt) and at the 860 pt minimum, with what the service saw.
+        let seen = LauncherPagePresentationTests.seen
+        shoot(LaunchersSectionView(model: model, seen: seen), "launchers-page-1100", width: 849)
+        shoot(LaunchersSectionView(model: model, seen: seen), "launchers-page-860", width: 609)
+        model.setDetails("orchestrator", open: true)
+        model.setDetails(LauncherPagePresentation.othersDisclosure, open: true)
+        shoot(LaunchersSectionView(model: model, seen: seen), "launchers-page-open", width: 849)
+    }
+
+    private func height<V: View>(_ view: V, width: CGFloat) -> CGFloat {
+        let host = NSHostingView(rootView: view.frame(width: width))
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        return host.fittingSize.height
+    }
+
+    /// Folded is the default and opening a row's Details grows the page by that row's sentences only; folding again
+    /// gives the folded page back (nothing is remembered).
+    func testDetailsStayFoldedUntilOpenedAndFoldBack() async {
+        let model = LaunchersModel(runner: FakeRunner([output("launchers-list")]))
+        await model.refresh()
+        let seen = LauncherPagePresentationTests.seen
+        let folded = height(LaunchersSectionView(model: model, seen: seen), width: 609)
+        model.setDetails("orchestrator", open: true)
+        let open = height(LaunchersSectionView(model: model, seen: seen), width: 609)
+        XCTAssertGreaterThan(open, folded + 20, "the Details of one row add its sentences and its Undo button")
+        model.setDetails(LauncherPagePresentation.othersDisclosure, open: true)
+        let both = height(LaunchersSectionView(model: model, seen: seen), width: 609)
+        XCTAssertGreaterThan(both, open + 20, "Other programs opens on its own")
+        model.foldDetails()
+        XCTAssertEqual(height(LaunchersSectionView(model: model, seen: seen), width: 609), folded, accuracy: 0.5)
+    }
+
+    /// The folded page is much shorter than the two lists it replaces (one sentence per program, not three).
+    func testTheFoldedPageIsShorterThanEveryRowOpen() async {
+        let model = LaunchersModel(runner: FakeRunner([output("launchers-list")]))
+        await model.refresh()
+        let seen = LauncherPagePresentationTests.seen
+        let folded = height(LaunchersSectionView(model: model, seen: seen), width: 849)
+        for row in model.page(seen: seen)?.rows ?? [] { model.setDetails(row.id, open: true) }
+        model.setDetails(LauncherPagePresentation.othersDisclosure, open: true)
+        let open = height(LaunchersSectionView(model: model, seen: seen), width: 849)
+        XCTAssertLessThan(folded, open * 0.8, "folded \(folded) open \(open)")
     }
 
     func testEachSheetPhaseDraws() async {

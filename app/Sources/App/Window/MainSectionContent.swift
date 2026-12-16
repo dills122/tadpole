@@ -147,11 +147,20 @@ struct MainSectionContent: View {
         case .attention:
             AttentionList(model: model)
         case .launcherCoverage:
+            // One list (owner decision 2026-12-15): the summary of what the service saw, then each program once, with
+            // what the service saw merged into its row, then what "covered" means. Its Set Up and Undo open a sheet: off
+            // while any sheet is up (#670). Its rows call their own model.
             VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-                // Set Up and Undo per program (launcher setup slice 2), above the read-only coverage it changes.
-                // Its Set Up and Undo open a sheet: off while any sheet is up (#670). Its rows call their own model.
-                LaunchersSectionView(model: model.launchers).disabled(!model.mayOpen(.launchers))
-                LauncherCoverageView(explanation: model.coverage, showsHeading: false)
+                LauncherCoverageSummaryView(
+                    explanation: model.coverage,
+                    isExpanded: Binding(
+                        get: { model.launchers.detailsOpen(LauncherCoverageSummaryView.disclosureId) },
+                        set: { model.launchers.setDetails(LauncherCoverageSummaryView.disclosureId, open: $0) }))
+                LaunchersSectionView(
+                    model: model.launchers, seen: LauncherSeenMapping.seen(model.coverage),
+                    about: model.coverage.map { [$0.purpose] } ?? [])
+                    .disabled(!model.mayOpen(.launchers))
+                LauncherCoverageFootnote(explanation: model.coverage)
             }
         case .settings:
             if let settings = model.workspace.settings {
@@ -324,6 +333,16 @@ struct AttentionLinesList: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// What the service saw, per program, for the Launchers list: the coverage explanation's lines, in the words it already
+/// has. Pure, so the mapping is tested.
+enum LauncherSeenMapping {
+    static func seen(_ explanation: CoverageExplanation?) -> [LauncherSeen] {
+        (explanation?.launchers ?? []).map {
+            LauncherSeen(id: $0.launcher, name: $0.name, label: $0.label, detail: $0.detail, isCovered: $0.isCovered)
         }
     }
 }
