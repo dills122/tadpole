@@ -77,25 +77,18 @@ pub fn resolve(git: &Git, invoking_dir: &Path) -> HookLookup {
         .get("core.hooksPath")
         .filter(|e| e.value.as_deref() == Some("/dev/null"))
     {
-        // The backend runs Git from other worktrees too. Only a direct
-        // command override follows it everywhere. Included settings inherit
-        // command scope and can change with the worktree or branch.
-        let command_include = config.entries.iter().any(|e| {
-            e.scope == ConfigScope::Command
-                && (e.key == "include.path" || e.key.starts_with("includeif."))
+        // Registration runs from main and recovery may refresh another
+        // worktree's index. Either can see configured hooks independent of
+        // hooksPath that are invisible here, even when the caller is main.
+        // An unconditional command include can also supply the override
+        // itself without being a direct -c setting.
+        let uncertain_hooks = config.entries.iter().any(|e| {
+            e.key.starts_with("includeif.")
+                || (e.scope == ConfigScope::Command && e.key == "include.path")
         });
-        // Registration runs from the main checkout. Git copies its invoking
-        // worktree's config.worktree into the new checkout. An override only
-        // lasts for the command, so it cannot fix a different persistent copy.
-        if config.get("extensions.worktreeConfig").is_some()
-            && !git
-                .repo_paths(invoking_dir)
-                .is_ok_and(|p| p.git_dir == p.common_dir)
-        {
-            return HookLookup::Unknown;
-        }
         return if setting.scope == ConfigScope::Command
-            && !command_include
+            && !uncertain_hooks
+            && config.get("extensions.worktreeConfig").is_none()
             && dir.as_os_str() == "/dev/null"
             && fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_char_device())
         {

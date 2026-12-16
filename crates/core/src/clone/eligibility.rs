@@ -1689,6 +1689,11 @@ mod tests {
         fs::write(&included, "[core]\n hooksPath = /dev/null\n").unwrap();
         let include = command("include.path", included.to_str().unwrap());
         assert_eq!(resolve(&include, &r.dir), HookLookup::Unknown);
+        // Even a main caller cannot see configured hooks in an interrupted
+        // worktree's config.worktree when the shim settles it before the add.
+        r.g(&["config", "extensions.worktreeConfig", "true"]);
+        assert_eq!(resolve(&disabled, &r.dir), HookLookup::Unknown);
+        r.g(&["config", "--unset", "extensions.worktreeConfig"]);
         r.g(&["config", "hook.mine.event", "post-checkout"]);
         assert_eq!(resolve(&disabled, &r.dir), HookLookup::Unknown);
     }

@@ -751,6 +751,57 @@ fn a_linked_add_preserves_the_callers_persistent_hooks_setting() {
 }
 
 #[test]
+fn a_linked_add_delegates_when_only_main_sees_a_configured_hook() {
+    let twin = Twin::new();
+    twin.enable();
+    for side in [&twin.shim, &twin.plain] {
+        side.git(&["worktree", "add", "-q", "--detach", "../first", "HEAD"]);
+        // Configured hooks can run independently of hooksPath on newer Git.
+        let include = side.common().join("main.config");
+        fs::write(
+            &include,
+            format!(
+                "[hook \"marker\"]\n event = reference-transaction\n command = echo ran >> '{}'/ran\n",
+                side.root.display()
+            ),
+        )
+        .unwrap();
+        side.git(&[
+            "config",
+            "includeIf.onbranch:main.path",
+            include.to_str().unwrap(),
+        ]);
+        let query = ["config", "--get", "hook.marker.event"];
+        assert_eq!(side.git(&query).stdout.trim(), "reference-transaction");
+        let linked = side.run(REAL_GIT, &side.root.join("first"), &query, &[]);
+        assert_eq!(linked.code, Some(1), "{linked:?}");
+    }
+    let (shim, plain) = twin.run_both(
+        "first",
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "worktree",
+            "add",
+            "--detach",
+            "../wt",
+            "{head}",
+        ],
+        &[],
+    );
+    assert_eq!(plain.code, Some(0), "{plain:?}");
+    assert_eq!(shim, plain);
+    for side in [&twin.plain, &twin.shim] {
+        assert!(!side.root.join("ran").exists(), "main-only hook ran");
+    }
+    twin.assert_same_state("wt", "main-only configured hook");
+    assert_not_ours(&twin.shim, "wt", "main-only configured hook");
+    assert_eq!(twin.shim.spool()[0]["reason"], "hooks_unresolved");
+}
+
+#[test]
 fn a_hooks_path_of_dev_null_disables_hooks_and_keeps_the_worktree_managed() {
     // Git disables file hooks for this exact override. A real executable in
     // the default directory must stay dormant throughout registration and checkout.
