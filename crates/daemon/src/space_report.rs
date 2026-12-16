@@ -17,8 +17,8 @@
 //!   background thread, and nothing known yet is the "not measured" value below. A scan
 //!   that changes numbers is announced as `events.worktreeChanged` with `fields: ["space"]`.
 //!   At most one scan runs at a time in the whole daemon. No lock of the registry is held by
-//!   a scan. Callers that need the number itself (removal estimates) use
-//!   [`SpaceReporter::state_of`], which waits for a fresh scan.
+//!   a scan. Removal estimates use fresh numbers if available and only scan if the
+//!   gate is free. An estimate is never a reason to wait for another scan.
 //! - **Bounded.** One scan visits at most [`MAX_FILES`] files across the repository
 //!   [design choice]; beyond that every worktree of the repository is not measured. A
 //!   scan runs at background I/O priority.
@@ -44,7 +44,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -175,24 +175,42 @@ impl SpaceReporter {
         }
     }
 
-    /// The state of `wanted` among `siblings` (all worktrees of `repo`, `wanted` included),
-    /// **waiting for a scan if the numbers are not fresh.** For callers that must have the
-    /// measurement (removal estimates). `worktrees.list` and friends use [`Self::peek`].
-    ///
-    /// The cache is stamped when the scan **completes**, not when it starts: a scan that
-    /// outlasts the TTL is still reusable by the next sibling of the same list call, so one
-    /// list is one scan per repository, never one per worktree.
-    pub fn state_of(
+    /// Removal's advisory estimate (#638). Keep measuring on demand when idle, but
+    /// never queue behind a scan. Only a fresh result for the same set is usable.
+    pub(crate) fn removal_estimate(
+        &self,
+        repo: &RepoRecord,
+        siblings: &[WorktreeRecord],
+        wanted: &WorktreeRecord,
+    ) -> u64 {
+        let plan = Self::plan(repo, siblings, &self.inner.opts);
+        if let Ok(gate) = self.inner.gate.try_lock() {
+            self.inner.scan(&plan, gate);
+        }
+        match self.fresh_state(&plan, wanted) {
+            SpaceState::Measured(m) => m.reclaimable_bytes,
+            SpaceState::NotMeasured(_) => 0,
+        }
+    }
+
+    /// Wait for a fresh measurement in scanner tests.
+    #[cfg(test)]
+    fn state_of(
         &self,
         repo: &RepoRecord,
         siblings: &[WorktreeRecord],
         wanted: &WorktreeRecord,
     ) -> SpaceState {
         let plan = Self::plan(repo, siblings, &self.inner.opts);
-        self.inner.scan(&plan);
-        let st = lock(&self.inner.state);
-        st.cache
+        self.inner.scan(&plan, lock(&self.inner.gate));
+        self.fresh_state(&plan, wanted)
+    }
+
+    fn fresh_state(&self, plan: &Plan, wanted: &WorktreeRecord) -> SpaceState {
+        lock(&self.inner.state)
+            .cache
             .get(&plan.common_dir)
+            .filter(|e| self.inner.is_fresh(e, &plan.set))
             .and_then(|e| e.result.get(wanted.id.as_str()).cloned())
             .unwrap_or(SpaceState::NotMeasured(NotMeasured::Missing))
     }
@@ -236,7 +254,7 @@ impl SpaceReporter {
                         inner: &inner,
                         key: &plan.common_dir,
                     };
-                    let changed = inner.scan(&plan);
+                    let changed = inner.scan(&plan, lock(&inner.gate));
                     drop(clear);
                     if !changed.is_empty() {
                         notify(changed);
@@ -261,8 +279,7 @@ impl Inner {
     /// Make the cache for `plan`'s repository fresh, scanning if it is not, and return the
     /// ids whose state changed (all ids on a first scan). One scan runs at a time; a caller
     /// that waited for the gate re-checks first, so work a sibling just did is reused.
-    fn scan(&self, plan: &Plan) -> Vec<String> {
-        let _gate = lock(&self.gate);
+    fn scan(&self, plan: &Plan, _gate: MutexGuard<'_, ()>) -> Vec<String> {
         if lock(&self.state)
             .cache
             .get(&plan.common_dir)
@@ -323,16 +340,6 @@ pub fn shared() -> &'static SpaceReporter {
     })
 }
 
-/// The `space` object of one worktree, waiting for a scan if the numbers are not fresh.
-/// `siblings` is every worktree of the repository.
-pub fn space_value(
-    repo: &RepoRecord,
-    siblings: &[WorktreeRecord],
-    wanted: &WorktreeRecord,
-) -> Value {
-    wire(&shared().state_of(repo, siblings, wanted))
-}
-
 /// The `space` object of one worktree **without waiting** (see [`SpaceReporter::peek`]).
 /// Numbers not known yet are encoded as "not measured", the documented all-zero value.
 pub fn space_value_nowait(
@@ -384,7 +391,7 @@ pub(crate) mod controlled {
         pub entered: Mutex<Receiver<()>>,
         /// One `()` lets one blocked scan finish.
         release: Mutex<Sender<()>>,
-        /// The `private_bytes` the next scan reports for every tree.
+        /// The private and reclaimable bytes the next scan reports for every tree.
         pub answer: Arc<AtomicU64>,
         /// Scans running right now, and the most that ever ran together.
         pub running: Arc<AtomicU64>,
@@ -451,6 +458,7 @@ pub(crate) mod controlled {
                             t.id.clone(),
                             SpaceState::Measured(Measured {
                                 private_bytes: private,
+                                reclaimable_bytes: private,
                                 ..Measured::default()
                             }),
                         )
@@ -780,6 +788,30 @@ mod tests {
             1,
             "never two scans of one repository"
         );
+    }
+
+    #[test]
+    fn removal_reuses_only_fresh_matching_numbers_while_the_gate_is_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let (ctl, r) = blocking(CACHE_TTL);
+        ctl.release();
+        assert_eq!(r.removal_estimate(&repo, &both, &a), 1);
+        ctl.wait_started();
+
+        let mut other = repo.clone();
+        other.common_dir = dir.path().join("other");
+        let (notify, rx) = notifier();
+        r.peek(&other, &both, &a, notify);
+        ctl.wait_started();
+        assert_eq!(r.removal_estimate(&repo, &both, &a), 1);
+        assert_eq!(r.removal_estimate(&repo, std::slice::from_ref(&a), &a), 0);
+        ctl.advance(CACHE_TTL);
+        assert_eq!(r.removal_estimate(&repo, &both, &a), 0);
+        ctl.release();
+        done(&rx);
+        assert_eq!(r.scans(), 2);
     }
 
     #[test]
