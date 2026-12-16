@@ -21,10 +21,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,7 +37,10 @@ pub enum HookLookup {
     /// Plain Git runs no `post-checkout` here.
     Absent,
     /// The caller explicitly disabled file hooks. Keep them disabled during recovery too.
-    Disabled,
+    Disabled {
+        /// Git copies config.worktree from the checkout running registration.
+        registration_root: Option<PathBuf>,
+    },
     /// Plain Git runs this file.
     Found(PathBuf),
     /// Which file Git would run cannot be told. Hand the request to plain Git.
@@ -77,7 +80,7 @@ pub fn resolve(git: &Git, invoking_dir: &Path) -> HookLookup {
         .get("core.hooksPath")
         .filter(|e| e.value.as_deref() == Some("/dev/null"))
     {
-        // Registration runs from main and recovery may refresh another
+        // Registration can run from main and recovery can refresh another
         // worktree's index. Either can see configured hooks independent of
         // hooksPath that are invisible here, even when the caller is main.
         // An unconditional command include can also supply the override
@@ -86,16 +89,22 @@ pub fn resolve(git: &Git, invoking_dir: &Path) -> HookLookup {
             e.key.starts_with("includeif.")
                 || (e.scope == ConfigScope::Command && e.key == "include.path")
         });
-        return if setting.scope == ConfigScope::Command
-            && !uncertain_hooks
-            && config.get("extensions.worktreeConfig").is_none()
-            && dir.as_os_str() == "/dev/null"
-            && fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_char_device())
+        if setting.scope != ConfigScope::Command
+            || uncertain_hooks
+            || dir.as_os_str() != "/dev/null"
+            || !fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_char_device())
         {
-            HookLookup::Disabled
+            return HookLookup::Unknown;
+        }
+        let registration_root = if config.get("extensions.worktreeConfig").is_some() {
+            let Some(root) = checked_worktree_root(git, invoking_dir) else {
+                return HookLookup::Unknown;
+            };
+            Some(root)
         } else {
-            HookLookup::Unknown
+            None
         };
+        return HookLookup::Disabled { registration_root };
     }
     let file = dir.join("post-checkout");
     match fs::metadata(&file) {
@@ -110,6 +119,70 @@ pub fn resolve(git: &Git, invoking_dir: &Path) -> HookLookup {
         }
         Err(_) => HookLookup::Unknown,
     }
+}
+
+/// A worktree list can omit incomplete registrations. Inspect the admin
+/// directories themselves before recovery or registration (#904).
+fn checked_worktree_root(git: &Git, cwd: &Path) -> Option<PathBuf> {
+    let paths = git.repo_paths(cwd).ok()?;
+    let common = &paths.common_dir;
+    check_worktree_config(git, cwd, common)?;
+    let mut found = paths.git_dir == *common;
+    let linked = common.join("worktrees");
+    match fs::symlink_metadata(&linked) {
+        Ok(meta) if meta.is_dir() => {
+            for entry in fs::read_dir(linked).ok()? {
+                let entry = entry.ok()?;
+                if !entry.file_type().ok()?.is_dir() {
+                    return None;
+                }
+                let admin = entry.path();
+                check_worktree_config(git, cwd, &admin)?;
+                found |= paths.git_dir == admin;
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        _ => return None,
+    }
+    paths.toplevel.filter(|_| found)
+}
+
+fn check_worktree_config(git: &Git, cwd: &Path, admin: &Path) -> Option<()> {
+    const LIMIT: u64 = 1 << 20;
+    let path = admin.join("config.worktree");
+    let meta = match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(()),
+        result => result.ok()?,
+    };
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT || bytes.contains(&0) {
+        return None;
+    }
+    // Even a currently masked value can persist in the copy. Includes can
+    // change meaning at the destination. Never chase them or report values.
+    for key in git.config_names(cwd, &bytes).ok()? {
+        if matches!(
+            key.as_str(),
+            "core.hookspath" | "core.fsmonitor" | "include.path"
+        ) || key.starts_with("hook.")
+            || key.starts_with("includeif.")
+        {
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// True when `dir` exists but cannot be listed. A missing directory is fine.

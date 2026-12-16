@@ -104,6 +104,29 @@ fn normalize_key(key: &str) -> String {
 }
 
 impl Git {
+    /// Parse a single file with Git's quoting, case and continuation rules.
+    /// The caller inspects include directives before trusting any other file.
+    pub(crate) fn config_names(&self, cwd: &Path, bytes: &[u8]) -> Result<Vec<String>, GitError> {
+        let out = self.run_ok(
+            cwd,
+            &[
+                "config",
+                "--file",
+                "-",
+                "--no-includes",
+                "--list",
+                "--name-only",
+                "-z",
+            ]
+            .map(OsStr::new),
+            RunOpts {
+                stdin: Some(bytes),
+                ..RunOpts::default()
+            },
+        )?;
+        Ok(split_nul(&out).into_iter().map(text).collect())
+    }
+
     /// Effective configuration seen from `cwd`: system, global, local and
     /// worktree files, includes resolved. With [`Git::scrubbed`] only the
     /// repository's own files contribute.

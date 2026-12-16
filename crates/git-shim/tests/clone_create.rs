@@ -1585,12 +1585,48 @@ fn a_failure_after_the_work_began_is_reported_and_never_rerun_by_plain_git() {
     );
 }
 
-#[test]
-fn disabled_hooks_stay_disabled_when_recovery_builds_an_index() {
-    let twin = Twin::new();
-    twin.enable();
-    let side = &twin.shim;
+/// Check the synthetic Desktop pair on each shim-spawned Git. Reads use
+/// literal -c options and backend children use Git's command environment.
+/// Never record the environment, arguments, or configuration values.
+fn check_desktop_children(side: &Side) {
+    let wrapper = side.root.join("check-git");
+    fs::write(
+        &wrapper,
+        format!(
+            r#"#!/bin/sh
+check_flags() {{
+    [ "$1" = --no-optional-locks ] && shift
+    hooks=no
+    monitor=no
+    while [ "$1" = -c ]; do
+        case "$2" in
+            core.hooksPath=/dev/null) hooks=yes ;;
+            core.fsmonitor=false) monitor=yes ;;
+        esac
+        shift 2
+    done
+    [ "$hooks" = yes ] || [ "$({REAL_GIT} config --get core.hooksPath)" = /dev/null ] || return 1
+    [ "$monitor" = yes ] || [ "$({REAL_GIT} config --get core.fsmonitor)" = false ] || return 1
+    echo "$1" >> '{root}/checked'
+}}
+check_flags "$@" || echo missed >> '{root}/missing-flags'
+exec {REAL_GIT} "$@"
+"#,
+            root = side.root.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        side.root.join("shim.conf"),
+        format!("real_git = {}\n", wrapper.display()),
+    )
+    .unwrap();
+}
+
+fn interrupt_before_index(side: &Side) {
     // The first operation registers its worktree but cannot build the index.
+    side.git(&["config", "extensions.worktreeConfig", "true"]);
     wrapper_git(side, None, "read-tree");
     let first = side.run(
         SHIM,
@@ -1601,11 +1637,63 @@ fn disabled_hooks_stay_disabled_when_recovery_builds_an_index() {
     assert_eq!(first.code, Some(128), "{first:?}");
     assert_eq!(side.op_records().len(), 1);
 
+    check_desktop_children(side);
+}
+
+#[test]
+fn disabled_hooks_stay_disabled_by_delegating_before_unsafe_recovery() {
+    let twin = Twin::new();
+    twin.enable();
+    let side = &twin.shim;
+    interrupt_before_index(side);
+    let before = side.journal_text();
+    let admin = fs::read_dir(side.common().join("worktrees"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     fs::write(
-        side.root.join("shim.conf"),
-        format!("real_git = {REAL_GIT}\n"),
+        admin.join("config.worktree"),
+        format!(
+            "[hook \"marker\"]\n event = post-index-change\n command = echo ran >> '{}/ran'\n",
+            side.root.display()
+        ),
     )
     .unwrap();
+    let out = side.run(
+        SHIM,
+        &side.repo(),
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "worktree",
+            "add",
+            "-d",
+            "../second",
+            "HEAD",
+        ],
+        &[],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(side.spool().last().unwrap()["reason"], "hooks_unresolved");
+    assert_eq!(side.op_records().len(), 1);
+    assert!(!admin.join("index").exists());
+    assert!(!side.root.join("ran").exists());
+    assert_eq!(side.journal_text(), before);
+    let second = side.root.join("second");
+    assert!(second.join(".git").is_file());
+    assert_ne!(side.coverage(&second).ok(), Some(Coverage::Managed));
+}
+
+#[test]
+fn disabled_hooks_stay_disabled_when_recovery_builds_an_index() {
+    let twin = Twin::new();
+    twin.enable();
+    let side = &twin.shim;
+    interrupt_before_index(side);
     let marker = side.root.join("ran");
     put_hook(
         side,
@@ -1645,6 +1733,9 @@ fn disabled_hooks_stay_disabled_when_recovery_builds_an_index() {
     assert_eq!(second.code, Some(0), "{second:?}");
     assert!(!marker.exists(), "recovery ran the disabled hook");
     assert!(!monitor.exists(), "recovery ran the disabled FSMonitor");
+    assert!(!side.root.join("missing-flags").exists());
+    let calls = fs::read_to_string(side.root.join("checked")).unwrap();
+    assert!(calls.lines().filter(|cmd| *cmd == "read-tree").count() >= 2);
     assert!(side.op_records().is_empty());
     for name in ["first", "second"] {
         assert_eq!(

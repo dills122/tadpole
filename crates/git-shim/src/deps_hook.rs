@@ -51,6 +51,7 @@ use tadpole_core::deps::events::{self, Event, Kind};
 use tadpole_core::deps::pm::{PmCommand, PmOutput, PmRunner, SystemRunner};
 use tadpole_core::deps::seed::{Engine, IdleCheck, Points};
 use tadpole_core::deps::stage::Store;
+use tadpole_core::git::Git;
 
 use crate::dispatch::Context;
 
@@ -157,7 +158,7 @@ fn options() -> Options {
 
 /// The hook. Does nothing unless `<common>/tadpole/deps-share` says `auto`. Returns `()`,
 /// prints nothing, and never lets a panic out.
-pub fn after_create(ctx: &Context, common: &Path, worktree: &Path) {
+pub fn after_create(ctx: &Context, common: &Path, worktree: &Path, git: &Git) {
     if read_deps_share(common) != DepsShare::Auto {
         return;
     }
@@ -165,7 +166,7 @@ pub fn after_create(ctx: &Context, common: &Path, worktree: &Path) {
         return;
     }
     let opts = options();
-    let panicked = guarded(|| run(ctx, common, worktree, &opts)).is_none();
+    let panicked = guarded(|| run(ctx, common, worktree, &opts, git)).is_none();
     if panicked {
         // Best effort, only into a store that already exists; never a message.
         let store = Store::new(common);
@@ -212,9 +213,9 @@ impl Points for PanicAt {
     }
 }
 
-fn run(ctx: &Context, common: &Path, worktree: &Path, opts: &Options) {
+fn run(ctx: &Context, common: &Path, worktree: &Path, opts: &Options, git: &Git) {
     let deadline = Instant::now() + opts.budget;
-    let listed = worktrees(ctx, common);
+    let listed = worktrees(git, common);
     let mut deny: Vec<PathBuf> = listed.iter().map(|p| canon(p)).collect();
     deny.push(canon(common));
     deny.push(canon(worktree));
@@ -245,8 +246,8 @@ fn run(ctx: &Context, common: &Path, worktree: &Path, opts: &Options) {
 }
 
 /// Paths of the repository's non-bare worktrees, main first. Empty when Git cannot say.
-fn worktrees(ctx: &Context, common: &Path) -> Vec<PathBuf> {
-    match ctx.git().worktree_list(common) {
+fn worktrees(git: &Git, common: &Path) -> Vec<PathBuf> {
+    match git.worktree_list(common) {
         Ok(list) => list
             .into_iter()
             .filter(|w| !matches!(w.head, tadpole_core::git::WorktreeHead::Bare))
