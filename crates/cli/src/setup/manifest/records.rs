@@ -124,51 +124,120 @@ pub(super) fn v1_view(
     records
 }
 
+/// What a carried record means (#871). The single line comes from the copy the rollback kept
+/// in the carrier, not from `path_line`: the older helper's `setup` replaces `path_line` with
+/// whatever line it finds or adds, and keeps everything else. So `path_line` is read as that
+/// setup's claim: on its own earlier line, on a carried line it noted, or on a new line it
+/// added. Anything an older helper cannot have written needs review (`None`).
+pub(super) fn read_carried(
+    path_line: Option<&PathLine>,
+    launchers: &BTreeMap<String, LauncherRecord>,
+    entry: &Value,
+) -> Option<Records> {
+    let fields = entry.as_object()?;
+    if fields
+        .keys()
+        .any(|k| !["mechanism", "records", "single"].contains(&k.as_str()))
+    {
+        return None;
+    }
+    let single = Records::decode(
+        &serde_json::json!({"lines": entry["single"].as_object()?, "launchers": {}, "pending": null}),
+    )?;
+    if single.lines.len() > 1
+        || single
+            .lines
+            .values()
+            .any(|l| l.origin != Origin::Legacy || l.placement.is_some())
+    {
+        return None;
+    }
+    let kept = single.lines.iter().next().map(|(file, l)| PathLine {
+        file: file.clone(),
+        line: l.line.clone(),
+        created: l.created,
+        by_launchers: !l.setup,
+        added_newline: None,
+    });
+    let mut base = v1_view(kept.as_ref(), launchers);
+    let carried = entry["records"]["lines"].as_object()?;
+    let mut noted = None;
+    match path_line {
+        None if kept.is_none() => {}
+        // Only `uninstall` or `launchers undo` clear it, and both refuse beside the carrier.
+        None => return None,
+        Some(p)
+            if kept
+                .as_ref()
+                .is_some_and(|k| k.file == p.file && k.line == p.line) =>
+        {
+            // Its own line again; `setup` may have taken it over from `launchers setup`.
+            if !p.by_launchers {
+                base.lines.get_mut(&p.file)?.setup = true;
+            }
+        }
+        // Only `launchers setup` writes this, and it refuses beside the carrier.
+        Some(p) if p.by_launchers => return None,
+        Some(p) if launchers.values().any(|r| r.file == p.file) => return None,
+        Some(p) if carried.contains_key(&p.file) => {
+            if carried[&p.file]["line"] != p.line.as_str() {
+                return None;
+            }
+            noted = Some(p.file.clone());
+        }
+        Some(p) => {
+            if base.lines.contains_key(&p.file) {
+                return None;
+            }
+            // A line `setup` found or added in another file: earlier-style, so it needs review
+            // before anything removes it.
+            base.lines.insert(
+                p.file.clone(),
+                Line {
+                    shell: family(&p.file, &p.line),
+                    line: p.line.clone(),
+                    created: p.created,
+                    setup: true,
+                    origin: Origin::Legacy,
+                    placement: None,
+                },
+            );
+        }
+    }
+    let mut merged = Records::merge_carrier(base, entry)?;
+    if let Some(file) = noted {
+        merged.lines.get_mut(&file)?.setup = true;
+    }
+    Some(merged)
+}
+
 /// Shell records in the version-1 layout (#871): what stays in `path_line` and `launchers`,
-/// and what goes into the carrier entry.
+/// and the carrier entry for everything else (`None` when nothing needs it).
 pub(crate) struct Split {
     pub path_line: Option<PathLine>,
     pub launchers: BTreeMap<String, LauncherRecord>,
-    pub carrier: Records,
+    pub carrier: Option<Value>,
 }
 
 impl Records {
     /// The version-1 layout of these records, or why it would lose something. The one `legacy`
     /// line goes back into `path_line`, with the launchers that rely on it alone. Every other
-    /// line and launcher goes into the carrier, unchanged. Reading the result back gives the
-    /// same records.
+    /// line and launcher goes into the carrier, unchanged, together with a copy of that single
+    /// line: a version-1 `setup` may later replace `path_line`, and the copy keeps its record.
+    /// Reading the result back gives the same records.
     pub(crate) fn split(&self) -> Result<Split, String> {
         if self.pending.is_some() {
             return Err("An interrupted PATH change needs review first. Preview the shell plan to resolve it.".into());
         }
-        let legacy = self
+        let legacy: Vec<_> = self
             .lines
-            .values()
-            .filter(|l| l.origin == Origin::Legacy)
-            .count();
-        if legacy > 1 {
+            .iter()
+            .filter(|(_, l)| l.origin == Origin::Legacy)
+            .collect();
+        if legacy.len() > 1 {
             return Err("More than one earlier PATH line needs review first.".into());
         }
-        let split = self.split_unchecked();
-        let mut back = v1_view(split.path_line.as_ref(), &split.launchers);
-        if !split.carrier.lines.is_empty() || !split.carrier.launchers.is_empty() {
-            back = Records::merge_carrier(back, &split.carrier.json()).ok_or(
-                "These PATH records cannot be kept in the older layout. Stay on this version.",
-            )?;
-        }
-        if back != *self {
-            return Err(
-                "These PATH records cannot be kept in the older layout. Stay on this version."
-                    .into(),
-            );
-        }
-        Ok(split)
-    }
-
-    /// [`Records::split`] without its checks. Only for records that passed them, or were read
-    /// from that layout.
-    pub(crate) fn split_unchecked(&self) -> Split {
-        let legacy = self.lines.iter().find(|(_, l)| l.origin == Origin::Legacy);
+        let legacy = legacy.first().copied();
         let path_line = legacy.map(|(file, l)| PathLine {
             file: file.clone(),
             line: l.line.clone(),
@@ -177,10 +246,7 @@ impl Records {
             added_newline: None,
         });
         let mut launchers = BTreeMap::new();
-        let mut carrier = Records {
-            pending: self.pending.clone(),
-            ..Records::default()
-        };
+        let mut carried = Records::default();
         for (id, d) in &self.launchers {
             let only_legacy = legacy.filter(|(file, _)| {
                 d.unresolved.is_none() && d.files.len() == 1 && d.files.contains(*file)
@@ -204,20 +270,41 @@ impl Records {
                     );
                 }
                 None => {
-                    carrier.launchers.insert(id.clone(), d.clone());
+                    carried.launchers.insert(id.clone(), d.clone());
                 }
             }
         }
         for (file, l) in &self.lines {
             if l.origin != Origin::Legacy {
-                carrier.lines.insert(file.clone(), l.clone());
+                carried.lines.insert(file.clone(), l.clone());
             }
         }
-        Split {
+        let carrier = (!carried.lines.is_empty() || !carried.launchers.is_empty()).then(|| {
+            let mut single = Records::default();
+            if let Some((file, l)) = legacy {
+                single.lines.insert(file.clone(), l.clone());
+            }
+            serde_json::json!({
+                "mechanism": super::CARRIER_MECHANISM,
+                "records": carried.json(),
+                "single": single.json()["lines"],
+            })
+        });
+        let back = match &carrier {
+            Some(entry) => read_carried(path_line.as_ref(), &launchers, entry),
+            None => Some(v1_view(path_line.as_ref(), &launchers)),
+        };
+        if back.as_ref() != Some(self) {
+            return Err(
+                "These PATH records cannot be kept in the older layout. Stay on this version."
+                    .into(),
+            );
+        }
+        Ok(Split {
             path_line,
             launchers,
             carrier,
-        }
+        })
     }
 
     /// The version-1 records with the carrier entry's records added. `None` when the carrier

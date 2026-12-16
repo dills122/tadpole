@@ -989,8 +989,7 @@ fn handover(
     let mut records = m.shell_records();
     let split = records.split()?;
     let removed: Vec<String> = if remove_added {
-        split
-            .carrier
+        records
             .lines
             .iter()
             .filter(|(_, l)| l.origin == Origin::Tadpole)
