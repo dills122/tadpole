@@ -5,14 +5,10 @@ case = "disabled"
 scenario = "S1"
 fixture = "small_files"
 scale = "tiny"
-expect = "delegate"
-reason = "hooks directory could not be resolved"
+expect = "created"
 
-# The launcher turns hooks off with -c core.hooksPath=/dev/null. The hook
-# exists but must not run. The clone flow cannot list /dev/null as a hooks
-# directory, so it delegates (costs sharing, not correctness) and plain Git's
-# result stands. Case disabled-dir shows the same override honoured on the
-# clone path. Finding for the owner of item 1.4, see the PR.
+# Git disables file hooks with this exact override. The default hook stays
+# dormant and the clone arm must share the clean worktree (#891).
 
 [add]
 branch = "topic"

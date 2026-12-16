@@ -7,7 +7,7 @@
 //! process (the shim) may take the hook over:
 //!
 //! 1. before anything is created, [`resolve`] asks Git which file it would run,
-//!    from the directory the command was given in: [`HookLookup::Absent`],
+//!    from the directory the command was given in: [`HookLookup::Absent`], [`HookLookup::Disabled`],
 //!    [`HookLookup::Found`], or [`HookLookup::Unknown`] (any doubt: the caller
 //!    must hand the request to plain Git, nothing has been created);
 //! 2. it sets [`CreateOptions::caller_runs_post_checkout`] so the engine no
@@ -24,18 +24,20 @@ use std::fs;
 use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::git::Git;
+use crate::git::{ConfigScope, Git};
 
 /// What [`resolve`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookLookup {
     /// Plain Git runs no `post-checkout` here.
     Absent,
+    /// The caller explicitly disabled file hooks. Keep them disabled during recovery too.
+    Disabled,
     /// Plain Git runs this file.
     Found(PathBuf),
     /// Which file Git would run cannot be told. Hand the request to plain Git.
@@ -68,6 +70,33 @@ pub fn resolve(git: &Git, invoking_dir: &Path) -> HookLookup {
         Ok(d) if d.is_absolute() => d,
         _ => return HookLookup::Unknown,
     };
+    // Git's explicit file-hook opt-out (#891). Probing a child of the null
+    // device gives ENOTDIR, which remains ambiguous for every other path.
+    // Check the literal setting too: Git may normalize a different spelling.
+    if let Some(setting) = config
+        .get("core.hooksPath")
+        .filter(|e| e.value.as_deref() == Some("/dev/null"))
+    {
+        // Registration runs from main and recovery may refresh another
+        // worktree's index. Either can see configured hooks independent of
+        // hooksPath that are invisible here, even when the caller is main.
+        // An unconditional command include can also supply the override
+        // itself without being a direct -c setting.
+        let uncertain_hooks = config.entries.iter().any(|e| {
+            e.key.starts_with("includeif.")
+                || (e.scope == ConfigScope::Command && e.key == "include.path")
+        });
+        return if setting.scope == ConfigScope::Command
+            && !uncertain_hooks
+            && config.get("extensions.worktreeConfig").is_none()
+            && dir.as_os_str() == "/dev/null"
+            && fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_char_device())
+        {
+            HookLookup::Disabled
+        } else {
+            HookLookup::Unknown
+        };
+    }
     let file = dir.join("post-checkout");
     match fs::metadata(&file) {
         Ok(m) if m.is_file() && m.permissions().mode() & 0o111 != 0 => HookLookup::Found(file),

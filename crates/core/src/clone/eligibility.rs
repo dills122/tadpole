@@ -1526,7 +1526,7 @@ mod tests {
         raw(&r.s.home(), from, &args);
         let git_ran = mark.exists();
         match (&lookup, git_ran) {
-            (HookLookup::Found(_), true) | (HookLookup::Absent, false) => {}
+            (HookLookup::Found(_), true) | (HookLookup::Absent | HookLookup::Disabled, false) => {}
             // Never a wrong claim: plain Git does the add.
             (HookLookup::Unknown, _) => {}
             _ => panic!("resolver said {lookup:?}, plain Git ran the hook: {git_ran}"),
@@ -1564,6 +1564,7 @@ mod tests {
                     HookLookup::Found(p) => assert!(p.is_absolute(), "case {i}: {p:?}"),
                     // Only a present, non-executable file may be a doubt.
                     HookLookup::Unknown => assert!(!exec, "case {i}"),
+                    HookLookup::Disabled => panic!("case {i} had no hook opt-out"),
                     HookLookup::Absent => {}
                 }
             }
@@ -1638,6 +1639,63 @@ mod tests {
             assert_resolver_equals_plain_git(&r, &git, &linked, &mark, &[]),
             HookLookup::Found(_)
         ));
+    }
+
+    #[test]
+    fn resolver_only_treats_exact_dev_null_as_disabled() {
+        let r = Repo::new("resolve-disabled");
+        let mark = r.s.path().join("ran");
+        marking_hook(&r.dir.join(".git/hooks/post-checkout"), true, &mark);
+        let git = r.git();
+        let command = |key: &str, value: &str| {
+            git.clone()
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", key)
+                .env("GIT_CONFIG_VALUE_0", value)
+        };
+        let disabled = command("core.hooksPath", "/dev/null");
+        assert_eq!(
+            assert_resolver_equals_plain_git(
+                &r,
+                &disabled,
+                &r.dir,
+                &mark,
+                &["-c", "core.hooksPath=/dev/null"]
+            ),
+            HookLookup::Disabled
+        );
+        r.g(&["config", "core.hooksPath", "/dev/null"]);
+        assert_eq!(resolve(&git, &r.dir), HookLookup::Unknown);
+        // The final override wins even when the repository disables hooks.
+        let override_git = command("core.hooksPath", ".git/hooks");
+        assert!(matches!(
+            assert_resolver_equals_plain_git(
+                &r,
+                &override_git,
+                &r.dir,
+                &mark,
+                &["-c", "core.hooksPath=.git/hooks"]
+            ),
+            HookLookup::Found(_)
+        ));
+        for path in ["/dev/null/", "/dev//null", "/dev/null/other"] {
+            assert_eq!(
+                resolve(&command("core.hooksPath", path), &r.dir),
+                HookLookup::Unknown,
+                "{path}"
+            );
+        }
+        let included = r.s.path().join("extra.config");
+        fs::write(&included, "[core]\n hooksPath = /dev/null\n").unwrap();
+        let include = command("include.path", included.to_str().unwrap());
+        assert_eq!(resolve(&include, &r.dir), HookLookup::Unknown);
+        // Even a main caller cannot see configured hooks in an interrupted
+        // worktree's config.worktree when the shim settles it before the add.
+        r.g(&["config", "extensions.worktreeConfig", "true"]);
+        assert_eq!(resolve(&disabled, &r.dir), HookLookup::Unknown);
+        r.g(&["config", "--unset", "extensions.worktreeConfig"]);
+        r.g(&["config", "hook.mine.event", "post-checkout"]);
+        assert_eq!(resolve(&disabled, &r.dir), HookLookup::Unknown);
     }
 
     #[test]

@@ -181,6 +181,7 @@ parity_case!(dirty, "dirty", Added::OneFile);
 parity_case!(hidden, "hidden", Added::OneFile);
 parity_case!(other, "other", Added::Nothing);
 parity_case!(build, "build", Added::Nothing);
+parity_case!(disabled, "disabled", Added::Nothing);
 parity_case!(
     disabled_dir_clones_with_hooks_overridden,
     "disabled-dir",
@@ -220,7 +221,6 @@ parity_case!(eol, "eol", Added::Unchecked);
 parity_case!(filter, "filter", Added::Unchecked);
 parity_case!(hook, "hook", Added::Unchecked);
 parity_case!(hookfail, "hookfail", Added::Unchecked);
-parity_case!(disabled, "disabled", Added::Unchecked);
 parity_case!(no_checkout, "no-checkout", Added::Unchecked);
 parity_case!(claude, "claude", Added::Unchecked);
 parity_case!(collision, "collision", Added::Unchecked);

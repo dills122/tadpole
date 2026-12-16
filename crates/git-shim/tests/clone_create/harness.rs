@@ -63,7 +63,6 @@ fn codex_desktop_url_config_allows_managed_creation() {
 }
 
 #[test]
-#[ignore = "#891: disabled hooks still delegate on this baseline"]
 fn codex_desktop_disabled_hooks_allow_managed_creation() {
     let disabled = [&["-c", "core.hooksPath=/dev/null"][..], CODEX_ADD].concat();
     let twin = replay("repo", &disabled, &CODEX_CONFIG);
@@ -71,9 +70,20 @@ fn codex_desktop_disabled_hooks_allow_managed_creation() {
 }
 
 #[test]
-#[ignore = "#890: rc2 URL-scoped HTTP settings still decline on this baseline"]
 fn codex_desktop_rc2_config_allows_managed_creation() {
-    let rc2 = [
+    let config = codex_desktop_config();
+    let vars: Vec<_> = config
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.to_str().unwrap()))
+        .collect();
+    let twin = replay("repo", CODEX_ADD, &vars);
+    assert_managed(&twin.shim, "wt", "#890");
+}
+
+#[test]
+fn codex_http_settings_on_an_unrelated_host_still_decline() {
+    // The original placeholder host deliberately falls outside #890's exact scopes.
+    let other_host = [
         ("GIT_CONFIG_COUNT", "4"),
         CODEX_CONFIG[1],
         CODEX_CONFIG[2],
@@ -90,8 +100,8 @@ fn codex_desktop_rc2_config_allows_managed_creation() {
         ),
         ("GIT_CONFIG_VALUE_3", "initial"),
     ];
-    let twin = replay("repo", CODEX_ADD, &rc2);
-    assert_managed(&twin.shim, "wt", "#890");
+    let twin = replay("repo", CODEX_ADD, &other_host);
+    expected_miss(&twin, "#890", "injected_config_not_allowed");
 }
 
 #[test]
