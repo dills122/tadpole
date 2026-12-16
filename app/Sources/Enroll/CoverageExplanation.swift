@@ -104,6 +104,24 @@ public struct CoverageExplanation: Equatable, Sendable {
             repoLines: repo.map { repoLines($0.counts) } ?? [])
     }
 
+    // MARK: The Launchers page's summary (owner decision 2026-12-15)
+
+    /// The one line shown: the first "your worktrees" sentence ("2 of 5 were made through Tadpole.").
+    public var summaryLine: String { worktreeLines.first ?? "" }
+
+    /// The sentences folded under the summary, word for word: the rest of "your worktrees", then what was handed to
+    /// plain Git.
+    public var summaryDetails: [String] { Array(worktreeLines.dropFirst()) + (delegationSummary.map { [$0] } ?? []) }
+
+    /// The folded line's title: "Why not all?" when some worktrees were not made through Tadpole.
+    public var summaryDisclosureTitle: String {
+        worktreeLines.count > 1 ? Self.whyNotAllTitle : Self.handedToPlainGitTitle
+    }
+
+    public static let whyNotAllTitle = "Why not all?"
+    public static let handedToPlainGitTitle = "Handed to plain Git"
+    public static let notAnsweringText = "Coverage is not available while the Tadpole service is not answering."
+
     // MARK: Your worktrees (the Launchers screen)
 
     /// "7 of 14 were made through Tadpole." and what that means for the rest. Worktrees still being

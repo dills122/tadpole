@@ -413,6 +413,8 @@ Today every `missed_coverage` item is its own line, so the owner's one repositor
 
 #### 4.6.8 Launcher coverage, in plain words
 
+> **Layout superseded 2026-12-15 (owner decision, [brief](../brief.md#2026-12-15-owner-decisions-a-lighter-launchers-page-and-settings-page-s132)).** The window's Launchers page no longer shows the two lists drawn below. Each program is one row, with what the service saw merged into it, one short line and at most one button. The rest of the row is under an inline "Details" disclosure. "Your worktrees" is one summary line with "Why not all?" folded under it, together with "Handed to plain Git". The question heading is dropped. The wording rule, the sentences and the footnote below are unchanged and still apply word for word. The mockup below is kept as the record of the earlier layout.
+
 What this screen answers: "Which of the programs that make my worktrees are making them through Tadpole?" The facts and the rule are unchanged (`CoverageExplanation`: only `managed` is worded as covered; everything else is "not covered, or not known to be"); the words and order change.
 
 Today the screen opens with "N of M worktrees are covered. The rest are not, or are not known to be." and per-launcher labels "Seen using Tadpole", "Not seen yet", "Being checked", "Bypasses Tadpole", "Not known". [PROPOSED] rewrite:

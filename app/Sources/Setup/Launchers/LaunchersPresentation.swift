@@ -56,21 +56,37 @@ public struct LaunchersPresentation: Equatable, Sendable {
     }
 
     static func row(_ item: LauncherItem, offersReview: Bool = false) -> LauncherRowPresentation {
-        let use = offersReview && item.installed ? observation(item) : ""
+        let use = offersReview && item.installed ? " " + observation(item) : ""
         return LauncherRowPresentation(
             id: item.id, name: item.name, status: status(item), symbol: symbol(item.state), detail: detail(item) + use,
-            wiredNote: item.wired.map { wiring in
-                offersReview ? "Recorded shell files · " + wiring.file : LauncherStrings.wiredBy.filled(["file": wiring.file])
-            },
+            wiredNote: wiredNote(item, offersReview: offersReview),
             actions: actions(item, offersReview: offersReview))
     }
 
-    private static func observation(_ item: LauncherItem) -> String {
-        switch item.seenWithin7Days {
-        case .some(true): return " Tadpole saw a worktree creation in the last 7 days."
-        case .some(false): return " No worktree creation seen in the last 7 days."
-        case nil: return " Recent worktree use is unknown."
+    static func wiredNote(_ item: LauncherItem, offersReview: Bool) -> String? {
+        item.wired.map { wiring in
+            offersReview ? "Recorded shell files · " + wiring.file : LauncherStrings.wiredBy.filled(["file": wiring.file])
         }
+    }
+
+    /// What the shell plan's review adds to a row (#807): the 7-day observation, as a sentence of its own.
+    static func observation(_ item: LauncherItem) -> String {
+        switch item.seenWithin7Days {
+        case .some(true): return "Tadpole saw a worktree creation in the last 7 days."
+        case .some(false): return "No worktree creation seen in the last 7 days."
+        case nil: return "Recent worktree use is unknown."
+        }
+    }
+
+    /// The sentences #766 adds after the state's sentence: mixed process reach and misses Tadpole never saw it make. Each
+    /// is something the person should know is not fully working, so a folded row marks it.
+    static func warnings(_ item: LauncherItem) -> [String] {
+        var parts: [String] = []
+        if let reach = item.processReach, reach.isMixed {
+            parts.append(LauncherStrings.detailMixedReach.filled(["shim": "\(reach.shimFirst)", "readable": "\(reach.readable)"]))
+        }
+        if item.missesWithoutObservedCreation { parts.append(LauncherStrings.detailUnobservedMisses.text) }
+        return parts
     }
 
     /// The command line's state words, ended as a sentence.
@@ -93,12 +109,7 @@ public struct LaunchersPresentation: Equatable, Sendable {
 
     /// The state's sentence, then what #766 adds: mixed process reach and misses Tadpole never saw it make.
     static func detail(_ item: LauncherItem) -> String {
-        var parts = [stateDetail(item)]
-        if let reach = item.processReach, reach.isMixed {
-            parts.append(LauncherStrings.detailMixedReach.filled(["shim": "\(reach.shimFirst)", "readable": "\(reach.readable)"]))
-        }
-        if item.missesWithoutObservedCreation { parts.append(LauncherStrings.detailUnobservedMisses.text) }
-        return parts.joined(separator: " ")
+        ([stateDetail(item)] + warnings(item)).joined(separator: " ")
     }
 
     static func stateDetail(_ item: LauncherItem) -> String {

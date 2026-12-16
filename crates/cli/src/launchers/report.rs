@@ -7,7 +7,8 @@
 //!           "missed_worktrees": int|null,       // service's missed count in enrolled repositories; null = not known
 //!           "launchers": [ Launcher ],          // supported programs; not-installed ones only with --all
 //!           "found_not_supported": [ Launcher ], // installed, not offered yet (owner answer L8)
-//!           "not_installed": [ id ] }
+//!           "not_installed": [ id ],
+//!           "shell_plan_version": 1 }            // the shell plan the app reviews with (#807, #868)
 //! verify: { "schema": 1, "service_running": bool, "shim_dir": str, "missed_worktrees": int|null,
 //!           "launchers": [ Launcher with "tiers" ] }
 //! Launcher: { "id", "name", "supported": bool, "installed": bool, "installed_as": "app"|"command"|"app_and_command"|"inside_app"|"built_in"|null,

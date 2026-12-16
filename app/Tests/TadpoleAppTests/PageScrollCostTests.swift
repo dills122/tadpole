@@ -60,10 +60,16 @@ final class PageScrollCostTests: XCTestCase {
             XCTAssertEqual(model.presentation?.rows.count, count)
             XCTAssertEqual(model.list?.launchers.filter { $0.processReach?.isMixed == true }.count, count / 2)
             let coverage = CoverageExplanation.make(status: try golden("diagnostics.status"))
+            // The page as the window draws it since the owner decision of 2026-12-15: the summary, one list with what the
+            // service saw merged into its rows, and the footnote.
+            let seen = coverage.launchers.map {
+                LauncherSeen(id: $0.launcher, name: $0.name, label: $0.label, detail: $0.detail, isCovered: $0.isCovered)
+            }
             measurePage("Launchers", count: count) {
                 VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-                    LaunchersSectionView(model: model)
-                    LauncherCoverageView(explanation: coverage, showsHeading: false)
+                    LauncherCoverageSummaryView(explanation: coverage, isExpanded: .constant(false))
+                    LaunchersSectionView(model: model, seen: seen, about: [coverage.purpose])
+                    LauncherCoverageFootnote(explanation: coverage)
                 }
             }
         }
