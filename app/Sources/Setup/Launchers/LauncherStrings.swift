@@ -7,14 +7,23 @@ import Foundation
 /// (docs/design/launcher-setup.md section 7).
 public enum LauncherStrings: String, CaseIterable, Sendable {
     // MARK: Section
-    case sectionTitle = "Set up"
+    case sectionTitle = "Programs"
     case sectionIntro = "Tadpole can put its Git first for each program that makes worktrees. Each step is shown before anything changes, and each one can be undone."
-    case showAll = "Show programs that are not installed"
+    case aboutPage = "About this page"
     case notSupported = "Found, not supported yet: {names}."
     case serviceDown = "The Tadpole service is not running, so what it has seen is not known. Nothing is shown as Working."
     case loading = "Looking for programs…"
     case nothingFound = "No program that Tadpole can set up was found on this Mac."
     case wiredBy = "Set up by Tadpole with one line in {file}."
+
+    // MARK: Folded parts (owner decision 2026-12-15: one list, the rest one click away)
+    case details = "Details"
+    case detailsOneNote = "Details · 1 note"
+    case detailsNotes = "Details · {count} notes"
+    case labelDetails = "Details for {name}"
+    case othersTitle = "Other programs"
+    case othersSummary = "{count} · not set up from here"
+    case otherNotSupported = "Found, not supported yet."
 
     // MARK: Row details
     case detailWorking = "Seen making a worktree through Tadpole in the last 7 days."

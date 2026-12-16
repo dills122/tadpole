@@ -15,8 +15,9 @@ public final class LaunchersModel: MutatingFlow {
     /// Plain words about the last read that failed.
     public private(set) var problem: String?
     public private(set) var isLoading = false
-    /// Owner answer L5: programs that are not installed are hidden unless asked for.
-    public var showAll = false
+    /// The row disclosures that are open ("Details" of a program, by its id, and "Other programs"). Every one starts
+    /// folded and folds again each time the page is shown: nothing is remembered (owner decision 2026-12-15).
+    public private(set) var openDetails: Set<String> = []
     /// The open Set Up or Undo sheet.
     public private(set) var sheet: LauncherSheet?
     private(set) var shells: ShellChecklist?
@@ -36,7 +37,21 @@ public final class LaunchersModel: MutatingFlow {
         self.runner = runner
     }
 
-    public var presentation: LaunchersPresentation? { list.map { LaunchersPresentation.make(list: $0, showAll: showAll) } }
+    public var presentation: LaunchersPresentation? { list.map { LaunchersPresentation.make(list: $0, showAll: false) } }
+
+    /// The page's one list: each program once, with what the service saw (`seen`, from the coverage explanation).
+    public func page(seen: [LauncherSeen]) -> LauncherPagePresentation? {
+        list.map { LauncherPagePresentation.make(list: $0, seen: seen) }
+    }
+
+    public func detailsOpen(_ id: String) -> Bool { openDetails.contains(id) }
+
+    public func setDetails(_ id: String, open: Bool) {
+        if open { openDetails.insert(id) } else { openDetails.remove(id) }
+    }
+
+    /// The page was shown again: every disclosure starts folded.
+    public func foldDetails() { openDetails = [] }
     public var isOpen: Bool { sheet != nil }
     /// The real run is changing a file: the sheet cannot be closed and the app should not quit under it.
     public var isWorking: Bool { sheet?.phase == .working || shells?.phase == .applying }
