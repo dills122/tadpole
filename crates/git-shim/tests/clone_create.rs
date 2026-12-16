@@ -712,6 +712,45 @@ fn a_delegated_request_runs_plain_git_with_the_original_arguments() {
 }
 
 #[test]
+fn a_linked_worktrees_local_dev_null_does_not_disable_the_anchors_hooks() {
+    let twin = Twin::new();
+    twin.enable();
+    for side in [&twin.shim, &twin.plain] {
+        side.git(&["worktree", "add", "-q", "--detach", "../first", "HEAD"]);
+        side.git(&["config", "extensions.worktreeConfig", "true"]);
+        side.git(&["config", "core.hooksPath", "/dev/null"]);
+        let hooks = side.repo().join("main-hooks");
+        side.git(&[
+            "config",
+            "--worktree",
+            "core.hooksPath",
+            hooks.to_str().unwrap(),
+        ]);
+        let script = format!("#!/bin/sh\necho ran >> '{}/ran'\n", side.root.display());
+        for hook in ["reference-transaction", "post-index-change"] {
+            put_hook(side, "main-hooks", hook, &script);
+        }
+    }
+    // The invoking linked worktree sees /dev/null. Only Git can safely
+    // choose the worktree config to copy when this is not a command override.
+    let (shim, plain) = twin.run_both(
+        "first",
+        &["worktree", "add", "--detach", "../wt", "{head}"],
+        &[],
+    );
+    assert_eq!(plain.code, Some(0), "{plain:?}");
+    assert_eq!(shim, plain);
+    for side in [&twin.plain, &twin.shim] {
+        assert!(!side.root.join("ran").exists(), "main worktree hook ran");
+        let path = side.git_in(&side.root.join("wt"), &["config", "core.hooksPath"]);
+        assert_eq!(path.stdout.trim(), "/dev/null");
+    }
+    twin.assert_same_state("wt", "linked worktree config");
+    assert_not_ours(&twin.shim, "wt", "linked worktree config");
+    assert_eq!(twin.shim.spool()[0]["reason"], "hooks_unresolved");
+}
+
+#[test]
 fn a_hooks_path_of_dev_null_disables_hooks_and_keeps_the_worktree_managed() {
     // Git disables file hooks for this exact override. A real executable in
     // the default directory must stay dormant throughout registration and checkout.

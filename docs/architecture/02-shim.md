@@ -78,7 +78,7 @@ Inside the handler (`handler.rs::attempt`) the next gates are, in order: reposit
 
 ### Explicitly disabled file hooks
 
-Codex Desktop disables Git file hooks on normal macOS adds ([#891](https://github.com/dills122/tadpole/issues/891)). The [resolver](../../crates/core/src/clone/post_checkout.rs) requires both the effective `core.hooksPath` and Git's resolved hooks directory to be exactly `/dev/null`. It checks that this is a character device without following a symlink. No file hook can live beneath that device. The shim retains the override for Git children and skips its own post-checkout invocation. A config-defined hook, a failed lookup or a conflicting result still hands the add to plain Git. No other hook path or eligibility rule changes.
+Codex Desktop disables Git file hooks on normal macOS adds ([#891](https://github.com/dills122/tadpole/issues/891)). The [resolver](../../crates/core/src/clone/post_checkout.rs) requires both the effective `core.hooksPath` and Git's resolved hooks directory to be exactly `/dev/null`. The setting must be a direct command override, with no command-level includes. Other settings can differ between the invoking and backend worktrees. The resolver checks that the path is a character device without following a symlink. No file hook can live beneath that device. The shim retains the override for Git children and skips its own post-checkout invocation. A config-defined hook, a failed lookup or a conflicting result still hands the add to plain Git. No other hook path or eligibility rule changes.
 
 ### The enabled marker
 

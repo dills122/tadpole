@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::git::Git;
+use crate::git::{ConfigScope, Git};
 
 /// What [`resolve`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,8 +71,20 @@ pub fn resolve(git: &Git, invoking_dir: &Path) -> HookLookup {
     // Git's explicit file-hook opt-out (#891). Probing a child of the null
     // device gives ENOTDIR, which remains ambiguous for every other path.
     // Check the literal setting too: Git may normalize a different spelling.
-    if config.get_str("core.hooksPath") == Some("/dev/null") {
-        return if dir.as_os_str() == "/dev/null"
+    if let Some(setting) = config
+        .get("core.hooksPath")
+        .filter(|e| e.value.as_deref() == Some("/dev/null"))
+    {
+        // The backend runs Git from other worktrees too. Only a direct
+        // command override follows it everywhere. Included settings inherit
+        // command scope and can change with the worktree or branch.
+        let command_include = config.entries.iter().any(|e| {
+            e.scope == ConfigScope::Command
+                && (e.key == "include.path" || e.key.starts_with("includeif."))
+        });
+        return if setting.scope == ConfigScope::Command
+            && !command_include
+            && dir.as_os_str() == "/dev/null"
             && fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_char_device())
         {
             HookLookup::Absent

@@ -1646,17 +1646,27 @@ mod tests {
         let mark = r.s.path().join("ran");
         marking_hook(&r.dir.join(".git/hooks/post-checkout"), true, &mark);
         let git = r.git();
-        r.g(&["config", "core.hooksPath", "/dev/null"]);
+        let command = |key: &str, value: &str| {
+            git.clone()
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", key)
+                .env("GIT_CONFIG_VALUE_0", value)
+        };
+        let disabled = command("core.hooksPath", "/dev/null");
         assert_eq!(
-            assert_resolver_equals_plain_git(&r, &git, &r.dir, &mark, &[]),
+            assert_resolver_equals_plain_git(
+                &r,
+                &disabled,
+                &r.dir,
+                &mark,
+                &["-c", "core.hooksPath=/dev/null"]
+            ),
             HookLookup::Absent
         );
+        r.g(&["config", "core.hooksPath", "/dev/null"]);
+        assert_eq!(resolve(&git, &r.dir), HookLookup::Unknown);
         // The final override wins even when the repository disables hooks.
-        let override_git = git
-            .clone()
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
-            .env("GIT_CONFIG_VALUE_0", ".git/hooks");
+        let override_git = command("core.hooksPath", ".git/hooks");
         assert!(matches!(
             assert_resolver_equals_plain_git(
                 &r,
@@ -1668,12 +1678,18 @@ mod tests {
             HookLookup::Found(_)
         ));
         for path in ["/dev/null/", "/dev//null", "/dev/null/other"] {
-            r.g(&["config", "core.hooksPath", path]);
-            assert_eq!(resolve(&git, &r.dir), HookLookup::Unknown, "{path}");
+            assert_eq!(
+                resolve(&command("core.hooksPath", path), &r.dir),
+                HookLookup::Unknown,
+                "{path}"
+            );
         }
-        r.g(&["config", "core.hooksPath", "/dev/null"]);
+        let included = r.s.path().join("extra.config");
+        fs::write(&included, "[core]\n hooksPath = /dev/null\n").unwrap();
+        let include = command("include.path", included.to_str().unwrap());
+        assert_eq!(resolve(&include, &r.dir), HookLookup::Unknown);
         r.g(&["config", "hook.mine.event", "post-checkout"]);
-        assert_eq!(resolve(&git, &r.dir), HookLookup::Unknown);
+        assert_eq!(resolve(&disabled, &r.dir), HookLookup::Unknown);
     }
 
     #[test]
