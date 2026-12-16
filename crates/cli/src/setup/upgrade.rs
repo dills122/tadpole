@@ -822,6 +822,291 @@ fn forgets_records(ctx: &Ctx<'_>, prev: &Previous) -> Option<String> {
     ))
 }
 
+/// `tadpole setup --retire-rollback` (#871, option C): stop keeping the previous version for
+/// `--rollback`, by moving its folder to `~/.tadpole/retired/`, never deleting it. Needed
+/// before a shell-record write when the kept helper would lose the record (0.1.0-alpha.1).
+/// Moving the folder back restores the rollback.
+pub fn retire(
+    ctx: &mut Ctx<'_>,
+    yes: bool,
+    dry_run: bool,
+    interactive: bool,
+    ask: &mut dyn FnMut(&str) -> Result<bool, CliError>,
+) -> Result<Output, CliError> {
+    let refused = |text: String| Output {
+        json: json!({"outcome": "refused", "reason": text}),
+        text,
+        code: exit::REFUSED,
+    };
+    if let Some(path) = ctx.manifest_path() {
+        match super::manifest::Manifest::load(&path) {
+            Ok(Some(existing)) => {
+                ctx.manifest = existing;
+                ctx.manifest_on_disk = true;
+            }
+            Ok(None) => {}
+            Err(why) => {
+                return Ok(refused(format!(
+                    "Cannot read the install record: {why}. Check ~/.tadpole/install.json with the version that wrote it. Nothing was changed."
+                )))
+            }
+        }
+    }
+    if let Some(p) = several_kept(ctx) {
+        return Ok(refused(format!("{} {}", p.what, p.fix)));
+    }
+    let Some(prev) = find_previous(ctx) else {
+        return Ok(refused(
+            "No previous version is kept for rollback (~/.tadpole/previous is empty). Nothing was changed.".into(),
+        ));
+    };
+    // Unfinished means what `interrupted_upgrade` and the verify step mean: an upgrade not
+    // checked yet (`verified: false`) or a rollback under way. An upgrade made without the
+    // service is settled as `verified: "skipped"` and nothing will revisit it, so it counts as
+    // done (#871 review).
+    let unfinished = |p: &Previous| {
+        p.record["verified"] == json!(false) || p.record["rolling_back"] == json!(true)
+    };
+    let finish = "The last upgrade or rollback has not finished. Run `tadpole setup` (or `tadpole setup --rollback` again) to finish it first. Nothing was changed.";
+    if unfinished(&prev) {
+        return Ok(refused(finish.into()));
+    }
+    let Some(home) = ctx.install_dir() else {
+        return Err(CliError::Usage("HOME is not set.".into()));
+    };
+    let stamp = super::manifest::rfc3339_utc(std::time::SystemTime::now()).replace([':', '-'], "");
+    let dest = home
+        .join("retired")
+        .join(format!("{}-{stamp}", prev.version));
+    let plan = format!(
+        "Stop keeping version {v} for `tadpole setup --rollback`: move {} to {}. You can no longer roll back to {v} with setup; moving the folder back restores that. Nothing else changes.",
+        ctx.tilde(&prev.dir),
+        ctx.tilde(&dest),
+        v = prev.version
+    );
+    let doc = |outcome: &str| json!({"outcome": outcome, "dry_run": dry_run, "version": prev.version, "retired_to": dest.display().to_string()});
+    if dry_run {
+        return Ok(Output::ok(
+            doc("would_change"),
+            format!("{plan}\nNothing was changed."),
+        ));
+    }
+    if !yes {
+        if !interactive {
+            return Err(CliError::Usage(format!("{plan}\nNothing was changed: there is no terminal to ask you, and `--yes` was not given.\nRun it in a terminal, or add `--yes`.")));
+        }
+        eprintln!("{plan}");
+        if !ask("Stop keeping it? [y/N] ")? {
+            return Ok(Output::ok(
+                json!({"outcome": "declined"}),
+                "Nothing was changed.".into(),
+            ));
+        }
+    }
+    let _held = match super::lock_and_recheck(ctx) {
+        Ok(held) => held,
+        Err(why) => {
+            return Ok(Output {
+                json: json!({"outcome": "stopped", "reason": why}),
+                text: format!("Stopped: {why} Nothing was changed. Run `tadpole setup --retire-rollback` again to see the new plan."),
+                code: exit::FAILURE,
+            })
+        }
+    };
+    match find_previous(ctx) {
+        Some(now) if now.dir == prev.dir && now.record == prev.record && !unfinished(&now) => {}
+        _ => {
+            return Ok(Output {
+                json: json!({"outcome": "stopped", "reason": "the kept version changed"}),
+                text: "Stopped: ~/.tadpole/previous changed after this plan was made. Nothing was changed. Run `tadpole setup --retire-rollback` again to see the new plan.".into(),
+                code: exit::FAILURE,
+            })
+        }
+    }
+    let moved = (|| {
+        let retired = home.join("retired");
+        fs::create_dir_all(&retired)?;
+        fs::rename(&prev.dir, &dest)?;
+        fs::File::open(&retired)?.sync_all()?;
+        fs::File::open(prev.dir.parent().unwrap_or(&home))?.sync_all()
+    })();
+    if let Err(e) = moved {
+        return Ok(Output {
+            json: json!({"outcome": "failed", "reason": e.to_string()}),
+            text: format!(
+                "Could not move {}: {}. Check ~/.tadpole/previous and ~/.tadpole/retired.",
+                ctx.tilde(&prev.dir),
+                super::manifest::plain(&e)
+            ),
+            code: exit::FAILURE,
+        });
+    }
+    Ok(Output::ok(
+        doc("retired"),
+        format!(
+            "Version {} is no longer kept for rollback. Its copy is in {}.",
+            prev.version,
+            ctx.tilde(&dest)
+        ),
+    ))
+}
+
+/// What a rollback does with the shell records when the kept helper cannot read version 2
+/// but keeps launcher entries it does not know (#871, owner decision 2026-12-15, option B).
+struct Handover {
+    /// Files whose PATH line stays in place, recorded in the carrier entry.
+    carried: Vec<String>,
+    /// Files whose Tadpole-written line is removed first (`--remove-added-shell-lines`).
+    removed: Vec<String>,
+    /// The single line that goes back into `path_line`, if any.
+    single: Option<String>,
+}
+
+/// `None` when the record needs no conversion for the kept helper. `Err` (plain words) when
+/// the kept helper would lose part of the record, or the records cannot be converted.
+fn handover(
+    m: &super::manifest::Manifest,
+    kept_cli: &Path,
+    remove_added: bool,
+) -> Result<Option<Handover>, String> {
+    use super::manifest::{self, records::Origin, Need};
+    let reads = manifest::reads_shell_records(kept_cli);
+    let keeps = manifest::keeps_newer_entries(kept_cli);
+    let keep = "the previous version cannot keep the recorded PATH lines. Stay on this version.";
+    let needed = match m.need() {
+        Need::Nothing => false,
+        Need::Keeper if reads || keeps => false,
+        Need::Reader if reads => false,
+        Need::Reader if keeps => true,
+        _ => return Err(keep.into()),
+    };
+    if !needed {
+        if remove_added {
+            return Err("there are no newer PATH lines for this rollback to remove; leave out --remove-added-shell-lines.".into());
+        }
+        return Ok(None);
+    }
+    let mut records = m.shell_records();
+    let split = records.split()?;
+    let removed: Vec<String> = if remove_added {
+        records
+            .lines
+            .iter()
+            .filter(|(_, l)| l.origin == Origin::Tadpole)
+            .map(|(f, _)| f.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for file in &removed {
+        records.lines.remove(file);
+        records.launchers.retain(|_, d| {
+            d.files.remove(file);
+            !d.files.is_empty() || d.unresolved.is_some()
+        });
+    }
+    let mut after = m.clone();
+    after.records = Some(records);
+    after.project_v1()?;
+    let carried = if after.carried() {
+        after
+            .shell_records()
+            .lines
+            .into_iter()
+            .filter(|(_, l)| l.origin != Origin::Legacy)
+            .map(|(f, _)| f)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Some(Handover {
+        carried,
+        removed,
+        single: split.path_line.map(|p| p.file),
+    }))
+}
+
+impl Handover {
+    fn files(ctx: &Ctx<'_>, files: &[String]) -> String {
+        files
+            .iter()
+            .map(|f| ctx.tilde(Path::new(f)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn describe(&self, ctx: &Ctx<'_>, version: &str) -> String {
+        let mut text = String::new();
+        if !self.removed.is_empty() {
+            text.push_str(&format!(
+                "Before that, remove exactly the PATH line Tadpole added to {} (--remove-added-shell-lines), and only if it is still exactly that line. ",
+                Self::files(ctx, &self.removed)
+            ));
+        }
+        if let Some(single) = &self.single {
+            text.push_str(&format!(
+                "Version {version} keeps recording the PATH line in {}. ",
+                ctx.tilde(Path::new(single))
+            ));
+        }
+        if self.carried.is_empty() {
+            text.push_str(&format!(
+                "The install record is written in the layout version {version} reads, before any program is put back."
+            ));
+        } else {
+            text.push_str(&format!(
+                "The PATH lines in {} stay in place and stay recorded, in the layout version {version} reads, written before any program is put back. Version {version} keeps that record but cannot change it: its `tadpole uninstall` and `tadpole launchers` refuse until you update to this version again. To take {} out as part of the rollback instead, add --remove-added-shell-lines (a line Tadpole did not write stays).",
+                Self::files(ctx, &self.carried),
+                if self.carried.len() == 1 { "that line" } else { "those lines" }
+            ));
+        }
+        text
+    }
+
+    /// The manual way out, printed once the older version is back.
+    fn afterwards(&self, ctx: &Ctx<'_>, version: &str) -> String {
+        format!(
+            "Version {version} cannot change the PATH records for {}. To change or remove them, or to uninstall, update to the newer Tadpole again (open its app, or run its `tadpole setup`) and use its `tadpole uninstall` or `tadpole launchers undo`. To remove Tadpole by hand instead: delete the lines ending in `# added by Tadpole` from {}{}, quit Tadpole, then remove ~/.tadpole.",
+            Self::files(ctx, &self.carried),
+            Self::files(ctx, &self.carried),
+            self.single
+                .as_ref()
+                .map(|s| format!(" and {}", ctx.tilde(Path::new(s))))
+                .unwrap_or_default()
+        )
+    }
+
+    fn json(&self) -> Value {
+        json!({"layout": 1, "carried": self.carried, "removed": self.removed, "single": self.single})
+    }
+
+    /// Under the record lock: remove what was chosen, then write the version-1 record.
+    fn apply(
+        &self,
+        home: &Path,
+        path: &Path,
+        m: &mut super::manifest::Manifest,
+    ) -> Result<(), String> {
+        if !self.removed.is_empty() {
+            let removals =
+                crate::setup::shell_inventory::write::retractions(home, m, &self.removed)?;
+            for r in removals {
+                r.run(home, m)?;
+            }
+        }
+        m.project_v1()?;
+        if self.carried.is_empty() == m.carried() {
+            return Err("The PATH records changed while the rollback ran.".into());
+        }
+        m.save(path).map_err(|e| {
+            format!(
+                "Cannot write ~/.tadpole/install.json for the older version: {}.",
+                super::manifest::plain(&e)
+            )
+        })
+    }
+}
+
 /// `tadpole setup --rollback`: put the kept version back and start it. The service's state copy
 /// is put back only when the old service says the state is too new for it, or when the person
 /// asks (`--restore-state`), and always after keeping a copy of the state as it is (#513).
@@ -863,14 +1148,16 @@ pub fn rollback(
     let home = ctx
         .install_dir()
         .ok_or_else(|| CliError::Usage("HOME is not set.".into()))?;
-    let incompatible = || {
-        ctx.manifest.records.is_some()
-            && !super::manifest::reads_shell_records(&prev.dir.join("bin/tadpole"))
+    let kept_cli = prev.dir.join("bin/tadpole");
+    let remove_added = ctx.flags.remove_added_shell_lines;
+    let handing = match handover(&ctx.manifest, &kept_cli, remove_added) {
+        Ok(h) => h,
+        Err(why) => {
+            return Ok(refused(format!(
+                "Cannot roll back: {why} Nothing was changed."
+            )))
+        }
     };
-    let keep = "Cannot roll back because the previous command cannot keep the recorded PATH lines. Stay on this version. Nothing was changed.";
-    if incompatible() {
-        return Ok(refused(keep.into()));
-    }
     let plan = format!(
         "Roll back to version {}: stop the service, put its programs and shim back from ~/.tadpole/previous/{}, and start it. The service's state is left as it is, unless {}; then a copy of it is kept in ~/.tadpole/previous/{}/ first, and the state saved before the upgrade is put back.",
         prev.version,
@@ -887,10 +1174,17 @@ pub fn rollback(
         Some(w) => format!("{plan}\n{w}"),
         None => plan,
     };
+    let plan = match &handing {
+        Some(h) => format!("{plan}\n{}", h.describe(ctx, &prev.version)),
+        None => plan,
+    };
     if dry_run {
         let mut json = json!({"outcome": "would_change", "dry_run": true, "version": prev.version});
         if let Some(w) = &warning {
             json["warning"] = json!(w);
+        }
+        if let Some(h) = &handing {
+            json["shell_records"] = h.json();
         }
         return Ok(Output::ok(json, format!("{plan}\nNothing was changed.")));
     }
@@ -919,9 +1213,16 @@ pub fn rollback(
             })
         }
     };
-    if incompatible() {
-        return Ok(refused(keep.into()));
-    }
+    // The plan was made from the record still on disk (the lock above checked it): the same
+    // answer again, or stop.
+    let handing = match handover(&ctx.manifest, &kept_cli, remove_added) {
+        Ok(h) => h,
+        Err(why) => {
+            return Ok(refused(format!(
+                "Cannot roll back: {why} Nothing was changed."
+            )))
+        }
+    };
     let fail = |what: String, state_restored: bool| {
         Output {
         json: json!({"outcome": "failed", "reason": what, "state_restored": state_restored}),
@@ -946,6 +1247,20 @@ pub fn rollback(
     if let Err(why) = ctx.services.wait_stopped() {
         return Ok(refused(format!("{why} Nothing has been replaced. Run `tadpole service status`, stop the reported process, then try rollback again.")));
     }
+    // #871: hand the kept version a record it keeps, before any program is put back. An
+    // interrupted rollback then leaves a record that both versions read.
+    if let Some(h) = &handing {
+        let (Some(user_home), Some(path)) = (ctx.home.clone(), ctx.manifest_path()) else {
+            return Ok(refused("HOME is not set. Nothing was changed.".into()));
+        };
+        if let Err(what) = h.apply(&user_home, &path, &mut ctx.manifest) {
+            return Ok(Output {
+                json: json!({"outcome": "failed", "reason": what, "state_restored": false, "programs_restored": false}),
+                text: format!("{what}\nNo program was put back, and this version is still installed. The service was stopped: start it with `tadpole service start`, or run `tadpole setup --rollback` again to see the new plan."),
+                code: exit::FAILURE,
+            });
+        }
+    }
     // #514: say on disk, before the first file is put back, that a rollback is under way. Until
     // it is done, `tadpole setup` leaves ~/.tadpole/previous alone and says to finish it.
     let mut under_way = prev.record.clone();
@@ -957,10 +1272,12 @@ pub fn rollback(
         let kept = prev.dir.join(rel);
         if kept.is_file() {
             let mode = if rel.ends_with(".conf") { 0o644 } else { 0o755 };
-            let require_reader = ctx.manifest.records.is_some() && rel == "bin/tadpole";
-            if let Err(e) =
-                super::steps_files::copy_program(&kept, &home.join(rel), mode, require_reader)
-            {
+            let need = if rel == "bin/tadpole" {
+                ctx.manifest.need()
+            } else {
+                super::manifest::Need::Nothing
+            };
+            if let Err(e) = super::steps_files::copy_program(&kept, &home.join(rel), mode, need) {
                 return Ok(fail(e, false));
             }
             if let Err(p) = record(ctx, &home.join(rel)) {
@@ -1089,6 +1406,13 @@ pub fn rollback(
     }
     let mut json = json!({"outcome": "rolled_back", "version": prev.version, "state_restored": restored_state,
                "state_kept": kept_state.map(|k| k.display().to_string()), "doctor_failures": failing});
+    if let Some(h) = &handing {
+        json["shell_records"] = h.json();
+        if !h.carried.is_empty() {
+            text.push('\n');
+            text.push_str(&h.afterwards(ctx, &prev.version));
+        }
+    }
     if let Some(w) = warning {
         text.push('\n');
         text.push_str(&w);

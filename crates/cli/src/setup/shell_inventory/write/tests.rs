@@ -439,3 +439,334 @@ fn a_partial_backup_write_is_retryable_and_complete_backups_are_reusable() {
     journal::migrate(h, &mut old, Records::default()).unwrap();
     assert_eq!(fs::read(&backup).unwrap(), bytes);
 }
+
+// ---- #871: a kept 0.1.0-alpha.2/alpha.3 helper (owner decision 2026-12-15, option B) -------
+
+const KEEPER: &[u8] =
+    b"...lists programs that a newer Tadpole set up in a way this version does not know: ...";
+
+/// A version-1 install as 0.1.0-alpha.3 left it: the fish line in `path_line`, Terminal and
+/// Codex relying on it, and that version kept for rollback with the given program bytes.
+fn alpha3_install(h: &Path, kept_program: &[u8]) -> (Sources, Value, Vec<u8>) {
+    let s = installed(h);
+    let fish = Shell::Fish.file(h);
+    fs::create_dir_all(fish.parent().unwrap()).unwrap();
+    fs::write(&fish, format!("set -x EDITOR vi\n{}\n", Shell::Fish.line())).unwrap();
+    let path = h.join(".tadpole/install.json");
+    let mut m = load(h);
+    m.path_line = Some(manifest::PathLine {
+        file: fish.display().to_string(),
+        line: Shell::Fish.line().into(),
+        created: false,
+        by_launchers: false,
+        added_newline: None,
+    });
+    for id in ["terminal", "codex_desktop"] {
+        m.launchers.insert(
+            id.into(),
+            manifest::LauncherRecord {
+                mechanism: "path_line".into(),
+                file: fish.display().to_string(),
+                line: Shell::Fish.line().into(),
+                set_up_at: "2026-12-10T08:00:00Z".into(),
+                relaunch_required: false,
+            },
+        );
+    }
+    m.save(&path).unwrap();
+    let kept = h.join(".tadpole/previous/0.1.0-alpha.3/bin");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join("tadpole"), kept_program).unwrap();
+    // No trailing newline: the exact-byte undo must also take back the separator.
+    let zprofile = b"export EDITOR=vi".to_vec();
+    fs::write(h.join(".zprofile"), &zprofile).unwrap();
+    (s, load(h).to_json(), zprofile)
+}
+
+fn add_zsh_for_codex(h: &Path, s: &Sources) -> Result<Vec<String>, String> {
+    let p = preview(
+        h,
+        s,
+        Operation::Launcher("codex_desktop".into(), false),
+        Selection::Named(vec![Shell::Zsh]),
+    );
+    p.apply(h, s, Consent::Fingerprint(&p.fingerprint))
+}
+
+fn alpha3_reads(h: &Path) -> manifest::alpha3_codec::Manifest {
+    let text = fs::read_to_string(h.join(".tadpole/install.json")).unwrap();
+    let old = manifest::alpha3_codec::Manifest::from_json(&text).unwrap();
+    // alpha.3 writes back exactly what it read: the carrier survives its saves.
+    assert_eq!(old.to_json(), serde_json::from_str::<Value>(&text).unwrap());
+    old
+}
+
+#[test]
+fn alpha3_kept_allows_the_zsh_line_and_rollback_forward_and_uninstall_keep_every_byte() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let (s, v1, zprofile) = alpha3_install(h, KEEPER);
+    let fish_before = fs::read(Shell::Fish.file(h)).unwrap();
+    // Red before #871: refused with "Keep the current install record until a compatible
+    // rollback version is available".
+    assert_eq!(add_zsh_for_codex(h, &s).unwrap(), ["zsh"]);
+    let added = fs::read(h.join(".zprofile")).unwrap();
+    assert_eq!(
+        added,
+        format!("export EDITOR=vi\n{}\n", Shell::Zsh.line()).as_bytes()
+    );
+    let m = load(h);
+    assert!(m.records.is_some() && !m.carried());
+    let records = m.shell_records();
+    let zsh = h.join(".zprofile").display().to_string();
+    let fish = Shell::Fish.file(h).display().to_string();
+    assert_eq!(records.lines[&zsh].origin, Origin::Tadpole);
+    assert_eq!(records.lines[&fish].origin, Origin::Legacy);
+    assert_eq!(records.launchers["codex_desktop"].files.len(), 2);
+
+    // What `setup --rollback` writes before it puts alpha.3 back.
+    let mut m = load(h);
+    m.project_v1().unwrap();
+    assert!(m.carried());
+    m.save(&h.join(".tadpole/install.json")).unwrap();
+    let doc = load(h).to_json();
+    assert_eq!(doc["schema"], 1);
+    // alpha.3's own record comes back as it wrote it: its line and Terminal's reliance on it.
+    assert_eq!(doc["path_line"], v1["path_line"]);
+    assert_eq!(doc["launchers"]["terminal"], v1["launchers"]["terminal"]);
+    let carrier = &doc["launchers"][manifest::CARRIER_ID];
+    assert_eq!(carrier["mechanism"], manifest::CARRIER_MECHANISM);
+    assert!(carrier["records"]["lines"].get(&zsh).is_some());
+    assert!(carrier["records"]["launchers"]
+        .get("codex_desktop")
+        .is_some());
+    let old = alpha3_reads(h);
+    assert_eq!(
+        old.foreign_launchers().collect::<Vec<_>>(),
+        [manifest::CARRIER_ID]
+    );
+    assert_eq!(old.path_line.as_ref().unwrap().file, fish);
+    assert!(old.launchers.contains_key("terminal"));
+    assert!(!old.launchers.contains_key("codex_desktop"));
+    // The lines stay where they are, still recorded.
+    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), added);
+    assert_eq!(fs::read(Shell::Fish.file(h)).unwrap(), fish_before);
+
+    // alpha.3 saves the record (setup moves `version`); then the user updates again.
+    let mut back = old.clone();
+    back.version = "0.1.0-alpha.3".into();
+    fs::write(
+        h.join(".tadpole/install.json"),
+        serde_json::to_string_pretty(&back.to_json()).unwrap(),
+    )
+    .unwrap();
+    let forward = load(h);
+    assert!(forward.carried());
+    assert_eq!(forward.shell_records(), records);
+    // A save of unrelated state keeps the older layout.
+    let mut again = forward.clone();
+    again.version = "0.1.0-alpha.4".into();
+    again.save(&h.join(".tadpole/install.json")).unwrap();
+    assert!(load(h).carried());
+    alpha3_reads(h);
+
+    // Uninstall from the newer version removes exactly its zsh bytes and leaves the earlier
+    // fish line for review (#869).
+    let mut m = load(h);
+    for r in removals(h, &m).unwrap() {
+        r.run(h, &mut m).unwrap();
+    }
+    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
+    assert_eq!(fs::read(Shell::Fish.file(h)).unwrap(), fish_before);
+    let after = load(h);
+    assert!(!after.carried());
+    assert!(!after.shell_records().lines.contains_key(&zsh));
+    assert!(fs::read_dir(h.join(".tadpole"))
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("install.v1-")));
+}
+
+#[test]
+fn removing_the_added_lines_before_rollback_hands_alpha3_its_plain_record() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let (s, v1, zprofile) = alpha3_install(h, KEEPER);
+    add_zsh_for_codex(h, &s).unwrap();
+    let mut m = load(h);
+    let zsh = h.join(".zprofile").display().to_string();
+    for r in retractions(h, &m, std::slice::from_ref(&zsh)).unwrap() {
+        r.run(h, &mut m).unwrap();
+    }
+    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
+    m.project_v1().unwrap();
+    assert!(!m.carried() && m.records.is_none());
+    m.save(&h.join(".tadpole/install.json")).unwrap();
+    let doc = load(h).to_json();
+    for key in ["schema", "path_line", "launchers"] {
+        assert_eq!(doc[key], v1[key], "{key}");
+    }
+    let old = alpha3_reads(h);
+    assert_eq!(old.foreign_launchers().count(), 0);
+    assert_eq!(old.launchers.len(), 2);
+    // Only lines Tadpole wrote: an external or earlier line is never removed this way.
+    let m = load(h);
+    let fish = Shell::Fish.file(h).display().to_string();
+    assert!(retractions(h, &m, &[fish]).is_err());
+}
+
+#[test]
+fn an_alpha1_kept_version_still_blocks_and_names_the_retire_step() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let (s, v1, zprofile) = alpha3_install(h, b"0.1.0-alpha.1 drops what it does not know");
+    let err = add_zsh_for_codex(h, &s).unwrap_err();
+    assert!(err.contains("--retire-rollback"), "{err}");
+    assert_eq!(load(h).to_json(), v1);
+    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
+}
+
+/// #871 review: alpha.3 without any PATH line (shell setup declined), zsh added for Codex by
+/// the newer version, then rollback. alpha.3's own `setup --shell zsh` finds the line and
+/// records it in `path_line` (`PathLine::apply` at the alpha.3 tag: `by_launchers: false`),
+/// keeping the carrier. The newer version must still read that record.
+#[test]
+fn alpha3_setup_noting_a_carried_line_is_read_as_its_setup_claim() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let s = installed(h);
+    let kept = h.join(".tadpole/previous/0.1.0-alpha.3/bin");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join("tadpole"), KEEPER).unwrap();
+    let zprofile = b"export EDITOR=vi\n".to_vec();
+    fs::write(h.join(".zprofile"), &zprofile).unwrap();
+    add_zsh_for_codex(h, &s).unwrap();
+    let zsh = h.join(".zprofile").display().to_string();
+    let before = load(h).shell_records();
+    assert!(!before.lines[&zsh].setup);
+    let mut m = load(h);
+    m.project_v1().unwrap();
+    m.save(&h.join(".tadpole/install.json")).unwrap();
+    assert!(load(h).to_json()["path_line"].is_null());
+    let older = |by_launchers: bool, line: &str, created: bool| {
+        let mut old = alpha3_reads(h);
+        old.path_line = Some(manifest::alpha3_codec::PathLine {
+            file: zsh.clone(),
+            line: line.into(),
+            created,
+            by_launchers,
+        });
+        serde_json::to_string_pretty(&old.to_json()).unwrap()
+    };
+    // What alpha.3's setup saves: read, with the carried evidence and a setup claim.
+    let noted = older(false, Shell::Zsh.line(), false);
+    let carried = fs::read(h.join(".tadpole/install.json")).unwrap();
+    fs::write(h.join(".tadpole/install.json"), &noted).unwrap();
+    let forward = load(h);
+    assert!(forward.carried());
+    let records = forward.shell_records();
+    let line = &records.lines[&zsh];
+    assert!(line.setup);
+    assert_eq!(line.origin, Origin::Tadpole);
+    assert_eq!(line.placement, before.lines[&zsh].placement);
+    assert_eq!(records.launchers, before.launchers);
+    // An unrelated save writes the older fields back exactly as alpha.3 left them.
+    forward.save(&h.join(".tadpole/install.json")).unwrap();
+    assert_eq!(load(h), forward);
+    assert_eq!(
+        fs::read_to_string(h.join(".tadpole/install.json"))
+            .unwrap()
+            .trim(),
+        noted.trim()
+    );
+    alpha3_reads(h);
+    // Uninstall from the newer version still removes exactly the zsh bytes.
+    let mut m = load(h);
+    for r in removals(h, &m).unwrap() {
+        r.run(h, &mut m).unwrap();
+    }
+    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
+    // Anything else on the carried file is not the older setup's write: review.
+    for (by_launchers, line) in [
+        (true, Shell::Zsh.line()),
+        (false, "export PATH=x # added by Tadpole"),
+    ] {
+        fs::write(h.join(".tadpole/install.json"), &carried).unwrap();
+        fs::write(
+            h.join(".tadpole/install.json"),
+            older(by_launchers, line, false),
+        )
+        .unwrap();
+        let err = Manifest::load(&h.join(".tadpole/install.json")).unwrap_err();
+        assert!(err.contains("need review"), "{err}");
+    }
+}
+
+/// #871 review: alpha.3's `setup --shell zsh` replaces its single `path_line` (fish, which
+/// Terminal relies on) with the zsh line it finds, which the carrier records with Codex's
+/// dependency on both files. The fish record must survive that replacement.
+#[test]
+fn alpha3_setup_replacing_its_single_line_keeps_the_earlier_record() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let (s, _, zprofile) = alpha3_install(h, KEEPER);
+    let fish_before = fs::read(Shell::Fish.file(h)).unwrap();
+    add_zsh_for_codex(h, &s).unwrap();
+    let before = load(h).shell_records();
+    let mut m = load(h);
+    m.project_v1().unwrap();
+    m.save(&h.join(".tadpole/install.json")).unwrap();
+    let rolled = fs::read(h.join(".tadpole/install.json")).unwrap();
+    let zsh = h.join(".zprofile").display().to_string();
+    let fish = Shell::Fish.file(h).display().to_string();
+    let bash = h.join(".bash_profile").display().to_string();
+    let replaced = |file: &str, line: &str| {
+        fs::write(h.join(".tadpole/install.json"), &rolled).unwrap();
+        let mut old = alpha3_reads(h);
+        old.path_line = Some(manifest::alpha3_codec::PathLine {
+            file: file.into(),
+            line: line.into(),
+            created: false,
+            by_launchers: false,
+        });
+        fs::write(
+            h.join(".tadpole/install.json"),
+            serde_json::to_string_pretty(&old.to_json()).unwrap(),
+        )
+        .unwrap();
+        Manifest::load(&h.join(".tadpole/install.json"))
+    };
+    // It noted the carried zsh line: fish, Terminal and Codex are all still recorded.
+    let m = replaced(&zsh, Shell::Zsh.line()).unwrap().unwrap();
+    let records = m.shell_records();
+    assert_eq!(records.lines[&fish], before.lines[&fish]);
+    assert_eq!(records.launchers, before.launchers);
+    assert!(records.lines[&zsh].setup);
+    assert_eq!(records.lines[&zsh].placement, before.lines[&zsh].placement);
+    let mut m = load(h);
+    for r in removals(h, &m).unwrap() {
+        r.run(h, &mut m).unwrap();
+    }
+    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
+    assert_eq!(fs::read(Shell::Fish.file(h)).unwrap(), fish_before);
+    // It added a line in another file: kept as an earlier-style line beside fish, and a
+    // second rollback refuses rather than choose which one alpha.3 keeps.
+    fs::write(
+        h.join(".zprofile"),
+        format!("export EDITOR=vi\n{}\n", Shell::Zsh.line()),
+    )
+    .unwrap();
+    let m = replaced(&bash, Shell::Bash.line()).unwrap().unwrap();
+    let records = m.shell_records();
+    assert_eq!(records.lines[&fish], before.lines[&fish]);
+    assert_eq!(records.lines[&bash].origin, Origin::Legacy);
+    assert!(m.clone().project_v1().is_err());
+    // Nothing else alpha.3 can write: a launcher-owned replacement needs review.
+    fs::write(h.join(".tadpole/install.json"), &rolled).unwrap();
+    let mut old = alpha3_reads(h);
+    old.path_line.as_mut().unwrap().by_launchers = true;
+    old.path_line.as_mut().unwrap().file = bash.clone();
+    old.path_line.as_mut().unwrap().line = Shell::Bash.line().into();
+    fs::write(h.join(".tadpole/install.json"), old.to_json().to_string()).unwrap();
+    assert!(Manifest::load(&h.join(".tadpole/install.json")).is_err());
+}

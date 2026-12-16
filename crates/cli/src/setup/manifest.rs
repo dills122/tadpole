@@ -28,6 +28,53 @@ pub(super) fn has_reader_marker(bytes: &[u8]) -> bool {
     bytes.windows(MARKER.len()).any(|w| w == MARKER)
 }
 
+/// The id of the one launcher entry that carries the newer PATH lines in a version-1 record
+/// (#871). A helper that does not know the mechanism shows this id in its refusal.
+pub const CARRIER_ID: &str = "PATH lines that a newer Tadpole recorded";
+/// The mechanism of that entry. Version-1 helpers from 0.1.0-alpha.2 keep any entry with a
+/// mechanism they do not know, byte for byte, and refuse `uninstall` and `launchers` while it
+/// is listed (#581 item 3).
+pub const CARRIER_MECHANISM: &str = "shell_records";
+
+/// Whether a kept helper keeps launcher entries it does not know (0.1.0-alpha.2 and later).
+/// Read from the program's own refusal text, without running it. 0.1.0-alpha.1 lacks it.
+pub fn keeps_newer_entries(program: &Path) -> bool {
+    fs::metadata(program).is_ok_and(|m| m.is_file())
+        && fs::read(program).is_ok_and(|bytes| has_keeper_marker(&bytes))
+}
+
+pub(super) fn has_keeper_marker(bytes: &[u8]) -> bool {
+    const MARKER: &[u8] = b"set up in a way this version does not know";
+    bytes.windows(MARKER.len()).any(|w| w == MARKER)
+}
+
+/// What a helper program must be able to do before it may be installed over this record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// A plain version-1 record: any helper reads it.
+    Nothing,
+    /// A version-2 record: only a helper that reads shell records.
+    Reader,
+    /// A version-1 record with the carrier entry: a reader, or a helper that keeps it unchanged.
+    Keeper,
+}
+
+impl Need {
+    pub fn accepts(self, bytes: &[u8]) -> bool {
+        match self {
+            Need::Nothing => true,
+            Need::Reader => has_reader_marker(bytes),
+            Need::Keeper => has_reader_marker(bytes) || has_keeper_marker(bytes),
+        }
+    }
+
+    pub fn accepts_program(self, program: &Path) -> bool {
+        self == Need::Nothing
+            || (fs::metadata(program).is_ok_and(|m| m.is_file())
+                && fs::read(program).is_ok_and(|bytes| self.accepts(&bytes)))
+    }
+}
+
 /// The one launcher mechanism this build knows: a program relies on the PATH line.
 pub const PATH_LINE_MECHANISM: &str = "path_line";
 
@@ -77,6 +124,14 @@ pub struct AgentEntry {
     pub plist: String,
 }
 
+/// The version-1 shell fields of a carried record, exactly as read or as a rollback wrote
+/// them: `path_line` and every `path_line` launcher entry, plus the carrier entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Carried {
+    path_line: Value,
+    launchers: serde_json::Map<String, Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub version: String,
@@ -85,6 +140,13 @@ pub struct Manifest {
     pub files: Vec<FileEntry>,
     pub path_line: Option<PathLine>,
     pub records: Option<Records>,
+    /// The record keeps the version-1 layout on disk (#871): the single line in `path_line`,
+    /// the launchers that rely only on it in `launchers`, and every other shell record in one
+    /// carrier entry. A rollback to a version-1 helper writes it. In memory, `records` holds
+    /// what those fields mean; the fields themselves are kept as read and written back
+    /// unchanged, so a save of unrelated state never rewrites them. The next shell-record
+    /// write changes the layout to version 2.
+    carried: Option<Carried>,
     /// Only a successful v1 append provides this evidence. Older setup could
     /// merely note an existing line, without writing anything.
     pub appended: bool,
@@ -111,6 +173,7 @@ impl Manifest {
             files: Vec::new(),
             path_line: None,
             records: None,
+            carried: None,
             appended: false,
             agents: Vec::new(),
             app_path: None,
@@ -125,7 +188,75 @@ impl Manifest {
         self.foreign.keys().map(String::as_str)
     }
 
+    /// Whether the record keeps the version-1 layout with the carrier entry.
+    pub fn carried(&self) -> bool {
+        self.carried.is_some()
+    }
+
+    /// Which helper programs can be installed over this record without losing any of it.
+    pub fn need(&self) -> Need {
+        match (&self.records, &self.carried) {
+            (None, _) => Need::Nothing,
+            (Some(_), None) => Need::Reader,
+            (Some(_), Some(_)) => Need::Keeper,
+        }
+    }
+
+    /// Hand the shell records back in the version-1 layout, for a rollback to a helper that
+    /// keeps unknown launcher entries (#871). Refuses, changing nothing, when the records cannot
+    /// be expressed that way without losing something. When nothing needs the carrier, the
+    /// record becomes a plain version-1 record.
+    pub fn project_v1(&mut self) -> Result<(), String> {
+        let Some(records) = &self.records else {
+            return Ok(());
+        };
+        let split = records.split()?;
+        let mut plain = self.clone();
+        plain.records = None;
+        plain.carried = None;
+        plain.appended = false;
+        plain.path_line = split.path_line;
+        plain.launchers = split.launchers;
+        if split.carrier.is_none() {
+            *self = plain;
+            return Ok(());
+        }
+        let doc = plain.to_json();
+        let mut launchers = doc["launchers"].as_object().cloned().unwrap_or_default();
+        for id in self.foreign.keys() {
+            launchers.remove(id);
+        }
+        launchers.insert(CARRIER_ID.into(), split.carrier.unwrap_or_default());
+        self.carried = Some(Carried {
+            path_line: doc["path_line"].clone(),
+            launchers,
+        });
+        self.path_line = None;
+        self.appended = false;
+        self.launchers.clear();
+        Ok(())
+    }
+
+    /// Mark the record for the version-2 layout. Callers keep a recovery copy first.
+    pub(crate) fn promote(&mut self) {
+        self.carried = None;
+    }
+
     pub fn to_json(&self) -> Value {
+        if let Some(carried) = &self.carried {
+            let mut plain = self.clone();
+            plain.records = None;
+            plain.carried = None;
+            plain.path_line = None;
+            plain.appended = false;
+            plain.launchers.clear();
+            let mut doc = plain.to_json();
+            doc["path_line"] = carried.path_line.clone();
+            for (id, v) in &carried.launchers {
+                doc["launchers"][id] = v.clone();
+            }
+            return doc;
+        }
         let mut doc = json!({
             "schema": if self.records.is_some() { SCHEMA } else { 1 },
             "version": self.version,
@@ -272,7 +403,31 @@ impl Manifest {
             }
             Some(_) => return Err("its `launchers` entry is not a map".into()),
         }
+        let carrier = match foreign.get(CARRIER_ID) {
+            Some(v) if schema == Some(1) && v["mechanism"] == CARRIER_MECHANISM => {
+                foreign.remove(CARRIER_ID)
+            }
+            _ => None,
+        };
         let records = match (schema, doc.get("shell_records")) {
+            (Some(1), None) if carrier.is_some() => {
+                let carrier = carrier.as_ref().expect("checked");
+                let review = "its carried shell records need review";
+                // Only the four fields every version-1 helper writes. Anything else beside the
+                // carrier was not written by the helper a rollback handed this record to.
+                if doc["path_line"].as_object().is_some_and(|o| {
+                    o.keys()
+                        .any(|k| !["file", "line", "created", "by_launchers"].contains(&k.as_str()))
+                }) {
+                    return Err(review.into());
+                }
+                let merged =
+                    records::read_carried(path_line.as_ref(), &launchers, carrier).ok_or(review)?;
+                if merged.launchers.keys().any(|id| foreign.contains_key(id)) {
+                    return Err("a program has conflicting setup records".into());
+                }
+                Some(merged)
+            }
             (Some(1), None) => None,
             (Some(SCHEMA), Some(raw)) if path_line.is_none() && launchers.is_empty() => {
                 let records = Records::decode(raw).ok_or("its shell records need review")?;
@@ -283,8 +438,25 @@ impl Manifest {
             }
             _ => return Err("its shell records do not match the layout".into()),
         };
+        let carried = carrier.map(|entry| {
+            let mut launchers = doc["launchers"].as_object().cloned().unwrap_or_default();
+            for id in foreign.keys() {
+                launchers.remove(id);
+            }
+            launchers.insert(CARRIER_ID.into(), entry);
+            Carried {
+                path_line: doc["path_line"].clone(),
+                launchers,
+            }
+        });
+        let (path_line, launchers) = if carried.is_some() {
+            (None, BTreeMap::new())
+        } else {
+            (path_line, launchers)
+        };
         let manifest = Manifest {
-            appended: doc["path_line"]["appended"] == true,
+            appended: carried.is_none() && doc["path_line"]["appended"] == true,
+            carried,
             records,
             version: text_field("version")?,
             created_at: text_field("created_at")?,
@@ -350,6 +522,15 @@ impl Manifest {
         let mut body =
             serde_json::to_string_pretty(&self.to_json()).map_err(std::io::Error::other)?;
         body.push('\n');
+        // The older layout is written back as read. If the records changed in memory without
+        // the change to version 2, writing would lose that change: refuse instead.
+        if self.carried.is_some()
+            && Manifest::from_json(&body).map(|m| m.records) != Ok(self.records.clone())
+        {
+            return Err(std::io::Error::other(
+                "The install record changed in a way its older layout cannot hold.",
+            ));
+        }
         let mode = fs::symlink_metadata(path)
             .ok()
             .filter(|m| m.is_file())
@@ -445,5 +626,8 @@ pub fn rfc3339_utc(t: SystemTime) -> String {
     )
 }
 
+#[cfg(test)]
+#[rustfmt::skip]
+pub(crate) mod alpha3_codec;
 #[cfg(test)]
 mod records_tests;

@@ -69,6 +69,11 @@ pub struct Flags {
     pub restore_state: bool,
     /// During an upgrade, do not ask the running app to quit (`--keep-app`).
     pub keep_app: bool,
+    /// With `--rollback` to a version-1 helper: remove the newer PATH lines Tadpole wrote
+    /// first, instead of carrying them (`--remove-added-shell-lines`, #871).
+    pub remove_added_shell_lines: bool,
+    /// Stop keeping the previous version for rollback (`--retire-rollback`, #871).
+    pub retire_rollback: bool,
     /// Run only these steps, by id (`--only`, repeatable). Empty means every step.
     pub only: Vec<String>,
 }
@@ -445,6 +450,9 @@ pub fn run(
 ) -> Result<Output, CliError> {
     if ctx.flags.rollback {
         return upgrade::rollback(ctx, opts.yes, opts.dry_run, interactive, ask);
+    }
+    if ctx.flags.retire_rollback {
+        return upgrade::retire(ctx, opts.yes, opts.dry_run, interactive, ask);
     }
     run_steps(&steps(), ctx, opts, interactive, ask)
 }

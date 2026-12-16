@@ -82,6 +82,9 @@ final class PageScrollCostTests: XCTestCase {
             model.refreshDate = { Date(timeIntervalSince1970: 0) }
             await model.refresh()
             XCTAssertEqual(model.presentation.pausedRows.count, count)
+            // Folded (owner decision 2026-12-15) the long list is behind one line; open it, so the page that is measured
+            // still carries every paused repository.
+            model.setOpen(.paused, true)
             let info = AboutInfo(appVersion: "1", installedVersion: "1", updatePending: false)
             measurePage("Settings", count: count) {
                 SettingsScreen(model: model, onAbout: {}, updates: UpdatesModel(info: { info }), info: AboutModel(info: { info }))

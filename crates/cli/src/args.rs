@@ -193,6 +193,14 @@ or is a link (it is never overwritten).
                      Combine only with --yes, --dry-run or --restore-state.
   --restore-state    With --rollback: put the saved state back even when the old service gave no such sign (it
                      did not start for another reason). A copy of the current state is kept first.
+  --remove-added-shell-lines
+                     With --rollback to a version that cannot change the newer PATH records: first remove
+                     exactly each PATH line Tadpole added beyond the single one that version records. Without
+                     it, those lines stay in place and recorded, and that version's uninstall and launchers
+                     commands refuse until you update again.
+  --retire-rollback  Stop keeping the previous version for --rollback: move ~/.tadpole/previous/<version> to
+                     ~/.tadpole/retired/. Needed before adding shell lines when that version cannot keep them.
+                     Combine only with --yes or --dry-run.
   --keep-app         When setup upgrades the programs, leave the Tadpole app that is running open instead of
                      asking it to quit. Restart the app yourself afterwards. (--rollback still asks it to quit.)
   --only <step>      Run, and report, only this step; repeat for more. The steps, in order: preflight, manifest,
@@ -513,8 +521,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             "--yes" | "-y" => yes = true,
             "--paths" => paths = true,
             "--all" => all = true,
-            "--add-path-line" | "--login-service" | "--login-app" | "--no-service"
-            | "--self-test" | "--rollback" | "--restore-state" | "--keep-app" => {
+            "--add-path-line"
+            | "--login-service"
+            | "--login-app"
+            | "--no-service"
+            | "--self-test"
+            | "--rollback"
+            | "--restore-state"
+            | "--keep-app"
+            | "--remove-added-shell-lines"
+            | "--retire-rollback" => {
                 let (name, slot): (&'static str, &mut bool) = match arg.as_str() {
                     "--add-path-line" => ("--add-path-line", &mut setup.add_path_line),
                     "--login-service" => ("--login-service", &mut setup.login_service),
@@ -523,6 +539,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                     "--rollback" => ("--rollback", &mut setup.rollback),
                     "--restore-state" => ("--restore-state", &mut setup.restore_state),
                     "--keep-app" => ("--keep-app", &mut setup.keep_app),
+                    "--remove-added-shell-lines" => (
+                        "--remove-added-shell-lines",
+                        &mut setup.remove_added_shell_lines,
+                    ),
+                    "--retire-rollback" => ("--retire-rollback", &mut setup.retire_rollback),
                     _ => ("--no-service", &mut setup.no_service),
                 };
                 *slot = true;
@@ -682,6 +703,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 || setup.rollback
                 || setup.restore_state
                 || setup.keep_app
+                || setup.remove_added_shell_lines
+                || setup.retire_rollback
                 || setup.from.is_some()
                 || setup.app.is_some()
                 || setup.git.is_some());
@@ -882,6 +905,22 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 return Err(CliError::Usage(
                     "`--restore-state` goes only with `--rollback`.".into(),
                 ));
+            }
+            if setup.remove_added_shell_lines && !setup.rollback {
+                return Err(CliError::Usage(
+                    "`--remove-added-shell-lines` goes only with `--rollback`.".into(),
+                ));
+            }
+            if setup.retire_rollback {
+                let lone = crate::setup::Flags {
+                    retire_rollback: true,
+                    ..crate::setup::Flags::default()
+                };
+                if setup != lone || !repos_all.is_empty() {
+                    return Err(CliError::Usage(
+                        "`--retire-rollback` goes only with `--yes` or `--dry-run`.".into(),
+                    ));
+                }
             }
             setup.repos = repos_all.clone();
             Ok(make(Command::Setup {
@@ -1733,6 +1772,42 @@ mod tests {
             .human()
             .contains("`--only` does not apply to `status`"));
         assert!(p(&["launchers", "setup", "x", "--only", "shim"]).is_err());
+    }
+
+    #[test]
+    fn the_871_rollback_flags_go_only_where_they_mean_something() {
+        let Command::Setup { flags, .. } =
+            p(&["setup", "--rollback", "--remove-added-shell-lines", "--yes"])
+                .unwrap()
+                .command
+        else {
+            panic!("not `setup`");
+        };
+        assert!(flags.rollback && flags.remove_added_shell_lines);
+        let err = p(&["setup", "--remove-added-shell-lines"])
+            .unwrap_err()
+            .human();
+        assert!(err.contains("--rollback"), "{err}");
+        let Command::Setup { flags, dry_run, .. } = p(&["setup", "--retire-rollback", "--dry-run"])
+            .unwrap()
+            .command
+        else {
+            panic!("not `setup`");
+        };
+        assert!(flags.retire_rollback && dry_run);
+        for other in [
+            &["setup", "--retire-rollback", "--rollback"][..],
+            &["setup", "--retire-rollback", "--add-path-line"],
+            &["setup", "--retire-rollback", "--repo", "/r"],
+            &["setup", "--retire-rollback", "--only", "shim"],
+        ] {
+            let err = p(other).unwrap_err().human();
+            assert!(err.contains("--retire-rollback"), "{other:?}: {err}");
+        }
+        for name in ["status", "uninstall"] {
+            let err = p(&[name, "--retire-rollback"]).unwrap_err().human();
+            assert!(err.contains("does not apply"), "{err}");
+        }
     }
 
     #[test]

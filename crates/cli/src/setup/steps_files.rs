@@ -114,7 +114,7 @@ pub(super) fn recorded_sha<'a>(ctx: &'a Ctx<'_>, path: &Path) -> Option<&'a str>
 /// Copy `src` to `dst` through a temporary name next to it: write and flush to disk, read back,
 /// compare, rename, flush the folder (#515: a power loss never leaves an empty file under `dst`).
 pub(super) fn copy_checked(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
-    copy_program(src, dst, mode, false)
+    copy_program(src, dst, mode, super::manifest::Need::Nothing)
 }
 
 /// Check the exact bytes being placed, even when the source changed after preview.
@@ -122,10 +122,10 @@ pub(super) fn copy_program(
     src: &Path,
     dst: &Path,
     mode: u32,
-    require_reader: bool,
+    need: super::manifest::Need,
 ) -> Result<(), String> {
     let bytes = fs::read(src).map_err(|e| format!("Cannot read {}: {e}.", src.display()))?;
-    if require_reader && !super::manifest::has_reader_marker(&bytes) {
+    if !need.accepts(&bytes) {
         return Err(
             "This command cannot keep the recorded PATH lines. Choose a newer Tadpole build."
                 .into(),
@@ -179,10 +179,7 @@ impl Binaries {
             if !is_executable_file(&src) {
                 return Err(missing_source(&from, &format!("`{name}` program")));
             }
-            if name == "tadpole"
-                && ctx.manifest.records.is_some()
-                && !super::manifest::reads_shell_records(&src)
-            {
+            if name == "tadpole" && !ctx.manifest.need().accepts_program(&src) {
                 return Err(problem(
                     "This command cannot keep the recorded PATH lines.",
                     "Choose a newer Tadpole build.",
@@ -247,8 +244,12 @@ impl Step for Binaries {
                         .map_err(|e| problem(e, "Fix the path above, then run setup again."))?,
                 );
             }
-            let require_reader = ctx.manifest.records.is_some() && dst.ends_with("bin/tadpole");
-            copy_program(src, dst, 0o755, require_reader).map_err(|e| {
+            let need = if dst.ends_with("bin/tadpole") {
+                ctx.manifest.need()
+            } else {
+                super::manifest::Need::Nothing
+            };
+            copy_program(src, dst, 0o755, need).map_err(|e| {
                 problem(
                     e,
                     "Check that your home folder has room and is writable, then run setup again.",
