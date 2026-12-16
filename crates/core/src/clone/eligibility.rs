@@ -1641,6 +1641,42 @@ mod tests {
     }
 
     #[test]
+    fn resolver_only_treats_exact_dev_null_as_disabled() {
+        let r = Repo::new("resolve-disabled");
+        let mark = r.s.path().join("ran");
+        marking_hook(&r.dir.join(".git/hooks/post-checkout"), true, &mark);
+        let git = r.git();
+        r.g(&["config", "core.hooksPath", "/dev/null"]);
+        assert_eq!(
+            assert_resolver_equals_plain_git(&r, &git, &r.dir, &mark, &[]),
+            HookLookup::Absent
+        );
+        // The final override wins even when the repository disables hooks.
+        let override_git = git
+            .clone()
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", ".git/hooks");
+        assert!(matches!(
+            assert_resolver_equals_plain_git(
+                &r,
+                &override_git,
+                &r.dir,
+                &mark,
+                &["-c", "core.hooksPath=.git/hooks"]
+            ),
+            HookLookup::Found(_)
+        ));
+        for path in ["/dev/null/", "/dev//null", "/dev/null/other"] {
+            r.g(&["config", "core.hooksPath", path]);
+            assert_eq!(resolve(&git, &r.dir), HookLookup::Unknown, "{path}");
+        }
+        r.g(&["config", "core.hooksPath", "/dev/null"]);
+        r.g(&["config", "hook.mine.event", "post-checkout"]);
+        assert_eq!(resolve(&git, &r.dir), HookLookup::Unknown);
+    }
+
+    #[test]
     fn resolver_doubts_hand_the_request_to_plain_git() {
         let git_of = |r: &Repo| r.git();
         // Empty core.hooksPath.

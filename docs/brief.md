@@ -903,3 +903,7 @@ This entry changes no frozen contract. The install record keeps layout numbers 1
 ## 2026-12-16 Owner decision on launcher settings and declined adds [S135]
 
 The owner authorized the [#890](https://github.com/dills122/tadpole/issues/890) follow-up to [#874](https://github.com/dills122/tadpole/issues/874) ([S135](sources.md)). Accept the additional settings Codex Desktop needs under a narrow rule, and leave other unapproved settings to plain Git. For a rejected key, record its name and the requested worktree path when known. Never record a config value. This supersedes the reason-only rule in S133 for rejected keys. The [scope and redaction rules](architecture/02-shim.md#indexed-settings-and-codex-desktop) are implementation choices.
+
+## 2026-12-16 Owner decision on explicitly disabled Git hooks [S136]
+
+The owner authorized managing otherwise eligible Codex Desktop adds with exactly `core.hooksPath=/dev/null` if the shim runs no Git hooks, matching plain Git. All other hooks paths keep their existing behavior ([S136](sources.md), [#891](https://github.com/dills122/tadpole/issues/891)). The [resolver checks](architecture/02-shim.md#explicitly-disabled-file-hooks) are implementation choices.

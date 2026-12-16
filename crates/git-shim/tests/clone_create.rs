@@ -712,30 +712,50 @@ fn a_delegated_request_runs_plain_git_with_the_original_arguments() {
 }
 
 #[test]
-fn a_hooks_path_of_dev_null_is_delegated_today_and_equals_plain_git() {
-    // Finding for the owner of `eligibility.rs`: `-c core.hooksPath=/dev/null`
-    // (what Codex passes) reads as "hooks directory could not be resolved",
-    // so the backend delegates and no sharing happens for that launcher. The
-    // shim's part is to hand it to plain Git untouched, which this pins.
-    let twin = Twin::new();
-    twin.enable();
-    let (shim, plain) = twin.run_both(
-        "repo",
-        &[
-            "-c",
-            "core.hooksPath=/dev/null",
-            "worktree",
-            "add",
-            "--detach",
-            "../wt",
-            "{head}",
-        ],
-        &[],
-    );
-    assert_eq!(plain.code, Some(0), "{plain:?}");
-    assert_eq!(shim, plain);
-    twin.assert_same_state("wt", "hooksPath=/dev/null");
-    assert_not_ours(&twin.shim, "wt", "hooksPath=/dev/null");
+fn a_hooks_path_of_dev_null_disables_hooks_and_keeps_the_worktree_managed() {
+    // Git disables file hooks for this exact override. A real executable in
+    // the default directory must stay dormant throughout registration and checkout.
+    for vars in [Vec::new(), codex_desktop_config()] {
+        let twin = Twin::with(&|side| {
+            let script = format!(
+                "#!/bin/sh\necho ran >> '{}/ran'\nexit 9\n",
+                side.root.display()
+            );
+            for hook in [
+                "post-checkout",
+                "reference-transaction",
+                "post-index-change",
+            ] {
+                put_hook(side, ".git/hooks", hook, &script);
+            }
+        });
+        twin.enable();
+        let env: Vec<_> = vars.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        let (shim, plain) = twin.run_both(
+            "repo",
+            &[
+                "-c",
+                "safe.bareRepository=explicit",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "worktree",
+                "add",
+                "--detach",
+                "../wt",
+                "{head}",
+            ],
+            &env,
+        );
+        assert_eq!(plain.code, Some(0), "{plain:?}");
+        assert_eq!(shim, plain);
+        for side in [&twin.plain, &twin.shim] {
+            assert!(!side.root.join("ran").exists(), "a disabled hook ran");
+        }
+        twin.assert_same_state("wt", "hooksPath=/dev/null");
+        assert_managed(&twin.shim, "wt", "hooksPath=/dev/null");
+    }
 }
 
 #[test]
@@ -864,10 +884,7 @@ fn indexed_config_reaches_every_git_child_even_with_dash_c() {
     assert!(!format!("{:?}", twin.shim.spool()).contains("opaque"));
 }
 
-#[test]
-fn indexed_config_codex_desktop_replay() {
-    let twin = Twin::new();
-    twin.enable();
+fn codex_desktop_config() -> Vec<(String, OsString)> {
     // Desktop appends two groups to the inherited count. All data here is synthetic.
     let mut pairs = Vec::new();
     for host in ["chatgpt.com", "chatgpt-staging.com"] {
@@ -885,6 +902,14 @@ fn indexed_config_codex_desktop_replay() {
         vars.push((format!("GIT_CONFIG_KEY_{i}"), name.into()));
         vars.push((format!("GIT_CONFIG_VALUE_{i}"), value.into()));
     }
+    vars
+}
+
+#[test]
+fn indexed_config_codex_desktop_replay() {
+    let twin = Twin::new();
+    twin.enable();
+    let vars = codex_desktop_config();
     let env = check_forwarded_config(&twin.shim, &vars);
     let (shim, plain) = twin.run_both("repo", &["worktree", "add", "--detach", "../wt"], &env);
     assert_eq!(shim, plain);

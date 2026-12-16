@@ -24,7 +24,7 @@ use std::fs;
 use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,6 +68,18 @@ pub fn resolve(git: &Git, invoking_dir: &Path) -> HookLookup {
         Ok(d) if d.is_absolute() => d,
         _ => return HookLookup::Unknown,
     };
+    // Git's explicit file-hook opt-out (#891). Probing a child of the null
+    // device gives ENOTDIR, which remains ambiguous for every other path.
+    // Check the literal setting too: Git may normalize a different spelling.
+    if config.get_str("core.hooksPath") == Some("/dev/null") {
+        return if dir.as_os_str() == "/dev/null"
+            && fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_char_device())
+        {
+            HookLookup::Absent
+        } else {
+            HookLookup::Unknown
+        };
+    }
     let file = dir.join("post-checkout");
     match fs::metadata(&file) {
         Ok(m) if m.is_file() && m.permissions().mode() & 0o111 != 0 => HookLookup::Found(file),
