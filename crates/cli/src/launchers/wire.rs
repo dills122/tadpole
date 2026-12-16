@@ -465,14 +465,13 @@ pub fn setup(
         }
         Err(NoTarget::Conflict { recorded }) => {
             let shown = home_short(&recorded, &home);
+            let asked = w.shell.as_deref().unwrap_or("zsh");
             return Ok(r.refuse(
                 &format!(
-                    "the PATH line Tadpole recorded is in {shown}, which is not the startup file of the shell asked for ({}). Tadpole keeps one PATH line.",
-                    w.shell.as_deref().unwrap_or("unknown")
+                    "the PATH line Tadpole recorded is in {shown}, which is not the startup file of the shell asked for ({asked}). Tadpole keeps one PATH line."
                 ),
                 &format!(
-                    "Run it with `--shell {}` to rely on the line in {shown}, or take that line out first (`tadpole launchers undo all`, or `tadpole uninstall` if Tadpole's own setup added it) and set up again.",
-                    shell_of(&recorded)
+                    "To add {asked} as well, preview the shell plan: `tadpole setup --shell-plan --shell {asked}`. Apply it with `tadpole setup --apply-shell-plan <fingerprint> --shell {asked}`. The line in {shown} stays."
                 ),
             ));
         }
