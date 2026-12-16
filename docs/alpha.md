@@ -101,6 +101,24 @@ It prints each step as PASS, FAIL or GAP and exits 0 only if nothing failed. GAP
 | `tadpole release --purge` (asks first; `--yes` skips the question) removes `<git dir>/tadpole/` after releasing | works; never deletes worktrees or the repository | [measured] same |
 | `scripts/alpha-up.sh`: build, install the shim in a throwaway directory, start the service, print what to export | works | [measured] one run against debug binaries |
 
+## Which launchers can share files?
+
+**GitHub Desktop is unsupported for creating shared worktrees.** Its [Git runner](https://github.com/desktop/desktop/blob/development/app/src/lib/git/core.ts) normally selects [bundled Git](https://github.com/desktop/dugite/blob/main/lib/git-environment.ts#L35-L110) directly. Changing your shell’s `PATH` cannot intercept that call. To use Tadpole, create the worktree in a terminal with the shim first on `PATH`.
+
+For an enrolled repository, the program creating the worktree must find Tadpole’s `git` first and use a supported command. Check `tadpole coverage` after creation. A launcher can reach the shim and still hand a particular request to plain Git.
+
+| Launcher | What to expect |
+|---|---|
+| Terminal (zsh, bash, fish) | New branches with `-b` and detached worktrees can share files. Check `command -v git` in the shell you use. |
+| Agent Orchestrator | The [workspace adapter](launcher-check.md) can use the shim for a new branch. A shell inside the session can have a different `PATH`. |
+| Codex desktop | [Worker probes](launcher-check.md) reached the shim. [Injected settings](https://github.com/dills122/tadpole/issues/890) and [disabled hooks](https://github.com/dills122/tadpole/issues/891) can affect coverage. |
+| Codex CLI and OpenCode | [Two-step creation](https://github.com/dills122/tadpole/issues/898) with `--no-checkout` and a later reset stays with plain Git. |
+| Claude Code CLI | The [observed `--no-track -B` form](https://github.com/dills122/tadpole/issues/896) went to plain Git in testing. |
+| VS Code and Cursor | VS Code’s [`--no-track` form](https://github.com/dills122/tadpole/issues/892) went to plain Git in testing. Cursor’s [reported detached form](https://forum.cursor.com/t/multi-agent-bug-failed-to-create-git-worktree/140278) can share files if it reaches the shim. |
+| Claude Desktop and Xcode | [unverified] We have not confirmed which Git these apps use to create linked worktrees. |
+
+Based on [launcher observations](launcher-check.md) and [command replays](https://github.com/dills122/tadpole/pull/895) against `cc3655ea` on 2026-12-16. The Git executable and options can vary by app version.
+
 ## Known gaps: what does not work, or is not in the alpha
 
 Read this before you decide a result is a bug. The [evidence file](gates/evidence/alpha-e2e.md#status-after-the-alpha-round-2-prs) lists every original gap with its status and the file it lived in.
