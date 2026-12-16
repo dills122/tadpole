@@ -193,26 +193,32 @@ mod tests {
     fn codex_http_settings_require_the_exact_https_scope() {
         for name in ["proactiveAuth", "FOLLOWREDIRECTS"] {
             for host in ["chatgpt.com", "chatgpt-staging.com"] {
-                assert!(allowed_key(&format!(
-                    "HTTP.https://{host}/backend-api/codex/sites/git/.{name}"
-                )));
-            }
-            for scope in [
-                "https://chatgpt.com",
-                "http://chatgpt.com/backend-api/codex/sites/git/",
-                "https://chatgpt.com.evil.invalid/backend-api/codex/sites/git/",
-                "https://chatgpt.com:443/backend-api/codex/sites/git/",
-                "https://chatgpt.com/backend-api/codex/sites/git",
-                "https://chatgpt.com/backend-api/codex/sites/git/other",
-                "https://chatgpt.com/backend-api/codex/sites/GIT/",
-                "https://user@chatgpt.com/backend-api/codex/sites/git/",
-            ] {
-                assert!(!allowed_key(&format!("http.{scope}.{name}")), "{scope}");
+                let path = "backend-api/codex/sites/git/";
+                let scope = format!("https://{host}/{path}");
+                assert!(allowed_key(&format!("HTTP.{scope}.{name}")));
+                assert!(!allowed_key(&format!("http.{scope}.sslVerify")));
+                for other in [
+                    format!("https://{host}"),
+                    format!("http://{host}/{path}"),
+                    format!("HTTPS://{host}/{path}"),
+                    format!("https://{}/{path}", host.to_ascii_uppercase()),
+                    format!("https://{host}.evil.invalid/{path}"),
+                    format!("https://{host}./{path}"),
+                    format!("https://{host}:443/{path}"),
+                    format!("https://user@{host}/{path}"),
+                    scope.trim_end_matches('/').to_owned(),
+                    scope.replace("git/", "git%2F"),
+                    scope.replace("git/", "%67it/"),
+                    scope.replace("git/", "GIT/"),
+                    format!("{scope}other"),
+                    format!("{scope}?x"),
+                    format!("{scope}#x"),
+                    format!("{scope}../git/"),
+                ] {
+                    assert!(!allowed_key(&format!("http.{other}.{name}")), "{other}");
+                }
             }
         }
-        assert!(!allowed_key(
-            "http.https://chatgpt.com/backend-api/codex/sites/git/.sslVerify"
-        ));
     }
 
     #[test]

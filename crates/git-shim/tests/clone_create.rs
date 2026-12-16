@@ -931,6 +931,7 @@ fn indexed_config_declines_match_git_and_record_safe_details() {
     ];
     for name in [
         "test.unknown",
+        "x.0",
         "credential.helper",
         "http.extraHeader",
         "include.path",
@@ -973,12 +974,13 @@ fn indexed_config_declines_match_git_and_record_safe_details() {
                 .1
                 .to_str()
                 .unwrap();
-            let expected = if name.starts_with("http.https://") {
-                "http.<scope>.hooksPath"
-            } else {
-                name
-            };
-            assert_eq!(events[0]["key"], expected);
+            match name {
+                "x.0" => assert!(events[0].get("key").is_none()),
+                scoped if scoped.starts_with("http.https://") => {
+                    assert_eq!(events[0]["key"], "http.<scope>.hooksPath");
+                }
+                _ => assert_eq!(events[0]["key"], name),
+            }
         } else {
             assert!(events[0].get("path").is_none());
             assert!(events[0].get("key").is_none());
