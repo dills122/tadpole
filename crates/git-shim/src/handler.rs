@@ -509,12 +509,13 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     let hook = match backend.resolve_post_checkout(&dir, &ctx.globals.config) {
         HookLookup::Absent => None,
         HookLookup::Disabled => {
-            // Recovery can write an index before create applies its -c options.
-            // Carry only the verified opt-out into this earlier operation.
-            recovery_backend = Some(make_backend(
-                ctx.git()
-                    .env("GIT_CONFIG_PARAMETERS", "'core.hooksPath'='/dev/null'"),
-            ));
+            // Recovery refreshes an earlier index before create applies its -c
+            // options. Git can run an FSMonitor script outside hooksPath, so
+            // force a full scan for this repair. Never forward caller scripts.
+            recovery_backend = Some(make_backend(ctx.git().env(
+                "GIT_CONFIG_PARAMETERS",
+                "'core.hooksPath'='/dev/null' 'core.fsmonitor'='false'",
+            )));
             None
         }
         HookLookup::Found(file) => match show_prefix(ctx, &dir) {

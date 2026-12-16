@@ -1553,12 +1553,27 @@ fn disabled_hooks_stay_disabled_when_recovery_builds_an_index() {
         "post-index-change",
         &format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
     );
+    // Git invokes this executable directly, independently of core.hooksPath.
+    let monitor = side.root.join("fsmonitor-ran");
+    put_hook(
+        side,
+        ".git/hooks",
+        "fsmonitor",
+        &format!("#!/bin/sh\necho ran >> '{}'\n", monitor.display()),
+    );
+    side.git(&[
+        "config",
+        "core.fsmonitor",
+        side.common().join("hooks/fsmonitor").to_str().unwrap(),
+    ]);
     let second = side.run(
         SHIM,
         &side.repo(),
         &[
             "-c",
             "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
             "worktree",
             "add",
             "-d",
@@ -1569,6 +1584,7 @@ fn disabled_hooks_stay_disabled_when_recovery_builds_an_index() {
     );
     assert_eq!(second.code, Some(0), "{second:?}");
     assert!(!marker.exists(), "recovery ran the disabled hook");
+    assert!(!monitor.exists(), "recovery ran the disabled FSMonitor");
     assert!(side.op_records().is_empty());
     for name in ["first", "second"] {
         assert_eq!(
