@@ -489,11 +489,8 @@ impl Subject {
         }
     }
 
-    fn estimate(&self) -> u64 {
-        crate::space_report::space_value(&self.repo, &self.siblings, &self.wt)
-            ["estimated_reclaimable_bytes"]
-            .as_u64()
-            .unwrap_or(0)
+    fn estimate(&self, space: &crate::space_report::SpaceReporter) -> u64 {
+        space.removal_estimate(&self.repo, &self.siblings, &self.wt)
     }
 
     fn id(&self) -> &str {
@@ -1478,7 +1475,13 @@ impl Server {
         })
     }
 
-    fn preview_value(&self, s: &Subject, p: &Preview, review: Option<&ForceReview>) -> Value {
+    fn preview_value(
+        &self,
+        s: &Subject,
+        p: &Preview,
+        review: Option<&ForceReview>,
+        estimate: u64,
+    ) -> Value {
         let c = &p.classification;
         // Repositories below untracked entries (force's search) and inside ignored ones
         // (every preview), absolute as the schema says.
@@ -1528,7 +1531,7 @@ impl Server {
             "commits_at_risk": commits_at_risk,
             "blockers": blockers,
             "nested_repositories": nested,
-            "estimated_reclaimable_bytes": s.estimate(),
+            "estimated_reclaimable_bytes": estimate,
         })
     }
 
@@ -1631,12 +1634,12 @@ impl Server {
             drop(kept);
             return Ok(Reply::ok(json!({
                 "dry_run": true,
-                "preview": self.preview_value(&s, &preview, review.as_ref()),
+                "preview": self.preview_value(&s, &preview, review.as_ref(), s.estimate(self.space)),
                 "result": null,
             })));
         }
 
-        let estimate = s.estimate();
+        let estimate = s.estimate(self.space);
         let mut free_before = None;
         let (status, reason) = if preview.removable() {
             // Only what was shown is confirmed, never what is found now. The kept
@@ -1667,7 +1670,7 @@ impl Server {
         let estimated = if status == "removed" { estimate } else { 0 };
         Ok(Reply::ok(json!({
             "dry_run": false,
-            "preview": self.preview_value(&s, &preview, None),
+            "preview": self.preview_value(&s, &preview, None, estimate),
             "result": with_measured(
                 result_value(s.id(), &s.wt.path, status, reason, estimated),
                 if status == "removed" { rise(free_before, free_now(&s.repo)) } else { None },
@@ -1706,7 +1709,7 @@ impl Server {
         let clock = SystemClock;
         let forcer = self.force_remover(&clock, s.settings.clone());
         let req = s.request();
-        let estimate = s.estimate();
+        let estimate = s.estimate(self.space);
         let skipped = |status: &str, reason: &str| {
             Reply::ok(json!({
                 "result": result_value(s.id(), &s.wt.path, status, Some(reason), 0),
@@ -2014,7 +2017,7 @@ impl Server {
                             &s.wt.path,
                             "removed",
                             None,
-                            s.estimate(),
+                            s.estimate(self.space),
                         ));
                     }
                 }
@@ -2074,7 +2077,7 @@ impl Server {
                         &s.wt.path,
                         "removed",
                         None,
-                        s.estimate(),
+                        s.estimate(self.space),
                     ));
                 }
             }

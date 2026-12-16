@@ -207,6 +207,44 @@ fn every_method_has_a_handler() {
 // ---- normal removal, end to end ---------------------------------------------
 
 #[test]
+fn preview_and_remove_finish_while_another_repository_holds_the_space_gate() {
+    use crate::space_report::{controlled::blocking, CACHE_TTL};
+    use std::sync::atomic::Ordering;
+
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+    let server = sb.server();
+    let (_, ids) = enroll(&server, &main);
+    let id = &ids[&done];
+
+    // Switch reporters after enrollment so the target has no cached measurement.
+    // Listing the other repository starts a scan that holds the gate until release.
+    let (ctl, reporter) = blocking(CACHE_TTL);
+    let server = server.with_space(Box::leak(Box::new(reporter)));
+    enroll(&server, &sb.repo("other"));
+    ctl.wait_started();
+
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_eq!(server.space.scans(), 1, "preview must not wait for a scan");
+    assert_eq!(p["preview"]["estimated_reclaimable_bytes"], 0, "{p}");
+    assert!(done.exists());
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert_eq!(r["result"]["estimated_bytes"], 0, "{r}");
+    assert_eq!(r["preview"]["estimated_reclaimable_bytes"], 0, "{r}");
+    assert!(!done.exists());
+    assert_eq!(server.space.scans(), 1, "remove must not wait for a scan");
+    assert_eq!(ctl.running.load(Ordering::SeqCst), 1);
+    ctl.release();
+}
+
+#[test]
 fn preview_then_remove_leaves_the_same_git_state_as_plain_git() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
@@ -292,6 +330,10 @@ fn normal_removal_refuses_what_it_should_and_changes_nothing() {
 
     let server = sb.server();
     let (_repo, ids) = enroll(&server, &main);
+    // A known positive estimate for #573, independent of concurrent list scans.
+    let (ctl, reporter) = crate::space_report::controlled::blocking(crate::space_report::CACHE_TTL);
+    ctl.release();
+    let server = server.with_space(Box::leak(Box::new(reporter)));
     let before = sb.git_state(&main);
 
     // Local files and unmerged work: skipped, kept for review. The preview names the data.
