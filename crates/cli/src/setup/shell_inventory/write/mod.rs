@@ -652,10 +652,17 @@ pub(crate) struct Removal {
     choice: Choice,
     pub detail: String,
     pub linked: bool,
+    /// A line Tadpole cannot prove it wrote, in a file that needs review (#876). Uninstall
+    /// never removes such a line, so it is reported with a manual step and left alone, file
+    /// and record both, instead of stopping the whole uninstall.
+    skip: bool,
 }
 
 impl Removal {
     pub fn run(&self, home: &Path, m: &mut Manifest) -> Result<bool, String> {
+        if self.skip {
+            return Ok(false);
+        }
         journal::apply(
             home,
             m,
@@ -677,19 +684,55 @@ pub(crate) fn removals(home: &Path, m: &Manifest) -> Result<Vec<Removal>, String
     let op = Operation::Uninstall("all".into());
     let mut result = Vec::new();
     for (file, line) in records.lines.iter().rev() {
-        let shell = line
-            .shell
-            .ok_or("An old PATH line needs manual review first.")?;
-        let c = choice(home, &sources, shell, file.into(), true, records, &op);
-        if let Some(why) = &c.reason {
-            return Err(format!("Review {file} first. {why}"));
-        }
+        let checked = match line.shell {
+            None => Err("Its line is not one this version writes.".to_string()),
+            Some(shell) => {
+                let c = choice(home, &sources, shell, file.into(), true, records, &op);
+                match c.reason.clone() {
+                    Some(why) => Err(why),
+                    None => Ok(c),
+                }
+            }
+        };
+        let c = match checked {
+            Ok(c) => c,
+            // A line Tadpole wrote must be removed exactly, or its undo record would be lost
+            // with install.json (owner Q6): stop and say why.
+            Err(why) if line.origin == Origin::Tadpole => {
+                return Err(format!("Review {file} first. {why}"))
+            }
+            // Tadpole never removes a line it cannot prove it wrote, so a problem in that file
+            // need not stop the rest of the uninstall (#876): say what to do by hand.
+            Err(why) => {
+                let shown: String = file
+                    .chars()
+                    .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+                    .collect();
+                result.push(Removal {
+                    detail: format!(
+                        "Leave {shown} for you to review. Tadpole cannot prove it wrote the PATH line recorded there (origin {}): {why} To remove Tadpole's PATH lines yourself, delete the lines ending in `# added by Tadpole` or `# tadpole-shim` from that file.",
+                        line.origin.name()
+                    ),
+                    choice: Choice {
+                        shell: line.shell.unwrap_or(Shell::Zsh),
+                        file: file.into(),
+                        snapshot: None,
+                        action: "keep",
+                        reason: Some(why),
+                    },
+                    linked: false,
+                    skip: true,
+                });
+                continue;
+            }
+        };
         let linked = c.snapshot.as_ref().is_some_and(|p| p.linked) && c.action == "remove";
         let detail = c.describe(&op, records);
         result.push(Removal {
             choice: c,
             detail,
             linked,
+            skip: false,
         });
     }
     Ok(result)
@@ -739,6 +782,7 @@ pub(crate) fn retractions(
             choice: c,
             detail,
             linked: false,
+            skip: false,
         });
     }
     Ok(result)
