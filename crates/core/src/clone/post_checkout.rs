@@ -7,7 +7,7 @@
 //! process (the shim) may take the hook over:
 //!
 //! 1. before anything is created, [`resolve`] asks Git which file it would run,
-//!    from the directory the command was given in: [`HookLookup::Absent`],
+//!    from the directory the command was given in: [`HookLookup::Absent`], [`HookLookup::Disabled`],
 //!    [`HookLookup::Found`], or [`HookLookup::Unknown`] (any doubt: the caller
 //!    must hand the request to plain Git, nothing has been created);
 //! 2. it sets [`CreateOptions::caller_runs_post_checkout`] so the engine no
@@ -36,6 +36,8 @@ use crate::git::{ConfigScope, Git};
 pub enum HookLookup {
     /// Plain Git runs no `post-checkout` here.
     Absent,
+    /// The caller explicitly disabled file hooks. Keep them disabled during recovery too.
+    Disabled,
     /// Plain Git runs this file.
     Found(PathBuf),
     /// Which file Git would run cannot be told. Hand the request to plain Git.
@@ -82,12 +84,22 @@ pub fn resolve(git: &Git, invoking_dir: &Path) -> HookLookup {
             e.scope == ConfigScope::Command
                 && (e.key == "include.path" || e.key.starts_with("includeif."))
         });
+        // Registration runs from the main checkout. Git copies its invoking
+        // worktree's config.worktree into the new checkout. An override only
+        // lasts for the command, so it cannot fix a different persistent copy.
+        if config.get("extensions.worktreeConfig").is_some()
+            && !git
+                .repo_paths(invoking_dir)
+                .is_ok_and(|p| p.git_dir == p.common_dir)
+        {
+            return HookLookup::Unknown;
+        }
         return if setting.scope == ConfigScope::Command
             && !command_include
             && dir.as_os_str() == "/dev/null"
             && fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_char_device())
         {
-            HookLookup::Absent
+            HookLookup::Disabled
         } else {
             HookLookup::Unknown
         };

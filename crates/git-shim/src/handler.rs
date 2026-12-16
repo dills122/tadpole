@@ -493,17 +493,30 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
         cancel: Some(ctx.cancel.clone()),
         ..CreateOptions::default()
     };
-    let backend = CloneBackend::new(Arc::new(FixedResolver {
-        common: common.clone(),
-    }))
-    .with_git(ctx.git());
+    let make_backend = |git| {
+        CloneBackend::new(Arc::new(FixedResolver {
+            common: common.clone(),
+        }))
+        .with_git(git)
+    };
+    let backend = make_backend(ctx.git());
 
     // The repository's `post-checkout` hook is ours to run, after the worktree is
     // complete: ask Git which file it would run from this directory (nothing is
     // changed yet), and hand the request to plain Git on any doubt.
     // The hook's `GIT_PREFIX` is read here too, for the same reason.
+    let mut recovery_backend = None;
     let hook = match backend.resolve_post_checkout(&dir, &ctx.globals.config) {
         HookLookup::Absent => None,
+        HookLookup::Disabled => {
+            // Recovery can write an index before create applies its -c options.
+            // Carry only the verified opt-out into this earlier operation.
+            recovery_backend = Some(make_backend(
+                ctx.git()
+                    .env("GIT_CONFIG_PARAMETERS", "'core.hooksPath'='/dev/null'"),
+            ));
+            None
+        }
         HookLookup::Found(file) => match show_prefix(ctx, &dir) {
             Some(prefix) => Some((file, prefix)),
             None => {
@@ -526,7 +539,10 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     // failure) is finished or rolled back before this one starts, so a retry
     // meets a settled repository. Best effort and silent: it never changes what
     // Git is told, and an operation that cannot be proven safe stays reported.
-    let _ = backend.settle_unfinished(&req.repo);
+    let _ = recovery_backend
+        .as_ref()
+        .unwrap_or(&backend)
+        .settle_unfinished(&req.repo);
 
     let check = || leftovers(ctx, &dir, &worktree_path);
     match create(&backend, &req, &opts, &check, ctx.indexed.present()) {

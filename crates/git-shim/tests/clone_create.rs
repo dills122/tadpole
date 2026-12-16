@@ -712,42 +712,42 @@ fn a_delegated_request_runs_plain_git_with_the_original_arguments() {
 }
 
 #[test]
-fn a_linked_worktrees_local_dev_null_does_not_disable_the_anchors_hooks() {
-    let twin = Twin::new();
-    twin.enable();
-    for side in [&twin.shim, &twin.plain] {
-        side.git(&["worktree", "add", "-q", "--detach", "../first", "HEAD"]);
-        side.git(&["config", "extensions.worktreeConfig", "true"]);
-        side.git(&["config", "core.hooksPath", "/dev/null"]);
-        let hooks = side.repo().join("main-hooks");
-        side.git(&[
-            "config",
-            "--worktree",
-            "core.hooksPath",
-            hooks.to_str().unwrap(),
-        ]);
-        let script = format!("#!/bin/sh\necho ran >> '{}/ran'\n", side.root.display());
-        for hook in ["reference-transaction", "post-index-change"] {
-            put_hook(side, "main-hooks", hook, &script);
+fn a_linked_add_preserves_the_callers_persistent_hooks_setting() {
+    for prefix in [&[][..], &["-c", "core.hooksPath=/dev/null"][..]] {
+        let twin = Twin::new();
+        twin.enable();
+        for side in [&twin.shim, &twin.plain] {
+            side.git(&["worktree", "add", "-q", "--detach", "../first", "HEAD"]);
+            side.git(&["config", "extensions.worktreeConfig", "true"]);
+            side.git(&["config", "core.hooksPath", "/dev/null"]);
+            let hooks = side.repo().join("main-hooks");
+            side.git(&[
+                "config",
+                "--worktree",
+                "core.hooksPath",
+                hooks.to_str().unwrap(),
+            ]);
+            let script = format!("#!/bin/sh\necho ran >> '{}/ran'\n", side.root.display());
+            for hook in ["reference-transaction", "post-index-change"] {
+                put_hook(side, "main-hooks", hook, &script);
+            }
         }
+        // The invoking linked worktree sees /dev/null. Only Git can safely
+        // choose the worktree config to copy after the command override expires.
+        let mut args = prefix.to_vec();
+        args.extend(["worktree", "add", "--detach", "../wt", "{head}"]);
+        let (shim, plain) = twin.run_both("first", &args, &[]);
+        assert_eq!(plain.code, Some(0), "{plain:?}");
+        assert_eq!(shim, plain);
+        for side in [&twin.plain, &twin.shim] {
+            assert!(!side.root.join("ran").exists(), "main worktree hook ran");
+            let path = side.git_in(&side.root.join("wt"), &["config", "core.hooksPath"]);
+            assert_eq!(path.stdout.trim(), "/dev/null");
+        }
+        twin.assert_same_state("wt", "linked worktree config");
+        assert_not_ours(&twin.shim, "wt", "linked worktree config");
+        assert_eq!(twin.shim.spool()[0]["reason"], "hooks_unresolved");
     }
-    // The invoking linked worktree sees /dev/null. Only Git can safely
-    // choose the worktree config to copy when this is not a command override.
-    let (shim, plain) = twin.run_both(
-        "first",
-        &["worktree", "add", "--detach", "../wt", "{head}"],
-        &[],
-    );
-    assert_eq!(plain.code, Some(0), "{plain:?}");
-    assert_eq!(shim, plain);
-    for side in [&twin.plain, &twin.shim] {
-        assert!(!side.root.join("ran").exists(), "main worktree hook ran");
-        let path = side.git_in(&side.root.join("wt"), &["config", "core.hooksPath"]);
-        assert_eq!(path.stdout.trim(), "/dev/null");
-    }
-    twin.assert_same_state("wt", "linked worktree config");
-    assert_not_ours(&twin.shim, "wt", "linked worktree config");
-    assert_eq!(twin.shim.spool()[0]["reason"], "hooks_unresolved");
 }
 
 #[test]
@@ -1523,6 +1523,59 @@ fn a_failure_after_the_work_began_is_reported_and_never_rerun_by_plain_git() {
         adds, 1,
         "plain `worktree add` must have run once, to register"
     );
+}
+
+#[test]
+fn disabled_hooks_stay_disabled_when_recovery_builds_an_index() {
+    let twin = Twin::new();
+    twin.enable();
+    let side = &twin.shim;
+    // The first operation registers its worktree but cannot build the index.
+    wrapper_git(side, None, "read-tree");
+    let first = side.run(
+        SHIM,
+        &side.repo(),
+        &["worktree", "add", "-d", "../first", "HEAD"],
+        &[],
+    );
+    assert_eq!(first.code, Some(128), "{first:?}");
+    assert_eq!(side.op_records().len(), 1);
+
+    fs::write(
+        side.root.join("shim.conf"),
+        format!("real_git = {REAL_GIT}\n"),
+    )
+    .unwrap();
+    let marker = side.root.join("ran");
+    put_hook(
+        side,
+        ".git/hooks",
+        "post-index-change",
+        &format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
+    );
+    let second = side.run(
+        SHIM,
+        &side.repo(),
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "add",
+            "-d",
+            "../second",
+            "HEAD",
+        ],
+        &[],
+    );
+    assert_eq!(second.code, Some(0), "{second:?}");
+    assert!(!marker.exists(), "recovery ran the disabled hook");
+    assert!(side.op_records().is_empty());
+    for name in ["first", "second"] {
+        assert_eq!(
+            side.coverage(&side.root.join(name)).unwrap(),
+            Coverage::Managed
+        );
+    }
 }
 
 /// The next creation in the repository settles what the failed one left: the
