@@ -130,6 +130,10 @@ fn why_text(why: &str) -> &str {
         "unsupported_form" => "unsupported worktree add form",
         "not_a_worktree_add" => "not a worktree add",
         "unsupported_global" => "unsupported global option",
+        "injected_config_not_allowed" => {
+            "the launcher supplied Git settings outside the allowed list"
+        }
+        "malformed_injected_config" => "the launcher supplied incomplete or invalid Git settings",
         "redirected_environment" => "the environment redirects git",
         "nested" => "nested shim (recursion guard)",
         w if w.starts_with("refused_") => "the clone backend refused, git reports it itself",

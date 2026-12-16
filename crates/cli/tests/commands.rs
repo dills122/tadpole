@@ -550,6 +550,40 @@ fn inventory_with_no_repositories_says_how_to_start() {
 }
 
 #[test]
+fn doctor_reports_a_repository_hint_without_echoing_spool_text() {
+    let d = Daemon::start();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut list = golden("repos.list.response")["result"].clone();
+    list["repos"][0]["common_dir"] = json!(tmp.path());
+    d.override_result("repos.list", list);
+    let dir = tmp.path().join("tadpole/spool");
+    std::fs::create_dir_all(&dir).unwrap();
+    let events = dir.join("events.jsonl");
+    let line = |why| json!({"v":1, "kind":"declined", "id":"1", "at":1, "why":why}).to_string();
+    std::fs::write(
+        &events,
+        format!(
+            "{}\n{}\n{}",
+            line("injected_config_not_allowed"),
+            line("private-sentinel"),
+            line("malformed_injected_config")
+        ),
+    )
+    .unwrap();
+    let run = tadpole(&d.socket, &["doctor"], None);
+    assert_eq!(run.code, 5);
+    assert!(run
+        .stdout
+        .contains("acme-web passed an add to plain Git because of injected Git config"));
+    assert!(!run.stdout.contains("private-sentinel"));
+    std::fs::rename(&events, dir.join("other")).unwrap();
+    std::os::unix::fs::symlink("other", events).unwrap();
+    assert!(!tadpole(&d.socket, &["doctor"], None)
+        .stdout
+        .contains("injected Git config"));
+}
+
+#[test]
 fn doctor_reports_attention_and_exits_5() {
     let d = Daemon::start();
     let run = tadpole(&d.socket, &["doctor"], None);

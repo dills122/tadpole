@@ -192,6 +192,18 @@ impl RepoResolver for FixedResolver {
     }
 }
 
+impl Context {
+    /// The same pinned runner for the clone backend and the optional deps hook.
+    pub(crate) fn git(&self) -> Git {
+        self.indexed
+            .apply(Git::new())
+            .program(&self.real_git)
+            .env(MARKER_ENV, &self.child_marker)
+            .env(LEGACY_MARKER_ENV, &self.child_marker)
+            .with_cancel(self.cancel.clone())
+    }
+}
+
 /// Creates worktrees with the clone backend in enabled repositories.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CloneHandler;
@@ -202,6 +214,28 @@ impl AddHandler for CloneHandler {
         match attempt(ctx, add, &mut rec) {
             Some(code) => Dispatch::Handled(code),
             None => Dispatch::Passthrough,
+        }
+    }
+
+    fn early_decline(&self, ctx: &Context, why: &'static str) {
+        let dir = ctx.globals.base_dir(&ctx.cwd);
+        let mut cmd = git_read(ctx, &dir);
+        // A malformed count can prevent even rev-parse from starting. Ignore
+        // rejected config only for this read-only probe, keeping repository
+        // selectors (especially GIT_DIR). The final exec inherits everything.
+        if why != "unsupported_form" {
+            cmd.env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_CONFIG");
+        }
+        if let Some((common, _)) = read_repo_facts(ctx, cmd) {
+            if read_marker(&common) == Marker::Enabled {
+                spool::record(
+                    &common,
+                    &Outcome::Declined { why },
+                    &spool::Launcher::current(),
+                );
+            }
         }
     }
 
@@ -330,6 +364,20 @@ fn lock_worktree(ctx: &Context, dir: &Path, path: &Path, reason: Option<&OsStr>)
 /// `Some(exit status)` when this process finished the request, `None` to pass
 /// through. Nothing is changed before a `None`.
 fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
+    let dir = ctx.globals.base_dir(&ctx.cwd);
+    // The repository, and whether it is ours to take over. One Git call.
+    let Some((common, is_bare)) = repo_facts(ctx, &dir) else {
+        return rec.decline("repo_unreadable");
+    };
+    let marker = rec.enable_if_marked(&common);
+    if is_bare {
+        return rec.decline("bare_repository");
+    }
+    match marker {
+        Marker::Enabled => {}
+        Marker::Paused => return rec.decline("paused"),
+        Marker::Off => return rec.decline("not_enrolled"),
+    }
     // What the request names: the commit-ish as typed (`None` is Git's
     // implicit `HEAD`), the branch, and which form it was.
     let (typed, explicit_branch, form) = match &add.target {
@@ -356,24 +404,10 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
         },
     };
 
-    let dir = ctx.globals.base_dir(&ctx.cwd);
     let Some(worktree_path) = absolute_path(&dir, &add.path) else {
         return rec.decline("path_form");
     };
 
-    // The repository, and whether it is ours to take over. One Git call.
-    let Some((common, is_bare)) = repo_facts(ctx, &dir) else {
-        return rec.decline("repo_unreadable");
-    };
-    let marker = rec.enable_if_marked(&common);
-    if is_bare {
-        return rec.decline("bare_repository");
-    }
-    match marker {
-        Marker::Enabled => {}
-        Marker::Paused => return rec.decline("paused"),
-        Marker::Off => return rec.decline("not_enrolled"),
-    }
     if !messages_in_english(&|name| std::env::var_os(name)) {
         return rec.decline("message_locale");
     }
@@ -452,15 +486,10 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
         cancel: Some(ctx.cancel.clone()),
         ..CreateOptions::default()
     };
-    let git = Git::new()
-        .program(&ctx.real_git)
-        .env(MARKER_ENV, &ctx.child_marker)
-        .env(LEGACY_MARKER_ENV, &ctx.child_marker)
-        .with_cancel(ctx.cancel.clone());
     let backend = CloneBackend::new(Arc::new(FixedResolver {
         common: common.clone(),
     }))
-    .with_git(git);
+    .with_git(ctx.git());
 
     // The repository's `post-checkout` hook is ours to run, after the worktree is
     // complete: ask Git which file it would run from this directory (nothing is
@@ -826,7 +855,10 @@ fn show_prefix(ctx: &Context, dir: &Path) -> Option<OsString> {
 
 /// The Git common directory and whether the repository is bare.
 fn repo_facts(ctx: &Context, dir: &Path) -> Option<(PathBuf, bool)> {
-    let mut cmd = git_read(ctx, dir);
+    read_repo_facts(ctx, git_read(ctx, dir))
+}
+
+fn read_repo_facts(ctx: &Context, mut cmd: Command) -> Option<(PathBuf, bool)> {
     cmd.args([
         "rev-parse",
         "--path-format=absolute",
@@ -1326,6 +1358,7 @@ mod tests {
     fn handler_context(cwd: &Path, real_git: &Path) -> Context {
         Context {
             cwd: cwd.to_path_buf(),
+            indexed: Default::default(),
             globals: crate::parse::Globals::default(),
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             real_git: real_git.to_path_buf(),

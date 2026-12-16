@@ -223,7 +223,7 @@ fn exec_path(git_program: &Path) -> io::Result<OsString> {
 /// One `-c` option in the form Git puts in `GIT_CONFIG_PARAMETERS`:
 /// `'name'='value'`, or `'name'` for a bare name; single quotes are escaped as
 /// `'\''`.
-fn quote_config(arg: &[u8]) -> Vec<u8> {
+pub(super) fn quote_config(arg: &[u8]) -> Vec<u8> {
     fn quoted(bytes: &[u8]) -> Vec<u8> {
         let mut out = vec![b'\''];
         for &b in bytes {

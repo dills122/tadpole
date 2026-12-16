@@ -867,3 +867,9 @@ Decided 2026-12-14 by the owner, relayed by the coordinating orchestrator (sessi
 The owner approved both fixes from [#848](https://github.com/dills122/tadpole/issues/848) ([S131](sources.md)). The core Git runner must drop every caller-supplied indexed config key and value in the default inherited environment. In a scrubbed environment, opting into repository selection must never restore caller config injection.
 
 **Implementation choice.** Apply the same limit to repository selection in inherited mode. [inferred] All calls to `honor_repo_env` at `6f9f1b78` are in tests. The [clone engine](../crates/core/src/clone/backend.rs) forwards parsed `-c` options explicitly after filtering.
+
+## 2026-12-15 Owner decision on indexed Git config in the shim [S132]
+
+The owner approved a narrow allowlist and logging for [#874](https://github.com/dills122/tadpole/issues/874) ([S132](sources.md)). A supported add may proceed with validated URL-scoped credential and HTTP settings. Keep those settings intact for Git. Leave malformed or unapproved settings and repository redirects to plain Git. Record a reason for early handoffs without recording the settings or arguments.
+
+This supersedes the shim's blanket refusal when `GIT_CONFIG_COUNT` was set. The [core runner decision](#2026-12-14-owner-decision-on-the-git-child-environment-s131) still applies. The specific names and count limit are [implementation choices](architecture/02-shim.md#indexed-settings-and-codex-desktop).

@@ -68,8 +68,8 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
         report.set(Outcome::Declined { why: "nested" });
     } else {
         if let Ok(cwd) = std::env::current_dir() {
-            let has_env = |name: &str| std::env::var_os(name).is_some();
-            let cancel = if explain(&args, &has_env).is_none() {
+            let get_env = |name: &str| std::env::var_os(name);
+            let cancel = if explain(&args, &get_env).is_none() {
                 // A failed install must not stop the shim: it then runs without
                 // cancellation, as before.
                 signals::install().unwrap_or_default()
@@ -89,7 +89,7 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
                 report: report.clone(),
             };
             if let Decision::Handled(code) =
-                decide(&args, &cwd, &has_env, handler, &cancel, &pinned)
+                decide(&args, &cwd, &get_env, handler, &cancel, &pinned)
             {
                 if explain_on {
                     print_explain(&report);

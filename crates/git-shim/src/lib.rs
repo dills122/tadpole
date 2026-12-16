@@ -19,6 +19,7 @@ pub mod entry;
 pub mod fallback;
 pub mod guard;
 pub mod handler;
+mod injected;
 pub mod parse;
 pub mod report;
 pub mod signals;

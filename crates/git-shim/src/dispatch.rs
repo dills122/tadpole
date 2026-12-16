@@ -8,7 +8,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::parse::{parse, unreproducible_flag, Globals, Parsed, Reason, WorktreeAdd};
+use crate::injected::IndexedConfig;
+use crate::parse::{
+    parse, parse_globals, unreproducible_flag, Globals, Parsed, Reason, WorktreeAdd,
+};
 use crate::report::{Outcome, Report};
 use crate::signals::CancelToken;
 
@@ -17,6 +20,7 @@ use crate::signals::CancelToken;
 pub struct Context {
     /// Working directory the shim was started in.
     pub cwd: PathBuf,
+    pub(crate) indexed: IndexedConfig,
     /// The `-C` and `-c` options in order. Pass `-c` values on to any Git a
     /// handler runs: launchers use them for security overrides.
     pub globals: Globals,
@@ -69,6 +73,9 @@ pub enum Dispatch {
 pub trait AddHandler {
     fn worktree_add(&self, ctx: &Context, add: &WorktreeAdd) -> Dispatch;
 
+    /// Best-effort bookkeeping only, before handing an add to plain Git.
+    fn early_decline(&self, _ctx: &Context, _why: &'static str) {}
+
     /// A `worktree add` the parser leaves to Git carried a flag the clone backend
     /// cannot reproduce (`reason` is its delegation name, for example
     /// `reset_branch_flag`). Called before the pass-through, for bookkeeping
@@ -93,29 +100,11 @@ pub enum Decision {
     Handled(u8),
 }
 
-/// Variables that can point Git at another repository, index, object store or
-/// configuration than the arguments and working directory suggest. If any is
-/// set the invocation is uncertain and passes through.
-pub const REDIRECTING_ENV: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-];
-
 /// Why `args` pass through, or `None` for a supported form.
-pub fn explain(args: &[std::ffi::OsString], has_env: &dyn Fn(&str) -> bool) -> Option<Reason> {
+pub fn explain(args: &[OsString], get_env: &dyn Fn(&str) -> Option<OsString>) -> Option<Reason> {
     match parse(args) {
         Parsed::Passthrough(reason) => Some(reason),
-        Parsed::WorktreeAdd { .. } if REDIRECTING_ENV.iter().any(|v| has_env(v)) => {
-            Some(Reason::RedirectedEnvironment)
-        }
-        Parsed::WorktreeAdd { .. } => None,
+        Parsed::WorktreeAdd { .. } => IndexedConfig::read(get_env).err(),
     }
 }
 
@@ -125,21 +114,24 @@ fn parse_decline(reason: Reason) -> &'static str {
         Reason::NotWorktreeAdd => "not_a_worktree_add",
         Reason::UnknownGlobal | Reason::MalformedGlobal => "unsupported_global",
         Reason::UnsupportedAddForm => "unsupported_form",
+        Reason::InjectedConfigNotAllowed => "injected_config_not_allowed",
+        Reason::MalformedInjectedConfig => "malformed_injected_config",
         Reason::RedirectedEnvironment => "redirected_environment",
     }
 }
 
-/// Decides one invocation. `has_env` answers whether a variable is set.
+/// Decides one invocation. `get_env` reads the caller’s environment.
 /// `cancel` is handed to the handler through its [`Context`].
 pub fn decide(
     args: &[std::ffi::OsString],
     cwd: &Path,
-    has_env: &dyn Fn(&str) -> bool,
+    get_env: &dyn Fn(&str) -> Option<OsString>,
     handler: &dyn AddHandler,
     cancel: &CancelToken,
     pinned: &Pinned,
 ) -> Decision {
-    let context = |globals: Globals| Context {
+    let context = |globals: Globals, indexed| Context {
+        indexed,
         cwd: cwd.to_path_buf(),
         globals,
         cancel: cancel.clone(),
@@ -147,23 +139,38 @@ pub fn decide(
         child_marker: pinned.child_marker.clone(),
         report: pinned.report.clone(),
     };
-    if let Some(reason) = explain(args, has_env) {
-        pinned.report.set(Outcome::Declined {
-            why: parse_decline(reason),
-        });
-        // A flag the backend cannot reproduce is a delegation worth counting;
-        // the handler looks at the repository (one Git call) only then.
-        if reason == Reason::UnsupportedAddForm && !REDIRECTING_ENV.iter().any(|v| has_env(v)) {
-            if let Some((globals, flag)) = unreproducible_flag(args) {
-                handler.unreproducible_flag(&context(globals), flag);
-            }
+    let decline = |reason, globals: Option<Globals>| {
+        let why = parse_decline(reason);
+        pinned.report.set(Outcome::Declined { why });
+        if let Some(globals) = globals {
+            handler.early_decline(&context(globals, IndexedConfig::default()), why);
         }
-        return Decision::Passthrough;
-    }
-    let Parsed::WorktreeAdd { globals, add } = parse(args) else {
-        return Decision::Passthrough;
+        Decision::Passthrough
     };
-    let ctx = context(globals);
+    let (globals, add) = match parse(args) {
+        Parsed::WorktreeAdd { globals, add } => (globals, add),
+        Parsed::Passthrough(Reason::UnsupportedAddForm) => {
+            let globals = || parse_globals(args).ok().map(|(g, _)| g);
+            let indexed = match IndexedConfig::read(get_env) {
+                Ok(indexed) => indexed,
+                Err(reason) => return decline(reason, globals()),
+            };
+            if let Some((globals, flag)) = unreproducible_flag(args) {
+                pinned.report.set(Outcome::Declined {
+                    why: "unsupported_form",
+                });
+                handler.unreproducible_flag(&context(globals, indexed), flag);
+                return Decision::Passthrough;
+            }
+            return decline(Reason::UnsupportedAddForm, globals());
+        }
+        Parsed::Passthrough(reason) => return decline(reason, None),
+    };
+    let indexed = match IndexedConfig::read(get_env) {
+        Ok(indexed) => indexed,
+        Err(reason) => return decline(reason, Some(globals)),
+    };
+    let ctx = context(globals, indexed);
     match handler.worktree_add(&ctx, &add) {
         Dispatch::Passthrough => Decision::Passthrough,
         Dispatch::Handled(code) => Decision::Handled(code),
@@ -182,8 +189,8 @@ mod tests {
         args.iter().map(OsString::from).collect()
     }
 
-    fn no_env(_: &str) -> bool {
-        false
+    fn no_env(_: &str) -> Option<OsString> {
+        None
     }
 
     fn token() -> CancelToken {
@@ -320,10 +327,11 @@ mod tests {
             "GIT_OBJECT_DIRECTORY",
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
             "GIT_NAMESPACE",
+            "GIT_CONFIG",
             "GIT_CONFIG_PARAMETERS",
             "GIT_CONFIG_COUNT",
         ] {
-            let has = |name: &str| name == var;
+            let has = |name: &str| (name == var).then(OsString::new);
             assert_eq!(
                 decide(
                     &argv(SUPPORTED),
@@ -339,7 +347,8 @@ mod tests {
         }
         assert!(h.seen.borrow().is_empty());
         assert_eq!(
-            explain(&argv(SUPPORTED), &|n: &str| n == "GIT_DIR"),
+            explain(&argv(SUPPORTED), &|n: &str| (n == "GIT_DIR")
+                .then(OsString::new)),
             Some(Reason::RedirectedEnvironment)
         );
     }

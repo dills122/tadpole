@@ -767,6 +767,9 @@ fn unsupported_forms_pass_through_even_when_enabled() {
         let (shim, plain) = twin.run_both("repo", args, &[]);
         assert_eq!(shim, plain, "{args:?}");
         assert_not_ours(&twin.shim, "wt", &format!("{args:?}"));
+        if args.starts_with(&["worktree", "add"]) {
+            assert_eq!(twin.shim.spool().len(), 1, "{args:?}");
+        }
     }
 }
 
@@ -792,6 +795,135 @@ fn redirecting_environment_passes_through_even_when_enabled() {
     let plain = one(&twin.plain, REAL_GIT, &plain_env);
     assert_eq!(shim, plain);
     assert_not_ours(&twin.shim, "wt", "GIT_DIR set");
+    assert_eq!(twin.shim.spool()[0]["why"], "redirected_environment");
+}
+
+#[test]
+fn indexed_config_absent_or_zero_still_allows_cloning() {
+    let zero = OsString::from("0");
+    for env in [vec![], vec![("GIT_CONFIG_COUNT", &zero)]] {
+        let twin = Twin::new();
+        twin.enable();
+        let (shim, plain) = twin.run_both("repo", &["worktree", "add", "-d", "../wt"], &env);
+        assert_eq!(shim, plain);
+        assert_managed(&twin.shim, "wt", "no settings");
+    }
+}
+
+#[test]
+fn indexed_config_reaches_every_git_child_even_with_dash_c() {
+    let twin = Twin::new();
+    twin.enable();
+    let wrapper = wrapper_git(&twin.shim, None, "");
+    let mut vars = vec![("GIT_CONFIG_COUNT".to_string(), OsString::from("10"))];
+    let mut script = String::from("#!/bin/sh\nset -u\n");
+    for i in 0..10 {
+        let key = if i % 2 == 0 {
+            format!("credential.https://site{i}.example.invalid.helper")
+        } else {
+            format!("http.https://site{i}.example.invalid/path/.extraHeader")
+        };
+        vars.push((format!("GIT_CONFIG_KEY_{i}"), key.into()));
+        vars.push((
+            format!("GIT_CONFIG_VALUE_{i}"),
+            format!("opaque = {i}").into(),
+        ));
+    }
+    for (name, value) in &vars {
+        script.push_str(&format!(
+            "[ \"${name}\" = '{}' ] || exit 90\n",
+            value.to_str().unwrap()
+        ));
+    }
+    script.push_str("exec /usr/bin/git \"$@\"\n");
+    fs::write(wrapper, script).unwrap();
+    let env: Vec<_> = vars.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    let (shim, plain) = twin.run_both(
+        "repo",
+        &["-c", "core.abbrev=10", "worktree", "add", "-d", "../wt"],
+        &env,
+    );
+    assert_eq!(shim, plain);
+    twin.assert_same_state("wt", "indexed config");
+    assert_managed(&twin.shim, "wt", "indexed config");
+    assert!(!format!("{:?}", twin.shim.spool()).contains("opaque"));
+}
+
+#[test]
+fn indexed_config_declines_match_git_and_record_only_a_reason() {
+    let malformed = "malformed_injected_config";
+    let denied = "injected_config_not_allowed";
+    let key = ("GIT_CONFIG_KEY_0", "credential.https://site.invalid.helper");
+    let value = ("GIT_CONFIG_VALUE_0", "private-sentinel");
+    let count = ("GIT_CONFIG_COUNT", "1");
+    let mut cases = vec![
+        (malformed, vec![("GIT_CONFIG_COUNT", "bad")]),
+        (
+            malformed,
+            vec![("GIT_CONFIG_COUNT", "999999999999999999999")],
+        ),
+        (malformed, vec![count, key]),
+        (malformed, vec![count, value]),
+        (
+            malformed,
+            vec![
+                count,
+                ("GIT_CONFIG_KEY_1", key.1),
+                ("GIT_CONFIG_VALUE_1", value.1),
+            ],
+        ),
+        (
+            denied,
+            vec![
+                ("GIT_CONFIG_COUNT", "2"),
+                key,
+                value,
+                ("GIT_CONFIG_KEY_1", "core.hooksPath"),
+                ("GIT_CONFIG_VALUE_1", value.1),
+            ],
+        ),
+        (
+            "redirected_environment",
+            vec![("GIT_CONFIG_PARAMETERS", "'test.name'='private-sentinel'")],
+        ),
+        ("redirected_environment", vec![("GIT_CONFIG", "/dev/null")]),
+    ];
+    for name in [
+        "test.unknown",
+        "credential.helper",
+        "http.extraHeader",
+        "include.path",
+        "core.hooksPath",
+        "http.https://site.invalid.hooksPath",
+    ] {
+        cases.push((denied, vec![count, ("GIT_CONFIG_KEY_0", name), value]));
+    }
+    for (why, mut vars) in cases {
+        let twin = Twin::new();
+        twin.enable();
+        vars.push(("TADPOLE_GIT_SHIM_EXPLAIN", "1"));
+        let vars: Vec<_> = vars
+            .into_iter()
+            .map(|(k, v)| (k, OsString::from(v)))
+            .collect();
+        let env: Vec<_> = vars.iter().map(|(k, v)| (*k, v)).collect();
+        let (shim, plain) =
+            twin.run_both("", &["-C", "repo", "worktree", "add", "-d", "../wt"], &env);
+        let (rest, lines) = without_explain(&shim);
+        assert_eq!(rest, plain);
+        assert_not_ours(&twin.shim, "wt", why);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains(why), "{lines:?}");
+        let events = twin.shim.spool();
+        assert_eq!(events.len(), 1, "{why}");
+        assert_eq!(events[0]["kind"], "declined");
+        assert_eq!(events[0]["why"], why);
+        assert!(events[0].get("path").is_none());
+        for secret in ["private-sentinel", "site.invalid", "../wt"] {
+            assert!(!events[0].to_string().contains(secret));
+            assert!(!lines[0].contains(secret));
+        }
+    }
 }
 
 #[test]
@@ -1143,6 +1275,35 @@ fn wait_exit(child: &mut std::process::Child, limit: Duration, label: &str) -> E
         assert!(start.elapsed() < limit, "{label}: shim did not exit");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn indexed_config_is_not_logged_on_backend_failure() {
+    let twin = Twin::new();
+    twin.enable();
+    let wrapper = wrapper_git(&twin.shim, None, "checkout-index");
+    let script = fs::read_to_string(&wrapper)
+        .unwrap()
+        .replace("injected failure", "$GIT_CONFIG_VALUE_0");
+    fs::write(wrapper, script).unwrap();
+    let out = twin.shim.run(
+        SHIM,
+        &twin.shim.repo(),
+        &["worktree", "add", "-d", "../wt"],
+        &[
+            ("GIT_CONFIG_COUNT", &"1".into()),
+            (
+                "GIT_CONFIG_KEY_0",
+                &"http.https://site.invalid.extraHeader".into(),
+            ),
+            ("GIT_CONFIG_VALUE_0", &"private-sentinel".into()),
+            ("TADPOLE_GIT_SHIM_EXPLAIN", &"1".into()),
+        ],
+    );
+    assert_eq!(out.code, Some(128));
+    assert!(out.stderr.contains("git checkout-index exited 1"));
+    assert!(!out.stderr.contains("private-sentinel"));
+    assert!(!format!("{:?}", twin.shim.spool()).contains("private-sentinel"));
 }
 
 #[test]

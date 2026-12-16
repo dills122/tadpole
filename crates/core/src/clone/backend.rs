@@ -563,6 +563,17 @@ impl CloneBackend {
         if config.is_empty() {
             return git;
         }
+        // Git reads command-line overrides after indexed config. Keep the
+        // validated count, keys and values byte-exact, even in a hook.
+        if git.has_explicit_config_count() {
+            use std::os::unix::ffi::OsStringExt;
+            let params = config
+                .iter()
+                .map(|c| post_checkout::quote_config(c.as_bytes()))
+                .collect::<Vec<_>>()
+                .join(&b' ');
+            return git.env("GIT_CONFIG_PARAMETERS", OsString::from_vec(params));
+        }
         git = git.env("GIT_CONFIG_COUNT", config.len().to_string());
         for (i, entry) in config.iter().enumerate() {
             let bytes = entry.as_bytes();
@@ -1123,7 +1134,6 @@ impl From<BackendError> for Fail {
 }
 
 struct Cx<'a> {
-    #[cfg_attr(not(test), allow(dead_code))]
     backend: &'a CloneBackend,
     git: &'a Git,
     op: OpId,
@@ -1134,6 +1144,18 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    // A Git wrapper can echo credentials. Preserve transient-lock handling
+    // without copying any child text into the failure record or explain line.
+    fn git_diagnostic(&self, stderr: &str) -> String {
+        if !self.backend.git.has_explicit_config_count() {
+            return stderr_summary(stderr);
+        }
+        if is_transient_git_lock(stderr) {
+            return "could not lock".into();
+        }
+        "Git output omitted to keep injected settings private".into()
+    }
+
     fn intent(&self, step: &str) -> Result<(), BackendError> {
         self.journal.append(&self.op, step, JournalState::Intent)?;
         #[cfg(test)]
@@ -1207,7 +1229,7 @@ impl Cx<'_> {
                     .unwrap_or_default(),
                 out.code
                     .map_or_else(|| "by a signal".to_owned(), |c| c.to_string()),
-                stderr_summary(&out.stderr)
+                self.git_diagnostic(&out.stderr)
             ))),
             Err(RunError::Cancelled) => Err(Fail::Cancelled),
             Err(RunError::Io(k)) => Err(Fail::Other(format!("git io error: {k}"))),
@@ -1677,7 +1699,7 @@ impl Cx<'_> {
                     "git update-index exited {}: {}",
                     o.code
                         .map_or_else(|| "by a signal".to_owned(), |c| c.to_string()),
-                    stderr_summary(&o.stderr)
+                    self.git_diagnostic(&o.stderr)
                 ))),
                 Err(HeldRefresh::Cancelled) => Err(Fail::Cancelled),
                 Err(HeldRefresh::Git(k)) => Err(Fail::Other(format!("git io error: {k}"))),
@@ -2060,7 +2082,7 @@ impl Cx<'_> {
                     "git checkout-index exited {}: {}",
                     out.code
                         .map_or_else(|| "by a signal".to_owned(), |c| c.to_string()),
-                    stderr_summary(&out.stderr)
+                    self.git_diagnostic(&out.stderr)
                 ))
             });
         }

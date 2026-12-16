@@ -51,10 +51,8 @@ use tadpole_core::deps::events::{self, Event, Kind};
 use tadpole_core::deps::pm::{PmCommand, PmOutput, PmRunner, SystemRunner};
 use tadpole_core::deps::seed::{Engine, IdleCheck, Points};
 use tadpole_core::deps::stage::Store;
-use tadpole_core::git::Git;
 
 use crate::dispatch::Context;
-use crate::guard::{LEGACY_MARKER_ENV, MARKER_ENV};
 
 /// Largest `deps-share` marker the shim reads. `auto\n` is 5 bytes.
 pub const MARKER_MAX_LEN: u64 = 16;
@@ -248,12 +246,7 @@ fn run(ctx: &Context, common: &Path, worktree: &Path, opts: &Options) {
 
 /// Paths of the repository's non-bare worktrees, main first. Empty when Git cannot say.
 fn worktrees(ctx: &Context, common: &Path) -> Vec<PathBuf> {
-    let git = Git::new()
-        .program(&ctx.real_git)
-        .env(MARKER_ENV, &ctx.child_marker)
-        .env(LEGACY_MARKER_ENV, &ctx.child_marker)
-        .with_cancel(ctx.cancel.clone());
-    match git.worktree_list(common) {
+    match ctx.git().worktree_list(common) {
         Ok(list) => list
             .into_iter()
             .filter(|w| !matches!(w.head, tadpole_core::git::WorktreeHead::Bare))

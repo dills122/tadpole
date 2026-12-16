@@ -1192,10 +1192,22 @@ pub fn doctor(
             .call("repos.list", json!({}))
             .map(|r| repos_of(&r))
             .unwrap_or_default();
+        let mut lines = render::attention_lines(&attention, &repos, &worktrees);
+        for repo in &repos {
+            if str_of(repo, "management") == "enabled"
+                && str_of(repo, "availability") == "available"
+                && attention.iter().any(|a| str_of(a, "kind") == "missed_coverage"
+                    && str_of(a, "repo_id") == str_of(repo, "id"))
+            {
+                if let Some(reason) = last_shim_decline(Path::new(str_of(repo, "common_dir"))) {
+                    lines.push(format!("The shim in {} passed an add to plain Git because of {reason}. The record does not identify the worktree.", str_of(repo, "display_name")));
+                }
+            }
+        }
         Check {
             name: "attention",
             status: "warn",
-            detail: render::attention_lines(&attention, &repos, &worktrees).join("\n        "),
+            detail: lines.join("\n        "),
         }
     });
     // R1: the daemon could not move a repository's state from the older name (3, rule 2; 7.4).
@@ -1244,6 +1256,57 @@ pub fn doctor(
         exit::ATTENTION
     };
     Ok(finish(checks, code, true))
+}
+
+/// Repository-level hint only. Read at most the two capped v1 spool files,
+/// newest complete line first. Never render text from an untrusted event.
+fn last_shim_decline(common: &Path) -> Option<&'static str> {
+    use std::fs::{symlink_metadata, OpenOptions};
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let state = common.join("tadpole");
+    let dir = state.join("spool");
+    if !common.is_absolute()
+        || !symlink_metadata(&state).ok()?.is_dir()
+        || !symlink_metadata(&dir).ok()?.is_dir()
+    {
+        return None;
+    }
+    ["events.jsonl", "events.old.jsonl"]
+        .iter()
+        .find_map(|name| {
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(dir.join(name))
+                .ok()?;
+            if !file.metadata().ok()?.is_file() {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            file.take(256 * 1024).read_to_end(&mut bytes).ok()?;
+            bytes.rsplit(|b| *b == b'\n').skip(1).find_map(|line| {
+                if line.len() >= 2048 {
+                    return None;
+                }
+                let event: Value = serde_json::from_slice(line).ok()?;
+                if event["v"] != 1 || event["kind"] != "declined" {
+                    return None;
+                }
+                match str_of(&event, "why") {
+                    "injected_config_not_allowed" => {
+                        Some("injected Git config outside the allowed list")
+                    }
+                    "malformed_injected_config" => {
+                        Some("incomplete or invalid injected Git config")
+                    }
+                    "redirected_environment" => Some("a Git environment override"),
+                    "unsupported_form" => Some("an unsupported worktree add form"),
+                    _ => None,
+                }
+            })
+        })
 }
 
 /// Does each available repository's marker file say what the registry says? The shim reads

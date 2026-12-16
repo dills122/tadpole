@@ -511,6 +511,29 @@ fn a_caller_that_runs_post_checkout_gets_the_clone_path_and_the_backend_never_ru
 }
 
 #[test]
+fn indexed_config_does_not_displace_dash_c_at_eligibility() {
+    let fx = Fx::new("indexed");
+    let git = fx
+        .git()
+        .env("GIT_CONFIG_COUNT", "1")
+        .env(
+            "GIT_CONFIG_KEY_0",
+            "http.https://example.invalid.extraHeader",
+        )
+        .env("GIT_CONFIG_VALUE_0", "private-sentinel");
+    assert!(!format!("{git:?}").contains("private-sentinel"));
+    let req = fx.detached("with-config");
+    let opts = CreateOptions {
+        git_config: vec!["core.autocrlf=true".into()],
+        ..CreateOptions::default()
+    };
+    assert_eq!(
+        fx.backend().with_git(git).create(&req, &opts).unwrap(),
+        CreateOutcome::Delegate(DelegateReason::TransformingConfig)
+    );
+}
+
+#[test]
 fn forwarded_dash_c_values_reach_the_eligibility_check() {
     let fx = Fx::new("dash-c");
     let req = fx.detached("c1");
