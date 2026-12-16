@@ -116,6 +116,33 @@ final class SetupNeedTests: XCTestCase {
         XCTAssertEqual(SetupNeed.decide(record: .version("0.2.0"), bundleVersion: "0.1.0", hasBundledProgram: true), .notNeeded)
     }
 
+    func testARehearsalBuildSortsBeforeItsRelease() {
+        // A rehearsal tag is the release tag plus -rc<N> (docs/release.md); the app must offer Finish Updating
+        // from a rehearsal install to the release it rehearses (#866).
+        func compare(_ a: String, _ b: String) -> ComparisonResult { SemanticVersion.compare(a, b) }
+        XCTAssertEqual(compare("0.1.0-alpha.4-rc1", "0.1.0-alpha.4"), .orderedAscending)
+        XCTAssertEqual(compare("0.1.0-alpha.4-rc1", "0.1.0-alpha.4-rc2"), .orderedAscending)
+        XCTAssertEqual(compare("0.1.0-alpha.4-rc2", "0.1.0-alpha.4"), .orderedAscending)
+        XCTAssertEqual(compare("0.1.0-alpha.4-rc2", "0.1.0-alpha.4-rc10"), .orderedAscending, "rc numbers compare as numbers")
+        XCTAssertEqual(compare("0.1.0-alpha.4", "0.1.0-alpha.5"), .orderedAscending)
+        XCTAssertEqual(compare("0.1.0-alpha.4-rc1", "0.1.0-alpha.5-rc1"), .orderedAscending)
+        XCTAssertEqual(compare("0.1.0-alpha.3", "0.1.0-alpha.4-rc1"), .orderedAscending)
+        XCTAssertEqual(compare("0.1.0-alpha.4-rc1", "0.1.0-alpha.4-rc1"), .orderedSame)
+        XCTAssertEqual(compare("0.1.0-alpha.4", "0.1.0-alpha.4"), .orderedSame)
+        // A plain `-rc<N>` after the release numbers is a rehearsal too (scripts/appcast-ci.sh stops at -rc<number>).
+        XCTAssertEqual(compare("0.1.0-rc1", "0.1.0"), .orderedAscending)
+        XCTAssertEqual(compare("0.1.0-rc2", "0.1.0-rc10"), .orderedAscending, "rc numbers compare as numbers")
+        // The existing SemVer cases (#757 D16) keep their answers.
+        XCTAssertEqual(compare("0.1.0", "0.1.0-alpha.2"), .orderedDescending)
+        XCTAssertEqual(compare("0.1.0-alpha.2", "0.1.0"), .orderedAscending)
+        XCTAssertEqual(compare("0.1.0-alpha.2", "0.1.0-alpha.10"), .orderedAscending)
+        XCTAssertEqual(compare("0.1.0+7", "0.1.0+9"), .orderedSame)
+        let installed = SetupNeed.decide(record: .version("0.1.0-alpha.4"), bundleVersion: "0.1.0-alpha.4-rc1", hasBundledProgram: true)
+        XCTAssertEqual(installed, .notNeeded, "a rehearsal is not an update to its release")
+        let rehearsal = SetupNeed.decide(record: .version("0.1.0-alpha.4-rc1"), bundleVersion: "0.1.0-alpha.4", hasBundledProgram: true)
+        XCTAssertEqual(rehearsal, .finishUpdating, "the release finishes its rehearsal")
+    }
+
     func testWithoutABundledProgramTheScreenIsNeverOffered() {
         // A build run from the command line (no .app) must not pop a setup screen on its developer.
         XCTAssertEqual(SetupNeed.decide(record: .missing, bundleVersion: "0.1.0", hasBundledProgram: false), .notNeeded)
