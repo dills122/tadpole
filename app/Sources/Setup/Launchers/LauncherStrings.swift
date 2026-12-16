@@ -23,6 +23,8 @@ public enum LauncherStrings: String, CaseIterable, Sendable {
     case labelDetails = "Details for {name}"
     case othersTitle = "Other programs"
     case othersSummary = "{count} · not set up from here"
+    case oneNote = "1 note"
+    case notes = "{count} notes"
     case otherNotSupported = "Found, not supported yet."
 
     // MARK: Row details

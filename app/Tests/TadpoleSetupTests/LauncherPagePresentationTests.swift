@@ -158,6 +158,54 @@ final class LauncherPagePresentationTests: XCTestCase {
         XCTAssertEqual(plain.detailsTitle, "Details")
     }
 
+    // MARK: Review of #872 (codex P2s)
+
+    func testARecordedSetUpKeepsItsUndoAfterTheProgramIsRemovedOrMovedInsideAnApp() throws {
+        let wired = #"{"mechanism": "path_line", "file": "~/.zprofile", "set_up_at": "2026-12-10T14:00:00Z", "relaunch_required": false}"#
+        let json = """
+        {"service_running": true, "launchers": [
+          {"id": "cursor", "name": "Cursor", "supported": true, "installed": false, "installed_as": null, "running": false,
+           "state": "not_installed", "state_text": "Not installed", "relaunch_required": false, "wired": \(wired), "seen_within_7_days": false},
+          {"id": "codex_cli", "name": "Codex (terminal)", "supported": true, "installed": true, "installed_as": "inside_app",
+           "running": false, "state": "used_through_app", "state_text": "Used through the ChatGPT app", "relaunch_required": false,
+           "wired": \(wired), "seen_within_7_days": false}]}
+        """
+        let p = try page([], json)
+        XCTAssertTrue(p.rows.isEmpty)
+        for id in ["cursor", "codex_cli"] {
+            let line = try XCTUnwrap(p.others.first { $0.id == id }, id)
+            XCTAssertEqual(line.actions, [.undo], "\(id): the set up can still be undone (checklist 2.6)")
+            XCTAssertEqual(line.details, ["Set up by Tadpole with one line in ~/.zprofile."], id)
+        }
+        // Without a record there is nothing to undo and nothing to show.
+        let plain = try page()
+        XCTAssertTrue(plain.others.allSatisfy { $0.actions.isEmpty && $0.details.isEmpty })
+    }
+
+    func testAWarningFoldedUnderOtherProgramsMarksTheFoldedLine() throws {
+        XCTAssertEqual(try page().othersNotes, 0)
+        XCTAssertNil(try page().othersNotesTitle)
+        let cursorMissed = LauncherSeen(id: "cursor", name: "Cursor", label: "Not seen in 7 days", detail: Self.missedDetail, isCovered: false)
+        let p = try page(Self.seen + [cursorMissed])
+        let line = try XCTUnwrap(p.others.first { $0.id == "cursor" })
+        XCTAssertTrue(line.warns)
+        XCTAssertTrue(line.text.contains("assume it bypasses Tadpole"), "the warning is kept word for word inside")
+        XCTAssertEqual(p.othersNotes, 1)
+        XCTAssertEqual(p.othersNotesTitle, "1 note")
+        let covered = LauncherSeen(id: "cursor", name: "Cursor", label: "Seen using Tadpole", detail: "x", isCovered: true)
+        XCTAssertEqual(try page(Self.seen + [covered]).othersNotes, 0, "covered is not a warning")
+    }
+
+    func testWhenTheListCannotBeReadTheServicesRowsStayWithoutButtons() {
+        let p = LauncherPagePresentation.make(list: nil, seen: Self.seen)
+        XCTAssertEqual(Set(p.rows.map(\.id)), ["orchestrator", "claude_cli", "codex_desktop"])
+        XCTAssertTrue(p.rows.allSatisfy { $0.primary == nil && $0.detailActions.isEmpty }, "no set up without the program's list")
+        XCTAssertEqual(p.rows.first { $0.id == "claude_cli" }?.line, Self.missedDetail, "the bypass warning stays on screen")
+        XCTAssertEqual(p.rows.first?.id, "claude_cli", "not covered first")
+        XCTAssertTrue(p.others.isEmpty)
+        XCTAssertNil(p.serviceLine)
+    }
+
     func testTheServiceBeingDownStaysOnTheList() throws {
         let json = #"{"service_running": false, "launchers": []}"#
         XCTAssertEqual(try page([], json).serviceLine, LauncherStrings.serviceDown.text)

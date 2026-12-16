@@ -40,8 +40,11 @@ public final class LaunchersModel: MutatingFlow {
     public var presentation: LaunchersPresentation? { list.map { LaunchersPresentation.make(list: $0, showAll: false) } }
 
     /// The page's one list: each program once, with what the service saw (`seen`, from the coverage explanation).
+    /// Before the first read answers there is no page; when it failed, the page still shows what the service saw.
     public func page(seen: [LauncherSeen]) -> LauncherPagePresentation? {
-        list.map { LauncherPagePresentation.make(list: $0, seen: seen) }
+        if let list { return LauncherPagePresentation.make(list: list, seen: seen) }
+        guard problem != nil, !seen.isEmpty else { return nil }
+        return LauncherPagePresentation.make(list: nil, seen: seen)
     }
 
     public func detailsOpen(_ id: String) -> Bool { openDetails.contains(id) }

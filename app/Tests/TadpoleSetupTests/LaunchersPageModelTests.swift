@@ -44,6 +44,17 @@ final class LaunchersPageModelTests: XCTestCase {
         XCTAssertEqual(page.rows.first { $0.id == "claude_desktop" }?.primary, .setUp)
     }
 
+    func testAFailedFirstReadStillShowsWhatTheServiceSaw() async throws {
+        let model = LaunchersModel(runner: FakeRunner([.success(SetupRunOutput(exitCode: 1, stdout: "not json", stderr: ""))]))
+        await model.refresh()
+        XCTAssertNotNil(model.problem, "the read error is said")
+        XCTAssertNil(model.list)
+        let page = try XCTUnwrap(model.page(seen: LauncherPagePresentationTests.seen))
+        XCTAssertEqual(page.rows.count, 3)
+        XCTAssertTrue(page.rows.allSatisfy { $0.primary == nil })
+        XCTAssertNil(model.page(seen: []), "nothing seen and nothing read: the error alone")
+    }
+
     func testNoPageBeforeTheListIsRead() {
         XCTAssertNil(LaunchersModel(runner: FakeRunner([])).page(seen: []))
     }

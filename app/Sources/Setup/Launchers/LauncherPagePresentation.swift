@@ -57,11 +57,18 @@ public struct LauncherPageRow: Equatable, Sendable, Identifiable {
 }
 
 /// A program Tadpole cannot set up from this page: not installed, inside another app, or not supported yet. Folded
-/// under "Other programs" (owner answer L5: hidden unless asked for).
+/// under "Other programs" (owner answer L5: hidden unless asked for). A set up Tadpole recorded keeps its note and its
+/// Undo… here, so it can still be undone after the program is removed (checklist 2.6).
 public struct LauncherOtherLine: Equatable, Sendable, Identifiable {
     public let id: String
     public let name: String
     public let text: String
+    /// The record of a set up ("Set up by Tadpole with one line in ~/.zprofile."), word for word.
+    public let details: [String]
+    /// Undo… when Tadpole recorded a set up for it; nothing else can be done from here.
+    public let actions: [LauncherAction]
+    /// The service said it is not covered: the folded "Other programs" line carries a marker.
+    public let warns: Bool
 }
 
 /// The Launchers page's one list: a pure function of `launchers list --all --json` and of what the service saw.
@@ -77,9 +84,23 @@ public struct LauncherPagePresentation: Equatable, Sendable {
 
     public var othersSummary: String { LauncherStrings.othersSummary.filled(["count": "\(others.count)"]) }
 
-    public static func make(list: LauncherList, seen: [LauncherSeen]) -> LauncherPagePresentation {
-        let offersReview = list.shellPlanVersion == 1
-        let base = LaunchersPresentation.make(list: list, showAll: true)
+    /// How many folded "Other programs" lines hide a warning; the folded line says so.
+    public var othersNotes: Int { others.filter(\.warns).count }
+
+    /// "1 note" or "2 notes", nil when nothing folded there is a warning.
+    public var othersNotesTitle: String? {
+        switch othersNotes {
+        case 0: return nil
+        case 1: return LauncherStrings.oneNote.text
+        default: return LauncherStrings.notes.filled(["count": "\(othersNotes)"])
+        }
+    }
+
+    /// `list` nil: the program's list could not be read, so only what the service saw is shown, without buttons, under
+    /// the read error (checklist 6.5: the coverage warnings are not dropped with the list).
+    public static func make(list: LauncherList?, seen: [LauncherSeen]) -> LauncherPagePresentation {
+        let offersReview = list?.shellPlanVersion == 1
+        let base = list.map { LaunchersPresentation.make(list: $0, showAll: true) }
         var seenById: [String: LauncherSeen] = [:]
         for line in seen where seenById[line.id] == nil { seenById[line.id] = line }
 
@@ -87,19 +108,19 @@ public struct LauncherPagePresentation: Equatable, Sendable {
         var others: [LauncherOtherLine] = []
         var listed: Set<String> = []
 
-        for item in list.launchers where listed.insert(item.id).inserted {
-            let words = base.rows.first { $0.id == item.id }
+        for item in list?.launchers ?? [] where listed.insert(item.id).inserted {
+            guard let words = base?.rows.first(where: { $0.id == item.id }) else { continue }
             if !item.installed {
-                others.append(other(item, LauncherStrings.detailNotInstalled.text, seen: seenById[item.id]))
+                others.append(other(item, LauncherStrings.detailNotInstalled.text, words: words, seen: seenById[item.id]))
             } else if item.state == .usedThroughApp || item.installedAs == "inside_app" {
                 let text = "\(LaunchersPresentation.status(item)) \(LauncherStrings.detailInsideApp.text)"
-                others.append(other(item, text, seen: seenById[item.id]))
-            } else if let words {
+                others.append(other(item, text, words: words, seen: seenById[item.id]))
+            } else {
                 rows.append(row(item, words: words, seen: seenById[item.id], offersReview: offersReview))
             }
         }
-        for item in list.foundNotSupported where item.installed && listed.insert(item.id).inserted {
-            others.append(other(item, LauncherStrings.otherNotSupported.text, seen: seenById[item.id]))
+        for item in list?.foundNotSupported ?? [] where item.installed && listed.insert(item.id).inserted {
+            others.append(other(item, LauncherStrings.otherNotSupported.text, words: nil, seen: seenById[item.id]))
         }
         // A program the service saw that `launchers list` does not name: still one row, with what the service said.
         for line in seen where listed.insert(line.id).inserted {
@@ -109,7 +130,7 @@ public struct LauncherPagePresentation: Equatable, Sendable {
         }
         // Programs that need a step first, then those not covered, then the rest; the program's own order within each.
         let ordered = rows.enumerated().sorted { ($0.element.order, $0.offset) < ($1.element.order, $1.offset) }.map(\.element.row)
-        return LauncherPagePresentation(rows: ordered, others: others, serviceLine: base.serviceLine)
+        return LauncherPagePresentation(rows: ordered, others: others, serviceLine: base?.serviceLine)
     }
 
     static func needsStep(_ state: LauncherState) -> Bool {
@@ -157,7 +178,11 @@ public struct LauncherPagePresentation: Equatable, Sendable {
             : StatusDescriptor(seen.label, symbol: "exclamationmark.triangle", tone: .caution, style: .chip)
     }
 
-    private static func other(_ item: LauncherItem, _ text: String, seen: LauncherSeen?) -> LauncherOtherLine {
-        LauncherOtherLine(id: item.id, name: item.name, text: seen.map { "\(text) \($0.label): \($0.detail)" } ?? text)
+    private static func other(_ item: LauncherItem, _ text: String, words: LauncherRowPresentation?, seen: LauncherSeen?)
+        -> LauncherOtherLine {
+        LauncherOtherLine(
+            id: item.id, name: item.name, text: seen.map { "\(text) \($0.label): \($0.detail)" } ?? text,
+            details: words?.wiredNote.map { [$0] } ?? [], actions: words?.actions ?? [],
+            warns: seen.map { !$0.isCovered } ?? false)
     }
 }

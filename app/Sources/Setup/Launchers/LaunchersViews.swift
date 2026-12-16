@@ -45,10 +45,9 @@ public struct LaunchersSectionView: View {
                 }
                 if !page.others.isEmpty {
                     DisclosureGroup(isExpanded: disclosure(LauncherPagePresentation.othersDisclosure)) {
-                        VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                             ForEach(page.others) { line in
-                                Text("\(line.name): \(line.text)").uiExplanation().textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                LauncherOtherLineView(line: line, enabled: !model.isOpen) { model.perform($0, id: line.id) }
                             }
                         }
                         .padding(.top, UISpacing.scale[0])
@@ -56,6 +55,10 @@ public struct LaunchersSectionView: View {
                         HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
                             Text(LauncherStrings.othersTitle.text).font(UIType.font(.body).weight(.medium))
                             Text(page.othersSummary).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint)
+                            // A warning folded here is marked on the folded line (never colour alone).
+                            if let notes = page.othersNotesTitle {
+                                UIToneLabel(notes, symbol: "exclamationmark.triangle", tone: .caution, font: UIType.font(.subheadline))
+                            }
                         }
                         .accessibilityElement(children: .combine)
                     }
@@ -71,6 +74,39 @@ public struct LaunchersSectionView: View {
 
     private func disclosure(_ id: String) -> Binding<Bool> {
         Binding(get: { model.detailsOpen(id) }, set: { model.setDetails(id, open: $0) })
+    }
+}
+
+/// One program under "Other programs": its name and what it is, the record of a set up Tadpole made for it, and Undo…
+/// when there is one (it still opens the same dry-run sheet).
+struct LauncherOtherLineView: View {
+    let line: LauncherOtherLine
+    let enabled: Bool
+    let perform: (LauncherAction) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+            HStack(alignment: .firstTextBaseline, spacing: UISpacing.scale[0]) {
+                if line.warns {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(StatusTone.caution.color).accessibilityHidden(true)
+                }
+                Text("\(line.name): \(line.text)").uiExplanation().textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(Array(line.details.enumerated()), id: \.offset) { _, sentence in
+                Text(sentence).uiExplanation().textSelection(.enabled)
+            }
+            if !line.actions.isEmpty {
+                HStack(spacing: UISpacing.betweenRows) {
+                    ForEach(line.actions, id: \.self) { action in
+                        Button(action.title) { perform(action) }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .disabled(!enabled)
+                            .accessibilityLabel(action.accessibilityLabel(line.name))
+                    }
+                }
+            }
+        }
     }
 }
 
