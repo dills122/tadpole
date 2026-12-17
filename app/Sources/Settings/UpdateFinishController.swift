@@ -112,7 +112,7 @@ public final class UpdateFinishController: UpdateFinishing {
     /// this one (review of #912). A look that cannot be read is shown (S12, with Copy Report and the Terminal route),
     /// never swallowed.
     private func look() async {
-        switch verifier.check(bundle: bundle) {
+        switch await checkBundle() {
         case .unsignedBuild:
             terminalOnly = true
             phase = nil
@@ -222,7 +222,7 @@ public final class UpdateFinishController: UpdateFinishing {
             return
         }
         let helpers: [String: String]
-        switch verifier.check(bundle: bundle) {
+        switch await checkBundle() {
         case .unsignedBuild:
             terminalOnly = true
             phase = nil
@@ -263,7 +263,7 @@ public final class UpdateFinishController: UpdateFinishing {
         let doc = SetupReplyDocument.parse(output.stdout)
         switch job {
         case .finish: await interpretFinish(doc, job: job, helpers: helpers)
-        case .replace: interpretReplace(doc, helpers: helpers)
+        case .replace: await interpretReplace(doc, helpers: helpers)
         case .retire: await interpretRetire(doc)
         case .goBack: interpretGoBack(doc)
         }
@@ -309,7 +309,7 @@ public final class UpdateFinishController: UpdateFinishing {
         let reason = finish.reason ?? Words.noReason
         switch finish.result {
         case .done:
-            if let mismatch = InstalledProgramsCheck.mismatch(home: home, helpers: helpers) {
+            if let mismatch = await afterCheck(helpers) {
                 phase = .failedStuck(reason: "\(Words.afterCheck) (\(mismatch)).", old: finish.from)
             } else {
                 retriesUsed = 0
@@ -348,12 +348,12 @@ public final class UpdateFinishController: UpdateFinishing {
         return UpdateFinishContract.phase(for: finish, gitChoices: offeredGits, missingGit: pinnedGit())
     }
 
-    private func interpretReplace(_ doc: SetupReplyDocument?, helpers: [String: String]) {
+    private func interpretReplace(_ doc: SetupReplyDocument?, helpers: [String: String]) async {
         guard let doc, doc.outcome == "done" || doc.outcome == "nothing_to_do" else {
             phase = .failedStuck(reason: doc?.firstProblem ?? Words.noAnswer, old: lastFrom)
             return
         }
-        if let mismatch = InstalledProgramsCheck.mismatch(home: home, helpers: helpers) {
+        if let mismatch = await afterCheck(helpers) {
             phase = .failedStuck(reason: "\(Words.afterCheck) (\(mismatch)).", old: lastFrom)
         } else {
             phase = .done(version: doc.update?.to ?? "")
@@ -384,6 +384,19 @@ public final class UpdateFinishController: UpdateFinishing {
         }
         unsavedHold = nil
         phase = .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: doc.version))
+    }
+
+    /// The strict bundle check hashes the whole bundle: it runs on a thread of its own (`BlockingWork`), never on the
+    /// main actor, so the app keeps drawing while it checks (review of #912).
+    private func checkBundle() async -> BundleCheck {
+        let verifier = self.verifier, bundle = self.bundle
+        return await BlockingWork.run { verifier.check(bundle: bundle) }
+    }
+
+    /// The after-check reads and hashes the installed programs: off the main actor too.
+    private func afterCheck(_ helpers: [String: String]) async -> String? {
+        let home = self.home
+        return await BlockingWork.run { InstalledProgramsCheck.mismatch(home: home, helpers: helpers) }
     }
 
     /// Try again after a rollback whose hold was not saved: write the hold the command line would have written.

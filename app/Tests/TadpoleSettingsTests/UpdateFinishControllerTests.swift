@@ -179,6 +179,27 @@ final class UpdateFinishControllerTests: XCTestCase {
         XCTAssertFalse(c.terminalOnly)
     }
 
+    /// Review of #912: the strict check hashes the whole bundle. It runs off the main actor, at launch and before a run,
+    /// so the app keeps drawing meanwhile.
+    func testTheBundleCheckNeverRunsOnTheMainThread() async {
+        final class Threads: @unchecked Sendable {
+            private let lock = NSLock()
+            private var seen: [Bool] = []  // Protected by `lock`.
+            func add(_ main: Bool) { lock.withLock { seen.append(main) } }
+            var all: [Bool] { lock.withLock { seen } }
+        }
+        let threads = Threads()
+        let helpers = self.helpers
+        let runner = ScriptedRunner([Self.look(), Self.finish("done")])
+        let c = UpdateFinishController(
+            bundle: bundle, home: home, runner: runner,
+            verifier: FixedVerifier(answer: { threads.add(Thread.isMainThread); return .verified(helpers: helpers) }),
+            appBusy: { false }, sleeper: { _ in }, copy: { _ in })
+        await launched(c)
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+        XCTAssertEqual(threads.all, [false, false], "the look's check and the finish's check, both off the main thread")
+    }
+
     func testADeveloperBuildNeverFinishesByItself() async {
         let (c, runner) = make([Self.look()], check: .unsignedBuild)
         await launched(c)
