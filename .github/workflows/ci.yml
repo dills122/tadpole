@@ -383,13 +383,13 @@ jobs:
   # `rust` and `swift` are required when their flag is true AND the macOS jobs are on (mac=true:
   # not a plain pull request); on a plain PR they must be `skipped`.
   #
-  # A job that was `cancelled` before it started a step is "never got a runner" (starved), not a
+  # A job cancelled without a runner or started steps (sometimes `abandoned` in needs) has no
   # test result. Three outcomes, none of which turns a failure into a pass for release.yml (it
   # reads the `rust` and `swift` check runs themselves, scripts/ci-mac-gate.sh):
   #   - superseded (push to main only): a NEWER main push took the job's slot in its concurrency
   #     group. The job asks GitHub to cancel its own run, so the commit shows cancelled, not red,
   #     and `ci-retry.yml` ignores it. If the cancel does not land the job still exits non-zero.
-  #   - starved on attempt 1: red, so `ci-retry.yml` re-runs the cancelled jobs once.
+  #   - starved on attempt 1: red. `ci-retry.yml` can retry attempts 1 through 3.
   #   - starved on attempt 2 or later: INFRA. The job exits 0 with a warning and a summary that
   #     say the macOS tests did NOT run. It is not a test failure and not a pass: the `rust` /
   #     `swift` check runs stay `cancelled`, and a release is refused until they are green.
@@ -432,6 +432,7 @@ jobs:
           fail=0
           other=0
           cancelled_mac=""
+          stale_mac=""
           if [ "$MAC" != true ] && [ "$MAC" != false ]; then
             echo "::error::unexpected mac output: '$MAC'"
             exit 1
@@ -463,11 +464,10 @@ jobs:
               rust) [ "${STALE_RUST:-}" = true ] && stale=true ;;
               swift) [ "${STALE_SWIFT:-}" = true ] && stale=true ;;
               esac
-              if [ "$want" = success ] && { [ "$result" = cancelled ] || { [ "$result" = skipped ] && [ "$stale" = true ]; }; }; then
-                # Cancelled, or skipped because a newer push already held the slot (`changes`,
-                # scripts/ci-newer-slot.sh). Annotated below, once it is known whether a newer push
-                # superseded it.
+              if [ "$want" = success ] && { [ "$result" = cancelled ] || [ "$result" = abandoned ]; }; then
                 cancelled_mac="$cancelled_mac $name"
+              elif [ "$want" = success ] && [ "$result" = skipped ] && [ "$stale" = true ]; then
+                stale_mac="$stale_mac $name"
               else
                 echo "::error::$name was '$result', expected $want (flag $flag)"
                 other=1
@@ -475,15 +475,33 @@ jobs:
             fi
           done
           if [ "$fail" != 0 ]; then
-            # Superseded? Only a push to main, only when the sole problem is a cancelled macOS job,
-            # and only on positive evidence: a newer CI push run on main whose job of the same name
-            # was not skipped. No evidence (API error, no newer run, a docs-only newer run that
-            # skipped macOS) is an ordinary red check: a starved job, which ci-retry.yml may retry.
-            if [ "$other" = 0 ] && [ -n "$cancelled_mac" ] && [ "${EVENT_NAME:-}" = push ] && [ "${REF:-}" = refs/heads/main ]; then
+            # needs can say abandoned where the jobs API says cancelled. Require
+            # one matching row for THIS attempt, no runner and no started step.
+            # Keep this checkout-free check aligned with ci-retry-decision.sh.
+            if [ "$other" = 0 ] && [ -n "$cancelled_mac" ]; then
+              jobs_now="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT:-1}/jobs?per_page=100" 2>/dev/null)" || jobs_now=""
+              for name in $cancelled_mac; do
+                if ! jq -e --arg n "$name" '
+                  [.jobs[] | select(.name == $n)] | length == 1 and (.[0] |
+                    .conclusion == "cancelled"
+                    and has("runner_name") and (.runner_name == "" or .runner_name == null)
+                    and has("runner_id") and (.runner_id == 0 or .runner_id == null)
+                    and (.steps | type == "array")
+                    and all(.steps[]; .status == "queued" and has("started_at") and .started_at == null and .conclusion == null))
+                ' <<<"$jobs_now" >/dev/null 2>&1; then
+                  echo "::error::$name started or its cancellation without a runner could not be verified"
+                  other=1
+                fi
+              done
+            fi
+            [ "$other" = 0 ] || exit 1
+            # Supersession requires positive evidence for each affected slot.
+            affected="$cancelled_mac$stale_mac"
+            if [ "${EVENT_NAME:-}" = push ] && [ "${REF:-}" = refs/heads/main ]; then
               newer="$(gh api "repos/${REPO}/actions/runs?branch=main&event=push&per_page=30" 2>/dev/null |
                 jq -r --argjson n "${RUN_NUMBER:-0}" '[.workflow_runs[] | select(.name == "CI" and .run_number > $n)] | sort_by(.run_number) | reverse | .[0:5][] | "\(.id) \(.head_sha)"' 2>/dev/null)" || newer=""
               by=""
-              for name in $cancelled_mac; do
+              for name in $affected; do
                 took=""
                 while read -r id sha; do
                   [ -n "$id" ] || continue
@@ -501,7 +519,7 @@ jobs:
                 by="$took"
               done
               if [ -n "$by" ]; then
-                echo "::notice::superseded by $by: the macOS job(s)$cancelled_mac of this commit were replaced by a newer push to main; cancelling this run (not a failure of this commit)"
+                echo "::notice::superseded by $by: the macOS job(s)$affected of this commit were replaced by a newer push to main; cancelling this run (not a failure of this commit)"
                 gh run cancel "$RUN_ID" --repo "$REPO" || true
                 # The cancel ends this job. If it does not, stay red: never success.
                 sleep "${SUPERSEDE_WAIT:-90}"
@@ -509,36 +527,20 @@ jobs:
                 exit 1
               fi
             fi
-            # Never got a runner? Only a job with no started step is "starved"; one cancelled
-            # after it started (its timeout, a hand cancel) is a real result. The jobs API of
-            # THIS attempt says which. No answer is "started": fail closed, stay red.
-            starved_all=0
-            if [ "$other" = 0 ] && [ -n "$cancelled_mac" ]; then
-              starved_all=1
-              jobs_now="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT:-1}/jobs?per_page=100" 2>/dev/null)" || jobs_now=""
-              for name in $cancelled_mac; do
-                steps_started="$(printf '%s' "$jobs_now" | jq -r --arg n "$name" '[.jobs[] | select(.name == $n) | [.steps[]? | select(.started_at != null)] | length] | max // 1' 2>/dev/null)" || steps_started=1
-                [ "${steps_started:-1}" = 0 ] || starved_all=0
-              done
+            if [ -n "$stale_mac" ]; then
+              echo "::error::Skipped macOS job(s)$stale_mac without confirmation of a newer push"
+              exit 1
             fi
-            # INFRA: starved again after the one automatic retry (ci-retry.yml). Not a test
-            # failure and not a pass: the tests did not run, and the rust/swift check runs stay
-            # `cancelled`, which release.yml refuses (scripts/ci-mac-gate.sh).
-            if [ "$starved_all" = 1 ] && [ "${RUN_ATTEMPT:-1}" -ge 2 ] 2>/dev/null; then
-              msg="INFRA: the macOS job(s)$cancelled_mac never got a runner, again after the automatic retry. The macOS tests did NOT run for this commit. This is a runner-pool outage, not a test failure. Start the CI workflow again on main when the pool is back (gh workflow run ci.yml --ref main)."
+            # Leave the actual checks cancelled so the strict release gate refuses INFRA.
+            msg="INFRA: the macOS job(s)$cancelled_mac never got a runner on attempt ${RUN_ATTEMPT:-1}. The affected macOS tests did NOT run. This is a runner-pool outage, not a test failure."
+            if [ "${RUN_ATTEMPT:-1}" -ge 2 ] 2>/dev/null; then
               echo "::warning::$msg"
               if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
                 printf '### macOS tier: INFRA (not run)\n\n%s\n' "$msg" >>"$GITHUB_STEP_SUMMARY"
               fi
               exit 0
             fi
-            for name in $cancelled_mac; do
-              if [ "$starved_all" = 1 ]; then
-                echo "::error::$name never got a macOS runner (starved, attempt ${RUN_ATTEMPT:-1}); ci-retry.yml re-runs it once, then this is reported as INFRA, not as a test failure"
-              else
-                echo "::error::$name was 'cancelled' after it started, or the run could not be read (timed out or cancelled by hand): a real result, not retried"
-              fi
-            done
+            echo "::error::$msg Eligible runs can retry up to three times."
             exit 1
           fi
           echo "mac OK (rust=$RUST_FLAG swift=$SWIFT_FLAG mac=$MAC)"
