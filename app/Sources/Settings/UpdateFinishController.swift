@@ -274,7 +274,7 @@ public final class UpdateFinishController: UpdateFinishing {
             phase = lookSawPending ? .done(version: finish.to) : nil
         case .refusedRetryable:
             if retriesUsed < Self.retryDelays.count {
-                phase = .waiting(Self.waitReason(finish.retryReason))
+                phase = .waiting(UpdateFinishContract.waitReason(finish.retryReason))
                 let delay = Self.retryDelays[retriesUsed]
                 retriesUsed += 1
                 schedule(after: delay, job)
@@ -282,11 +282,9 @@ public final class UpdateFinishController: UpdateFinishing {
                 phase = .needsAttention(UpdateAttention(kind: .repeatedFailure, reason: reason))
             }
         case .refusedNeedsDecision:
-            phase = attention(finish, reason: reason)
+            phase = attention(finish)
         case .failedBeforeReplace:
-            phase = finish.serviceRestarted
-                ? .failedRolledBack(reason: reason, old: finish.from)
-                : .failedStuck(reason: reason, old: finish.from)
+            phase = UpdateFinishContract.phase(for: finish)
         case .failedAfterReplace:
             // One automatic Try Again: the engine finishes a half-done run (#494). Then S12.
             if !retriedAfterReplace {
@@ -298,27 +296,10 @@ public final class UpdateFinishController: UpdateFinishing {
         }
     }
 
-    private func attention(_ finish: FinishResult, reason: String) -> UpdateFinishPhase? {
-        switch finish.needsAttentionKind {
-        case "changed_outside_tadpole":
-            return .needsAttention(UpdateAttention(kind: .changedOutsideTadpole, reason: reason))
-        case "held_after_rollback":
-            return .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: finish.from))
-        case "downgrade":
-            return .needsAttention(UpdateAttention(kind: .downgrade, installed: finish.from))
-        case "pinned_git_missing":
-            offeredGits = gitCandidates()
-            return .needsAttention(UpdateAttention(
-                kind: .pinnedGitMissing, missingGit: pinnedGit(), gitChoices: offeredGits, reason: reason))
-        case "kept_version_blocks":
-            return .needsAttention(UpdateAttention(kind: .keptVersionBlocks, old: finish.from, reason: reason))
-        case "not_set_up":
-            // First setup is the Set Up screen's job, not the finish's.
-            return nil
-        default:
-            // `other` (a refusal with nothing changed, such as preflight): the previous programs still run (S11).
-            return .failedRolledBack(reason: reason, old: finish.from)
-        }
+    /// A result a person must decide on: the shared mapping, with the Gits found offered for a missing pin.
+    private func attention(_ finish: FinishResult) -> UpdateFinishPhase? {
+        if finish.needsAttentionKind == "pinned_git_missing" { offeredGits = gitCandidates() }
+        return UpdateFinishContract.phase(for: finish, gitChoices: offeredGits, missingGit: pinnedGit())
     }
 
     private func interpretReplace(_ doc: SetupReplyDocument?, helpers: [String: String]) {
@@ -349,15 +330,6 @@ public final class UpdateFinishController: UpdateFinishing {
         }
         lastFrom = doc.version ?? lastFrom
         phase = .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: doc.version))
-    }
-
-    static func waitReason(_ raw: String?) -> UpdateWaitReason {
-        switch raw {
-        case "worktree_being_created": return .worktreeBeingCreated
-        case "another_setup_running": return .anotherSetup
-        case "service_did_not_stop": return .serviceStopping
-        default: return .other
-        }
     }
 
     /// The text Copy Report puts on the clipboard: the command, its exit status and what it printed, with the home
@@ -399,5 +371,29 @@ public enum GitChoices {
             if parts.count == 2, parts[0] == "real_git", !parts[1].isEmpty { return parts[1] }
         }
         return nil
+    }
+}
+
+/// Where the Terminal line still shows, now that the finish runs by itself (#909: decision 2 retires the banner and the
+/// self-opening page; decision 5 keeps the Terminal line one more release, behind Settings' and About's Finish
+/// Updating…, and as the only route for a build that cannot finish by itself).
+public enum TerminalFinishRoute {
+    /// Nothing can finish by itself here: no finish controller (a build run from the command line), or a developer build
+    /// signed ad hoc.
+    @MainActor
+    public static func onlyRoute(_ finishing: UpdateFinishing) -> Bool {
+        if finishing is NoUpdateFinishing { return true }
+        return (finishing as? UpdateFinishController)?.terminalOnly ?? false
+    }
+
+    /// Finish Updating… (the Terminal guide) is offered: as the only route, or while a finish needs the person or failed.
+    /// Never while it runs, waits or is done: the sidebar footer is the update's one home then.
+    @MainActor
+    public static func offered(_ finishing: UpdateFinishing) -> Bool {
+        if onlyRoute(finishing) { return true }
+        switch finishing.phase {
+        case .needsAttention?, .failedRolledBack?, .failedStuck?: return true
+        case .finishing?, .waiting?, .done?, nil: return false
+        }
     }
 }

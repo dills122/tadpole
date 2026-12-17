@@ -237,9 +237,9 @@ final class UpdateFinishControllerTests: XCTestCase {
         await c.settled()
         XCTAssertEqual(phases, [.waiting(.anotherSetup)])
         XCTAssertEqual(c.phase, .done(version: "1.3.0"))
-        XCTAssertEqual(UpdateFinishController.waitReason("worktree_being_created"), .worktreeBeingCreated)
-        XCTAssertEqual(UpdateFinishController.waitReason("service_did_not_stop"), .serviceStopping)
-        XCTAssertEqual(UpdateFinishController.waitReason("app_did_not_quit"), .other)
+        XCTAssertEqual(UpdateFinishContract.waitReason("worktree_being_created"), .worktreeBeingCreated)
+        XCTAssertEqual(UpdateFinishContract.waitReason("service_did_not_stop"), .serviceStopping)
+        XCTAssertEqual(UpdateFinishContract.waitReason("app_did_not_quit"), .other)
     }
 
     func testAFailureAfterReplacingIsRetriedOnceThenStuck() async {
@@ -394,5 +394,39 @@ final class UpdateFinishControllerTests: XCTestCase {
         XCTAssertTrue(copied[0].hasPrefix("tadpole --json setup --yes --keep-app --upgrade-only"), copied[0])
         XCTAssertFalse(copied[0].contains(home), "the home folder is shown as ~")
         XCTAssertTrue(copied[0].contains("~/.tadpole"))
+    }
+}
+
+/// Where the Terminal line still shows (#909 decisions 2 and 5).
+@MainActor
+final class TerminalFinishRouteTests: XCTestCase {
+    func testTheTerminalLineShowsOnlyWhereTheFinishCannotRunOrNeedsThePerson() {
+        let scripted = ScriptedUpdateFinishing()
+        XCTAssertFalse(TerminalFinishRoute.onlyRoute(scripted))
+        for (phase, offered) in [
+            (nil, false),
+            (.finishing(step: 1, of: 3), false),
+            (.waiting(.anotherSetup), false),
+            (.done(version: "5"), false),
+            (.needsAttention(UpdateAttention(kind: .downgrade)), true),
+            (.failedRolledBack(reason: "R", old: nil), true),
+            (.failedStuck(reason: "R", old: nil), true),
+        ] as [(UpdateFinishPhase?, Bool)] {
+            scripted.phase = phase
+            XCTAssertEqual(TerminalFinishRoute.offered(scripted), offered, String(describing: phase))
+        }
+    }
+
+    func testADeveloperBuildKeepsTheTerminalAsItsOnlyRoute() async {
+        let runner = UpdateFinishControllerTests.ScriptedRunner([UpdateFinishControllerTests.look()])
+        let c = UpdateFinishController(
+            bundle: URL(fileURLWithPath: "/A.app"), home: "/nonexistent", runner: runner,
+            verifier: UpdateFinishControllerTests.FixedVerifier(answer: { .unsignedBuild }), appBusy: { false },
+            sleeper: { _ in }, copy: { _ in })
+        XCTAssertFalse(TerminalFinishRoute.onlyRoute(c))
+        c.launch()
+        await c.settled()
+        XCTAssertTrue(TerminalFinishRoute.onlyRoute(c))
+        XCTAssertTrue(TerminalFinishRoute.offered(c))
     }
 }

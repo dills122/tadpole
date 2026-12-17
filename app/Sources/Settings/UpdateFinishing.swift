@@ -65,7 +65,7 @@ public final class NoUpdateFinishing: UpdateFinishing {
     public func perform(_ action: UpdateFinishAction) {}
 }
 
-/// A stand-in finish for tests and previews, driven by the preview-only reader `UpdateFinishContract`. It runs nothing; it
+/// A stand-in finish for tests and previews, driven by `UpdateFinishContract` (the real contract). It runs nothing; it
 /// records the choices it was given. Never used by the app itself.
 @MainActor
 @Observable
@@ -86,77 +86,73 @@ public final class ScriptedUpdateFinishing: UpdateFinishing {
     }
 }
 
-/// PREVIEW-ONLY: a reader for tests and previews (`ScriptedUpdateFinishing`), written from treepool-578's early draft
-/// (`update-finish-design.md` section 4.3). It does NOT match the agreed contract (`docs/design/finish-updating.md`
-/// section 13). The real parser belongs to the finish controller in #909 PR 3, which replaces this type; the app never uses
-/// it (coordination with treepool-578, 2026-12-17).
-///
-/// - Progress, one per line on stderr: `{"event":"step","n":3,"of":6,"id":"binaries","state":"started|done|failed|skipped"}`
-///   and `{"event":"waiting","for":"service_stop","seconds":4}`.
-/// - The final report: `{"outcome":"done|refused_retryable|refused_needs_decision|failed_before_replace|failed_after_replace",
-///   "needs_attention_kind":"…","to":"0.1.0-alpha.5","from":"0.1.0-alpha.4","reason":"…"}`.
+/// How the finish run's output becomes a phase: the command-line contract of `docs/design/finish-updating.md` section 13,
+/// read with `FinishEvent` and `SetupReplyDocument` (`UpdateFinishRun.swift`). `UpdateFinishController` uses the same
+/// mapping for the results it does not retry itself, and `ScriptedUpdateFinishing` replays lines with it.
 public enum UpdateFinishContract {
-    struct Line: Decodable {
-        let event: String?
-        let n: Int?
-        let of: Int?
-        let state: String?
-        let waitingFor: String?
-        let outcome: String?
-        let needsAttentionKind: String?
-        let to: String?
-        let from: String?
-        let reason: String?
-
-        enum CodingKeys: String, CodingKey {
-            case event, n, of, state, outcome, to, from, reason
-            case waitingFor = "for"
-            case needsAttentionKind = "needs_attention_kind"
-        }
-    }
-
-    /// The phase after `line`, or nil when the line changes nothing (unreadable, or an event that moves nothing).
+    /// The phase after one line of output: a progress event (stderr) or the final report (stdout). Nil when the line
+    /// changes nothing (unreadable, an event that moves nothing, or a result with nothing to show).
     public static func phase(after current: UpdateFinishPhase?, line: String) -> UpdateFinishPhase? {
-        guard let data = line.data(using: .utf8), let l = try? JSONDecoder().decode(Line.self, from: data) else { return nil }
-        if let outcome = l.outcome { return report(outcome, l) }
-        switch l.event {
-        case "step":
-            guard let n = l.n, let of = l.of, of > 0 else { return nil }
-            return .finishing(step: n, of: of)
-        case "waiting":
-            return .waiting(waitReason(l.waitingFor))
-        default:
-            return nil
+        if let event = FinishEvent.parse(line) {
+            switch event {
+            case .plan(let of): return .finishing(step: 0, of: of)
+            case .step(let n, let of, _, let state) where state == "started": return .finishing(step: n, of: of)
+            case .step, .waiting: return nil
+            }
+        }
+        guard let finish = SetupReplyDocument.parse(line)?.finish else { return nil }
+        return phase(for: finish)
+    }
+
+    /// The phase a finished run's result means, before any automatic retry (the controller owns those).
+    /// `pinned_git_missing` carries the Gits a person may choose from and the one that is gone.
+    public static func phase(for finish: FinishResult, gitChoices: [String] = [], missingGit: String? = nil) -> UpdateFinishPhase? {
+        let reason = finish.reason ?? "The update did not finish."
+        switch finish.result {
+        case .done: return .done(version: finish.to)
+        case .upToDate: return nil
+        case .refusedRetryable: return .waiting(waitReason(finish.retryReason))
+        case .failedBeforeReplace:
+            // Nothing was replaced; the old service runs again only when setup could start it.
+            return finish.serviceRestarted
+                ? .failedRolledBack(reason: reason, old: finish.from) : .failedStuck(reason: reason, old: finish.from)
+        case .failedAfterReplace: return .failedStuck(reason: reason, old: finish.from)
+        case .refusedNeedsDecision:
+            switch finish.needsAttentionKind.flatMap(attentionKind) {
+            case .changedOutsideTadpole?: return .needsAttention(UpdateAttention(kind: .changedOutsideTadpole, reason: reason))
+            case .heldAfterRollback?: return .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: finish.from))
+            case .downgrade?: return .needsAttention(UpdateAttention(kind: .downgrade, installed: finish.from))
+            case .keptVersionBlocks?:
+                return .needsAttention(UpdateAttention(kind: .keptVersionBlocks, old: finish.from, reason: reason))
+            case .pinnedGitMissing?:
+                return .needsAttention(UpdateAttention(
+                    kind: .pinnedGitMissing, missingGit: missingGit, gitChoices: gitChoices, reason: reason))
+            case .bundleCheckFailed?, .repeatedFailure?:
+                // The app's own kinds; the command line never sends them.
+                return .failedRolledBack(reason: reason, old: finish.from)
+            case nil:
+                // `not_set_up`: first setup is the Set Up screen's job (the record is missing), not an update state.
+                if finish.needsAttentionKind == "not_set_up" { return nil }
+                // `other` (a refusal with nothing changed, such as preflight): the previous programs still run (S11).
+                return .failedRolledBack(reason: reason, old: finish.from)
+            }
         }
     }
 
-    static func report(_ outcome: String, _ l: Line) -> UpdateFinishPhase? {
-        let reason = l.reason ?? "The update did not finish."
-        switch outcome {
-        case "done": return .done(version: l.to ?? "")
-        case "refused_retryable": return .waiting(waitReason(l.waitingFor))
-        case "refused_needs_decision":
-            guard let kind = l.needsAttentionKind.flatMap(attentionKind) else { return nil }
-            return .needsAttention(UpdateAttention(kind: kind, installed: l.from, old: l.from, reason: l.reason))
-        case "failed_before_replace": return .failedRolledBack(reason: reason, old: l.from)
-        case "failed_after_replace": return .failedStuck(reason: reason, old: l.from)
-        default: return nil
-        }
-    }
-
-    /// The CLI's snake_case kinds (`changed_outside_tadpole`) and this app's names.
+    /// The command line's snake_case kinds (`changed_outside_tadpole`) and this app's names. `not_set_up` and `other`
+    /// have none.
     static func attentionKind(_ raw: String) -> UpdateAttention.Kind? {
         let camel = raw.split(separator: "_").enumerated()
             .map { $0.offset == 0 ? String($0.element) : $0.element.prefix(1).uppercased() + $0.element.dropFirst() }.joined()
         return UpdateAttention.Kind(rawValue: camel)
     }
 
+    /// The command line's `retry_reason` (section 13.3).
     static func waitReason(_ raw: String?) -> UpdateWaitReason {
         switch raw {
-        case "worktree_creation", "freeze": return .worktreeBeingCreated
-        case "lock": return .anotherSetup
-        case "service_stop": return .serviceStopping
-        case "work_in_app": return .workInApp
+        case "worktree_being_created": return .worktreeBeingCreated
+        case "another_setup_running": return .anotherSetup
+        case "service_did_not_stop": return .serviceStopping
         default: return .other
         }
     }

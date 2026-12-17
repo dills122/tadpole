@@ -93,8 +93,9 @@ struct MainSectionContent: View {
         if let held = model.updateHeldNotice {
             InlineBanner(tone: .neutral, message: held)
         }
-        // The app is newer than the programs it set up (item #348): the banner shows until the update is finished.
-        if model.setup.updatePending {
+        // The app is newer than the programs it set up (item #348). Since #909 the finish runs by itself and the sidebar
+        // footer shows it; this banner stays only where nothing can finish by itself (an ad hoc build).
+        if model.showsFinishUpdatingBanner {
             FinishUpdatingBanner(model: model.setup, open: { model.openFinishGuide() })
         }
     }
