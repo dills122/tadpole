@@ -1159,15 +1159,13 @@ mod tests {
 
     use super::*;
     use crate::backend::StorageBackend;
-    use crate::clone::backend::tests::{created, raw, snapshot, Fx};
+    use crate::clone::backend::tests::{compare_plain_git, created, Fx};
     use crate::clone::backend::{CloneBackend, CreateOptions, PathRepoResolver, Publication};
     use crate::clone::journal::RecordState;
     use crate::clone::journal::{
         read_op_record, scan_op_records, state_dir, write_op_record, Anchors,
     };
-    use crate::types::{
-        CommitId, Coverage, CreateRequest, JournalState, PendingReason, RepoId, Target, ViewHandle,
-    };
+    use crate::types::{Coverage, JournalState, PendingReason};
     use std::fs;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
@@ -1177,86 +1175,9 @@ mod tests {
     const A: &str = "src/a.txt";
     const B: &str = "src/b.txt";
 
-    /// The fixture seen from any process: paths only.
-    struct Ctx {
-        root: PathBuf,
-        home: PathBuf,
-        main: PathBuf,
-        commit: CommitId,
-    }
-
-    impl Ctx {
-        fn of(fx: &Fx) -> Ctx {
-            Ctx::open(&fx.root)
-        }
-
-        fn open(root: &Path) -> Ctx {
-            let root = root.canonicalize().unwrap();
-            let (home, main) = (root.join("home"), root.join("main"));
-            let commit = CommitId::new(raw(&home, &main, &["rev-parse", "HEAD"]));
-            Ctx {
-                root,
-                home,
-                main,
-                commit,
-            }
-        }
-
-        fn git(&self) -> Git {
-            Git::new().scrubbed(&self.home)
-        }
-
-        fn backend(&self, mode: Publication) -> CloneBackend {
-            CloneBackend::new(Arc::new(PathRepoResolver::with_git(self.git())))
-                .with_git(self.git())
-                .with_publication(mode)
-        }
-
-        fn repo(&self) -> RepoId {
-            RepoId::new(self.main.to_string_lossy())
-        }
-
-        fn wt(&self, name: &str) -> PathBuf {
-            self.root.join("wts").join(name)
-        }
-
-        fn req(&self, name: &str) -> CreateRequest {
-            CreateRequest {
-                repo: self.repo(),
-                worktree_path: self.wt(name),
-                target: Target::Detached(self.commit.clone()),
-            }
-        }
-
-        fn branch_req(&self, name: &str, branch: &str) -> CreateRequest {
-            CreateRequest {
-                target: Target::NewBranch {
-                    name: branch.to_owned(),
-                    at: self.commit.clone(),
-                },
-                ..self.req(name)
-            }
-        }
-
-        fn common(&self) -> PathBuf {
-            self.main.join(".git")
-        }
-
-        fn g(&self, cwd: &Path, args: &[&str]) -> String {
-            raw(&self.home, cwd, args)
-        }
-
-        fn listed(&self) -> Vec<PathBuf> {
-            self.git()
-                .worktree_list(&self.main)
-                .unwrap()
-                .into_iter()
-                .map(|w| w.path)
-                .collect()
-        }
-
+    impl Fx {
         fn records(&self) -> Vec<String> {
-            let dir = self.common().join("tadpole/ops");
+            let dir = self.common_dir().join("tadpole/ops");
             let mut v: Vec<String> = fs::read_dir(dir)
                 .map(|rd| {
                     rd.flatten()
@@ -1266,14 +1187,6 @@ mod tests {
                 .unwrap_or_default();
             v.sort();
             v
-        }
-
-        fn view(&self, name: &str) -> ViewHandle {
-            ViewHandle {
-                backend: self.backend(Publication::InPlace).id(),
-                repo: self.repo(),
-                path: self.wt(name),
-            }
         }
 
         /// The hidden tree of an unfinished hidden creation, if any.
@@ -1286,11 +1199,7 @@ mod tests {
         }
 
         fn journal_lines(&self) -> Vec<String> {
-            fs::read_to_string(self.common().join("tadpole/journal.log"))
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_owned)
-                .collect()
+            self.journal_text().lines().map(str::to_owned).collect()
         }
     }
 
@@ -1325,14 +1234,14 @@ mod tests {
             return;
         };
         let p: Vec<&str> = spec.split(';').collect();
-        let ctx = Ctx::open(Path::new(p[0]));
+        let ctx = Fx::reopen(Path::new(p[0]));
         match p[1] {
             "create" => {
                 let (name, step, when) = (p[2], p[3].to_owned(), p[4]);
-                let b = ctx.backend(mode_of(p[5]));
+                let b = ctx.backend_with(mode_of(p[5]));
                 let req = match p.get(6) {
-                    Some(branch) => ctx.branch_req(name, branch),
-                    None => ctx.req(name),
+                    Some(branch) => ctx.branch(name, branch),
+                    None => ctx.detached(name),
                 };
                 let at = move |s: &str| {
                     if s == step {
@@ -1370,7 +1279,7 @@ mod tests {
         );
     }
 
-    fn kill_create(ctx: &Ctx, name: &str, step: &str, when: &str, mode: Publication) {
+    fn kill_create(ctx: &Fx, name: &str, step: &str, when: &str, mode: Publication) {
         killed(format!(
             "{};create;{name};{step};{when};{}",
             ctx.root.display(),
@@ -1379,8 +1288,8 @@ mod tests {
     }
 
     /// The journal's operation: the last entry's id.
-    fn last_op(ctx: &Ctx, b: &CloneBackend) -> OpId {
-        b.journal(&ctx.repo())
+    fn last_op(ctx: &Fx, b: &CloneBackend) -> OpId {
+        b.journal(&ctx.repo_id())
             .unwrap()
             .entries()
             .unwrap()
@@ -1390,7 +1299,7 @@ mod tests {
             .clone()
     }
 
-    fn last_entry(ctx: &Ctx, op: &OpId) -> (String, JournalState) {
+    fn last_entry(ctx: &Fx, op: &OpId) -> (String, JournalState) {
         let lines = ctx.journal_lines();
         let l = lines
             .iter()
@@ -1408,37 +1317,12 @@ mod tests {
     }
 
     /// Same bytes, modes, names, index and status as plain Git.
-    fn assert_plain_git(ctx: &Ctx, dir: &Path) {
+    fn assert_plain_git(ctx: &Fx, dir: &Path) {
         let plain = ctx.root.join(format!(
             "plain-{}",
             dir.file_name().unwrap().to_string_lossy()
         ));
-        ctx.g(
-            &ctx.main,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--detach",
-                plain.to_str().unwrap(),
-                ctx.commit.as_str(),
-            ],
-        );
-        assert_eq!(
-            snapshot(dir),
-            snapshot(&plain),
-            "tree differs from plain Git"
-        );
-        assert_eq!(
-            ctx.g(dir, &["ls-files", "-s"]),
-            ctx.g(&plain, &["ls-files", "-s"]),
-            "index differs from plain Git"
-        );
-        assert_eq!(
-            ctx.g(dir, &["status", "--porcelain=v1"]),
-            ctx.g(&plain, &["status", "--porcelain=v1"]),
-            "status differs from plain Git"
-        );
+        compare_plain_git(ctx, dir, &plain);
         // Not left registered: the comparison tree is ours.
         ctx.g(
             &ctx.main,
@@ -1446,7 +1330,7 @@ mod tests {
         );
     }
 
-    fn no_scaffolding(ctx: &Ctx) {
+    fn no_scaffolding(ctx: &Fx) {
         assert_eq!(
             ctx.records(),
             Vec::<String>::new(),
@@ -1483,9 +1367,9 @@ mod tests {
             for when in ["inside", "between"] {
                 let tag = format!("{} {step}/{when}", mode_word(mode));
                 let fx = Fx::new("s8-matrix");
-                let ctx = Ctx::of(&fx);
+                let ctx = Fx::reopen(&fx.root);
                 kill_create(&ctx, "killed", step, when, mode);
-                let b = ctx.backend(mode);
+                let b = ctx.backend_with(mode);
                 let op = last_op(&ctx, &b);
                 let (last_step, last_state) = last_entry(&ctx, &op);
                 assert_eq!(last_step, step, "{tag}");
@@ -1500,14 +1384,14 @@ mod tests {
                 );
 
                 // Restart twice.
-                let r1 = b.recover_repo(&ctx.repo()).unwrap();
-                let r2 = b.recover_repo(&ctx.repo()).unwrap();
+                let r1 = b.recover_repo(&ctx.repo_id()).unwrap();
+                let r2 = b.recover_repo(&ctx.repo_id()).unwrap();
                 assert_eq!(
                     r1.report, r2.report,
                     "{tag}: second restart changes nothing"
                 );
                 assert!(r2.handled.is_empty(), "{tag}: {:?}", r2.handled);
-                let r3 = b.recover_repo(&ctx.repo()).unwrap();
+                let r3 = b.recover_repo(&ctx.repo_id()).unwrap();
                 assert_eq!(r2, r3, "{tag}");
 
                 let path = ctx.wt("killed");
@@ -1527,7 +1411,7 @@ mod tests {
                     assert_eq!(ctx.listed().len(), 1, "{tag}: no registration");
                     no_scaffolding(&ctx);
                     let v = created(
-                        b.create(&ctx.req("killed"), &CreateOptions::default())
+                        b.create(&ctx.detached("killed"), &CreateOptions::default())
                             .unwrap(),
                     );
                     assert_eq!(b.inspect(&v).unwrap().coverage, Coverage::Managed, "{tag}");
@@ -1567,12 +1451,12 @@ mod tests {
                     "{tag}"
                 );
                 // The trait-level report agrees.
-                let j = b.journal(&ctx.repo()).unwrap();
+                let j = b.journal(&ctx.repo_id()).unwrap();
                 assert_eq!(b.recover(&j).unwrap(), r1.report, "{tag}");
                 // A retry is refused, never a second registration.
                 assert!(
                     matches!(
-                        b.create(&ctx.req("killed"), &CreateOptions::default()),
+                        b.create(&ctx.detached("killed"), &CreateOptions::default()),
                         Err(crate::types::BackendError::PathExists { .. })
                     ),
                     "{tag}"
@@ -1596,7 +1480,7 @@ mod tests {
     fn a_branch_creation_killed_midway_recovers_with_one_registration_and_one_branch() {
         for step in ["register", "stage", "fill", "move"] {
             let fx = Fx::new("s8-branch");
-            let ctx = Ctx::of(&fx);
+            let ctx = Fx::reopen(&fx.root);
             let mode = if step == "move" {
                 Publication::Hidden
             } else {
@@ -1607,9 +1491,9 @@ mod tests {
                 ctx.root.display(),
                 mode_word(mode)
             ));
-            let b = ctx.backend(mode);
+            let b = ctx.backend_with(mode);
             let op = last_op(&ctx, &b);
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert_eq!(r.report.completed, vec![op], "{step}: {r:?}");
             assert_eq!(ctx.listed().len(), 2, "{step}");
             assert_eq!(
@@ -1623,10 +1507,7 @@ mod tests {
                 1
             );
             assert!(matches!(
-                b.create(
-                    &ctx.branch_req("other", "feat/one"),
-                    &CreateOptions::default()
-                ),
+                b.create(&ctx.branch("other", "feat/one"), &CreateOptions::default()),
                 Err(crate::types::BackendError::BranchInUse { .. })
             ));
         }
@@ -1642,7 +1523,7 @@ mod tests {
             for branch in [None, Some("feat/late")] {
                 let tag = format!("{} {branch:?}", mode_word(mode));
                 let fx = Fx::new("s8-registered");
-                let ctx = Ctx::of(&fx);
+                let ctx = Fx::reopen(&fx.root);
                 let spec = format!(
                     "{};create;killed;registered;inside;{}{}",
                     ctx.root.display(),
@@ -1650,7 +1531,7 @@ mod tests {
                     branch.map(|b| format!(";{b}")).unwrap_or_default()
                 );
                 killed(spec);
-                let b = ctx.backend(mode);
+                let b = ctx.backend_with(mode);
                 let op = last_op(&ctx, &b);
                 assert_eq!(
                     last_entry(&ctx, &op),
@@ -1663,14 +1544,14 @@ mod tests {
                     ctx.listed()
                 );
                 // `doctor` can see it without the service.
-                let seen = unfinished_creations(&ctx.common());
+                let seen = unfinished_creations(&ctx.common_dir());
                 assert_eq!(seen.len(), 1, "{tag}: {seen:?}");
                 assert_eq!(seen[0].op_id, op, "{tag}");
                 assert_eq!(seen[0].worktree, ctx.wt("killed"), "{tag}");
 
                 // The next creation in this repository settles it first.
                 let settled = b
-                    .settle_unfinished(&ctx.repo())
+                    .settle_unfinished(&ctx.repo_id())
                     .unwrap()
                     .expect("there was something to settle");
                 assert_eq!(
@@ -1678,7 +1559,7 @@ mod tests {
                     vec![op.clone()],
                     "{tag}: {settled:?}"
                 );
-                assert!(unfinished_creations(&ctx.common()).is_empty(), "{tag}");
+                assert!(unfinished_creations(&ctx.common_dir()).is_empty(), "{tag}");
                 assert_eq!(ctx.listed().len(), 2, "{tag}");
                 assert_eq!(
                     ctx.g(&ctx.wt("killed"), &["status", "--porcelain"]),
@@ -1694,7 +1575,10 @@ mod tests {
                 ctx.g(&ctx.main, &["worktree", "list", "--porcelain"]);
                 ctx.g(&ctx.main, &["fsck", "--no-dangling"]);
                 // Nothing left to settle: a second call is one directory read.
-                assert!(b.settle_unfinished(&ctx.repo()).unwrap().is_none(), "{tag}");
+                assert!(
+                    b.settle_unfinished(&ctx.repo_id()).unwrap().is_none(),
+                    "{tag}"
+                );
             }
         }
     }
@@ -1702,9 +1586,9 @@ mod tests {
     #[test]
     fn a_creation_that_is_still_running_is_not_unfinished() {
         let fx = Fx::new("s8-running");
-        let ctx = Ctx::of(&fx);
-        let b = ctx.backend(Publication::InPlace);
-        let common = ctx.common();
+        let ctx = Fx::reopen(&fx.root);
+        let b = ctx.backend_with(Publication::InPlace);
+        let common = ctx.common_dir();
         let seen = std::sync::Mutex::new(None);
         let seen = std::sync::Arc::new(seen);
         let (c2, s2) = (common.clone(), seen.clone());
@@ -1714,7 +1598,7 @@ mod tests {
             }
         }));
         let _ = b
-            .create(&ctx.req("alive"), &CreateOptions::default())
+            .create(&ctx.detached("alive"), &CreateOptions::default())
             .unwrap();
         assert_eq!(*seen.lock().unwrap(), Some(Vec::new()));
         assert!(unfinished_creations(&common).is_empty());
@@ -1750,9 +1634,9 @@ mod tests {
     #[test]
     fn an_edit_saved_before_recovery_is_kept_and_reported_until_the_owner_resolves_it() {
         let fx = Fx::new("s8-edit");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
         let path = ctx.wt("killed");
         let edit = b"my edit, saved by an editor\n";
@@ -1760,7 +1644,7 @@ mod tests {
         let journal_before = ctx.journal_lines();
 
         for _ in 0..2 {
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert_eq!(r.report.needs_attention, vec![op.clone()], "{r:?}");
             assert_eq!(reported(&r, &op), Reason::Preserved(vec![PathBuf::from(B)]));
             assert_eq!(
@@ -1791,7 +1675,7 @@ mod tests {
             .unwrap();
         assert!(committed.status.success());
         save_atomically(&path.join(B), &committed.stdout);
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(r.report.completed, vec![op.clone()], "{r:?}");
         assert_plain_git(&ctx, &path);
         no_scaffolding(&ctx);
@@ -1800,9 +1684,9 @@ mod tests {
     #[test]
     fn a_staged_change_saved_before_recovery_is_never_reset() {
         let fx = Fx::new("s8-staged");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
         let path = ctx.wt("killed");
         fs::write(path.join("new.txt"), b"staged by a client\n").unwrap();
@@ -1812,7 +1696,7 @@ mod tests {
         let admin = PathBuf::from(admin.trim().strip_prefix("gitdir: ").unwrap());
         let index = fs::read(admin.join("index")).unwrap();
         for _ in 0..2 {
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert_eq!(reported(&r, &op), Reason::StagedChange, "{r:?}");
             assert_eq!(
                 fs::read(admin.join("index")).unwrap(),
@@ -1829,15 +1713,15 @@ mod tests {
     #[test]
     fn an_edit_made_after_the_tree_was_complete_is_kept_and_the_creation_finishes() {
         let fx = Fx::new("s8-late-edit");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "refresh", "inside", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
         let path = ctx.wt("killed");
         fs::write(path.join(B), b"edited after fill\n").unwrap();
         remove_index_lock_as_git_says(&path);
         ctx.g(&path, &["add", B]);
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(r.report.completed, vec![op], "{r:?}");
         assert_eq!(fs::read(path.join(B)).unwrap(), b"edited after fill\n");
         assert_eq!(
@@ -1853,9 +1737,9 @@ mod tests {
     #[test]
     fn a_half_written_file_is_never_overwritten_or_guessed_complete() {
         let fx = Fx::new("s8-torn");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "fill", "inside", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
         let path = ctx.wt("killed");
         let whole = fs::read(ctx.main.join(A)).unwrap();
@@ -1863,7 +1747,7 @@ mod tests {
         fs::create_dir_all(path.join("src")).unwrap();
         fs::write(path.join(A), torn).unwrap();
         for _ in 0..2 {
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert_eq!(reported(&r, &op), Reason::Preserved(vec![PathBuf::from(A)]));
             assert_eq!(fs::read(path.join(A)).unwrap(), torn);
         }
@@ -1872,21 +1756,21 @@ mod tests {
     #[test]
     fn a_stale_index_lock_is_reported_not_removed() {
         let fx = Fx::new("s8-lock");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
-        let lock = ctx.common().join("worktrees/killed/index.lock");
+        let lock = ctx.common_dir().join("worktrees/killed/index.lock");
         fs::write(&lock, b"someone's lock").unwrap();
         for _ in 0..2 {
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert_eq!(reported(&r, &op), Reason::IndexLocked);
             assert_eq!(fs::read(&lock).unwrap(), b"someone's lock");
         }
     }
 
     /// The tree an unfinished creation is building: the hidden one, or the final name.
-    fn building(ctx: &Ctx, name: &str, mode: Publication) -> PathBuf {
+    fn building(ctx: &Fx, name: &str, mode: Publication) -> PathBuf {
         match mode {
             Publication::Hidden => ctx.hidden_tree(name).expect("hidden tree"),
             Publication::InPlace => ctx.wt(name),
@@ -1904,21 +1788,21 @@ mod tests {
             for step in ["register", "stage", "fill", "refresh"] {
                 let tag = format!("{} {step}", mode_word(mode));
                 let fx = Fx::new("s8-guard");
-                let ctx = Ctx::of(&fx);
+                let ctx = Fx::reopen(&fx.root);
                 killed(format!(
                     "{};create;killed;{step};between;{};feat/guard",
                     ctx.root.display(),
                     mode_word(mode)
                 ));
-                let b = ctx.backend(mode);
+                let b = ctx.backend_with(mode);
                 let op = last_op(&ctx, &b);
                 let tree = building(&ctx, "killed", mode);
                 crate::clone::backend::tests::assert_guarded(&fx, &tree, &tag);
-                let seen = unfinished_creations(&ctx.common());
+                let seen = unfinished_creations(&ctx.common_dir());
                 assert_eq!(seen.len(), 1, "{tag}: doctor lists it: {seen:?}");
                 assert_eq!(seen[0].op_id, op, "{tag}");
 
-                let r = b.settle_unfinished(&ctx.repo()).unwrap().unwrap();
+                let r = b.settle_unfinished(&ctx.repo_id()).unwrap().unwrap();
                 assert_eq!(r.report.completed, vec![op.clone()], "{tag}: {r:?}");
                 let path = ctx.wt("killed");
                 let admin = git_dir_of(&path).unwrap();
@@ -1932,7 +1816,7 @@ mod tests {
                     .collect();
                 assert!(private.is_empty(), "{tag}: {private:?}");
                 assert_plain_git(&ctx, &path);
-                assert!(unfinished_creations(&ctx.common()).is_empty(), "{tag}");
+                assert!(unfinished_creations(&ctx.common_dir()).is_empty(), "{tag}");
                 // The finished worktree takes commits like any other.
                 ctx.g(&path, &["commit", "-q", "--allow-empty", "-m", "works"]);
             }
@@ -1941,7 +1825,7 @@ mod tests {
 
     /// Takes the guard away as Git's own message suggests and commits: the
     /// commit records a tree with every file deleted, as in issue #629.
-    fn commit_over_the_guard(ctx: &Ctx, tree: &Path) {
+    fn commit_over_the_guard(ctx: &Fx, tree: &Path) {
         let admin = git_dir_of(tree).unwrap();
         fs::remove_file(admin.join("index.lock")).unwrap();
         ctx.g(tree, &["commit", "-q", "-m", "oops-all-deleted"]);
@@ -1955,18 +1839,18 @@ mod tests {
         for legacy_record in [false, true] {
             let tag = format!("legacy record {legacy_record}");
             let fx = Fx::new("s8-moved");
-            let ctx = Ctx::of(&fx);
+            let ctx = Fx::reopen(&fx.root);
             killed(format!(
                 "{};create;killed;stage;between;in-place;feat/moved",
                 ctx.root.display()
             ));
-            let b = ctx.backend(Publication::InPlace);
+            let b = ctx.backend_with(Publication::InPlace);
             let op = last_op(&ctx, &b);
             let path = ctx.wt("killed");
             if legacy_record {
                 // A record an older build wrote names no commit: the worktree's
                 // own `ORIG_HEAD` (registration's soft reset) is the witness.
-                let file = ctx.common().join("tadpole/ops").join(op.as_str());
+                let file = ctx.common_dir().join("tadpole/ops").join(op.as_str());
                 let bytes = fs::read(&file).unwrap();
                 let key = b"commit\0";
                 let at = bytes
@@ -1985,13 +1869,13 @@ mod tests {
             let admin = git_dir_of(&path).unwrap();
             let index_before = fs::read(admin.join("index")).ok();
             for _ in 0..2 {
-                let r = b.settle_unfinished(&ctx.repo()).unwrap().unwrap();
+                let r = b.settle_unfinished(&ctx.repo_id()).unwrap().unwrap();
                 assert_eq!(reported(&r, &op), Reason::HeadMoved, "{tag}");
                 assert!(r.report.completed.is_empty(), "{tag}: {r:?}");
                 assert!(r.report.needs_attention.contains(&op), "{tag}");
-                let seen = unfinished_creations(&ctx.common());
+                let seen = unfinished_creations(&ctx.common_dir());
                 assert_eq!(seen.len(), 1, "{tag}: doctor still lists it");
-                assert!(!marked_by(&ctx.common(), &op), "{tag}: never marked");
+                assert!(!marked_by(&ctx.common_dir(), &op), "{tag}: never marked");
                 assert_eq!(
                     ctx.g(&ctx.main, &["rev-parse", "feat/moved"]),
                     moved,
@@ -2016,16 +1900,16 @@ mod tests {
     #[test]
     fn a_worktree_removed_outside_the_service_is_rolled_back_without_deleting_anything_else() {
         let fx = Fx::new("s8-removed");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
         let path = ctx.wt("killed");
         fs::remove_dir_all(&path).unwrap();
         // Something else in the same parent stays.
         fs::write(ctx.root.join("wts/neighbour.txt"), b"keep").unwrap();
         for _ in 0..2 {
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert_eq!(r.report.rolled_back, vec![op.clone()], "{r:?}");
             assert_eq!(
                 fs::read(ctx.root.join("wts/neighbour.txt")).unwrap(),
@@ -2036,7 +1920,7 @@ mod tests {
         // Git's own bookkeeping is Git's: prune, then the name is free again.
         ctx.g(&ctx.main, &["worktree", "prune"]);
         created(
-            b.create(&ctx.req("killed"), &CreateOptions::default())
+            b.create(&ctx.detached("killed"), &CreateOptions::default())
                 .unwrap(),
         );
     }
@@ -2047,9 +1931,9 @@ mod tests {
         // so the "no state directory" shortcut no longer applies to such a repository.
         // Recovery must still find nothing, change nothing and leave the file alone.
         let fx = Fx::new("s8-removals-only");
-        let ctx = Ctx::of(&fx);
-        let b = ctx.backend(Publication::InPlace);
-        let dir = state_dir(&ctx.common());
+        let ctx = Fx::reopen(&fx.root);
+        let b = ctx.backend_with(Publication::InPlace);
+        let dir = state_dir(&ctx.common_dir());
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("removals.log");
         std::fs::write(
@@ -2063,11 +1947,11 @@ mod tests {
         let before = std::fs::read(&log).unwrap();
         let paths_before = std::fs::read(&paths).unwrap();
         for _ in 0..2 {
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert!(r.handled.is_empty(), "{r:?}");
             assert_eq!(r.report, RecoveryReport::default(), "{r:?}");
         }
-        assert!(b.settle_unfinished(&ctx.repo()).unwrap().is_none());
+        assert!(b.settle_unfinished(&ctx.repo_id()).unwrap().is_none());
         assert_eq!(
             std::fs::read(&log).unwrap(),
             before,
@@ -2086,9 +1970,9 @@ mod tests {
         // Review focus 4: removal by plain Git while a creation is unfinished.
         for mode in [Publication::InPlace, Publication::Hidden] {
             let fx = Fx::new("s8-git-remove");
-            let ctx = Ctx::of(&fx);
+            let ctx = Fx::reopen(&fx.root);
             kill_create(&ctx, "killed", "fill", "between", mode);
-            let b = ctx.backend(mode);
+            let b = ctx.backend_with(mode);
             let op = last_op(&ctx, &b);
             let tree = match mode {
                 Publication::InPlace => ctx.wt("killed"),
@@ -2101,13 +1985,13 @@ mod tests {
                 &["worktree", "remove", "-f", "-f", tree.to_str().unwrap()],
             );
             for _ in 0..2 {
-                let r = b.recover_repo(&ctx.repo()).unwrap();
+                let r = b.recover_repo(&ctx.repo_id()).unwrap();
                 assert_eq!(r.report.rolled_back, vec![op.clone()], "{mode:?}: {r:?}");
             }
             assert_eq!(ctx.listed().len(), 1, "{mode:?}");
             no_scaffolding(&ctx);
             created(
-                b.create(&ctx.req("killed"), &CreateOptions::default())
+                b.create(&ctx.detached("killed"), &CreateOptions::default())
                     .unwrap(),
             );
         }
@@ -2116,14 +2000,14 @@ mod tests {
     #[test]
     fn a_missing_parent_may_be_an_offline_volume_and_is_never_a_deletion_cue() {
         let fx = Fx::new("s8-offline");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
         let wts = ctx.root.join("wts");
         let away = ctx.root.join("wts-away");
         fs::rename(&wts, &away).unwrap();
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(
             r.handled,
             vec![Handled {
@@ -2133,7 +2017,7 @@ mod tests {
         );
         assert_eq!(ctx.records(), vec![op.to_string()]);
         fs::rename(&away, &wts).unwrap();
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(r.report.completed, vec![op]);
     }
 
@@ -2144,11 +2028,11 @@ mod tests {
         // volume unmounted) and the record names another device than the one the
         // parent's path now sits on.
         let fx = Fx::new("s8-mountpoint");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
-        let common = ctx.common();
+        let common = ctx.common_dir();
         let RecordState::Known(rec) =
             read_op_record(&state_dir(&common).join("ops").join(op.as_str()))
         else {
@@ -2180,7 +2064,7 @@ mod tests {
         for volume in [Some(here.wrapping_add(1)), None] {
             rewrite(volume);
             for _ in 0..2 {
-                let r = b.recover_repo(&ctx.repo()).unwrap();
+                let r = b.recover_repo(&ctx.repo_id()).unwrap();
                 assert_eq!(
                     r.handled,
                     vec![Handled {
@@ -2200,7 +2084,7 @@ mod tests {
         // The volume is back: the creation is finished from the disk.
         rewrite(Some(here));
         fs::rename(&away, &path).unwrap();
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(r.report.completed, vec![op.clone()], "{r:?}");
         assert_eq!(
             b.inspect(&ctx.view("killed")).unwrap().coverage,
@@ -2212,16 +2096,16 @@ mod tests {
     #[test]
     fn a_hidden_tree_whose_move_was_cut_in_half_is_repaired_and_finished() {
         let fx = Fx::new("s8-halfmove");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "move", "inside", Publication::Hidden);
-        let b = ctx.backend(Publication::Hidden);
+        let b = ctx.backend_with(Publication::Hidden);
         let op = last_op(&ctx, &b);
         // `git worktree move` renames the directory first and fixes the links
         // after: stop between the two.
         let tree = ctx.hidden_tree("killed").unwrap();
         fs::rename(&tree, ctx.wt("killed")).unwrap();
         for _ in 0..2 {
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert_eq!(r.report.completed, vec![op.clone()], "{r:?}");
         }
         assert_eq!(ctx.listed().len(), 2);
@@ -2235,16 +2119,16 @@ mod tests {
     #[test]
     fn a_name_taken_during_a_hidden_build_is_kept_and_the_finished_tree_waits() {
         let fx = Fx::new("s8-taken");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "move", "inside", Publication::Hidden);
-        let b = ctx.backend(Publication::Hidden);
+        let b = ctx.backend_with(Publication::Hidden);
         let op = last_op(&ctx, &b);
         let final_path = ctx.wt("killed");
         fs::create_dir_all(&final_path).unwrap();
         fs::write(final_path.join("mine.txt"), b"someone else's").unwrap();
         let tree = ctx.hidden_tree("killed").unwrap();
         for _ in 0..2 {
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert_eq!(
                 reported(&r, &op),
                 Reason::Preserved(vec![final_path.clone()]),
@@ -2258,7 +2142,7 @@ mod tests {
         }
         // The owner moves their directory away; recovery then publishes.
         fs::remove_dir_all(&final_path).unwrap();
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(r.report.completed, vec![op]);
         assert_plain_git(&ctx, &final_path);
     }
@@ -2266,21 +2150,21 @@ mod tests {
     #[test]
     fn a_full_journal_during_recovery_is_an_error_and_the_retry_finishes() {
         let fx = Fx::new("s8-journal-full");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "fill", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
         // The next append (recovery closing the operation) hits a full volume.
         crate::clone::journal::seam::fail_append(0, 5);
         assert!(matches!(
-            b.recover_repo(&ctx.repo()),
+            b.recover_repo(&ctx.repo_id()),
             Err(crate::types::BackendError::NoSpace)
         ));
         // The operation is still visible, never reported complete.
         assert_eq!(ctx.records(), vec![op.to_string()]);
-        let j = b.journal(&ctx.repo()).unwrap();
+        let j = b.journal(&ctx.repo_id()).unwrap();
         assert_eq!(b.recover(&j).unwrap().needs_attention, vec![op.clone()]);
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(r.report.completed, vec![op]);
         assert_plain_git(&ctx, &ctx.wt("killed"));
         no_scaffolding(&ctx);
@@ -2289,13 +2173,13 @@ mod tests {
     #[test]
     fn two_recoveries_at_once_settle_the_operation_once() {
         let fx = Fx::new("s8-concurrent");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
         let results: Vec<Recovered> = std::thread::scope(|s| {
             let hs: Vec<_> = (0..3)
-                .map(|_| s.spawn(|| b.recover_repo(&ctx.repo()).unwrap()))
+                .map(|_| s.spawn(|| b.recover_repo(&ctx.repo_id()).unwrap()))
                 .collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
@@ -2320,13 +2204,13 @@ mod tests {
     #[test]
     fn a_creation_that_died_after_its_finish_body_is_closed_from_the_journal() {
         let fx = Fx::new("s8-finish-open");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "finish", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
         // Cut the last line: the marker is written and the record removed, but
         // `finish` was never journaled `Done`.
-        let journal = ctx.common().join("tadpole/journal.log");
+        let journal = ctx.common_dir().join("tadpole/journal.log");
         let text = fs::read_to_string(&journal).unwrap();
         let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
         fs::write(&journal, &text[..cut]).unwrap();
@@ -2334,9 +2218,9 @@ mod tests {
             last_entry(&ctx, &op),
             ("finish".to_owned(), JournalState::Intent)
         );
-        let j = b.journal(&ctx.repo()).unwrap();
+        let j = b.journal(&ctx.repo_id()).unwrap();
         assert_eq!(b.recover(&j).unwrap().needs_attention, vec![op.clone()]);
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(
             r.handled,
             vec![Handled {
@@ -2349,7 +2233,7 @@ mod tests {
             last_entry(&ctx, &op),
             ("finish".to_owned(), JournalState::Done)
         );
-        assert!(b.recover_repo(&ctx.repo()).unwrap().handled.is_empty());
+        assert!(b.recover_repo(&ctx.repo_id()).unwrap().handled.is_empty());
     }
 
     #[test]
@@ -2357,11 +2241,11 @@ mod tests {
         // #511: the same journal as above, but nothing on disk proves the tree was
         // finished: the managed marker is missing. That is reported, not completed.
         let fx = Fx::new("s8-finish-nomarker");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "finish", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
-        let journal = ctx.common().join("tadpole/journal.log");
+        let journal = ctx.common_dir().join("tadpole/journal.log");
         let text = fs::read_to_string(&journal).unwrap();
         let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
         fs::write(&journal, &text[..cut]).unwrap();
@@ -2369,7 +2253,7 @@ mod tests {
         fs::remove_file(admin.join(MARKER)).unwrap();
         let before = ctx.journal_lines();
 
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert!(
             matches!(
                 r.handled.as_slice(),
@@ -2407,9 +2291,9 @@ mod tests {
             ] {
                 let tag = format!("{} {point} commit {commit_first}", mode_word(mode));
                 let fx = Fx::new("s8-finish-body");
-                let ctx = Ctx::of(&fx);
+                let ctx = Fx::reopen(&fx.root);
                 kill_create(&ctx, "killed", point, "point", mode);
-                let b = ctx.backend(mode);
+                let b = ctx.backend_with(mode);
                 let op = last_op(&ctx, &b);
                 assert_eq!(ctx.records(), vec![op.to_string()], "{tag}: record kept");
                 let admin = git_dir_of(&ctx.wt("killed")).unwrap();
@@ -2428,7 +2312,7 @@ mod tests {
                 };
                 assert_eq!(last_entry(&ctx, &op), ("finish".to_owned(), want), "{tag}");
 
-                let r = b.recover_repo(&ctx.repo()).unwrap();
+                let r = b.recover_repo(&ctx.repo_id()).unwrap();
                 assert_eq!(
                     r.handled,
                     vec![Handled {
@@ -2439,7 +2323,7 @@ mod tests {
                 );
                 assert_eq!(r.report.completed, vec![op.clone()], "{tag}");
                 assert!(
-                    b.recover_repo(&ctx.repo()).unwrap().handled.is_empty(),
+                    b.recover_repo(&ctx.repo_id()).unwrap().handled.is_empty(),
                     "{tag}"
                 );
                 assert_eq!(
@@ -2447,7 +2331,7 @@ mod tests {
                     Coverage::Managed,
                     "{tag}"
                 );
-                assert!(unfinished_creations(&ctx.common()).is_empty(), "{tag}");
+                assert!(unfinished_creations(&ctx.common_dir()).is_empty(), "{tag}");
                 match users {
                     None => assert_plain_git(&ctx, &path),
                     Some(head) => {
@@ -2476,9 +2360,9 @@ mod tests {
             .as_nanos()
     }
 
-    fn fake_op(ctx: &Ctx, id: &str) -> OpId {
+    fn fake_op(ctx: &Fx, id: &str) -> OpId {
         let op = OpId::new(id);
-        let common = ctx.common();
+        let common = ctx.common_dir();
         crate::clone::journal::ensure_state_dirs(&common).unwrap();
         let wt = ctx.wt("never");
         let stage = ctx.root.join("wts").join(format!(".tadpole-stage-{id}"));
@@ -2501,13 +2385,13 @@ mod tests {
     #[test]
     fn an_operation_whose_owner_is_still_running_is_left_alone() {
         let fx = Fx::new("s8-alive");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
         // The process started before the operation did: it may be the owner.
         let op = fake_op(&ctx, &format!("{:x}-{:x}-0", sleeper.id(), now_nanos()));
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let before = (ctx.journal_lines(), ctx.records());
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         drop(sleeper);
         assert_eq!(
             r.handled,
@@ -2527,13 +2411,13 @@ mod tests {
     #[test]
     fn a_recycled_process_id_is_not_an_owner() {
         let fx = Fx::new("s8-recycled");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
         // The operation is older than the process that now holds its id.
         let op = fake_op(&ctx, &format!("{:x}-1-0", sleeper.id()));
         assert_eq!(owner_of(&op), Owner::Dead);
-        let b = ctx.backend(Publication::InPlace);
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let b = ctx.backend_with(Publication::InPlace);
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         drop(sleeper);
         assert_eq!(r.report.rolled_back, vec![op], "{r:?}");
     }
@@ -2544,8 +2428,8 @@ mod tests {
     #[test]
     fn a_leftover_temporary_record_is_not_unfinished_work_and_a_dead_owners_goes() {
         let fx = Fx::new("s8-tmp-record");
-        let ctx = Ctx::of(&fx);
-        let common = ctx.common();
+        let ctx = Fx::reopen(&fx.root);
+        let common = ctx.common_dir();
         crate::clone::journal::ensure_state_dirs(&common).unwrap();
         let ops = state_dir(&common).join("ops");
         let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
@@ -2554,9 +2438,9 @@ mod tests {
         let live = ops.join(format!(".tmp-{:x}-{:x}-0", sleeper.id(), now_nanos()));
         fs::write(&dead, b"worktree\0").unwrap();
         fs::write(&live, b"worktree\0").unwrap();
-        let b = ctx.backend(Publication::InPlace);
-        let settled = b.settle_unfinished(&ctx.repo());
-        let r = b.recover_repo(&ctx.repo());
+        let b = ctx.backend_with(Publication::InPlace);
+        let settled = b.settle_unfinished(&ctx.repo_id());
+        let r = b.recover_repo(&ctx.repo_id());
         let live_kept = live.exists();
         drop(sleeper);
         assert!(matches!(settled, Ok(None)), "{settled:?}");
@@ -2572,7 +2456,7 @@ mod tests {
     #[test]
     fn a_folder_git_does_not_list_at_our_name_is_reported_and_nothing_is_touched() {
         let fx = Fx::new("s8-unregistered");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         // This process, not in the operation: a dead owner.
         let op = fake_op(&ctx, &format!("{:x}-1-0", std::process::id()));
         let theirs = ctx.wt("never");
@@ -2580,8 +2464,8 @@ mod tests {
         fs::write(theirs.join("notes.txt"), "theirs").unwrap();
         let before = (ctx.journal_lines(), ctx.records());
         let r = ctx
-            .backend(Publication::InPlace)
-            .recover_repo(&ctx.repo())
+            .backend_with(Publication::InPlace)
+            .recover_repo(&ctx.repo_id())
             .unwrap();
         assert_eq!(
             r.handled,
@@ -2657,8 +2541,8 @@ mod tests {
     #[test]
     fn an_operation_running_in_this_process_is_never_recovered_under_it() {
         let fx = Fx::new("s8-active");
-        let ctx = Ctx::of(&fx);
-        let b = Arc::new(ctx.backend(Publication::InPlace));
+        let ctx = Fx::reopen(&fx.root);
+        let b = Arc::new(ctx.backend_with(Publication::InPlace));
         let (reached_tx, reached_rx) = std::sync::mpsc::channel::<()>();
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let (reached_tx, go_rx) = (
@@ -2680,11 +2564,12 @@ mod tests {
             }
         }
         std::thread::scope(|scope| {
-            let creating = scope.spawn(|| b.create(&ctx.req("busy"), &CreateOptions::default()));
+            let creating =
+                scope.spawn(|| b.create(&ctx.detached("busy"), &CreateOptions::default()));
             reached_rx.recv().unwrap();
             let release = Release(go_tx.clone());
             let before = (ctx.journal_lines(), ctx.records());
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert_eq!(r.handled.len(), 1, "{r:?}");
             assert_eq!(
                 r.handled[0].action,
@@ -2694,7 +2579,7 @@ mod tests {
             drop(release);
             created(creating.join().unwrap().unwrap());
         });
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert!(r.handled.is_empty(), "{r:?}");
         assert_plain_git(&ctx, &ctx.wt("busy"));
     }
@@ -2702,15 +2587,15 @@ mod tests {
     #[test]
     fn a_record_that_cannot_be_read_is_reported_and_kept() {
         let fx = Fx::new("s8-unknown");
-        let ctx = Ctx::of(&fx);
-        let common = ctx.common();
+        let ctx = Fx::reopen(&fx.root);
+        let common = ctx.common_dir();
         crate::clone::journal::ensure_state_dirs(&common).unwrap();
         let id = format!("{:x}-1-0", std::process::id());
         let rec = state_dir(&common).join("ops").join(&id);
         fs::write(&rec, b"garbage").unwrap();
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         for _ in 0..2 {
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert_eq!(reported(&r, &OpId::new(&id)), Reason::UnreadableRecord);
             assert_eq!(r.report.needs_attention, vec![OpId::new(&id)]);
             assert_eq!(fs::read(&rec).unwrap(), b"garbage");
@@ -2720,15 +2605,15 @@ mod tests {
     #[test]
     fn a_repository_that_never_ran_an_operation_recovers_to_nothing() {
         let fx = Fx::new("s8-empty");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         let r = ctx
-            .backend(Publication::InPlace)
-            .recover_repo(&ctx.repo())
+            .backend_with(Publication::InPlace)
+            .recover_repo(&ctx.repo_id())
             .unwrap();
         assert_eq!(r.report, RecoveryReport::default());
         assert!(r.handled.is_empty());
         assert!(
-            !ctx.common().join("tadpole").exists(),
+            !ctx.common_dir().join("tadpole").exists(),
             "nothing was created"
         );
     }
@@ -2736,9 +2621,9 @@ mod tests {
     #[test]
     fn a_damaged_journal_is_an_error_and_nothing_is_touched() {
         let fx = Fx::new("s8-damaged");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
-        let journal = ctx.common().join("tadpole/journal.log");
+        let journal = ctx.common_dir().join("tadpole/journal.log");
         let mut text = fs::read_to_string(&journal).unwrap();
         text = text.replacen('\n', "\ngarbage\n", 1);
         fs::write(&journal, &text).unwrap();
@@ -2746,9 +2631,9 @@ mod tests {
             ctx.records(),
             fs::read_dir(ctx.wt("killed")).unwrap().count(),
         );
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         assert!(matches!(
-            b.recover_repo(&ctx.repo()),
+            b.recover_repo(&ctx.repo_id()),
             Err(crate::types::BackendError::Journal(_))
         ));
         assert_eq!(
@@ -2768,12 +2653,12 @@ mod tests {
         // Process 1 always exists and belongs to root: `kill(1, 0)` answers EPERM
         // for a normal user. EPERM means "alive, somebody else's", never dead.
         let fx = Fx::new("s8-eperm");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         let op = fake_op(&ctx, &format!("1-{:x}-0", now_nanos()));
         assert_eq!(owner_of(&op), Owner::Alive);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let before = (ctx.journal_lines(), ctx.records());
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(
             r.handled,
             vec![Handled {
@@ -2791,11 +2676,11 @@ mod tests {
         // body ran and the marker is on disk, but the journal has no `register`
         // line at all: nothing proves the worktree was ever registered.
         let fx = Fx::new("s8-finish-noregister");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "finish", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
-        let journal = ctx.common().join("tadpole/journal.log");
+        let journal = ctx.common_dir().join("tadpole/journal.log");
         let text = fs::read_to_string(&journal).unwrap();
         let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
         let register = format!("{op}\tregister\t");
@@ -2813,7 +2698,7 @@ mod tests {
         assert!(ctx.records().is_empty(), "the record is gone");
         let before = ctx.journal_lines();
 
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert!(
             r.handled.iter().all(|h| h.op_id != op),
             "nothing is decided about it: {r:?}"
@@ -2843,11 +2728,11 @@ mod tests {
         // The same journal-only finish as above, with `register` done: recovery
         // would close it. With `ops/` unreadable it must not judge anything.
         let fx = Fx::new("s8-ops-unreadable");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "finish", "between", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
-        let journal = ctx.common().join("tadpole/journal.log");
+        let journal = ctx.common_dir().join("tadpole/journal.log");
         let text = fs::read_to_string(&journal).unwrap();
         let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
         fs::write(&journal, &text[..cut]).unwrap();
@@ -2855,7 +2740,7 @@ mod tests {
         let sleeper = crate::test_child::TestChild::spawn(Command::new("/bin/sleep").arg("60"));
         let live = fake_op(&ctx, &format!("{:x}-{:x}-0", sleeper.id(), now_nanos()));
         let before = ctx.journal_lines();
-        let ops = ctx.common().join("tadpole/ops");
+        let ops = ctx.common_dir().join("tadpole/ops");
         {
             let _guard = Unreadable::new(ops.clone());
             if fs::read_dir(&ops).is_ok() {
@@ -2863,19 +2748,19 @@ mod tests {
                 drop(sleeper);
                 return;
             }
-            assert!(scan_op_records(&ctx.common()).has_unknown());
+            assert!(scan_op_records(&ctx.common_dir()).has_unknown());
             let j = FileJournal::at(journal.clone());
             assert!(
                 matches!(j.entries(), Err(BackendError::Journal(_))),
                 "an unreadable folder is not an empty one"
             );
             assert!(matches!(
-                b.recover_repo(&ctx.repo()),
+                b.recover_repo(&ctx.repo_id()),
                 Err(BackendError::Journal(_))
             ));
             assert_eq!(ctx.journal_lines(), before, "nothing was closed");
         }
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         drop(sleeper);
         assert!(r.report.completed.contains(&op), "{r:?}");
         assert!(r.report.needs_attention.contains(&live), "{r:?}");
@@ -2886,9 +2771,9 @@ mod tests {
         // Someone stages between recovery's "no index yet" check and its
         // exclusive link: their index wins and recovery stops.
         let fx = Fx::new("s8-index-race");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
-        let op = last_op(&ctx, &ctx.backend(Publication::InPlace));
+        let op = last_op(&ctx, &ctx.backend_with(Publication::InPlace));
         let admin = git_dir_of(&ctx.wt("killed")).unwrap();
         assert!(!admin.join("index").exists(), "no index before recovery");
         // A Git that, right after recovery's `read-tree` into its private
@@ -2915,7 +2800,7 @@ mod tests {
         let b = CloneBackend::new(Arc::new(PathRepoResolver::with_git(git.clone())))
             .with_git(git)
             .with_publication(Publication::InPlace);
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(reported(&r, &op), Reason::StagedChange, "{r:?}");
         let staged = ctx.g(
             &ctx.wt("killed"),
@@ -2931,21 +2816,24 @@ mod tests {
 
     struct Batch {
         fx: Fx,
-        ctx: Ctx,
+        ctx: Fx,
     }
 
     /// A repository with one view and no operation running.
     fn batch(label: &str) -> Batch {
         let fx = Fx::new(label);
-        let ctx = Ctx::of(&fx);
-        let b = ctx.backend(Publication::InPlace);
-        created(b.create(&ctx.req("v"), &CreateOptions::default()).unwrap());
+        let ctx = Fx::reopen(&fx.root);
+        let b = ctx.backend_with(Publication::InPlace);
+        created(
+            b.create(&ctx.detached("v"), &CreateOptions::default())
+                .unwrap(),
+        );
         Batch { fx, ctx }
     }
 
     impl Batch {
         fn swap_dir(&self, op: &OpId) -> PathBuf {
-            self.ctx.common().join("tadpole/swap").join(op.as_str())
+            self.ctx.common_dir().join("tadpole/swap").join(op.as_str())
         }
 
         /// A `reshare` record of a dead process, as an old build would have left it.
@@ -2954,7 +2842,7 @@ mod tests {
             let wt = self.ctx.wt("v");
             let rels: Vec<&Path> = files.iter().map(Path::new).collect();
             write_op_record(
-                &self.ctx.common(),
+                &self.ctx.common_dir(),
                 &op,
                 &wt,
                 &wt,
@@ -2981,9 +2869,9 @@ mod tests {
         fs::write(swap.join("1"), &kept_b).unwrap();
         fs::write(swap.join("1.d/half-made"), b"half made").unwrap();
         let on_disk = fs::read(s.ctx.wt("v").join(A)).unwrap();
-        let b = s.ctx.backend(Publication::InPlace);
+        let b = s.ctx.backend_with(Publication::InPlace);
         for round in 0..2 {
-            let r = b.recover_repo(&s.ctx.repo()).unwrap();
+            let r = b.recover_repo(&s.ctx.repo_id()).unwrap();
             assert_eq!(
                 reported(&r, &op),
                 Reason::BothCopies(vec![
@@ -3011,7 +2899,7 @@ mod tests {
         let s = batch("s8-reshare-escape");
         let victim = s.ctx.root.join("victim.txt");
         fs::write(&victim, b"not yours").unwrap();
-        let common = s.ctx.common();
+        let common = s.ctx.common_dir();
         let id = format!("{:x}-1-1", std::process::id());
         let op = OpId::new(&id);
         let wt = s.ctx.wt("v");
@@ -3030,8 +2918,8 @@ mod tests {
         fs::write(swap.join("0"), b"not yours").unwrap();
         let r = s
             .ctx
-            .backend(Publication::InPlace)
-            .recover_repo(&s.ctx.repo())
+            .backend_with(Publication::InPlace)
+            .recover_repo(&s.ctx.repo_id())
             .unwrap();
         assert_eq!(reported(&r, &op), Reason::UnreadableRecord);
         assert_eq!(fs::read(&victim).unwrap(), b"not yours");
@@ -3040,8 +2928,8 @@ mod tests {
 
     /// A dead owner's `create` record whose staging folder is not the one
     /// creation makes: recovery reports it and deletes nothing (#571).
-    fn a_create_record_naming(ctx: &Ctx, serial: u32, staging: impl Fn(&OpId) -> PathBuf) {
-        let common = ctx.common();
+    fn a_create_record_naming(ctx: &Fx, serial: u32, staging: impl Fn(&OpId) -> PathBuf) {
+        let common = ctx.common_dir();
         crate::clone::journal::ensure_state_dirs(&common).unwrap();
         // This process, not running it: a dead owner.
         let op = OpId::new(format!("{:x}-{serial}-2", std::process::id()));
@@ -3060,8 +2948,8 @@ mod tests {
         )
         .unwrap();
         let r = ctx
-            .backend(Publication::InPlace)
-            .recover_repo(&ctx.repo())
+            .backend_with(Publication::InPlace)
+            .recover_repo(&ctx.repo_id())
             .unwrap();
         assert_eq!(reported(&r, &op), Reason::UnreadableRecord, "{r:?}");
         assert!(r.report.needs_attention.contains(&op), "{r:?}");
@@ -3076,7 +2964,7 @@ mod tests {
     #[test]
     fn a_create_record_whose_staging_folder_has_another_name_deletes_nothing() {
         let fx = Fx::new("s8-stage-name");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         // Beside the final path, but not named for the operation.
         a_create_record_naming(&ctx, 1, |_| ctx.wt("someone-elses-work"));
     }
@@ -3084,7 +2972,7 @@ mod tests {
     #[test]
     fn a_create_record_whose_staging_folder_is_elsewhere_deletes_nothing() {
         let fx = Fx::new("s8-stage-place");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         // Named for the operation, but not beside the final path.
         a_create_record_naming(&ctx, 2, |op| {
             ctx.root
@@ -3096,8 +2984,8 @@ mod tests {
     #[test]
     fn a_swap_directory_without_a_record_follows_the_owner_rule() {
         let fx = Fx::new("s8-orphan-swap");
-        let ctx = Ctx::of(&fx);
-        let common = ctx.common();
+        let ctx = Fx::reopen(&fx.root);
+        let common = ctx.common_dir();
         crate::clone::journal::ensure_state_dirs(&common).unwrap();
         let swap = state_dir(&common).join("swap");
         let me = std::process::id();
@@ -3113,9 +3001,9 @@ mod tests {
         // A reshare of this process that has not written its record yet, or
         // whose record this run's snapshot did not see.
         let _running = Active::enter(&running);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         for _ in 0..2 {
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert!(
                 swap.join(running.as_str()).is_dir(),
                 "a running operation's directory stays"
@@ -3147,9 +3035,9 @@ mod tests {
     #[test]
     fn a_reshare_that_never_swapped_anything_recovers_to_a_closed_record() {
         let s = batch("s8-reshare-noop");
-        let b = s.ctx.backend(Publication::InPlace);
+        let b = s.ctx.backend_with(Publication::InPlace);
         let op = s.leftover(2, &[]);
-        let r = b.recover_repo(&s.ctx.repo()).unwrap();
+        let r = b.recover_repo(&s.ctx.repo_id()).unwrap();
         assert!(r.report.completed.contains(&op), "{r:?}");
         assert_eq!(r.handled.len(), 1, "{r:?}");
         assert_eq!(s.ctx.records(), Vec::<String>::new());
@@ -3161,7 +3049,7 @@ mod tests {
         // `swap/<op>/<i>`; recovery names files by that rule.
         let s = batch("s8-record-files");
         let op = s.leftover(3, &[A, B]);
-        let scan = scan_op_records(&s.ctx.common());
+        let scan = scan_op_records(&s.ctx.common_dir());
         let (id, rec) = &scan.records[0];
         assert_eq!(id, &op);
         let RecordState::Known(rec) = rec else {
@@ -3169,7 +3057,7 @@ mod tests {
         };
         assert_eq!(rec.files, vec![PathBuf::from(A), PathBuf::from(B)]);
         assert_eq!(
-            read_op_record(&s.ctx.common().join("tadpole/ops").join(op.as_str())),
+            read_op_record(&s.ctx.common_dir().join("tadpole/ops").join(op.as_str())),
             RecordState::Known(rec.clone())
         );
         let _ = s.fx;
@@ -3180,15 +3068,15 @@ mod tests {
         // #573 R13: a checkout that would transform the bytes (here core.autocrlf) is not
         // the creation's own fill. The missing file stays missing and the person is told.
         let fx = Fx::new("s8-transformed");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "fill", "inside", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
         let path = ctx.wt("killed");
         ctx.g(&path, &["config", "core.autocrlf", "true"]);
         fs::remove_file(path.join(A)).unwrap();
         for round in 0..2 {
-            let r = b.recover_repo(&ctx.repo()).unwrap();
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
             assert_eq!(reported(&r, &op), Reason::Transformed, "round {round}");
             assert!(
                 !path.join(A).exists(),
@@ -3202,16 +3090,16 @@ mod tests {
         // #573 R20: a file that is there but cannot be looked at is somebody else's, never
         // one the creation may write. Only "not found" is missing.
         let fx = Fx::new("s8-unreadable-file");
-        let ctx = Ctx::of(&fx);
+        let ctx = Fx::reopen(&fx.root);
         kill_create(&ctx, "killed", "fill", "inside", Publication::InPlace);
-        let b = ctx.backend(Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
         let op = last_op(&ctx, &b);
         let path = ctx.wt("killed");
         // A file where the folder holding the tracked files must be: the paths are there and
         // cannot be looked at, which is not the same as gone.
         fs::remove_dir_all(path.join("src")).unwrap();
         fs::write(path.join("src"), b"not a folder").unwrap();
-        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(
             reported(&r, &op),
             Reason::Preserved(vec![PathBuf::from(A), PathBuf::from(B)]),
@@ -3224,7 +3112,7 @@ mod tests {
         // #573 R21: a missing worktree whose parent is gone too may be an unmounted volume.
         // That is never a deletion cue and never "settled".
         let s = batch("s8-reshare-offline");
-        let common = s.ctx.common();
+        let common = s.ctx.common_dir();
         crate::clone::journal::ensure_state_dirs(&common).unwrap();
         // This process, not running it: a dead owner.
         let op = OpId::new(format!("{:x}-9-2", std::process::id()));
@@ -3240,9 +3128,9 @@ mod tests {
             Anchors::default(),
         )
         .unwrap();
-        let b = s.ctx.backend(Publication::InPlace);
+        let b = s.ctx.backend_with(Publication::InPlace);
         let before = (s.ctx.journal_lines(), s.ctx.records());
-        let r = b.recover_repo(&s.ctx.repo()).unwrap();
+        let r = b.recover_repo(&s.ctx.repo_id()).unwrap();
         assert_eq!(
             r.handled,
             vec![Handled {
@@ -3264,12 +3152,12 @@ mod tests {
         // #573 R18: the journal says the operation is over, but a swap directory with a kept
         // file is still there. Recovery reports it, so it is not in `completed` too.
         let s = batch("s8-orphan-swap");
-        let b = s.ctx.backend(Publication::InPlace);
+        let b = s.ctx.backend_with(Publication::InPlace);
         let op = last_op(&s.ctx, &b);
         let swap = s.swap_dir(&op);
         fs::create_dir_all(&swap).unwrap();
         fs::write(swap.join("0"), b"kept").unwrap();
-        let r = b.recover_repo(&s.ctx.repo()).unwrap();
+        let r = b.recover_repo(&s.ctx.repo_id()).unwrap();
         assert_eq!(reported(&r, &op), Reason::BothCopies(Vec::new()), "{r:?}");
         assert!(
             !r.report.completed.contains(&op),

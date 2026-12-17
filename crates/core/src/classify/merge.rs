@@ -678,84 +678,12 @@ mod tests {
     //! stale remote, new branch at an old commit; plus shallow, missing target
     //! and failure handling. Every repository is built in a disposable temp
     //! directory with a scrubbed environment; nothing touches the owner's repos.
+    use super::super::sandbox::Sandbox;
     use super::*;
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static N: AtomicU64 = AtomicU64::new(0);
     const DAY: Duration = Duration::from_secs(86_400);
-
-    struct Sandbox {
-        root: PathBuf,
-    }
-
-    impl Sandbox {
-        fn new(label: &str) -> Self {
-            let n = N.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir()
-                .join(format!("tadpole-merge-{label}-{}-{n}", std::process::id()));
-            fs::create_dir_all(root.join("home")).unwrap();
-            Self {
-                root: root.canonicalize().unwrap(),
-            }
-        }
-        fn home(&self) -> PathBuf {
-            self.root.join("home")
-        }
-        fn git(&self) -> Git {
-            Git::new().scrubbed(self.home())
-        }
-        fn p(&self, name: &str) -> PathBuf {
-            self.root.join(name)
-        }
-        /// Raw git, independent of the code under test. Returns trimmed stdout.
-        fn g(&self, cwd: &Path, args: &[&str]) -> String {
-            self.g_env(cwd, args, &[])
-        }
-        fn g_env(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
-            use crate::git::testutil::{checked, git_cmd_undated};
-            let mut cmd = git_cmd_undated(&self.home(), cwd, args);
-            cmd.envs(env.iter().copied());
-            checked(cmd, args)
-        }
-        /// Commits a file change on the current branch of `repo`.
-        fn commit(&self, repo: &Path, file: &str, msg: &str) -> String {
-            fs::write(repo.join(file), msg).unwrap();
-            self.g(repo, &["add", "-A"]);
-            self.g(repo, &["commit", "-q", "-m", msg]);
-            self.g(repo, &["rev-parse", "HEAD"])
-        }
-        /// Like [`Sandbox::commit`] with author and committer date `iso`.
-        fn commit_dated(&self, repo: &Path, file: &str, msg: &str, iso: &str) -> String {
-            fs::write(repo.join(file), msg).unwrap();
-            self.g(repo, &["add", "-A"]);
-            let env = [("GIT_AUTHOR_DATE", iso), ("GIT_COMMITTER_DATE", iso)];
-            self.g_env(repo, &["commit", "-q", "-m", msg], &env);
-            self.g(repo, &["rev-parse", "HEAD"])
-        }
-        /// Bare `origin` plus a working clone `a` on `main` with one commit, pushed.
-        fn with_origin(&self) -> PathBuf {
-            let origin = self.p("origin.git");
-            fs::create_dir_all(&origin).unwrap();
-            self.g(&origin, &["init", "-q", "--bare", "-b", "main"]);
-            let a = self.p("a");
-            self.g(&self.root, &["clone", "-q", origin.to_str().unwrap(), "a"]);
-            self.g(&a, &["checkout", "-q", "-b", "main"]);
-            self.commit(&a, "base.txt", "base");
-            self.g(&a, &["push", "-q", "-u", "origin", "main"]);
-            // Gives the clone the remote default-branch pointer a real clone has.
-            self.g(&a, &["remote", "set-head", "origin", "main"]);
-            self.g(&a, &["fetch", "-q", "origin"]);
-            a
-        }
-    }
-
-    impl Drop for Sandbox {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
 
     fn fresh<'a>(repo: &'a Path, head: &'a str) -> MergeRequest<'a> {
         MergeRequest::new(repo, head)
@@ -763,7 +691,7 @@ mod tests {
 
     #[test]
     fn pushed_only_branch_is_not_confirmed_against_fresh_target() {
-        let sb = Sandbox::new("pushed");
+        let sb = Sandbox::new("merge", "pushed");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature work");
@@ -782,7 +710,7 @@ mod tests {
 
     #[test]
     fn integrated_branch_is_included_and_advanced() {
-        let sb = Sandbox::new("integrated");
+        let sb = Sandbox::new("merge", "integrated");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature work");
@@ -802,7 +730,7 @@ mod tests {
 
     #[test]
     fn squash_merged_branch_is_not_confirmed_with_explanation() {
-        let sb = Sandbox::new("squash");
+        let sb = Sandbox::new("merge", "squash");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature work");
@@ -820,7 +748,7 @@ mod tests {
 
     #[test]
     fn stale_remote_downgrades_negative_to_unknown_but_keeps_positive() {
-        let sb = Sandbox::new("stale");
+        let sb = Sandbox::new("merge", "stale");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature work");
@@ -856,7 +784,7 @@ mod tests {
     #[test]
     fn remote_merged_elsewhere_looks_unmerged_until_fetched() {
         // The remote merged the branch (second clone), this clone has not fetched.
-        let sb = Sandbox::new("elsewhere");
+        let sb = Sandbox::new("merge", "elsewhere");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature work");
@@ -883,7 +811,7 @@ mod tests {
 
     #[test]
     fn new_branch_at_old_commit_is_included_but_never_advanced() {
-        let sb = Sandbox::new("oldcommit");
+        let sb = Sandbox::new("merge", "oldcommit");
         let a = sb.with_origin();
         sb.g(&a, &["branch", "fresh-start"]); // created at main's tip
         sb.commit(&a, "later.txt", "main moves on");
@@ -906,7 +834,7 @@ mod tests {
 
     #[test]
     fn detached_commit_included_has_unknown_branch_history() {
-        let sb = Sandbox::new("detached");
+        let sb = Sandbox::new("merge", "detached");
         let a = sb.with_origin();
         let base = sb.g(&a, &["rev-parse", "HEAD"]);
         let r = assess(&sb.git(), &fresh(&a, &base));
@@ -916,7 +844,7 @@ mod tests {
 
     #[test]
     fn shallow_history_hides_negative_but_not_positive() {
-        let sb = Sandbox::new("shallow");
+        let sb = Sandbox::new("merge", "shallow");
         let a = sb.with_origin();
         sb.commit(&a, "two.txt", "two");
         sb.commit(&a, "three.txt", "three");
@@ -941,7 +869,7 @@ mod tests {
 
     #[test]
     fn explicit_target_missing_is_unknown_with_name() {
-        let sb = Sandbox::new("missing-explicit");
+        let sb = Sandbox::new("merge", "missing-explicit");
         let a = sb.with_origin();
         let r = assess(
             &sb.git(),
@@ -960,7 +888,7 @@ mod tests {
 
     #[test]
     fn no_target_anywhere_is_unknown() {
-        let sb = Sandbox::new("no-target");
+        let sb = Sandbox::new("merge", "no-target");
         let repo = sb.p("r");
         fs::create_dir_all(&repo).unwrap();
         sb.g(&repo, &["init", "-q", "-b", "trunk"]);
@@ -972,7 +900,7 @@ mod tests {
 
     #[test]
     fn local_target_without_remote_is_usable_and_flagged() {
-        let sb = Sandbox::new("local-only");
+        let sb = Sandbox::new("merge", "local-only");
         let repo = sb.p("r");
         fs::create_dir_all(&repo).unwrap();
         sb.g(&repo, &["init", "-q", "-b", "main"]);
@@ -989,7 +917,7 @@ mod tests {
 
     #[test]
     fn remote_target_never_fetched_has_unknown_freshness_and_downgrades() {
-        let sb = Sandbox::new("never-fetched");
+        let sb = Sandbox::new("merge", "never-fetched");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature");
@@ -1005,7 +933,7 @@ mod tests {
 
     #[test]
     fn unknown_head_and_non_repository_are_explained_not_panics() {
-        let sb = Sandbox::new("failures");
+        let sb = Sandbox::new("merge", "failures");
         let a = sb.with_origin();
         let r = assess(&sb.git(), &fresh(&a, "no-such-branch"));
         assert_eq!(r.verdict, MergeVerdict::Unknown);
@@ -1036,7 +964,7 @@ mod tests {
 
     #[test]
     fn assessment_never_writes_the_repository() {
-        let sb = Sandbox::new("readonly");
+        let sb = Sandbox::new("merge", "readonly");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature");
@@ -1061,7 +989,7 @@ mod tests {
     #[test]
     fn fresh_clone_of_a_quiet_repository_is_not_stale() {
         // Freshness is when the ref was last updated here, not the tip commit's date.
-        let sb = Sandbox::new("quiet-clone");
+        let sb = Sandbox::new("merge", "quiet-clone");
         let origin = sb.p("origin.git");
         fs::create_dir_all(&origin).unwrap();
         sb.g(&origin, &["init", "-q", "--bare", "-b", "main"]);
@@ -1116,7 +1044,7 @@ mod tests {
 
     #[test]
     fn integration_is_decided_against_the_remote_default_not_a_stale_local_main() {
-        let sb = Sandbox::new("remote-default");
+        let sb = Sandbox::new("merge", "remote-default");
         let a = pushed_feature(&sb);
         // The remote merged the branch; the local `main` of `a` never moves.
         let origin = sb.p("origin.git");
@@ -1138,7 +1066,7 @@ mod tests {
 
     #[test]
     fn without_origin_head_the_target_falls_back_to_origin_main_then_local() {
-        let sb = Sandbox::new("no-origin-head");
+        let sb = Sandbox::new("merge", "no-origin-head");
         let a = pushed_feature(&sb);
         sb.g(&a, &["remote", "set-head", "origin", "--delete"]);
         let r = assess(&sb.git(), &fresh(&a, "feature"));
@@ -1150,7 +1078,7 @@ mod tests {
 
     #[test]
     fn a_squash_merged_branch_with_its_upstream_gone_counts_as_integrated_when_asked() {
-        let sb = Sandbox::new("gone");
+        let sb = Sandbox::new("merge", "gone");
         let a = pushed_feature(&sb);
         squash_on_origin(&sb, "feature");
         sb.g(&a, &["fetch", "-q", "--prune", "origin"]);
@@ -1171,7 +1099,7 @@ mod tests {
 
     #[test]
     fn a_rebase_merged_branch_with_its_upstream_gone_counts_as_integrated() {
-        let sb = Sandbox::new("gone-rebase");
+        let sb = Sandbox::new("merge", "gone-rebase");
         let a = pushed_feature(&sb);
         let b_dir = sb.p("b");
         sb.g(
@@ -1193,7 +1121,7 @@ mod tests {
 
     #[test]
     fn an_unpushed_commit_keeps_a_gone_upstream_branch_unconfirmed() {
-        let sb = Sandbox::new("gone-unpushed");
+        let sb = Sandbox::new("merge", "gone-unpushed");
         let a = pushed_feature(&sb);
         squash_on_origin(&sb, "feature");
         // Work that was never pushed, so the squash does not contain it.
@@ -1209,7 +1137,7 @@ mod tests {
 
     #[test]
     fn a_branch_whose_upstream_still_exists_is_not_integrated_by_that_rule() {
-        let sb = Sandbox::new("not-gone");
+        let sb = Sandbox::new("merge", "not-gone");
         let a = pushed_feature(&sb);
         // Squash merged, but the remote branch was not deleted.
         let origin = sb.p("origin.git");
@@ -1226,7 +1154,7 @@ mod tests {
 
     #[test]
     fn a_branch_that_was_never_pushed_is_not_integrated_by_that_rule() {
-        let sb = Sandbox::new("never-pushed");
+        let sb = Sandbox::new("merge", "never-pushed");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "local-only"]);
         sb.commit(&a, "l.txt", "local");
@@ -1236,7 +1164,7 @@ mod tests {
 
     #[test]
     fn a_stale_target_stays_unknown_even_with_a_gone_upstream() {
-        let sb = Sandbox::new("gone-stale");
+        let sb = Sandbox::new("merge", "gone-stale");
         let a = pushed_feature(&sb);
         squash_on_origin(&sb, "feature");
         sb.g(&a, &["fetch", "-q", "--prune", "origin"]);
@@ -1281,7 +1209,7 @@ mod tests {
 
     #[test]
     fn auto_target_prefers_remote_default_over_origin_main() {
-        let sb = Sandbox::new("m1-remote-default");
+        let sb = Sandbox::new("merge", "m1-remote-default");
         let origin = sb.p("origin.git");
         fs::create_dir_all(&origin).unwrap();
         sb.g(&origin, &["init", "-q", "--bare", "-b", "release"]);
@@ -1312,7 +1240,7 @@ mod tests {
 
     #[test]
     fn stale_boundary_is_strictly_longer_than_stale_after() {
-        let sb = Sandbox::new("m2-stale-boundary");
+        let sb = Sandbox::new("merge", "m2-stale-boundary");
         let a = pushed_feature(&sb);
         let base = assess(&sb.git(), &fresh(&a, "feature"));
         assert_eq!(base.verdict, MergeVerdict::NotConfirmed, "{:?}", base.notes);
@@ -1346,7 +1274,7 @@ mod tests {
 
     #[test]
     fn backwards_clock_gives_zero_age_not_stale() {
-        let sb = Sandbox::new("m3-clock-backwards");
+        let sb = Sandbox::new("merge", "m3-clock-backwards");
         let a = pushed_feature(&sb);
         let now = SystemTime::now() - 2 * DAY;
         let r = assess(&sb.git(), &fresh(&a, "feature").with_now(now));
@@ -1371,7 +1299,7 @@ mod tests {
             - month.as_secs();
 
         // Fresh FETCH_HEAD plus month-old reflogs: the fetch wins.
-        let sb = Sandbox::new("m4-fresh-fetch-old-reflog");
+        let sb = Sandbox::new("merge", "m4-fresh-fetch-old-reflog");
         let a = pushed_feature(&sb);
         for name in ["origin/main", "origin/HEAD"] {
             set_reflog_time(&a.join(".git/logs/refs/remotes").join(name), old_secs);
@@ -1384,7 +1312,7 @@ mod tests {
         assert!(age < DAY, "fresh FETCH_HEAD should win, age {age:?}");
 
         // Month-old FETCH_HEAD plus a fresh reflog: the reflog wins.
-        let sb = Sandbox::new("m4-old-fetch-fresh-reflog");
+        let sb = Sandbox::new("merge", "m4-old-fetch-fresh-reflog");
         let a = pushed_feature(&sb);
         set_mtime(&a.join(".git/FETCH_HEAD"), SystemTime::now() - month);
         let r = assess(&sb.git(), &fresh(&a, "feature"));
@@ -1397,7 +1325,7 @@ mod tests {
 
     #[test]
     fn branch_history_ignores_non_local_refs() {
-        let sb = Sandbox::new("m5-non-local-history");
+        let sb = Sandbox::new("merge", "m5-non-local-history");
         let a = sb.with_origin();
         assert!(
             !sb.g(
@@ -1414,7 +1342,7 @@ mod tests {
 
     #[test]
     fn a_gone_upstream_branch_with_a_merge_commit_is_not_called_merged() {
-        let sb = Sandbox::new("m6-merge-commit-guard");
+        let sb = Sandbox::new("merge", "m6-merge-commit-guard");
         let a = sb.with_origin();
         // Branch feature has commit A; branch other has commit B.
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
@@ -1473,7 +1401,7 @@ mod tests {
 
     #[test]
     fn a_git_failure_resolving_a_target_is_not_reported_as_missing() {
-        let sb = Sandbox::new("m7-target-git-failure");
+        let sb = Sandbox::new("merge", "m7-target-git-failure");
         let plain = sb.p("plain");
         fs::create_dir_all(&plain).unwrap();
 
@@ -1510,7 +1438,7 @@ mod tests {
 
     #[test]
     fn a_tag_or_bare_commit_target_is_other_not_a_local_branch() {
-        let sb = Sandbox::new("m8-other-target");
+        let sb = Sandbox::new("merge", "m8-other-target");
         let repo = sb.p("r");
         fs::create_dir_all(&repo).unwrap();
         sb.g(&repo, &["init", "-q", "-b", "main"]);

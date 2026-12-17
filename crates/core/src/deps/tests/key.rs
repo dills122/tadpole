@@ -766,28 +766,20 @@ fn scripts_scan_counts_real_package_roots_and_applies_the_allow_list() {
 
 #[test]
 fn scripts_scan_refuses_every_other_package_with_a_script_or_gyp() {
+    let check = |what: &str, files: &[(&str, &str)]| {
+        let d = TempDir::new().unwrap();
+        let nm = d.path().join("node_modules");
+        for (p, b) in files {
+            write(&nm, p, b);
+        }
+        let v = scan_installed(&nm).verdict(ScriptsPolicy::AllowFseventsEsbuild);
+        assert!(!v.permitted(), "{what}: {v:?}");
+    };
+    for script in ["postinstall", "preinstall", "install"] {
+        let json = format!(r#"{{"name":"bad","scripts":{{"{script}":"x"}}}}"#);
+        check(script, &[("bad/package.json", &json)]);
+    }
     for (what, files) in [
-        (
-            "postinstall",
-            vec![(
-                "bad/package.json",
-                r#"{"name":"bad","scripts":{"postinstall":"x"}}"#,
-            )],
-        ),
-        (
-            "preinstall",
-            vec![(
-                "bad/package.json",
-                r#"{"name":"bad","scripts":{"preinstall":"x"}}"#,
-            )],
-        ),
-        (
-            "install",
-            vec![(
-                "bad/package.json",
-                r#"{"name":"bad","scripts":{"install":"x"}}"#,
-            )],
-        ),
         (
             "binding.gyp",
             vec![
@@ -831,13 +823,7 @@ fn scripts_scan_refuses_every_other_package_with_a_script_or_gyp() {
             vec![("esbuild/package.json", r#"{"scripts":{"install":"x"}}"#)],
         ),
     ] {
-        let d = TempDir::new().unwrap();
-        let nm = d.path().join("node_modules");
-        for (p, b) in &files {
-            write(&nm, p, b);
-        }
-        let v = scan_installed(&nm).verdict(ScriptsPolicy::AllowFseventsEsbuild);
-        assert!(!v.permitted(), "{what}: {v:?}");
+        check(what, &files);
     }
 }
 

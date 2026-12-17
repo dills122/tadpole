@@ -648,14 +648,11 @@ mod tests {
         assert_eq!(m.unmeasurable_files, 1, "{m:?}");
     }
 
-    #[test]
-    fn a_zero_length_file_with_allocated_blocks_is_not_empty() {
-        // #851 M4: a zero-length file with allocated blocks is not "empty":
-        // its bytes are unaccounted for.
-        let scratch = ScratchDir::new("sp-resfork").unwrap();
+    fn measure_resource_fork(label: &str, seed: u64) -> (Measured, u64) {
+        let scratch = ScratchDir::new(label).unwrap();
         let forked = scratch.path().join("wt/forked");
         write_synced(&forked, b"");
-        set_resource_fork(&forked, &noise(64, 31));
+        set_resource_fork(&forked, &noise(64, seed));
         let blocks = fs::metadata(&forked).unwrap().blocks();
         assert!(
             blocks > 0,
@@ -665,7 +662,14 @@ mod tests {
             &[tree("wt", &scratch.path().join("wt"))],
             &MeasureOptions::default(),
         );
-        let m = measured(&got, "wt");
+        (measured(&got, "wt"), blocks)
+    }
+
+    #[test]
+    fn a_zero_length_file_with_allocated_blocks_is_not_empty() {
+        // #851 M4: a zero-length file with allocated blocks is not "empty":
+        // its bytes are unaccounted for.
+        let (m, _) = measure_resource_fork("sp-resfork", 31);
         assert_eq!(m.unmeasurable_files, 1, "{m:?}");
     }
 
@@ -673,20 +677,7 @@ mod tests {
     fn unmeasurable_upper_bound_bytes_is_nonzero_for_allocated_unmeasurable_files() {
         // #851 M5: the display upper bound carries the unmeasurable file's
         // allocated bytes, not a hard-coded zero.
-        let scratch = ScratchDir::new("sp-upper").unwrap();
-        let forked = scratch.path().join("wt/forked");
-        write_synced(&forked, b"");
-        set_resource_fork(&forked, &noise(64, 32));
-        let blocks = fs::metadata(&forked).unwrap().blocks();
-        assert!(
-            blocks > 0,
-            "a resource fork gives the zero-length file allocated blocks: {blocks}"
-        );
-        let got = measure(
-            &[tree("wt", &scratch.path().join("wt"))],
-            &MeasureOptions::default(),
-        );
-        let m = measured(&got, "wt");
+        let (m, blocks) = measure_resource_fork("sp-upper", 32);
         assert!(m.unmeasurable_upper_bound_bytes > 0, "{m:?}");
         assert_eq!(m.unmeasurable_upper_bound_bytes, blocks * 512, "{m:?}");
     }

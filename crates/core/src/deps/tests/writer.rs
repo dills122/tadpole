@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 use super::seed::{
     code_of, engine, is_materialized, put, snap, workspace_install, workspace_project, Fx, Hooked,
@@ -123,14 +124,38 @@ fn a_writer_that_wins_the_first_rename_is_left_alone() {
     assert!(fx.stage_entries().is_empty());
 }
 
-#[test]
-fn a_writer_that_wins_a_later_rename_leaves_a_valid_published_directory() {
+fn two_target_workspace() -> (Fx, PathBuf) {
     let fx = Fx::new(false);
     fs::remove_dir_all(&fx.source).unwrap();
     workspace_project(&fx.source);
     workspace_install(&fx.source);
     let new = fx.dir.path().canonicalize().unwrap().join("wt1");
     workspace_project(&new);
+    (fx, new)
+}
+
+fn assert_first_published(fx: &Fx, new: &Path, o: &Outcome) {
+    assert!(
+        matches!(
+            o,
+            Outcome::PublishedPartial {
+                published: 1,
+                of: 2,
+                ..
+            }
+        ),
+        "{o:?}"
+    );
+    let t = ["node_modules".to_string()];
+    assert_eq!(
+        hash::shape(new, &t, false).unwrap().hash,
+        hash::shape(&fx.source, &t, true).unwrap().hash
+    );
+}
+
+#[test]
+fn a_writer_that_wins_a_later_rename_leaves_a_valid_published_directory() {
+    let (fx, new) = two_target_workspace();
     let runner = TRunner::npm();
     let w = new.clone();
     // Targets publish in sorted order: `node_modules` first, then `packages/a/node_modules`.
@@ -146,23 +171,7 @@ fn a_writer_that_wins_a_later_rename_leaves_a_valid_published_directory() {
     let mut e = engine(&fx, &runner);
     e.ops = &hooked;
     let o = e.run(&new, Some(&fx.source));
-    assert!(
-        matches!(
-            o,
-            Outcome::PublishedPartial {
-                published: 1,
-                of: 2,
-                ..
-            }
-        ),
-        "{o:?}"
-    );
-    // What was published is a complete tree; what the writer made is exactly theirs.
-    let t = ["node_modules".to_string()];
-    assert_eq!(
-        hash::shape(&new, &t, false).unwrap().hash,
-        hash::shape(&fx.source, &t, true).unwrap().hash
-    );
+    assert_first_published(&fx, &new, &o);
     assert_eq!(
         fs::read_to_string(new.join("packages/a/node_modules/user.txt")).unwrap(),
         "mine\n"
@@ -274,12 +283,7 @@ fn a_cancel_after_publication_rolls_back_instead_of_leaving_unchecked_directorie
 #[test]
 fn a_cancel_between_two_publications_keeps_the_complete_first_directory() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let fx = Fx::new(false);
-    fs::remove_dir_all(&fx.source).unwrap();
-    workspace_project(&fx.source);
-    workspace_install(&fx.source);
-    let new = fx.dir.path().canonicalize().unwrap().join("wt1");
-    workspace_project(&new);
+    let (fx, new) = two_target_workspace();
     let runner = TRunner::npm();
     let cancel = std::sync::Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
@@ -291,22 +295,7 @@ fn a_cancel_between_two_publications_keeps_the_complete_first_directory() {
     e.ops = &hooked;
     e.cancel = Some(&cancel);
     let o = e.run(&new, Some(&fx.source));
-    assert!(
-        matches!(
-            o,
-            Outcome::PublishedPartial {
-                published: 1,
-                of: 2,
-                ..
-            }
-        ),
-        "{o:?}"
-    );
-    let t = ["node_modules".to_string()];
-    assert_eq!(
-        hash::shape(&new, &t, false).unwrap().hash,
-        hash::shape(&fx.source, &t, true).unwrap().hash
-    );
+    assert_first_published(&fx, &new, &o);
     assert!(!new.join("packages/a/node_modules").exists());
 }
 

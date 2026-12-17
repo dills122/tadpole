@@ -681,10 +681,8 @@ mod tests {
         assert!(matches!(decide(&detached, &f), Decision::Eligible { .. }));
     }
 
-    #[test]
-    fn each_invocation_flag_delegates_with_its_own_reason() {
-        let (req, base) = plain_facts();
-        let cases: [(AddFlags, DelegateReason); 4] = [
+    fn invocation_flags() -> [(AddFlags, DelegateReason); 4] {
+        [
             (
                 AddFlags {
                     force: true,
@@ -713,8 +711,13 @@ mod tests {
                 },
                 DelegateReason::NoCheckoutFlag,
             ),
-        ];
-        for (flags, reason) in cases {
+        ]
+    }
+
+    #[test]
+    fn each_invocation_flag_delegates_with_its_own_reason() {
+        let (req, base) = plain_facts();
+        for (flags, reason) in invocation_flags() {
             let f = RepoFacts {
                 add_flags: flags,
                 ..base.clone()
@@ -861,36 +864,7 @@ mod tests {
     #[test]
     fn invocation_flags_flow_through_gather() {
         let r = Repo::new("flags");
-        for (flags, reason) in [
-            (
-                AddFlags {
-                    force: true,
-                    ..Default::default()
-                },
-                DelegateReason::ForceFlag,
-            ),
-            (
-                AddFlags {
-                    reset_branch: true,
-                    ..Default::default()
-                },
-                DelegateReason::ResetBranchFlag,
-            ),
-            (
-                AddFlags {
-                    orphan: true,
-                    ..Default::default()
-                },
-                DelegateReason::OrphanFlag,
-            ),
-            (
-                AddFlags {
-                    no_checkout: true,
-                    ..Default::default()
-                },
-                DelegateReason::NoCheckoutFlag,
-            ),
-        ] {
+        for (flags, reason) in invocation_flags() {
             assert_eq!(decide(&r.request(), &r.facts_with(flags)), delegate(reason));
         }
     }
