@@ -48,6 +48,10 @@ public struct ProgramRunner: Sendable {
         public var stderrLimit: Int
         /// Standard error goes into the same pipe as standard output, in the order the child wrote it.
         public var mergeErrorIntoOutput: Bool
+        /// Called with each line of standard error (without its newline) as it arrives, on a reading thread, also for
+        /// lines past `stderrLimit` and for a last line with no newline. The update finish reads its progress events
+        /// this way (#909). Not called when standard error is merged into standard output.
+        public var stderrLine: (@Sendable (String) -> Void)?
 
         public init(
             program: URL, arguments: [String] = [], environment: [String: String], limit: Limit,
@@ -181,7 +185,7 @@ public struct ProgramRunner: Sendable {
         }
 
         let out = Drain(limit: request.stdoutLimit)
-        let err = Drain(limit: request.stderrLimit)
+        let err = Drain(limit: request.stderrLimit, onLine: request.stderrLine)
         let group = DispatchGroup()
         out.start(outPipe.fileHandleForReading, in: group)
         if let errPipe { err.start(errPipe.fileHandleForReading, in: group) }
@@ -332,20 +336,29 @@ private final class ChildControl: Sendable {
     }
 }
 
-/// Reads one pipe to its end on a thread of its own, keeping at most `limit` bytes.
+/// Reads one pipe to its end on a thread of its own, keeping at most `limit` bytes. With `onLine`, every complete line
+/// is also handed over as it arrives (the line buffer is not bounded by `limit`; a child that writes one endless line is
+/// held to 1 MiB per line, the rest of that line is dropped).
 private final class Drain: Sendable {
     private struct State {
         var data = Data()
         var truncated = false
     }
     private let limit: Int
+    private let onLine: (@Sendable (String) -> Void)?
     private let state = OSAllocatedUnfairLock(initialState: State())
+    static let maxLine = 1 << 20
 
-    init(limit: Int) { self.limit = limit }
+    init(limit: Int, onLine: (@Sendable (String) -> Void)? = nil) {
+        self.limit = limit
+        self.onLine = onLine
+    }
 
     func start(_ handle: FileHandle, in group: DispatchGroup) {
         group.enter()
         DispatchQueue.global(qos: .utility).async {
+            // Only this reading thread touches `line`.
+            var line = Data()
             while true {
                 let chunk = (try? handle.read(upToCount: 64 * 1024)) ?? Data()
                 if chunk.isEmpty { break }
@@ -354,7 +367,18 @@ private final class Drain: Sendable {
                     if chunk.count > room { $0.truncated = true }
                     $0.data.append(chunk.prefix(room))
                 }
+                if let onLine = self.onLine {
+                    var rest = chunk[...]
+                    while let newline = rest.firstIndex(of: 0x0A) {
+                        line.append(rest[..<newline].prefix(max(0, Self.maxLine - line.count)))
+                        onLine(String(decoding: line, as: UTF8.self))
+                        line.removeAll(keepingCapacity: true)
+                        rest = rest[rest.index(after: newline)...]
+                    }
+                    line.append(rest.prefix(max(0, Self.maxLine - line.count)))
+                }
             }
+            if let onLine = self.onLine, !line.isEmpty { onLine(String(decoding: line, as: UTF8.self)) }
             try? handle.close()
             group.leave()
         }

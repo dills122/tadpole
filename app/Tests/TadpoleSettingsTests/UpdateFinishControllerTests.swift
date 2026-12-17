@@ -1,0 +1,398 @@
+import Foundation
+import TadpoleTestSupport
+import XCTest
+@testable import TadpoleSettings
+
+/// The automatic finish (#909, design sections 3 and 4): the launch policy, the bundle check before any change, progress,
+/// every result, the retries and the person's choices. A scripted fake runs instead of the helper; a disposable home
+/// holds the installed programs for the after-check. Nothing real is run or touched.
+@MainActor
+final class UpdateFinishControllerTests: XCTestCase {
+    var dir: URL!
+    var home: String { dir.appendingPathComponent("home").path }
+    let bundle = URL(fileURLWithPath: "/Applications/Fake Tadpole.app")
+    var helpers: [String: String] = [:]
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("tp-finishc-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // After a good finish the installed programs and the record are the new helpers.
+        helpers = try FinishFixture.install(home: home, version: "new")
+    }
+
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: dir) }
+
+    // MARK: Fakes
+
+    /// Answers each run with the next scripted reply, and records what it was asked.
+    final class ScriptedRunner: FinishProgramRunning, @unchecked Sendable {
+        struct Reply {
+            var stdout: String
+            var events: [String] = []
+            var exit: Int32 = 0
+        }
+        private let lock = NSLock()
+        private var replies: [Reply]  // Protected by `lock`.
+        private var asked: [[String]] = []  // Protected by `lock`.
+        /// Called on the main actor in the middle of each changing run, after its events were handed over.
+        var during: (@MainActor @Sendable () async -> Void)?
+
+        init(_ replies: [Reply]) { self.replies = replies }
+
+        var calls: [[String]] { lock.withLock { asked } }
+
+        func run(arguments: [String], onStderrLine: @escaping @Sendable (String) -> Void) async throws -> FinishRunOutput {
+            let reply: Reply? = lock.withLock {
+                asked.append(arguments)
+                return replies.isEmpty ? nil : replies.removeFirst()
+            }
+            guard let reply else { throw FinishRunError.programMissing }
+            for line in reply.events { onStderrLine(line) }
+            if !arguments.contains("--dry-run"), let during { await during() }
+            return FinishRunOutput(exitCode: reply.exit, stdout: reply.stdout, stderr: reply.events.joined(separator: "\n"))
+        }
+    }
+
+    struct FixedVerifier: BundleVerifying {
+        let answer: @Sendable () -> BundleCheck
+        func check(bundle: URL) -> BundleCheck { answer() }
+    }
+
+    final class Sleeps: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [Duration] = []  // Protected by `lock`.
+        func add(_ d: Duration) { lock.withLock { all.append(d) } }
+        var durations: [Duration] { lock.withLock { all } }
+    }
+
+    // MARK: Replies, in the CLI's shapes
+
+    static func look(pending: Bool = true, direction: String? = "upgrade", held: Bool = false, interrupted: Bool = false,
+                     from: String? = "1.2.3") -> ScriptedRunner.Reply {
+        let dir = direction.map { "\"\($0)\"" } ?? "null"
+        let fromText = from.map { "\"\($0)\"" } ?? "null"
+        return .init(stdout: """
+            {"dry_run":true,"outcome":"would_change","update":{"pending":\(pending),"from":\(fromText),"to":"1.3.0",\
+            "direction":\(pending ? dir : "null"),"interrupted":\(interrupted),"held":\(held)}}
+            """)
+    }
+
+    static func finish(_ result: String, kind: String? = nil, retry: String? = nil, restarted: Bool = false,
+                       reason: String? = "Something happened.", events: [String] = []) -> ScriptedRunner.Reply {
+        func q(_ s: String?) -> String { s.map { "\"\($0)\"" } ?? "null" }
+        return .init(stdout: """
+            {"outcome":"x","finish":{"result":"\(result)","needs_attention_kind":\(q(kind)),"retry_reason":\(q(retry)),\
+            "service_restarted":\(restarted),"reason":\(q(result == "done" || result == "up_to_date" ? nil : reason)),\
+            "from":"1.2.3","to":"1.3.0"}}
+            """, events: events)
+    }
+
+    static let progress = [
+        #"{"event":"plan","of":3,"ids":["upgrade-prep","binaries","upgrade-verify"]}"#,
+        #"{"event":"step","n":1,"of":3,"id":"upgrade-prep","state":"started"}"#,
+        #"{"event":"waiting","id":"upgrade-prep","for":"service_stop"}"#,
+        #"{"event":"step","n":1,"of":3,"id":"upgrade-prep","state":"done"}"#,
+        #"{"event":"step","n":2,"of":3,"id":"binaries","state":"started"}"#,
+    ]
+
+    func make(
+        _ replies: [ScriptedRunner.Reply], check: BundleCheck? = nil, busy: @escaping @MainActor () -> Bool = { false },
+        sleeps: Sleeps = Sleeps(), gate: Gate? = nil, copied: @escaping @MainActor (String) -> Void = { _ in },
+        gits: [String] = ["/usr/bin/git", "/opt/homebrew/bin/git"]
+    ) -> (UpdateFinishController, ScriptedRunner) {
+        let runner = ScriptedRunner(replies)
+        let answer = check ?? .verified(helpers: helpers)
+        let controller = UpdateFinishController(
+            bundle: bundle, home: home, runner: runner, verifier: FixedVerifier(answer: { answer }), appBusy: busy,
+            sleeper: { sleeps.add($0); await gate?.pass() }, copy: copied, gitCandidates: { gits }, pinnedGit: { "/opt/old/git" })
+        return (controller, runner)
+    }
+
+    func launched(_ controller: UpdateFinishController) async {
+        controller.launch()
+        await controller.settled()
+    }
+
+    var finishArgs: [String] { FinishCommand.finish(app: bundle.path) }
+
+    // MARK: The launch policy
+
+    func testNothingPendingRunsNothingButTheLook() async {
+        let (c, runner) = make([Self.look(pending: false)])
+        await launched(c)
+        XCTAssertNil(c.phase)
+        XCTAssertEqual(runner.calls, [FinishCommand.look(app: bundle.path)])
+    }
+
+    func testAnUpgradeFinishesByItselfWithNoClickAndEndsDone() async {
+        let (c, runner) = make([Self.look(), Self.finish("done", events: Self.progress)])
+        var seen: [UpdateFinishPhase?] = []
+        var running: [Bool] = []
+        runner.during = { @MainActor in
+            // Wait (by yielding) until the last event has been applied, then look.
+            for _ in 0..<1000 where c.phase != .finishing(step: 2, of: 3) { await Task.yield() }
+            seen.append(c.phase)
+            running.append(c.isRunning)
+        }
+        await launched(c)
+        XCTAssertEqual(runner.calls, [FinishCommand.look(app: bundle.path), finishArgs])
+        XCTAssertEqual(seen, [.finishing(step: 2, of: 3)], "S7 with the step that runs")
+        XCTAssertEqual(running, [true], "WorkGuard sees it running")
+        XCTAssertFalse(c.isRunning)
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+        c.perform(.dismissDone)
+        XCTAssertNil(c.phase)
+    }
+
+    func testAnInterruptedUpgradeIsFinishedToo() async {
+        let (c, runner) = make([Self.look(direction: "same_version", interrupted: true), Self.finish("done")])
+        await launched(c)
+        XCTAssertEqual(runner.calls.last, finishArgs)
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+    }
+
+    func testAHeldInstallAndADowngradeAskAndRunNothing() async {
+        let (held, heldRunner) = make([Self.look(held: true)])
+        await launched(held)
+        XCTAssertEqual(held.phase, .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: "1.2.3")))
+        XCTAssertEqual(heldRunner.calls.count, 1, "only the look")
+
+        let (down, downRunner) = make([Self.look(direction: "downgrade", from: "1.4.0")])
+        await launched(down)
+        XCTAssertEqual(down.phase, .needsAttention(UpdateAttention(kind: .downgrade, installed: "1.4.0")))
+        XCTAssertEqual(downRunner.calls.count, 1)
+    }
+
+    func testASameVersionDevelopmentBuildIsNotAnUpdate() async {
+        let (c, runner) = make([Self.look(direction: "same_version")])
+        await launched(c)
+        XCTAssertNil(c.phase)
+        XCTAssertEqual(runner.calls.count, 1)
+    }
+
+    func testABundleThatDoesNotCheckOutRunsNothingThatChanges() async {
+        let (c, runner) = make([Self.look()], check: .failed(detail: "tadpoled: the signature does not check out"))
+        await launched(c)
+        XCTAssertEqual(c.phase, .needsAttention(UpdateAttention(
+            kind: .bundleCheckFailed, reason: "tadpoled: the signature does not check out")))
+        XCTAssertEqual(runner.calls, [FinishCommand.look(app: bundle.path)], "the finish never ran")
+        XCTAssertFalse(c.terminalOnly)
+    }
+
+    func testADeveloperBuildNeverFinishesByItself() async {
+        let (c, runner) = make([Self.look()], check: .unsignedBuild)
+        await launched(c)
+        XCTAssertNil(c.phase)
+        XCTAssertTrue(c.terminalOnly, "the Terminal guide stays its route")
+        XCTAssertEqual(runner.calls.count, 1)
+    }
+
+    func testTheAppsOwnWorkIsWaitedForWithoutCountingATry() async {
+        var busy = true
+        let sleeps = Sleeps()
+        let gate = Gate()
+        let (c, runner) = make([Self.look(), Self.finish("done")], busy: { busy }, sleeps: sleeps, gate: gate)
+        c.launch()
+        await gate.reached()
+        XCTAssertEqual(c.phase, .waiting(.workInApp))
+        XCTAssertFalse(c.isRunning, "nothing runs while it waits")
+        busy = false
+        gate.open()
+        await c.settled()
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+        XCTAssertEqual(runner.calls.filter { $0.contains("--upgrade-only") }.count, 1)
+        XCTAssertEqual(sleeps.durations.first, UpdateFinishController.workInAppDelay)
+    }
+
+    // MARK: Results
+
+    func testTheAfterCheckTurnsADoneThatDoesNotMatchIntoStuck() async throws {
+        try Data("someone else".utf8).write(to: URL(fileURLWithPath: home + "/.tadpole/shimbin/git"))
+        let (c, _) = make([Self.look(), Self.finish("done")])
+        await launched(c)
+        guard case .failedStuck(let reason, let old) = c.phase else { return XCTFail("\(String(describing: c.phase))") }
+        XCTAssertTrue(reason.contains("~/.tadpole/shimbin/git"), reason)
+        XCTAssertEqual(old, "1.2.3")
+    }
+
+    func testRetryableRefusalsRetryThreeTimesThenAsk() async {
+        let sleeps = Sleeps()
+        let refused = Self.finish("refused_retryable", retry: "worktree_being_created", reason: "A worktree is being created.")
+        let (c, runner) = make([Self.look(), refused, refused, refused, refused], sleeps: sleeps)
+        await launched(c)
+        XCTAssertEqual(sleeps.durations, [.seconds(30), .seconds(60), .seconds(120)])
+        XCTAssertEqual(runner.calls.filter { $0.contains("--upgrade-only") }.count, 4)
+        XCTAssertEqual(c.phase, .needsAttention(UpdateAttention(kind: .repeatedFailure, reason: "A worktree is being created.")))
+    }
+
+    func testARetryableRefusalWaitsWithItsReasonAndThenFinishes() async {
+        let gate = Gate()
+        var phases: [UpdateFinishPhase?] = []
+        let (c, _) = make(
+            [Self.look(), Self.finish("refused_retryable", retry: "another_setup_running"), Self.finish("done")], gate: gate)
+        c.launch()
+        await gate.reached()
+        phases.append(c.phase)
+        gate.open()
+        await c.settled()
+        XCTAssertEqual(phases, [.waiting(.anotherSetup)])
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+        XCTAssertEqual(UpdateFinishController.waitReason("worktree_being_created"), .worktreeBeingCreated)
+        XCTAssertEqual(UpdateFinishController.waitReason("service_did_not_stop"), .serviceStopping)
+        XCTAssertEqual(UpdateFinishController.waitReason("app_did_not_quit"), .other)
+    }
+
+    func testAFailureAfterReplacingIsRetriedOnceThenStuck() async {
+        let failed = Self.finish("failed_after_replace", reason: "The new service does not answer.")
+        let (c, runner) = make([Self.look(), failed, failed])
+        await launched(c)
+        XCTAssertEqual(runner.calls.filter { $0.contains("--upgrade-only") }.count, 2, "one automatic retry")
+        XCTAssertEqual(c.phase, .failedStuck(reason: "The new service does not answer.", old: "1.2.3"))
+
+        let (ok, okRunner) = make([Self.look(), failed, Self.finish("done")])
+        await launched(ok)
+        XCTAssertEqual(okRunner.calls.count, 3)
+        XCTAssertEqual(ok.phase, .done(version: "1.3.0"))
+    }
+
+    func testAFailureBeforeReplacingSaysWhetherTheOldServiceRunsAgain() async {
+        let (c, _) = make([Self.look(), Self.finish("failed_before_replace", restarted: true, reason: "No room.")])
+        await launched(c)
+        XCTAssertEqual(c.phase, .failedRolledBack(reason: "No room.", old: "1.2.3"))
+        let (s, _) = make([Self.look(), Self.finish("failed_before_replace", restarted: false, reason: "No room.")])
+        await launched(s)
+        XCTAssertEqual(s.phase, .failedStuck(reason: "No room.", old: "1.2.3"))
+    }
+
+    func testEachDecisionKindBecomesItsPage() async {
+        let cases: [(String, UpdateFinishPhase?)] = [
+            ("changed_outside_tadpole", .needsAttention(UpdateAttention(kind: .changedOutsideTadpole, reason: "R."))),
+            ("held_after_rollback", .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: "1.2.3"))),
+            ("downgrade", .needsAttention(UpdateAttention(kind: .downgrade, installed: "1.2.3"))),
+            ("kept_version_blocks", .needsAttention(UpdateAttention(kind: .keptVersionBlocks, old: "1.2.3", reason: "R."))),
+            ("pinned_git_missing", .needsAttention(UpdateAttention(
+                kind: .pinnedGitMissing, missingGit: "/opt/old/git", gitChoices: ["/usr/bin/git", "/opt/homebrew/bin/git"],
+                reason: "R."))),
+            ("not_set_up", nil),
+            ("other", .failedRolledBack(reason: "R.", old: "1.2.3")),
+        ]
+        for (kind, want) in cases {
+            let (c, _) = make([Self.look(), Self.finish("refused_needs_decision", kind: kind, reason: "R.")])
+            await launched(c)
+            XCTAssertEqual(c.phase, want, kind)
+        }
+    }
+
+    func testAnAnswerItCannotReadIsStuckNotDone() async {
+        let (c, _) = make([Self.look(), .init(stdout: "garbage")])
+        await launched(c)
+        XCTAssertEqual(c.phase, .failedStuck(reason: UpdateFinishController.Words.noAnswer, old: "1.2.3"))
+    }
+
+    func testUpToDateAfterAPendingLookIsDone() async {
+        let (c, _) = make([Self.look(), Self.finish("up_to_date")])
+        await launched(c)
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+    }
+
+    // MARK: The person's choices
+
+    func testGoBackRunsTheRollbackKeepingTheAppOpenAndThenHolds() async {
+        let failed = Self.finish("failed_after_replace", reason: "Broken.")
+        let (c, runner) = make([
+            Self.look(), failed, failed,
+            .init(stdout: #"{"outcome":"rolled_back","version":"1.2.3","state_restored":false,"held":true}"#),
+        ])
+        await launched(c)
+        c.perform(.goBack)
+        await c.settled()
+        XCTAssertEqual(runner.calls.last, ["--json", "setup", "--rollback", "--keep-app", "--yes"])
+        XCTAssertEqual(c.phase, .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: "1.2.3")))
+    }
+
+    func testAGoBackThatIsRefusedSaysWhy() async {
+        let (c, _) = make([
+            Self.look(direction: "downgrade"),
+            .init(stdout: #"{"outcome":"refused","reason":"There is no previous version to go back to."}"#),
+        ])
+        await launched(c)
+        c.perform(.goBack)
+        await c.settled()
+        XCTAssertEqual(c.phase, .failedStuck(reason: "There is no previous version to go back to.", old: "1.2.3"))
+    }
+
+    func testUpdateNowReleasesTheHold() async {
+        let (c, runner) = make([Self.look(held: true), Self.finish("done")])
+        await launched(c)
+        c.perform(.updateNow)
+        await c.settled()
+        XCTAssertEqual(runner.calls.last, FinishCommand.finish(app: bundle.path, releaseHold: true))
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+    }
+
+    func testOnlyAnOfferedGitIsUsed() async {
+        let (c, runner) = make([Self.look(), Self.finish("refused_needs_decision", kind: "pinned_git_missing"), Self.finish("done")])
+        await launched(c)
+        c.perform(.useGit("/tmp/evil/git"))
+        await c.settled()
+        XCTAssertEqual(runner.calls.count, 2, "a Git that was not offered is ignored")
+        c.perform(.useGit("/opt/homebrew/bin/git"))
+        await c.settled()
+        XCTAssertEqual(runner.calls.last, FinishCommand.finish(app: bundle.path, git: "/opt/homebrew/bin/git"))
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+    }
+
+    func testRetireTheOldCopyThenFinish() async {
+        let (c, runner) = make([
+            Self.look(), Self.finish("refused_needs_decision", kind: "kept_version_blocks"),
+            .init(stdout: #"{"outcome":"retired","dry_run":false,"version":"0.1.0-alpha.1","retired_to":"/x"}"#),
+            Self.finish("done"),
+        ])
+        await launched(c)
+        c.perform(.retireOldCopy)
+        await c.settled()
+        XCTAssertEqual(Array(runner.calls.suffix(2)), [FinishCommand.retireOldCopy, finishArgs])
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+    }
+
+    func testReplaceRunsAFullSetupThatAddsNoConsent() async {
+        let (c, runner) = make([
+            Self.look(), Self.finish("refused_needs_decision", kind: "changed_outside_tadpole"),
+            .init(stdout: #"{"outcome":"done","update":{"pending":true,"from":"1.2.3","to":"1.3.0","direction":"upgrade","interrupted":false,"held":false}}"#),
+        ])
+        await launched(c)
+        c.perform(.replacePrograms)
+        await c.settled()
+        XCTAssertEqual(runner.calls.last, FinishCommand.replace(app: bundle.path))
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+    }
+
+    func testTryAgainAndRetryNowStartAFreshFinish() async {
+        let sleeps = Sleeps()
+        let (c, runner) = make(
+            [Self.look(), Self.finish("failed_before_replace", restarted: true), Self.finish("done")], sleeps: sleeps)
+        await launched(c)
+        c.perform(.retryNow)
+        await c.settled()
+        XCTAssertEqual(runner.calls.count, 2, "Retry now only applies while waiting")
+        c.perform(.tryAgain)
+        await c.settled()
+        XCTAssertEqual(runner.calls.last, finishArgs)
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+    }
+
+    func testChoicesWhileRunningAreIgnoredAndCopyReportHidesTheHome() async {
+        var copied: [String] = []
+        let (c, runner) = make([Self.look(), Self.finish("failed_after_replace", reason: "At \(home)/.tadpole."),
+                                Self.finish("failed_after_replace", reason: "At \(home)/.tadpole.")],
+                               copied: { copied.append($0) })
+        runner.during = { @MainActor in c.perform(.tryAgain) }
+        await launched(c)
+        XCTAssertEqual(runner.calls.count, 3, "the choice made while it ran started nothing")
+        c.perform(.copyReport)
+        XCTAssertEqual(copied.count, 1)
+        XCTAssertTrue(copied[0].hasPrefix("tadpole --json setup --yes --keep-app --upgrade-only"), copied[0])
+        XCTAssertFalse(copied[0].contains(home), "the home folder is shown as ~")
+        XCTAssertTrue(copied[0].contains("~/.tadpole"))
+    }
+}

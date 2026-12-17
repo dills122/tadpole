@@ -88,6 +88,28 @@ final class ProgramRunnerTests: XCTestCase {
         XCTAssertTrue(out.stderrTruncated)
     }
 
+    /// #909: the update finish reads its progress events as they come, one line of standard error at a time. Every
+    /// line is handed over, also past the kept limit and a last line without a newline, and the kept bytes are unchanged.
+    func testEachLineOfStandardErrorIsHandedOverAsItArrives() async throws {
+        let child = try fixture.script(#"printf 'one\ntwo\n' 1>&2; echo out; printf 'three' 1>&2"#)
+        let lines = LineLog()
+        var req = request(child, stderrLimit: 5)
+        req.stderrLine = { lines.append($0) }
+        let out = try await ProgramRunner(schedule: ManualSchedule().schedule).run(req)
+        XCTAssertEqual(out.outcome, .exited)
+        XCTAssertEqual(lines.all, ["one", "two", "three"])
+        XCTAssertEqual(String(decoding: out.stderr, as: UTF8.self), "one\nt")
+        XCTAssertTrue(out.stderrTruncated)
+        XCTAssertEqual(String(decoding: out.stdout, as: UTF8.self), "out\n")
+    }
+
+    final class LineLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []  // Protected by `lock`.
+        func append(_ line: String) { lock.withLock { lines.append(line) } }
+        var all: [String] { lock.withLock { lines } }
+    }
+
     func testMergingPutsBothStreamsInOneInTheOrderWritten() async throws {
         let child = try fixture.script("echo first; echo second 1>&2; echo third")
         let out = try await ProgramRunner(schedule: ManualSchedule().schedule).run(request(child, merge: true))
