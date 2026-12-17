@@ -26,6 +26,45 @@ pub fn executable(path: &Path, text: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Keep the disposable HOME and the programs copied by setup alive together.
+pub struct Home {
+    dir: tempfile::TempDir,
+    pub stubs: tempfile::TempDir,
+}
+
+impl Home {
+    pub fn empty() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            stubs: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    pub fn with_programs() -> Self {
+        let home = Self::empty();
+        stand_in_programs(home.stubs.path());
+        home
+    }
+
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn tadpole(&self, line: &[&str]) -> Run {
+        self.tadpole_at(&self.path().join("none.sock"), line)
+    }
+
+    pub fn tadpole_at(&self, socket: &Path, line: &[&str]) -> Run {
+        tadpole_with(
+            socket,
+            line,
+            Some(self.path()),
+            &[("HOME", self.path().as_os_str())],
+            None,
+        )
+    }
+}
+
 /// Executable stand-ins for the three programs `setup --from <dir>` copies.
 pub fn stand_in_programs(dir: &Path) {
     for name in ["tadpole", "tadpoled", "tadpole-git-shim"] {

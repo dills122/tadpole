@@ -4,41 +4,18 @@
 
 mod support;
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::json;
-use support::{tadpole_with, Daemon};
-
-struct Home {
-    dir: tempfile::TempDir,
-    stubs: tempfile::TempDir,
-}
+use support::{Daemon, Home};
 
 impl Home {
-    fn new() -> Home {
-        let home = Home {
-            dir: tempfile::tempdir().unwrap(),
-            stubs: tempfile::tempdir().unwrap(),
-        };
-        support::stand_in_programs(home.stubs.path());
-        home
-    }
-    fn path(&self) -> &Path {
-        self.dir.path()
-    }
     fn run(&self, socket: &Path, args: &[&str]) -> support::Run {
         let from = self.stubs.path().display().to_string();
         let mut line = vec!["setup", "--from", &from, "--no-service"];
         line.extend_from_slice(args);
-        tadpole_with(
-            socket,
-            &line,
-            Some(self.path()),
-            &[("HOME", self.path().as_os_str() as &OsStr)],
-            None,
-        )
+        self.tadpole_at(socket, &line)
     }
 }
 
@@ -86,7 +63,7 @@ fn make_repo(parent: &Path, name: &str) -> PathBuf {
 
 #[test]
 fn the_preview_works_with_the_service_down_and_changes_nothing() {
-    let home = Home::new();
+    let home = Home::with_programs();
     let repo = make_repo(home.path(), "acme");
     let dead = home.path().join("no-service.sock");
     let before = std::fs::read_dir(home.path()).unwrap().count();
@@ -111,7 +88,7 @@ fn the_preview_works_with_the_service_down_and_changes_nothing() {
 
 #[test]
 fn a_named_repository_is_enrolled_through_the_service_and_read_back() {
-    let home = Home::new();
+    let home = Home::with_programs();
     let repo = make_repo(home.path(), "acme");
     let daemon = Daemon::start();
     // The service does not list the repository, so it cannot confirm the enrol: the step says so
@@ -165,7 +142,7 @@ fn a_named_repository_is_enrolled_through_the_service_and_read_back() {
 
 #[test]
 fn a_real_run_ends_with_doctor_and_a_short_what_now() {
-    let home = Home::new();
+    let home = Home::with_programs();
     let dead = home.path().join("no-service.sock");
     let run = home.run(&dead, &["--yes"]);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
@@ -191,7 +168,7 @@ fn a_real_run_ends_with_doctor_and_a_short_what_now() {
 
 #[test]
 fn without_a_repository_the_step_says_how_to_name_one_and_never_searches() {
-    let home = Home::new();
+    let home = Home::with_programs();
     // A repository that lives in the home folder is not found by setup.
     let _hidden = make_repo(home.path(), "somewhere/else");
     let dead = home.path().join("no-service.sock");
@@ -267,7 +244,7 @@ fn setup_preserves_the_selected_sibling_through_preview_enrollment_and_recording
         (&["app", "app "], &["app"]),
         (&["app", "app "], &["app ", "app"]),
     ] {
-        let home = Home::new();
+        let home = Home::with_programs();
         let parent = home.path().join("repos");
         for name in available {
             make_repo(&parent, name);
@@ -281,7 +258,7 @@ fn setup_preserves_the_selected_sibling_through_preview_enrollment_and_recording
 
 #[test]
 fn moved_pick_inside_a_repo_never_enrolls_the_parent_or_sibling() {
-    let home = Home::new();
+    let home = Home::with_programs();
     let parent = make_repo(home.path(), "parent");
     let sibling = make_repo(&parent, "app");
     let picked = make_repo(&parent, "app ");
@@ -314,7 +291,7 @@ fn moved_pick_inside_a_repo_never_enrolls_the_parent_or_sibling() {
 
 #[test]
 fn setup_compares_the_exact_git_common_directory() {
-    let home = Home::new();
+    let home = Home::with_programs();
     let repo = make_repo(home.path(), "app");
     let common = repo.with_file_name("metadata ");
     std::fs::rename(repo.join(".git"), &common).unwrap();
@@ -329,7 +306,7 @@ fn setup_compares_the_exact_git_common_directory() {
 
 #[test]
 fn an_unreadable_worktree_name_does_not_hide_the_worktree_count() {
-    let home = Home::new();
+    let home = Home::with_programs();
     let repo = make_repo(home.path(), "app");
     // A stale worktree record lets Git report a non-UTF-8 path even on APFS.
     let record = repo.join(".git/worktrees/linked");

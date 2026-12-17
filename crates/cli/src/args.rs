@@ -1264,6 +1264,20 @@ fn edit_distance(a: &str, b: &str) -> usize {
 mod tests {
     use super::*;
 
+    fn usage_error(typed: &str) -> String {
+        let Err(CliError::Usage(m)) = p(&[typed]) else {
+            panic!("{typed}: not a usage error");
+        };
+        m
+    }
+
+    fn setup_flags(args: &[&str]) -> crate::setup::Flags {
+        let Command::Setup { flags, .. } = p(args).unwrap().command else {
+            panic!("not `setup`");
+        };
+        flags
+    }
+
     fn p(args: &[&str]) -> Result<Invocation, CliError> {
         parse(args.iter().map(|s| s.to_string()))
     }
@@ -1410,9 +1424,7 @@ mod tests {
             ("serivce", "service"),
             ("unistall", "uninstall"),
         ] {
-            let Err(CliError::Usage(m)) = p(&[typed]) else {
-                panic!("{typed}: not a usage error");
-            };
+            let m = usage_error(typed);
             assert!(
                 m.starts_with(&format!(
                     "Unknown command `{typed}`. Did you mean `{wanted}`?"
@@ -1425,9 +1437,7 @@ mod tests {
     #[test]
     fn a_word_for_installing_is_pointed_at_setup_never_at_uninstall() {
         for typed in ["install", "Install", "installs", "instal", "intall"] {
-            let Err(CliError::Usage(m)) = p(&[typed]) else {
-                panic!("{typed}: not a usage error");
-            };
+            let m = usage_error(typed);
             assert!(!m.contains("uninstall"), "{typed}: {m}");
             assert!(m.contains("Did you mean `setup`?"), "{typed}: {m}");
             assert!(
@@ -1456,9 +1466,7 @@ mod tests {
             "uni",
             "stall",
         ] {
-            let Err(CliError::Usage(m)) = p(&[typed]) else {
-                panic!("{typed}: not a usage error");
-            };
+            let m = usage_error(typed);
             for destructive in DESTRUCTIVE_COMMANDS {
                 assert!(
                     !m.contains(&format!("`{destructive}`")),
@@ -1476,9 +1484,7 @@ mod tests {
             ("cleaup", "cleanup"),
             ("relase", "release"),
         ] {
-            let Err(CliError::Usage(m)) = p(&[typed]) else {
-                panic!("{typed}: not a usage error");
-            };
+            let m = usage_error(typed);
             assert!(
                 m.contains(&format!("Did you mean `{wanted}`?")),
                 "{typed}: {m}"
@@ -1519,9 +1525,7 @@ mod tests {
     #[test]
     fn a_command_that_is_nothing_like_one_gets_no_guess() {
         for typed in ["frobnicate", "x", "ab", "nope", "statusquo-ante"] {
-            let Err(CliError::Usage(m)) = p(&[typed]) else {
-                panic!("{typed}: not a usage error");
-            };
+            let m = usage_error(typed);
             assert_eq!(m, format!("Unknown command `{typed}`."), "{typed}");
         }
     }
@@ -1786,13 +1790,9 @@ mod tests {
     #[test]
     fn keep_app_is_a_setup_flag_and_is_refused_on_any_other_command() {
         // #435: the app that starts setup itself must not be asked to quit.
-        let Command::Setup { flags, .. } = p(&["setup", "--keep-app"]).unwrap().command else {
-            panic!("not `setup`");
-        };
+        let flags = setup_flags(&["setup", "--keep-app"]);
         assert!(flags.keep_app);
-        let Command::Setup { flags, .. } = p(&["setup"]).unwrap().command else {
-            panic!("not `setup`");
-        };
+        let flags = setup_flags(&["setup"]);
         assert!(!flags.keep_app, "off unless it is given");
         let err = p(&["status", "--keep-app"]).unwrap_err().human();
         assert!(
@@ -1804,17 +1804,9 @@ mod tests {
     #[test]
     fn only_names_setup_steps_and_is_refused_where_it_does_not_apply() {
         // #430: the app runs one step at a time.
-        let Command::Setup { flags, .. } =
-            p(&["setup", "--only", "manifest", "--only", "shim", "--json"])
-                .unwrap()
-                .command
-        else {
-            panic!("not `setup`");
-        };
+        let flags = setup_flags(&["setup", "--only", "manifest", "--only", "shim", "--json"]);
         assert_eq!(flags.only, ["manifest", "shim"]);
-        let Command::Setup { flags, .. } = p(&["setup"]).unwrap().command else {
-            panic!("not `setup`");
-        };
+        let flags = setup_flags(&["setup"]);
         assert!(flags.only.is_empty(), "every step unless it is given");
         assert!(p(&["setup", "--only"]).is_err(), "needs a name");
         assert!(p(&["setup", "--only", "shim", "--rollback"]).is_err());
@@ -1850,19 +1842,14 @@ mod tests {
         assert!(flags.upgrade_only && flags.events && flags.keep_app && yes && !dry_run);
         assert!(!flags.release_hold);
         // Update now, and a Git the person picked.
-        let Command::Setup { flags, .. } = p(&[
+        let flags = setup_flags(&[
             "setup",
             "--yes",
             "--upgrade-only",
             "--release-hold",
             "--git",
             "/usr/bin/git",
-        ])
-        .unwrap()
-        .command
-        else {
-            panic!("not `setup`");
-        };
+        ]);
         assert!(flags.release_hold && flags.git.is_some());
         // Nothing else goes with --upgrade-only.
         for extra in [
@@ -1903,12 +1890,7 @@ mod tests {
             );
         }
         // Go back from the app: --rollback --keep-app.
-        let Command::Setup { flags, .. } = p(&["setup", "--rollback", "--keep-app", "--yes"])
-            .unwrap()
-            .command
-        else {
-            panic!("not `setup`");
-        };
+        let flags = setup_flags(&["setup", "--rollback", "--keep-app", "--yes"]);
         assert!(flags.rollback && flags.keep_app);
         for flag in ["--upgrade-only", "--events", "--release-hold"] {
             assert!(p(&["status", flag])
@@ -1920,13 +1902,7 @@ mod tests {
 
     #[test]
     fn the_871_rollback_flags_go_only_where_they_mean_something() {
-        let Command::Setup { flags, .. } =
-            p(&["setup", "--rollback", "--remove-added-shell-lines", "--yes"])
-                .unwrap()
-                .command
-        else {
-            panic!("not `setup`");
-        };
+        let flags = setup_flags(&["setup", "--rollback", "--remove-added-shell-lines", "--yes"]);
         assert!(flags.rollback && flags.remove_added_shell_lines);
         let err = p(&["setup", "--remove-added-shell-lines"])
             .unwrap_err()
@@ -1957,12 +1933,7 @@ mod tests {
     #[test]
     fn restore_state_goes_only_with_rollback() {
         // #513: putting the saved state back is the person's choice, made with --rollback.
-        let Command::Setup { flags, .. } = p(&["setup", "--rollback", "--restore-state"])
-            .unwrap()
-            .command
-        else {
-            panic!("not `setup`");
-        };
+        let flags = setup_flags(&["setup", "--rollback", "--restore-state"]);
         assert!(flags.rollback && flags.restore_state);
         let err = p(&["setup", "--restore-state"]).unwrap_err().human();
         assert!(
