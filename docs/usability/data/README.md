@@ -3,7 +3,7 @@
 Raw run data of the usability, pass-through and dogfood-prep runs: 308 raw files (3973 KiB) were moved out of the working tree on 2026-12-09
 by owner decision (refactor tracker #450). Nothing was lost: they are in the annotated tag
 **`archive/docs-run-data-2026-12-09`**, taken on `main` at commit `db6c7ea17a553dba57127983def826546292ad69` before the files were deleted.
-The Markdown summaries and the scripts that built them stay in this directory. Every number a summary quotes is still in that summary.
+The summaries retain their measurements. See the [research archive](../../archived/research-2026-12-17.md) for the retired spike scripts.
 
 ## Get them back
 

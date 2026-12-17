@@ -42,7 +42,7 @@ Accessed 2026-12-05. Publication dates for the live references below are unverif
 
 [S18] [git-cow pinned source](https://github.com/gabrielkoerich/git-cow/tree/123b4359d06eaafbf0e4ef004bcade895e93f5a0). Commit date 2026-12-05. MIT. README, src/main.rs option dispatch and local build.
 
-[S19] [Local study and reproduction instructions](spikes/README.md). Observed 2026-12-05. Harness and raw records are private. [Cohort tables](spikes/results/tables.md).
+[S19] [Local study and reproduction instructions](spikes/README.md). Observed 2026-12-05. The harness and raw records were private at the time. See the [archived scripts](archived/research-2026-12-17.md) and [raw records](spikes/results/README.md). [Cohort tables](spikes/results/tables.md).
 
 Live manuals below, publication dates unverified. Platform documentation establishes primitives, not cross-platform test results.
 
@@ -289,3 +289,5 @@ Entries S60 to S85 back [vfs-mounts.md](gates/vfs-mounts.md). S86 records the ow
 [S136] Owner scope relayed by the coordinating orchestrator on 2026-12-16 in a message kept outside Git. [worker-reported] Static inspection of Desktop 26.1212.32238 confirmed the [earlier launcher observation](launcher-check.md). In the bundled worker the normal detached add calls the Git helper that prefixes `-c core.hooksPath=/dev/null` on macOS. [measured] The disposable [shim replay](../crates/git-shim/tests/clone_create.rs) with executable hooks and the [parity case](../crates/conformance/traces/parity/disabled.toml) compare this path with plain Git. A live GUI add with the fix remains unverified. See the [decision](brief.md#2026-12-16-owner-decision-on-explicitly-disabled-git-hooks-s136).
 
 [S137] Owner decisions, 2026-12-17, relayed by the coordinating orchestrator (session treepool-1) in a message kept outside Git; listed on [#909](https://github.com/dills122/tadpole/issues/909). The owner approved every recommendation of the read-only update-finish design (worker session treepool-578, `update-finish-design.md`, questions Q1 to Q10) and the update-footer design (worker session treepool-554, `update-footer-design.md`, F1 to F7), both kept outside Git. The trigger was the owner's report of 2026-12-16 after the rc3 to alpha.4 update. See the [decision](brief.md#2026-12-17-owner-decisions-zero-touch-update-finish-and-the-update-footer-909-s137).
+
+[S138] Owner decision, 2026-12-17, in the approved refactor plan kept outside Git. The [research archive](archived/research-2026-12-17.md) covers the closed spikes, E0 and historical documents under [#450](https://github.com/dills122/tadpole/issues/450). See the [decision](brief.md#2026-12-17-research-archive-s138).

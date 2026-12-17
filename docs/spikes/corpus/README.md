@@ -4,14 +4,16 @@
 
 A correctness and space census. It records no timings and makes no timing claim. Nothing is installed or built. Network use is read-only `git clone` over HTTPS of public repositories and read-only GitHub API calls for public metadata (owner offer of 2026-12-07: the owner's public repositories plus well-known open source). Nothing is pushed, forked or filed.
 
+The runner and `lockfacts.py` remain live. [Restore the archived scripts](../../archived/research-2026-12-17.md) in a disposable checkout for manifest preparation, probing or reporting.
+
 | File | What it is |
 |---|---|
 | [`manifest.json`](manifest.json) | The corpus: id, URL, pinned SHA, classification columns, reason for the pick, and the entries skipped over 500 MiB. |
 | [`manifest-table.md`](manifest-table.md) | The same, as a table. |
-| [`build_manifest.py`](build_manifest.py) | Builds both from the raw data below (offline). Picks and one-line reasons live here. |
-| [`probe.py`](probe.py) | Throwaway shallow, blobless, no-checkout clone of one repository; reads the tree and a few manifests; prints classification facts as JSON. |
+| [`build_manifest.py`](https://github.com/dills122/tadpole/blob/f414ac1ca1399147b863aea31dc963a4bfc77a1c/docs/spikes/corpus/build_manifest.py) | Builds both from the raw data below (offline). Picks and one-line reasons live here. |
+| [`probe.py`](https://github.com/dills122/tadpole/blob/f414ac1ca1399147b863aea31dc963a4bfc77a1c/docs/spikes/corpus/probe.py) | Throwaway shallow, blobless, no-checkout clone of one repository; reads the tree and a few manifests; prints classification facts as JSON. |
 | [`lockfacts.py`](lockfacts.py) | Read-only lockfile facts of a checked-out repository (package counts, install-script flags, non-registry sources). |
-| [`summarize.py`](summarize.py) | Turns the census records into [`data/summary.md`](data/summary.md). |
+| [`summarize.py`](https://github.com/dills122/tadpole/blob/f414ac1ca1399147b863aea31dc963a4bfc77a1c/docs/spikes/corpus/summarize.py) | Turns the census records into [`data/summary.md`](data/summary.md). |
 | [`data/probes-owner.jsonl`](data/probes-owner.jsonl), [`data/probes-oss.jsonl`](data/probes-oss.jsonl) | Raw probe output (all 105 owner-public repositories; 31 open-source probes). |
 | [`data/owner-public-meta.json`](data/owner-public-meta.json), [`data/oss-meta.json`](data/oss-meta.json) | Public GitHub metadata (size, dates, fork, archived) as fetched on 2026-12-07. |
 | [`data/engine.jsonl`](data/engine.jsonl) | One census record per repository and row: eligibility facts, the engine's decision, parity, space. |
@@ -26,6 +28,7 @@ A correctness and space census. It records no timings and makes no timing claim.
 ```sh
 scripts/corpus-run.sh --set A            # or --set B, or --only <id>
 scripts/corpus-run.sh --partial-rows     # the blobless-clone rows
+# Optional report, after restoring the scripts
 python3 -I docs/spikes/corpus/summarize.py > docs/spikes/corpus/data/summary.md
 ```
 

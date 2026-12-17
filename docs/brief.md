@@ -924,3 +924,7 @@ After updating from 0.1.0-alpha.4-rc3 to alpha.4, the owner had to finish the up
 15. **Gate:** the update rehearsal, plus the owner's real-Mac update from alpha.4 to alpha.5-rc1.
 
 Unchanged: Sparkle stays opt-in and off by default, nothing runs as root, and no shell file or login item is changed by an update. The decisions of 2026-12-09 still apply: Sparkle for the bundle, programs copied to `~/.tadpole`, and U9 (no automatic choice of a version; the person chooses it). The command-line contract is [section 13 of the finish design](design/finish-updating.md#13-the-command-line-contract-for-the-automatic-finish-2026-12-17). The work is three pull requests: command line, footer, then the app's finish policy. This entry changes no frozen contract.
+
+## 2026-12-17 Research archive [S138]
+
+The owner approved archiving the closed research scripts and their tests, the E0 census workspace and historical documents by [annotated tag](archived/research-2026-12-17.md) under [#450](https://github.com/dills122/tadpole/issues/450). This narrows decision 14 of 2026-12-14 [S130]. Keep `vfs/` in the tree. The CORPUS-1 runner, parity and its bench helper, the lockfile reader and the measurements remain available.

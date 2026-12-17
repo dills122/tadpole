@@ -1,22 +1,24 @@
 # Local feasibility experiments · 2026-12-05
 
-Read the [decision brief](../study.md), [protocol](protocol.md), [source register](../sources.md) and [tables](results/tables.md). These scripts intentionally reset and remove their own temporary worktrees, run synthetic hooks and compile test programs. Never point them at real projects.
+> **Archived scripts · 2026-12-17.** The parity script and its bench helper remain here. [Restore the spike scripts](../archived/research-2026-12-17.md) in a disposable checkout before using the historical commands below.
+
+Read the [original study](../study.md), [protocol](protocol.md), [source register](../sources.md) and [tables](results/tables.md). These scripts intentionally reset and remove their own temporary worktrees, run synthetic hooks and compile test programs. Never point them at real projects.
 
 | Script | Records | Question |
 |---|---|---|
 | [bench](bench.py) | [Detached](results/README.md), [new branch](results/README.md) | Physical growth, status latency, seed retention |
 | [parity](parity.py) | [15 cases × 3 tools](results/README.md) | Bytes, modes, links, hooks, ignored files, builds, concurrency, collisions |
-| [mechanisms](mechanisms.py) | [12 observations](results/README.md) | Index refresh, restore, hard links, changed attributes |
-| [selective](selective.py) | [Strict](results/README.md), [adjusted](results/README.md) | Can Git fill only the uncertain paths? |
-| [divergence](divergence.py) | [4 strategies](results/README.md) | Five new branches differ from main by one large file |
-| [real](real.py) | [3 cohorts](results/README.md) | Actual Go build with shared compiler cache |
-| [cache](cache.py) | [5 requests](results/README.md) | Can an explicit artifact and input key avoid a stale binary? |
+| [mechanisms](https://github.com/dills122/tadpole/blob/f414ac1ca1399147b863aea31dc963a4bfc77a1c/docs/spikes/mechanisms.py) | [12 observations](results/README.md) | Index refresh, restore, hard links, changed attributes |
+| [selective](https://github.com/dills122/tadpole/blob/f414ac1ca1399147b863aea31dc963a4bfc77a1c/docs/spikes/selective.py) | [Strict](results/README.md), [adjusted](results/README.md) | Can Git fill only the uncertain paths? |
+| [divergence](https://github.com/dills122/tadpole/blob/f414ac1ca1399147b863aea31dc963a4bfc77a1c/docs/spikes/divergence.py) | [4 strategies](results/README.md) | Five new branches differ from main by one large file |
+| [real](https://github.com/dills122/tadpole/blob/f414ac1ca1399147b863aea31dc963a4bfc77a1c/docs/spikes/real.py) | [3 cohorts](results/README.md) | Actual Go build with shared compiler cache |
+| [cache](https://github.com/dills122/tadpole/blob/f414ac1ca1399147b863aea31dc963a4bfc77a1c/docs/spikes/cache.py) | [5 requests](results/README.md) | Can an explicit artifact and input key avoid a stale binary? |
 
 ## Reproduction
 
 macOS 26.6.2 (25G83) arm64, APFS Data volume, Apple Git 2.50.1 (Apple Git-155), Python 3.14.6, Go 1.27.2, Rust 1.99.0-nightly, Apple clang 21.0.0. Shallow clones [S17, S18] built in scratch and executed inside the sandbox. Go fetched x/sys v0.45.0 against go.sum. Cargo built offline. Fixture subprocesses have a temporary HOME and fresh environment with global and system Git config disabled.
 
-Run from the idea folder. This recipe substitutes pinned fetches for the original shallow clones. Cargo offline resolution requires cached registry metadata. Review source before building.
+Run from the restored `docs/` directory. This recipe substitutes pinned fetches for the original shallow clones. Cargo offline resolution requires cached registry metadata. Review source before building.
 
 ```sh
 set -eu
@@ -40,7 +42,7 @@ for test in parity mechanisms selective divergence real cache; do
 done
 ```
 
-The optional `python3 -B spikes/selective.py strict` produced parity but failed its sharing assertion because even the payload had com.apple.provenance. The adjusted variant permits that name only and compares attribute names, not values. This exception is limited to the experiment. Save relevant records before removing just the new scratch directory. Run `python3 spikes/summarize.py` or `python3 spikes/diff.py` to inspect the retained originals.
+The optional `python3 -B spikes/selective.py strict` produced parity but failed its sharing assertion because even the payload had com.apple.provenance. The adjusted variant permits that name only and compares attribute names, not values. This exception is limited to the experiment. Save relevant records before removing just the new scratch directory. Run `python3 spikes/summarize.py` or `python3 spikes/diff.py` to inspect the originals after [restoring the raw records](results/README.md).
 
 ## Measurement boundaries
 

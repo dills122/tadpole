@@ -82,14 +82,14 @@ flowchart TB
 4. **Real Git** registers the worktree and writes the index. Tadpole never writes the index.
 5. **Service and app.** A background service keeps a rebuildable registry, space accounting and reviewed cleanup. The menu bar app and the CLI only talk to it.
 
-More, with the safe-create flow, the full component diagram and the rules we hold ourselves to: [how it works in depth](docs/how-it-works.md) and the [tech design](docs/design/tech-design.md).
+More, with the safe-create flow, the full component diagram and the rules we hold ourselves to: [how it works in depth](docs/how-it-works.md) and the [as-built architecture](docs/architecture/README.md).
 
 ## Docs
 
 | Read | For |
 |---|---|
 | [Alpha guide](docs/alpha.md) and [demo](docs/demo.md) | Try it, known gaps, what to report; measure the saving on a disposable copy |
-| [Tech design](docs/design/tech-design.md) and [app UI](docs/design/app-ui.md) | Architecture, safety rules, the app's screens |
+| [Architecture](docs/architecture/README.md) and [app UI](docs/design/app-ui.md) | Architecture, safety rules, the app's screens |
 | [How it works in depth](docs/how-it-works.md) | Diagrams, goals and non-goals, the evidence table, repository layout, roadmap |
 | [Gates and evidence](docs/gates/README.md) | Measured results, raw data and the owner's gate records |
 | [Usability reports](docs/usability/) | [Dogfood trial 1](docs/usability/dogfood-trial-1.md), [passthrough check 1](docs/usability/passthrough-1.md), click-throughs |

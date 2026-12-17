@@ -1,5 +1,7 @@
 # NP1: the pnpm engine go/no-go (NB1) on real repositories
 
+> **Archived harness · 2026-12-17.** [Restore the spike scripts](../../archived/research-2026-12-17.md) in a disposable checkout before using the historical commands below.
+
 2026-12-07 · worker NP-1 measurement run · authority: the owner's measurement approval of 2026-12-08 (the run of [node-pnpm-engine.md](../../design/node-pnpm-engine.md) section 5, rev 2, on the owner's lowered bar) · harness: [`docs/spikes/node-pnpm/`](../../spikes/node-pnpm/) · raw records: [`np1.jsonl`](../data/README.md) · generated tables: [`summary.md`](../data/np1/summary.md) · related: [Gate 1c](../gate-1c.md).
 
 Labels follow the [charter](../../swarm-charter.md) section 7: **[measured]**, **[modeled]**, **[inferred]**, **[unverified]**. Repository labels (`P1` to `P6`, `Y1`, `N1` to `N8`) are local to this document. Every repository is **public**: the owner's own public repositories named in the [corpus manifest](../../spikes/corpus/manifest.json) plus well-known open source. No private repository, no census repository, no token and no private registry was used.
