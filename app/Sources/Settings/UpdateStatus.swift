@@ -51,6 +51,18 @@ public enum UpdateStatus: Equatable, Sendable {
         }
     }
 
+    /// What changes the VoiceOver announcement (treepool-578 rule 4: one per state change). Download progress is left out,
+    /// so a download is not announced per chunk; S7 keeps its step, and preparing and a held relaunch count as changes.
+    public var announcementKey: String {
+        switch self {
+        case .downloading(_, _, let preparing): return "5-\(preparing)"
+        case .readyToRelaunch(_, let heldBy): return "6-\(heldBy != nil)"
+        case .finishing(let step, let of): return "7-\(step)-\(of)"
+        case .needsAttention(let a): return "10-\(a.kind.rawValue)"
+        default: return "\(number)"
+        }
+    }
+
     /// The order that decides which state shows when two apply, first wins (treepool-578 section 4.1):
     /// S12 > S7 > S11 > S10 > S8 > S9 > S6 > S5 > S4 > S2 > S3 > S1 > S0.
     public static let priority: [Int] = [12, 7, 11, 10, 8, 9, 6, 5, 4, 2, 3, 1, 0]

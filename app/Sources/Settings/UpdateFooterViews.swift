@@ -28,7 +28,7 @@ public struct UpdateFooterView: View {
             .onAppear { openRequestedPopover() }
             .onChange(of: model.popoverRequested) { _, _ in openRequestedPopover() }
             // One announcement per state change (treepool-578 rule 4).
-            .onChange(of: model.state) { _, _ in
+            .onChange(of: model.state.announcementKey) { _, _ in
                 AccessibilityNotification.Announcement(model.presentation.accessibilityLabel).post()
             }
     }
@@ -97,7 +97,16 @@ public struct UpdateFooterContent: View {
 
     // MARK: Card (S4 to S8, S10 to S12)
 
-    private var card: some View {
+    /// A card whose popover has no button of its own (S8) is itself a button, so the keyboard reaches its popover.
+    @ViewBuilder private var card: some View {
+        if presentation.opensPopover, presentation.button == nil {
+            Button { openPopover() } label: { cardBody }.buttonStyle(.plain)
+        } else {
+            cardBody
+        }
+    }
+
+    private var cardBody: some View {
         let p = presentation
         return VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
             HStack(alignment: .firstTextBaseline, spacing: UISpacing.scale[0]) {
@@ -134,7 +143,17 @@ public struct UpdateFooterContent: View {
         .help(p.help ?? "")
         .accessibilityElement(children: .contain)
         .accessibilityLabel(p.accessibilityLabel)
-        .accessibilityAction(named: Text("Show details")) { if p.opensPopover { openPopover() } }
+        .modifier(ShowDetailsAction(enabled: p.opensPopover, open: openPopover))
+    }
+}
+
+/// "Show details" for VoiceOver, only on a card that has a popover.
+struct ShowDetailsAction: ViewModifier {
+    let enabled: Bool
+    let open: () -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled { content.accessibilityAction(named: Text("Show details"), open) } else { content }
     }
 }
 

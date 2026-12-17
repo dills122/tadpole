@@ -141,6 +141,13 @@ final class UpdatePresentationTests: XCTestCase {
                        "You went back to alpha.4. Tadpole won't update its programs until you say so.")
     }
 
+    /// Third review of #911: with no other Git found, the popover still offers a way on (Copy report, the install guide).
+    func testAMissingGitWithNothingToChooseIsNotADeadEnd() {
+        let x = p(.needsAttention(UpdateAttention(kind: .pinnedGitMissing, missingGit: "/x/git")))
+        XCTAssertEqual(x.popover?.buttons.map(\.title), ["Copy report", "Open install guide"])
+        XCTAssertEqual(x.popover?.buttons.filter(\.primary).count, 1)
+    }
+
     func testTheConsentAndSettingsSentences() {
         XCTAssertTrue(UpdatePresentation.Words.consent.contains("~/.tadpole"))
         XCTAssertTrue(UpdatePresentation.Words.consent.contains("are not changed"))

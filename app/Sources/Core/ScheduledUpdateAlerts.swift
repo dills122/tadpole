@@ -27,8 +27,8 @@ public final class ScheduledUpdateAlerts {
     /// forward (Sparkle's documented gentle-reminder pattern) [unverified on a real Mac].
     public func sparkleShouldShowScheduledUpdate(inImmediateFocus: Bool) -> Bool { false }
 
-    /// Sparkle is about to show an update. `sparkleShows` is false when a delegate shows it instead, which this app never
-    /// asks for. A check the person started has the app in front already.
+    /// Sparkle is about to show an update. For a scheduled update `sparkleShows` is always false since the sidebar footer
+    /// (`sparkleShouldShowScheduledUpdate`): nothing comes forward. A check the person started has the app in front already.
     public func willShow(sparkleShows: Bool, userInitiated: Bool) {
         guard sparkleShows, !userInitiated else { return }
         bringForward()

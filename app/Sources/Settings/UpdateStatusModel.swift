@@ -96,11 +96,12 @@ public struct SparkleUpdateFlow: Equatable, Sendable {
             switch (answer, stage) {
             case (.install, .available(let v)): stage = .downloading(v, expected: nil, received: 0, preparing: false)
             case (.install, .ready(let v)): stage = .installing(v)
-            // "Skip this version" exists only where the update is offered. From a download, a prepared or an installing
-            // update, `.skip` is the wrapper's cancel ("Remind Me Later" on a prepared update, or a quit nobody chose,
-            // `PreparedUpdatePolicy`): Sparkle did not skip the version, so it stays offered (review of #911).
-            case (.skip, .available): stage = .idle
-            case (.skip, _):
+            // From a download or an installing update, `.skip` is the wrapper's cancel ("Remind Me Later" while installing, or
+            // a quit nobody chose, `PreparedUpdatePolicy`): Sparkle did not skip the version, so it stays offered (#911).
+            // A downloaded update's "Skip This Version" is a real skip too (third review of #911): the policy turns a dismiss
+            // into a skip only while installing, and the quit guard cancels only then.
+            case (.skip, .available), (.skip, .ready): stage = .idle
+            case (.skip, .installing), (.skip, .downloading):
                 if let v = version { stage = .available(v) }
             // Later, or a quit nobody chose while it waited (#546): the update stays offered (578 section 4.2).
             case (.dismiss, .ready(let v)): stage = v.map(Stage.available) ?? .idle
@@ -138,7 +139,8 @@ public struct SparkleUpdateFlow: Equatable, Sendable {
         case .failed: return .checkFailed
         case .available(let v): return .available(version: v)
         case .downloading(let v, let total, let got, let preparing):
-            let fraction = total.flatMap { $0 > 0 ? min(1, Double(got) / Double($0)) : nil }
+            // Whole percent: a chunk under 1% changes nothing, so the footer and the menu bar do not redraw per chunk.
+            let fraction = total.flatMap { $0 > 0 ? (min(1, Double(got) / Double($0)) * 100).rounded(.down) / 100 : nil }
             return .downloading(version: v, fraction: fraction, preparing: preparing)
         case .ready(let v), .installing(let v): return .readyToRelaunch(version: v, heldBy: heldBy)
         }

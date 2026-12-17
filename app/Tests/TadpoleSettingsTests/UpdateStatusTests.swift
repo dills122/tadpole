@@ -153,13 +153,17 @@ final class UpdateStatusTests: XCTestCase {
     /// Review of #911 (Codex P2): the wrapper sends `.skip` for "Remind Me Later" on a prepared update and for a cancel during
     /// an unrelated quit (`PreparedUpdatePolicy`). Sparkle did not skip the version, so it stays offered.
     func testASkipFromAPreparedUpdateKeepsItOffered() {
-        for stage: UpdateStage in [.downloaded, .installing] {
-            var flow = SparkleUpdateFlow()
-            flow.apply(.found(version: "0.1.0-alpha.5", stage: stage))
-            flow.apply(.answered(.skip))
-            flow.apply(.sessionEnded)
-            XCTAssertEqual(flow.state(appVersion: "0.1.0-alpha.4", heldBy: nil), .available(version: "0.1.0-alpha.5"), "\(stage)")
-        }
+        var installing = SparkleUpdateFlow()
+        installing.apply(.found(version: "0.1.0-alpha.5", stage: .installing))
+        installing.apply(.answered(.skip))
+        installing.apply(.sessionEnded)
+        XCTAssertEqual(installing.state(appVersion: "0.1.0-alpha.4", heldBy: nil), .available(version: "0.1.0-alpha.5"))
+        // Third review of #911: on a downloaded update, `.skip` is the person's real "Skip This Version" (the policy turns
+        // dismiss into skip only while installing), so it is forgotten.
+        var ready = SparkleUpdateFlow()
+        ready.apply(.found(version: "5", stage: .downloaded))
+        ready.apply(.answered(.skip))
+        XCTAssertEqual(ready.state(appVersion: "4", heldBy: nil), .upToDate(version: "4", lastChecked: nil))
         var downloading = SparkleUpdateFlow()
         downloading.apply(.found(version: "5", stage: .notDownloaded))
         downloading.apply(.answered(.install))
@@ -196,6 +200,27 @@ final class UpdateStatusTests: XCTestCase {
         let d = UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: inProgress)
         d.apply(.found(version: "5", stage: .downloaded))
         XCTAssertNil(inProgress.lastNoUpdate, "an update in progress is not \"up to date\"")
+    }
+
+    /// Third review of #911: VoiceOver hears one announcement per state, not one per download chunk; S7 still announces each
+    /// step, and preparing and a held relaunch are their own announcements.
+    func testDownloadProgressDoesNotChangeTheAnnouncement() {
+        let a = UpdateStatus.downloading(version: "5", fraction: 0.03, preparing: false)
+        let b = UpdateStatus.downloading(version: "5", fraction: 0.04, preparing: false)
+        XCTAssertEqual(a.announcementKey, b.announcementKey)
+        XCTAssertNotEqual(a.announcementKey, UpdateStatus.downloading(version: "5", fraction: nil, preparing: true).announcementKey)
+        XCTAssertNotEqual(UpdateStatus.finishing(step: 1, of: 6).announcementKey, UpdateStatus.finishing(step: 2, of: 6).announcementKey)
+        XCTAssertNotEqual(UpdateStatus.readyToRelaunch(version: "5", heldBy: nil).announcementKey,
+                          UpdateStatus.readyToRelaunch(version: "5", heldBy: "the current work").announcementKey)
+        // The progress itself moves in whole percent, so a chunk smaller than 1% does not redraw the menu bar either.
+        var flow = SparkleUpdateFlow()
+        flow.apply(.found(version: "5", stage: .notDownloaded))
+        flow.apply(.answered(.install))
+        flow.apply(.expectedLength(10_000_000))
+        flow.apply(.received(16_000))
+        let first = flow.state(appVersion: nil, heldBy: nil)
+        flow.apply(.received(16_000))
+        XCTAssertEqual(flow.state(appVersion: nil, heldBy: nil), first)
     }
 
     // MARK: The model

@@ -170,6 +170,12 @@ public struct UpdatePresentation: Equatable, Sendable {
                 buttons: [Button(Words.copyReport, .finish(.copyReport)), Button("Replace", .finish(.replacePrograms), primary: true)])
         case .pinnedGitMissing:
             let gone = a.missingGit.map { " (\($0))" } ?? ""
+            // No other Git found: no dead end. The report and the install guide say how to put one back (third review of #911).
+            guard !a.gitChoices.isEmpty else {
+                return Popover(title: title, symbol: symbol,
+                    message: "The Git that Tadpole's helper uses\(gone) is gone, and no other Git was found on this Mac.",
+                    buttons: [Button(Words.copyReport, .finish(.copyReport)), Button("Open install guide", .openInstallGuide, primary: true)])
+            }
             return Popover(title: title, symbol: symbol,
                 message: "The Git that Tadpole's helper uses\(gone) is gone. Choose which Git to use.",
                 buttons: a.gitChoices.enumerated().map { Button($0.element, .finish(.useGit($0.element)), primary: $0.offset == 0) })
