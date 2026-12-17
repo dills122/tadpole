@@ -12,8 +12,8 @@ final class UpdatePresentationTests: XCTestCase {
             let x = p(s)
             XCTAssertFalse(x.title.isEmpty, "S\(s.number)")
             XCTAssertFalse(x.accessibilityLabel.isEmpty, "S\(s.number)")
-            // A toned state always carries a symbol or a spinner; only S0 and S1 before a check are words alone.
-            if x.tone != .neutral { XCTAssertTrue(x.symbol != nil || x.spinner, "S\(s.number)") }
+            // Every state carries a symbol or a spinner; only S0 (updates off) is words alone.
+            if s.number != 0 { XCTAssertTrue(x.symbol != nil || x.spinner, "S\(s.number)") }
             for word in [x.title, x.detail ?? "", x.accessibilityLabel, x.popover?.message ?? ""] {
                 XCTAssertFalse(word.lowercased().contains("protected"), "S\(s.number)")
                 XCTAssertFalse(word.contains("tadpole setup"), "S\(s.number): no command on screen")
@@ -45,9 +45,15 @@ final class UpdatePresentationTests: XCTestCase {
 
     func testNothingClaimsUpToDateBeforeACheckRan() {
         let before = p(.upToDate(version: "0.1.0-alpha.4", lastChecked: nil))
-        XCTAssertEqual(before.title, "Tadpole alpha.4")
+        XCTAssertEqual(before.title, "alpha.4")
+        XCTAssertEqual(before.symbol, "circle.dashed", "no tick before a check")
+        XCTAssertEqual(before.lineTitles, ["alpha.4", ""], "at the narrowest sidebar the version goes, not into an ellipsis")
         XCTAssertEqual(before.button, UpdatePresentation.Button("Check for Updates", .check))
         XCTAssertFalse(before.title.contains("Up to date"))
+        XCTAssertEqual(before.help, "Tadpole 0.1.0-alpha.4")
+        XCTAssertEqual(before.accessibilityLabel, "Tadpole 0.1.0-alpha.4. Check for Updates")
+        let unknown = p(.upToDate(version: nil, lastChecked: nil))
+        XCTAssertEqual([unknown.title, unknown.help, unknown.accessibilityLabel], ["Tadpole", "Tadpole", "Tadpole. Check for Updates"])
         let after = p(.upToDate(version: "0.1.0-alpha.4", lastChecked: Date()))
         XCTAssertEqual(after.title, "Up to date")
         XCTAssertEqual(after.detail, "alpha.4")
@@ -62,8 +68,12 @@ final class UpdatePresentationTests: XCTestCase {
         XCTAssertNil(p(.unavailable(version: nil)).button, "S0 has no action")
         XCTAssertEqual(p(.checking).title, "Checking for updates…")
         XCTAssertTrue(p(.checking).spinner)
-        XCTAssertEqual(p(.checkFailed).title, "Couldn't check for updates")
-        XCTAssertEqual(p(.checkFailed).button?.title, "Try Again")
+        // Short on the line beside "Try Again"; the whole sentence is the help text and what VoiceOver reads.
+        XCTAssertEqual(p(.checkFailed).title, "Couldn't check")
+        XCTAssertEqual(p(.checkFailed).lineTitles, ["Couldn't check"], "its words never go: they are what went wrong")
+        XCTAssertEqual(p(.checkFailed).help, "Couldn't check for updates")
+        XCTAssertEqual(p(.checkFailed).accessibilityLabel, "Couldn't check for updates")
+        XCTAssertEqual(p(.checkFailed).button, UpdatePresentation.Button("Try Again", .check))
         XCTAssertEqual(p(.checkFailed).tone, .neutral, "not red: nothing is wrong with the Mac")
 
         let available = p(.available(version: "0.1.0-alpha.5"))
@@ -103,6 +113,9 @@ final class UpdatePresentationTests: XCTestCase {
 
         let done = p(.done(version: "0.1.0-alpha.5"))
         XCTAssertEqual(done.title, "Updated to alpha.5")
+        XCTAssertEqual(done.lineTitles, ["Updated to alpha.5", "Updated", ""], "shorter only where the title would be cut")
+        XCTAssertEqual(done.help, "Tadpole 0.1.0-alpha.5")
+        XCTAssertEqual(done.accessibilityLabel, "Updated to 0.1.0-alpha.5")
         XCTAssertEqual(done.button, UpdatePresentation.Button("What's new", .whatsNew))
         XCTAssertTrue(done.dismissible)
 

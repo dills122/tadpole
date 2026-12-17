@@ -55,7 +55,8 @@ final class UpdateFooterRenderTests: XCTestCase {
     }
 
     /// No footer words are cut at the sidebar's ideal width: each line's words, at their font, fit beside their symbol,
-    /// counter or button (the help text keeps any longer sentence).
+    /// counter, button or link (the help text keeps any longer sentence). A quiet line with shorter words (S9) needs only
+    /// its shortest words to fit; the whole title shows where the sidebar is wider. Words never go at the ideal width.
     func testNoFooterWordsAreCutAtTheIdealWidth() {
         func width<V: View>(_ v: V) -> CGFloat { NSHostingController(rootView: v.fixedSize()).sizeThatFits(in: CGSize(width: 2000, height: 100)).width }
         let room: CGFloat = 194 - 2 * 8 // the card's inner padding
@@ -64,8 +65,10 @@ final class UpdateFooterRenderTests: XCTestCase {
             let p = UpdatePresentation.make(state)
             let symbol: CGFloat = (p.symbol != nil || p.spinner) ? 18 : 0
             let titleFont = p.look == .card ? UIType.font(.callout).weight(.medium) : UIType.font(.subheadline)
-            var row1 = symbol + width(Text(p.title).font(titleFont))
+            let shown = p.look == .quiet ? (p.lineTitles.last { !$0.isEmpty } ?? p.title) : p.title
+            var row1 = symbol + width(Text(shown).font(titleFont))
             if p.look == .quiet, let detail = p.detail { row1 += 8 + width(Text(detail).font(UIType.font(.subheadline))) }
+            if p.look == .quiet, let button = p.button { row1 += 8 + width(Text(button.title).font(UIType.font(.subheadline))) }
             if let counter = p.counter { row1 += 8 + width(Text(counter).font(UIType.font(.subheadline))) }
             if p.dismissible { row1 += 20 }
             XCTAssertLessThanOrEqual(row1, room, "S\(state.number) first line: \(p.title)")
@@ -76,6 +79,23 @@ final class UpdateFooterRenderTests: XCTestCase {
                     row2 += 8 + width(Button(button.title) {}.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small))
                 }
                 XCTAssertLessThanOrEqual(row2, room, "S\(state.number) second line: \(detail)")
+            }
+        }
+    }
+
+    /// Owner review of #911 (2026-12-17): S1 before a check, S3 and S9 are one quiet row the height of "Up to date", their
+    /// action link-coloured words at the end of the row, not a caption over a capsule button. At both sidebar widths.
+    func testQuietLinesWithAnActionAreOneRowTheHeightOfUpToDate() {
+        let states: [UpdateStatus] = [.upToDate(version: "0.1.0-alpha.4", lastChecked: nil), .checkFailed, .done(version: "0.1.0-alpha.5")]
+        for width in Self.widths {
+            let upToDate = fitted(UpdateFooterContent(
+                presentation: UpdatePresentation.make(.upToDate(version: "0.1.0-alpha.4", lastChecked: Date())), perform: { _ in }), width: width)
+            for state in states {
+                let p = UpdatePresentation.make(state)
+                XCTAssertEqual(p.look, .quiet, "S\(state.number)")
+                XCTAssertNotNil(p.button, "S\(state.number)")
+                let size = fitted(UpdateFooterContent(presentation: p, perform: { _ in }), width: width)
+                XCTAssertEqual(size.height, upToDate.height, accuracy: 1, "S\(state.number) at \(width)")
             }
         }
     }
@@ -104,7 +124,8 @@ final class UpdateFooterRenderTests: XCTestCase {
     /// the main window's own sidebar does not paint offscreen.
     func testTheFooterAtTheBottomOfASidebarColumn() {
         let sections = ["Overview", "Worktrees", "Space", "Cleanup", "Attention", "Launchers", "Settings"]
-        for state in [UpdateStatus.upToDate(version: "0.1.0-alpha.4", lastChecked: nil), .available(version: "0.1.0-alpha.5"),
+        for state in [UpdateStatus.upToDate(version: "0.1.0-alpha.4", lastChecked: nil), .checkFailed, .done(version: "0.1.0-alpha.5"),
+                      .available(version: "0.1.0-alpha.5"),
                       .finishing(step: 3, of: 6), .needsAttention(UpdateAttention(kind: .changedOutsideTadpole)),
                       .failedStuck(reason: "r", old: "0.1.0-alpha.4")] {
             let column = VStack(alignment: .leading, spacing: 0) {
