@@ -280,6 +280,24 @@ fn opencode_defers_population() {
 }
 
 #[test]
+fn orchestrator_add_with_worktree_config_stays_managed() {
+    for with_monitor_setting in [false, true] {
+        let twin = Twin::new();
+        twin.enable();
+        for side in [&twin.plain, &twin.shim] {
+            side.git(&["config", "extensions.worktreeConfig", "true"]);
+            if with_monitor_setting {
+                // Even a disabled monitor makes the /dev/null shortcut delegate
+                // (#904). An ordinary add must not inherit that restriction.
+                side.git(&["config", "--worktree", "core.fsmonitor", "false"]);
+            }
+        }
+        parity(&twin, ".", AO, &[]);
+        assert_managed(&twin.shim, "wt", "Orchestrator with worktreeConfig");
+    }
+}
+
+#[test]
 fn launcher_add_forms() {
     let twin = replay(".", AO, &[]);
     assert_managed(&twin.shim, "wt", "Orchestrator");
