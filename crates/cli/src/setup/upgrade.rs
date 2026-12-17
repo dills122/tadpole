@@ -887,9 +887,10 @@ impl Step for UpgradeVerify {
             // the service prepared it (see `check`).
             let mut record = prev.record.clone();
             record["verified"] = json!("skipped");
+            // #909: the hold goes first; a failure to remove it leaves nothing half recorded.
+            clear_hold(ctx)?;
             move_version_forward(ctx)?;
             write_record(&prev, &record)?;
-            clear_hold(ctx)?;
             return Ok(format!(
                 "version {} is installed but not checked: that needs the service (--no-service). `tadpole setup --rollback` puts version {} back",
                 ctx.version, prev.version
@@ -929,12 +930,14 @@ impl Step for UpgradeVerify {
                 ));
             }
         }
+        // #909: an upgrade that went through is the person's choice of this version again. The
+        // hold goes BEFORE the version moves forward and the kept record says "verified": a
+        // failure to remove it then leaves an unverified upgrade that the next run finishes.
+        clear_hold(ctx)?;
         move_version_forward(ctx)?;
         let mut record = prev.record.clone();
         record["verified"] = json!(true);
         write_record(&prev, &record)?;
-        // #909: an upgrade that went through is the person's choice of this version again.
-        clear_hold(ctx)?;
         Ok(format!(
             "version {} runs, and what was there before is still there",
             ctx.version

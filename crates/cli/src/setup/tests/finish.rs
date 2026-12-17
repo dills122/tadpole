@@ -835,3 +835,94 @@ fn a_missing_recorded_program_is_not_up_to_date_but_a_decision() {
         assert!(!daemon.exists(), "nothing was put back by itself");
     }
 }
+
+#[test]
+fn upgrade_only_never_offers_a_new_login_agent_even_in_a_terminal() {
+    // Review of #910: the person never chose the service login agent. An interactive
+    // `--upgrade-only` without `--yes` must not ask for it, let alone add it.
+    let s = scratch();
+    let host = Fake::good();
+    let app = installed_with_app(&s, &host);
+    assert!(host.agent.borrow().is_none(), "no login agent was chosen");
+    new_build(&s, "v2");
+    let asked: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let mut yes_to_all = |q: &str| {
+        asked.borrow_mut().push(q.to_string());
+        Ok(true)
+    };
+    let mut c = ctx(&s, &host);
+    c.version = "1.3.0";
+    c.flags = Flags {
+        keep_app: true,
+        upgrade_only: true,
+        ..app.clone()
+    };
+    let out = run(
+        &mut c,
+        Options {
+            dry_run: false,
+            yes: false,
+        },
+        true,
+        &mut yes_to_all,
+    )
+    .unwrap();
+    assert_eq!(result_of(&out).0, "done", "{}", out.text);
+    let asked = asked.into_inner();
+    assert_eq!(
+        asked,
+        ["Make these changes? [y/N] "],
+        "only the overall question: {asked:?}"
+    );
+    assert_eq!(status_of(&out, "service-login"), "skipped", "{}", out.text);
+    assert!(
+        !host
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with("install_agent")),
+        "{:?}",
+        host.calls.borrow()
+    );
+    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap();
+    assert!(
+        m.agents.is_empty(),
+        "no login agent recorded: {:?}",
+        m.agents
+    );
+}
+
+#[test]
+fn a_hold_that_cannot_be_removed_leaves_the_upgrade_unverified_and_a_rerun_finishes_it() {
+    // Review of #910: the hold is removed BEFORE the version moves forward and before the kept
+    // record says "verified", so a failure there leaves a state the next run finishes.
+    let s = scratch();
+    let host = Fake::good();
+    let app = installed_with_app(&s, &host);
+    new_build(&s, "v2");
+    // A folder where the hold file goes: it cannot be removed as a file (and is not read as a hold).
+    let hold = hold_file(&s);
+    std::fs::create_dir_all(hold.join("x")).unwrap();
+    let (out, _) = run_events(&s, &host, "1.3.0", finish_flags(&app));
+    assert_eq!(result_of(&out).0, "failed_after_replace", "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-verify"), "failed", "{}", out.text);
+    let record = s.home.path().join(".tadpole/install.json");
+    assert_eq!(Manifest::load(&record).unwrap().unwrap().version, "1.2.3");
+    let kept: Value = serde_json::from_str(
+        &std::fs::read_to_string(s.home.path().join(".tadpole/previous/1.2.3/before.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        kept["verified"],
+        json!(false),
+        "not marked verified: {kept}"
+    );
+    // Once the hold can go, the same command finishes it: the version moves forward.
+    std::fs::remove_dir_all(&hold).unwrap();
+    let (again, _) = run_events(&s, &host, "1.3.0", finish_flags(&app));
+    assert_eq!(result_of(&again).0, "done", "{}", again.text);
+    assert_eq!(Manifest::load(&record).unwrap().unwrap().version, "1.3.0");
+}

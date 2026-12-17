@@ -395,7 +395,7 @@ What the app runs (one shared constant in the app and the rehearsal harness):
 
 plus `--release-hold` after the person presses **Update now** on a held install, and `--git <path>` after the person picks a Git on the `pinned_git_missing` page (decision 6).
 
-- **Steps run:** `preflight`, `manifest`, `upgrade-prep`, `binaries`, `shim`, `service-login` (only reloads a login agent the person chose before), `service`, `upgrade-verify`, then the doctor report as after any full run. **Never** `path-line`, `enrol`, `selftest`, `app`, `app-login`: no shell file, login item, repository or app record is touched.
+- **Steps run:** `preflight`, `manifest`, `upgrade-prep`, `binaries`, `shim`, `service-login` (only reloads a login agent the person chose before; it never asks for or adds one, even in a terminal without `--yes`), `service`, `upgrade-verify`, then the doctor report as after any full run. **Never** `path-line`, `enrol`, `selftest`, `app`, `app-login`: no shell file, login item, repository or app record is touched.
 - **Allowed with it:** `--yes`, `--keep-app`, `--app`, `--events`, `--release-hold`, `--git`, and the global `--json`. **Usage error (exit 2), nothing read or changed,** with any of `--dry-run`, `--rollback`, `--restore-state`, `--retire-rollback`, `--remove-added-shell-lines`, `--add-path-line`, `--shell`, `--login-service`, `--login-app`, `--no-service`, `--repo`, `--self-test`, `--only`, `--from`. `--release-hold` without `--upgrade-only` is a usage error.
 - **Gates, in this order, before anything is changed.** The first that applies ends the run with `finish.result = "refused_needs_decision"` (or `up_to_date`) and exit 4 (exit 0 for `up_to_date`). No event is printed.
 
@@ -468,6 +468,7 @@ A successful `tadpole setup --rollback` (from Terminal or from the app) writes `
 { "schema": 1, "rolled_back_from": "0.1.0-alpha.5", "rolled_back_to": "0.1.0-alpha.4", "at": "2026-12-17T10:00:00Z" }
 ```
 
+- The hold is removed **before** `upgrade-verify` moves `install.json` forward and marks the kept record verified, so a failure to remove it leaves an unverified upgrade that the same command finishes later.
 - `rolled_back_from` is the version the upgrade was going to, read from the kept record (`previous/<old>/before.json`, `to_version`): after a finish that failed after replacing, `install.json` still names the old version.
 - `update.held` is `true` when the file is there and `rolled_back_from` equals this helper's version. A **newer** helper is not held: installing another update is a new choice.
 - **Cleared** by a successful `upgrade-verify` (any setup run that finishes an upgrade), and by `--upgrade-only --release-hold` once its gates pass. `tadpole uninstall` removes it. Older versions never read it.

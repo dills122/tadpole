@@ -782,7 +782,9 @@ fn run_selected(
             {
                 own_consent = true;
                 if !granted {
-                    if opts.yes || !interactive {
+                    // `--upgrade-only` never asks for, or adds, anything the person has not
+                    // chosen before (review of #910): a login agent not chosen stays left out.
+                    if opts.yes || !interactive || mode == Mode::UpgradeOnly {
                         check = Check::Skip(skipped_note);
                     } else {
                         ask_first = true;
