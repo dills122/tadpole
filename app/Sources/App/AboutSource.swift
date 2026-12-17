@@ -17,8 +17,8 @@ public struct AboutSource {
     public let updater: UpdateChecking
     /// Sparkle's events on their way to the update status model (S1 to S6). The Sparkle wrapper sends, the app model listens.
     public let events: UpdateEventRelay
-    /// The automatic finish after an update's relaunch (S7 to S12). `NoUpdateFinishing` until treepool-578's controller is
-    /// wired here (#909, PR 3).
+    /// The automatic finish after an update's relaunch (S7 to S12, #909): `UpdateFinishController` in a packaged app,
+    /// `NoUpdateFinishing` otherwise.
     public let finishing: UpdateFinishing
     /// The last check that answered "no update", kept across launches. In memory unless wired (tests never touch defaults).
     public let checkRecord: UpdateCheckRecord
@@ -55,12 +55,22 @@ public struct AboutSource {
         let version = packaged ? bundle.infoDictionary?["CFBundleShortVersionString"] as? String : nil
         let build = packaged ? bundle.infoDictionary?["CFBundleVersion"] as? String : nil
         let events = UpdateEventRelay()
+        // The finish runs the bundle's own helper, after checking the bundle (#909). Only a packaged app has one.
+        let finishing: UpdateFinishing = packaged
+            ? UpdateFinishController(
+                bundle: bundle.bundleURL, home: home, runner: ProcessFinishRunner(bundle: bundle.bundleURL, home: home),
+                verifier: SecurityBundleVerifier(), appBusy: { workGuard.isBusy() },
+                copy: { text in
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                })
+            : NoUpdateFinishing()
         return AboutSource(
             appVersion: version, build: build,
             installedVersion: { if case .version(let v) = InstallRecord.read(home: home) { return v } else { return nil } },
             opener: WorkspaceLinkOpener(),
             updater: SparkleUpdateChecker.make(bundle: bundle, workGuard: workGuard, events: events) ?? NoUpdateChecker(),
-            events: events, checkRecord: DefaultsUpdateCheckRecord())
+            events: events, finishing: finishing, checkRecord: DefaultsUpdateCheckRecord())
     }
 }
 

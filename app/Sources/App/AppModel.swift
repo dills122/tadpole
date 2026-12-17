@@ -43,7 +43,9 @@ public final class AppModel {
     public private(set) var actionErrorDetails: String?
 
     public var banner: ConnectionBanner? {
-        ConnectionBanner.make(state: connection, launchAgent: launchAgent)
+        // The finish stops the service on purpose: no "lost its connection" while it runs.
+        guard !finishRunning else { return nil }
+        return ConnectionBanner.make(state: connection, launchAgent: launchAgent)
     }
 
     /// The enroll, pause, resume and remove-from-Tadpole dialog (item 3.4). Nothing reaches
@@ -104,8 +106,12 @@ public final class AppModel {
         self.workGuard = workGuard
         self.setup = setup
         self.launchers = launchers
+        self.finishing = aboutSource.finishing
+        // The Terminal guide (Finish Updating…) only where the finish cannot run by itself or needs the person (#909).
         let appInfo: @MainActor () -> AboutInfo = {
-            AboutInfo(appVersion: aboutSource.appVersion, build: aboutSource.build, installedVersion: nil, updatePending: setup.updatePending)
+            AboutInfo(
+                appVersion: aboutSource.appVersion, build: aboutSource.build, installedVersion: nil,
+                updatePending: setup.updatePending && TerminalFinishRoute.offered(aboutSource.finishing))
         }
         self.about = AboutModel(info: appInfo, opener: aboutSource.opener)
         self.updates = UpdatesModel(
@@ -143,6 +149,25 @@ public final class AppModel {
     /// The quit guard and the update client's shared state (audit F4, #546, #547).
     @ObservationIgnored private let workGuard: WorkGuard
 
+    /// The automatic finish after an update's relaunch (S7 to S12, #909). `NoUpdateFinishing` unless `main` wired the
+    /// controller.
+    @ObservationIgnored public let finishing: UpdateFinishing
+
+    /// True while the finish changes `~/.tadpole`: quit and a relaunch wait, Start service is held, and the connection
+    /// banner stays quiet because the service is stopped on purpose (finish-updating.md section 4.3).
+    public var finishRunning: Bool { (finishing as? UpdateFinishController)?.isRunning ?? false }
+
+    /// The window's read-only look for a pending update (item #348). With the finish controller the controller looks,
+    /// after it has checked the bundle: no helper that has not passed that check runs by itself (review of #912). The
+    /// older look stays only where there is no controller.
+    public func checkSetupForUpdate() async {
+        guard !(finishing is UpdateFinishController) else { return }
+        await setup.checkForUpdate()
+    }
+
+    /// The main window's Finish Updating banner: retired by #909 decision 2, kept only where nothing finishes by itself.
+    public var showsFinishUpdatingBanner: Bool { setup.updatePending && TerminalFinishRoute.onlyRoute(finishing) }
+
     /// The flows that change the person's Mac or repositories (ADR-7, swift-arch WP4). The app does not read their phases:
     /// each flow's model answers `mutationInProgress` and `outcomeNeedsAcknowledgement`, and the guard combines them. A new
     /// mutating flow adds a case here (the switch below stops compiling until it names the model) and a row in the contract
@@ -172,14 +197,15 @@ public final class AppModel {
 
     /// Setup the app is still waiting for, a launcher change, or a removal that must not be cut off.
     /// Confirmed Stop waiting releases setup's app-side quit hold; its helper can remain active (#662).
-    public var isBusyWithWork: Bool { mutatingFlows.contains { $0.mutationInProgress } }
+    public var isBusyWithWork: Bool { mutatingFlows.contains { $0.mutationInProgress } || finishRunning }
 
     /// The same facts by kind, for the tests and for a message that names what runs.
     var workInFlight: WorkInFlight {
         func running(_ name: MutatingFlowName) -> Bool { mutatingFlow(name)?.mutationInProgress ?? false }
         return WorkInFlight(
             // A launcher set up or undo edits a shell file: it is setup work, and the app must not quit under it.
-            setupRunning: running(.setup) || running(.launchers), normalRemoval: running(.normalRemoval),
+            // The update finish runs setup too (#909).
+            setupRunning: running(.setup) || running(.launchers) || finishRunning, normalRemoval: running(.normalRemoval),
             forceRemoval: running(.forceRemoval), cleanupRemoval: running(.cleanup))
     }
 
@@ -194,6 +220,8 @@ public final class AppModel {
             for await state in client.stateUpdates() { self?.apply(state) }
         })
         Task { await client.start() }
+        // The look, then the finish when the programs are older than this app's (#909). Read-only until it applies.
+        (finishing as? UpdateFinishController)?.launch()
     }
 
     public func stop() async {
@@ -459,6 +487,8 @@ public final class AppModel {
 
     /// User clicked "Start service". The only path that registers the launchd agent.
     public func startService() {
+        // Starting the service in the middle of the finish would race setup (finish-updating.md section 4.3).
+        guard !finishRunning else { return }
         do {
             try registrar.register()
             actionError = nil
