@@ -216,6 +216,7 @@ else
             pass "smoke: alpha-smoke.sh passes against the programs in the image"
         else
             fail "smoke: alpha-smoke.sh failed against the programs in the image"
+            grep '^FAIL' "$D/smoke.log" | sed 's/^/      /'
             tail -15 "$D/smoke.log" | sed 's/^/      /'
         fi
     fi
