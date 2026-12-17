@@ -157,6 +157,14 @@ public final class AppModel {
     /// banner stays quiet because the service is stopped on purpose (finish-updating.md section 4.3).
     public var finishRunning: Bool { (finishing as? UpdateFinishController)?.isRunning ?? false }
 
+    /// The window's read-only look for a pending update (item #348). With the finish controller the controller looks,
+    /// after it has checked the bundle: no helper that has not passed that check runs by itself (review of #912). The
+    /// older look stays only where there is no controller.
+    public func checkSetupForUpdate() async {
+        guard !(finishing is UpdateFinishController) else { return }
+        await setup.checkForUpdate()
+    }
+
     /// The main window's Finish Updating banner: retired by #909 decision 2, kept only where nothing finishes by itself.
     public var showsFinishUpdatingBanner: Bool { setup.updatePending && TerminalFinishRoute.onlyRoute(finishing) }
 

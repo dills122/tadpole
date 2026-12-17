@@ -2,6 +2,7 @@ import XCTest
 import TadpoleClient
 import TadpoleCore
 import TadpoleSettings
+import TadpoleSetup
 import TadpoleTestSupport
 @testable import TadpoleApp
 
@@ -70,6 +71,37 @@ final class UpdateFinishWiringTests: XCTestCase {
         XCTAssertFalse(m.finishRunning)
         XCTAssertNil(guardian.answerQuit())
         await m.stop()
+    }
+
+    /// Review of #912: the window's older look runs the bundle's helper without the bundle check. With the controller it
+    /// is not run at all (the controller looks after checking); without one it runs as before.
+    func testTheWindowsOlderLookRunsOnlyWithoutTheController() async {
+        final class Counting: SetupRunner, @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0  // Protected by `lock`.
+            var runs: Int { lock.withLock { count } }
+            func run(arguments: [String]) async throws -> SetupRunOutput {
+                lock.withLock { count += 1 }
+                return SetupRunOutput(exitCode: 0, stdout: "{}", stderr: "")
+            }
+        }
+        final class NoPicker: FolderPicking { func chooseFolders() -> [String] { [] } }
+        struct NoCopy: ClipboardWriting { func write(_ text: String) {} }
+        for withController in [true, false] {
+            let runner = Counting()
+            let setup = SetupModel(runner: runner, picker: NoPicker(), clipboard: NoCopy(), appPath: "/Applications/Fake.app",
+                                   need: .notNeeded, checksForUpdates: true)
+            let finishing: UpdateFinishing = withController
+                ? UpdateFinishController(
+                    bundle: URL(fileURLWithPath: "/Applications/Fake.app"), home: "/nonexistent-home", runner: HeldRunner(),
+                    verifier: Passes(), appBusy: { false }, sleeper: { _ in }, copy: { _ in })
+                : NoUpdateFinishing()
+            let about = AboutSource(appVersion: "0.1.0-alpha.5", installedVersion: { nil }, opener: NoLinkOpener(), finishing: finishing)
+            let client = DaemonClient(socketPath: NSTemporaryDirectory() + "tp-fin-\(UInt32.random(in: 0..<999_999))/s.sock")
+            let m = AppModel(client: client, registrar: NoLaunchd(), setup: setup, aboutSource: about)
+            await m.checkSetupForUpdate()
+            XCTAssertEqual(runner.runs, withController ? 0 : 1, "controller: \(withController)")
+        }
     }
 
     func testWithoutAControllerTheTerminalRouteStays() {

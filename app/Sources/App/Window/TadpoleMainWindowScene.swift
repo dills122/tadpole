@@ -144,7 +144,7 @@ struct FirstLaunchWindowHook<Content: View>: View {
             }
             // The setup screen offers itself once per launch, only when the record is missing or older than the app.
             // One read-only look by the bundled program, once per launch: is an update waiting to be finished?
-            .task { await model.setup.checkForUpdate() }
+            .task { await model.checkSetupForUpdate() }
             // It waits while another sheet is up and is offered when that sheet closes (#670).
             .onChange(of: model.setupLaunchOfferDue, initial: true) { _, due in
                 guard due, let lifecycle, model.takeSetupLaunchOffer() else { return }

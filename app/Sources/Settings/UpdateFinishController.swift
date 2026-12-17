@@ -48,6 +48,10 @@ public final class UpdateFinishController: UpdateFinishing {
     @ObservationIgnored private var retriedAfterReplace = false
     @ObservationIgnored private var lookSawPending = false
     @ObservationIgnored private var lastFrom: String?
+    /// The version this app's helper installs (`update.to`, `finish.to`): the version a rollback leaves.
+    @ObservationIgnored private var lastTo: String?
+    /// A rollback that went through but whose hold could not be written: Try again writes it (section 13.5).
+    @ObservationIgnored private var unsavedHold: (from: String, to: String)?
     @ObservationIgnored private var lastJob: Job = .finish()
     /// The Gits the pinned-Git page offered; `useGit` takes only one of these.
     @ObservationIgnored private var offeredGits: [String] = []
@@ -75,7 +79,8 @@ public final class UpdateFinishController: UpdateFinishing {
 
     // MARK: Launch
 
-    /// The look at launch, then the finish when it applies. Does nothing while a run is already under way.
+    /// The look at launch, then the finish when it applies. Does nothing while a run or a wait is under way; a finished
+    /// one does not block it.
     public func launch() {
         guard activeTask == nil, !isRunning else { return }
         start { await self.look() }
@@ -91,13 +96,48 @@ public final class UpdateFinishController: UpdateFinishing {
 
     private func start(_ work: @escaping @MainActor () async -> Void) {
         activeTask?.cancel()
-        activeTask = Task { @MainActor in await work() }
+        track(Task { @MainActor in await work() })
     }
 
+    /// Keeps `task` as the active one, and forgets it when it ends unless another took its place meanwhile.
+    private func track(_ task: Task<Void, Never>) {
+        activeTask = task
+        Task { @MainActor [weak self] in
+            await task.value
+            if let self, self.activeTask == task { self.activeTask = nil }
+        }
+    }
+
+    /// The read-only look. The bundle is checked first: no helper that has not passed the check ever runs, not even
+    /// this one (review of #912). A look that cannot be read is shown (S12, with Copy Report and the Terminal route),
+    /// never swallowed.
     private func look() async {
-        guard let out = try? await runner.run(arguments: FinishCommand.look(app: bundle.path), onStderrLine: { _ in }),
-              let update = SetupReplyDocument.parse(out.stdout)?.update
-        else { return }
+        switch verifier.check(bundle: bundle) {
+        case .unsignedBuild:
+            terminalOnly = true
+            phase = nil
+            return
+        case .failed(let detail):
+            report = "The app's own bundle did not check out: \(detail)"
+            phase = .needsAttention(UpdateAttention(kind: .bundleCheckFailed, reason: detail))
+            return
+        case .verified:
+            break
+        }
+        let arguments = FinishCommand.look(app: bundle.path)
+        let out: FinishRunOutput
+        do {
+            out = try await runner.run(arguments: arguments, onStderrLine: { _ in })
+        } catch {
+            report = "tadpole \(arguments.joined(separator: " "))\ncould not be started: \(error)"
+            phase = .failedStuck(reason: Words.lookFailed, old: nil)
+            return
+        }
+        guard let update = SetupReplyDocument.parse(out.stdout)?.update else {
+            report = Self.report(arguments: arguments, output: out, home: home)
+            phase = .failedStuck(reason: Words.lookFailed, old: nil)
+            return
+        }
         await decide(update)
     }
 
@@ -105,12 +145,13 @@ public final class UpdateFinishController: UpdateFinishing {
     /// the person did not hold back by going back a version.
     func decide(_ update: UpdateCheck) async {
         lastFrom = update.from
+        lastTo = update.to
         guard update.pending else {
             phase = nil
             return
         }
         lookSawPending = true
-        if update.held {
+        if update.held || unsavedHold != nil {
             phase = .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: update.from))
             return
         }
@@ -149,6 +190,10 @@ public final class UpdateFinishController: UpdateFinishing {
             let job = lastJob
             start { await self.run(job) }
         case .tryAgain:
+            if let hold = unsavedHold {
+                saveHold(hold)
+                return
+            }
             start { await self.run(.finish()) }
         case .replacePrograms:
             start { await self.run(.replace) }
@@ -245,11 +290,11 @@ public final class UpdateFinishController: UpdateFinishing {
     /// An automatic try later. The wait ends early when the person chooses something (the task is cancelled).
     private func schedule(after delay: Duration, _ job: Job) {
         let sleeper = self.sleeper
-        activeTask = Task { @MainActor [weak self] in
+        track(Task { @MainActor [weak self] in
             await sleeper(delay)
             guard !Task.isCancelled, let self else { return }
             await self.run(job)
-        }
+        })
     }
 
     // MARK: Reading the answers
@@ -260,6 +305,7 @@ public final class UpdateFinishController: UpdateFinishing {
             return
         }
         lastFrom = finish.from ?? lastFrom
+        lastTo = finish.to
         let reason = finish.reason ?? Words.noReason
         switch finish.result {
         case .done:
@@ -329,7 +375,27 @@ public final class UpdateFinishController: UpdateFinishing {
             return
         }
         lastFrom = doc.version ?? lastFrom
+        // The hold is what keeps the next launch from updating again (review of #912): claim it only when it was saved.
+        guard doc.held == true else {
+            let hold = (from: lastTo ?? "", to: doc.version ?? lastFrom ?? "")
+            unsavedHold = hold
+            phase = .failedRolledBack(reason: Words.holdNotSaved(hold.to), old: hold.to)
+            return
+        }
+        unsavedHold = nil
         phase = .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: doc.version))
+    }
+
+    /// Try again after a rollback whose hold was not saved: write the hold the command line would have written.
+    private func saveHold(_ hold: (from: String, to: String)) {
+        do {
+            try UpdateHoldFile.write(home: home, from: hold.from, to: hold.to)
+            unsavedHold = nil
+            phase = .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: hold.to))
+        } catch {
+            report = "Saving the hold failed: \(error)"
+            phase = .failedRolledBack(reason: Words.holdNotSaved(hold.to), old: hold.to)
+        }
     }
 
     /// The text Copy Report puts on the clipboard: the command, its exit status and what it printed, with the home
@@ -343,6 +409,11 @@ public final class UpdateFinishController: UpdateFinishing {
         static let noAnswer = "The update helper did not give an answer Tadpole could read. Git still works."
         static let noReason = "The update did not finish."
         static let afterCheck = "The update ran, but the programs in ~/.tadpole are not exactly this app's"
+        static let lookFailed =
+            "Tadpole could not check whether its programs in ~/.tadpole need updating. Git still works. Try again, or finish the update in Terminal (Finish Updating… in Settings)."
+        static func holdNotSaved(_ version: String) -> String {
+            "Tadpole went back to version \(version), but could not save that choice, so it may update again the next time it starts. Try again to save it."
+        }
     }
 }
 
@@ -395,5 +466,18 @@ public enum TerminalFinishRoute {
         case .needsAttention?, .failedRolledBack?, .failedStuck?: return true
         case .finishing?, .waiting?, .done?, nil: return false
         }
+    }
+}
+
+/// The hold a rollback writes, `~/.tadpole/update-hold.json` (finish-updating.md section 13.5). The command line writes
+/// it; the app writes the same file only when the person asks again after the command line could not.
+public enum UpdateHoldFile {
+    public static func write(home: String, from: String, to: String, now: Date = Date()) throws {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        let body: [String: Any] = ["schema": 1, "rolled_back_from": from, "rolled_back_to": to, "at": formatter.string(from: now)]
+        let data = try JSONSerialization.data(withJSONObject: body, options: [.prettyPrinted, .sortedKeys])
+        let url = URL(fileURLWithPath: home).appendingPathComponent(".tadpole/update-hold.json")
+        try (data + Data("\n".utf8)).write(to: url, options: .atomic)
     }
 }

@@ -175,7 +175,7 @@ final class UpdateFinishControllerTests: XCTestCase {
         await launched(c)
         XCTAssertEqual(c.phase, .needsAttention(UpdateAttention(
             kind: .bundleCheckFailed, reason: "tadpoled: the signature does not check out")))
-        XCTAssertEqual(runner.calls, [FinishCommand.look(app: bundle.path)], "the finish never ran")
+        XCTAssertEqual(runner.calls, [], "no helper ran at all, not even the read-only look")
         XCTAssertFalse(c.terminalOnly)
     }
 
@@ -184,7 +184,7 @@ final class UpdateFinishControllerTests: XCTestCase {
         await launched(c)
         XCTAssertNil(c.phase)
         XCTAssertTrue(c.terminalOnly, "the Terminal guide stays its route")
-        XCTAssertEqual(runner.calls.count, 1)
+        XCTAssertEqual(runner.calls, [], "an unchecked helper never runs by itself")
     }
 
     func testTheAppsOwnWorkIsWaitedForWithoutCountingATry() async {
@@ -296,6 +296,58 @@ final class UpdateFinishControllerTests: XCTestCase {
     }
 
     // MARK: The person's choices
+
+    func testALookThatCannotBeReadSurfacesWithTheTerminalRouteAndCanRunAgain() async {
+        for reply in [ScriptedRunner.Reply(stdout: "garbage"), nil] {
+            let (c, runner) = make(reply.map { [$0] } ?? [])
+            c.launch()
+            for _ in 0..<10_000 where c.phase == nil { await Task.yield() }
+            guard case .failedStuck(let reason, _) = c.phase else { return XCTFail("\(String(describing: c.phase))") }
+            XCTAssertEqual(reason, UpdateFinishController.Words.lookFailed)
+            XCTAssertTrue(TerminalFinishRoute.offered(c), "Finish Updating… (the Terminal guide) is offered")
+            XCTAssertFalse(c.report.isEmpty, "Copy Report has something to copy")
+            XCTAssertEqual(runner.calls.count, 1)
+            // A later launch looks again: the controller forgets a finished task by itself (not only `settled()`).
+            for _ in 0..<10_000 where c.activeTask != nil { await Task.yield() }
+            XCTAssertNil(c.activeTask)
+            c.launch()
+            for _ in 0..<10_000 where runner.calls.count < 2 { await Task.yield() }
+            XCTAssertEqual(runner.calls.count, 2)
+            await c.settled()
+        }
+    }
+
+    func testARollbackWhoseHoldWasNotSavedWarnsAndCanSaveItAgain() async throws {
+        let failed = Self.finish("failed_after_replace", reason: "Broken.")
+        let (c, _) = make([
+            Self.look(), failed, failed,
+            .init(stdout: #"{"outcome":"rolled_back","version":"1.2.3","state_restored":false,"held":false}"#),
+        ])
+        await launched(c)
+        // The hold file cannot be written: a folder stands where it goes.
+        let holdPath = home + "/.tadpole/update-hold.json"
+        try FileManager.default.createDirectory(atPath: holdPath, withIntermediateDirectories: true)
+        c.perform(.goBack)
+        await c.settled()
+        guard case .failedRolledBack(let reason, let old) = c.phase else { return XCTFail("\(String(describing: c.phase))") }
+        XCTAssertEqual(old, "1.2.3")
+        XCTAssertTrue(reason.contains("could not save that choice"), reason)
+        XCTAssertNotEqual(c.phase, .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: "1.2.3")), "never claims a hold it has not")
+        // Try again saves the hold, while the folder is still in the way: it says so again.
+        c.perform(.tryAgain)
+        await c.settled()
+        guard case .failedRolledBack = c.phase else { return XCTFail("\(String(describing: c.phase))") }
+        // Once the path is free, Try again writes the hold in the command line's format and the page is the held one.
+        try FileManager.default.removeItem(atPath: holdPath)
+        c.perform(.tryAgain)
+        await c.settled()
+        XCTAssertEqual(c.phase, .needsAttention(UpdateAttention(kind: .heldAfterRollback, old: "1.2.3")))
+        let hold = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: holdPath))) as? [String: Any]
+        XCTAssertEqual(hold?["schema"] as? Int, 1)
+        XCTAssertEqual(hold?["rolled_back_from"] as? String, "1.3.0")
+        XCTAssertEqual(hold?["rolled_back_to"] as? String, "1.2.3")
+        XCTAssertNotNil(hold?["at"] as? String)
+    }
 
     func testGoBackRunsTheRollbackKeepingTheAppOpenAndThenHolds() async {
         let failed = Self.finish("failed_after_replace", reason: "Broken.")
