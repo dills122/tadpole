@@ -529,12 +529,11 @@ mod tests {
         assess as assess_activity, InactivityPolicy, ManualClock, Observation,
     };
     use super::super::merge::{assess as assess_merge, MergeRequest, TargetInfo, TargetSpec};
+    use super::super::sandbox::Sandbox;
     use super::*;
     use crate::clone::idle::{Idle, UnknownReason};
-    use crate::git::Git;
     use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::path::Path;
 
     const DAY: i64 = 86_400;
 
@@ -1196,51 +1195,7 @@ mod tests {
 
     // ---- S12 scenarios on real Git ------------------------------------------------
 
-    static N: AtomicU64 = AtomicU64::new(0);
-
-    struct Sandbox {
-        root: PathBuf,
-    }
-
     impl Sandbox {
-        fn new(label: &str) -> Self {
-            let n = N.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir()
-                .join(format!("tadpole-groups-{label}-{}-{n}", std::process::id()));
-            fs::create_dir_all(root.join("home")).unwrap();
-            Self {
-                root: root.canonicalize().unwrap(),
-            }
-        }
-        fn git(&self) -> Git {
-            Git::new().scrubbed(self.root.join("home"))
-        }
-        fn p(&self, name: &str) -> PathBuf {
-            self.root.join(name)
-        }
-        fn g(&self, cwd: &Path, args: &[&str]) -> String {
-            crate::git::testutil::git_raw_undated(&self.root.join("home"), cwd, args)
-        }
-        fn commit(&self, repo: &Path, file: &str, msg: &str) -> String {
-            fs::write(repo.join(file), msg).unwrap();
-            self.g(repo, &["add", "-A"]);
-            self.g(repo, &["commit", "-q", "-m", msg]);
-            self.g(repo, &["rev-parse", "HEAD"])
-        }
-        /// Bare origin plus working clone `a` on `main`, one pushed commit.
-        fn with_origin(&self) -> PathBuf {
-            let origin = self.p("origin.git");
-            fs::create_dir_all(&origin).unwrap();
-            self.g(&origin, &["init", "-q", "--bare", "-b", "main"]);
-            let a = self.p("a");
-            self.g(&self.root, &["clone", "-q", origin.to_str().unwrap(), "a"]);
-            self.g(&a, &["checkout", "-q", "-b", "main"]);
-            self.commit(&a, "base.txt", "base");
-            self.g(&a, &["push", "-q", "-u", "origin", "main"]);
-            self.g(&a, &["remote", "set-head", "origin", "main"]);
-            self.g(&a, &["fetch", "-q", "origin"]);
-            a
-        }
         /// Assess `head` for the worktree at `repo` and gather evidence with the given
         /// activity. `live` is the head read now.
         fn evidence(&self, repo: &Path, head: &str, activity: Activity) -> Evidence {
@@ -1261,15 +1216,9 @@ mod tests {
         }
     }
 
-    impl Drop for Sandbox {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
     #[test]
     fn s12_integrated_idle_branch_is_ready() {
-        let sb = Sandbox::new("integrated");
+        let sb = Sandbox::new("groups", "integrated");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature work");
@@ -1286,7 +1235,7 @@ mod tests {
 
     #[test]
     fn s12_pushed_only_branch_needs_review() {
-        let sb = Sandbox::new("pushed");
+        let sb = Sandbox::new("groups", "pushed");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature work");
@@ -1299,7 +1248,7 @@ mod tests {
 
     #[test]
     fn s12_squash_merged_branch_needs_review() {
-        let sb = Sandbox::new("squash");
+        let sb = Sandbox::new("groups", "squash");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature work");
@@ -1314,7 +1263,7 @@ mod tests {
 
     #[test]
     fn s12_dirty_merged_branch_needs_review() {
-        let sb = Sandbox::new("dirty");
+        let sb = Sandbox::new("groups", "dirty");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature work");
@@ -1332,7 +1281,7 @@ mod tests {
 
     #[test]
     fn s12_new_checkout_of_an_old_commit_is_current_then_review_never_ready() {
-        let sb = Sandbox::new("oldcommit");
+        let sb = Sandbox::new("groups", "oldcommit");
         let a = sb.with_origin();
         sb.commit(&a, "more.txt", "later work on main");
         sb.g(&a, &["push", "-q", "origin", "main"]);
@@ -1351,7 +1300,7 @@ mod tests {
     fn s12_stale_ancestry_after_a_new_commit_is_not_ready() {
         // PR 101: the cached commit A is included in main; the worktree has since
         // committed B, which is not. A check that trusts the cached commit says Included.
-        let sb = Sandbox::new("stale");
+        let sb = Sandbox::new("groups", "stale");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         let cached = sb.commit(&a, "f.txt", "feature work");
@@ -1398,7 +1347,7 @@ mod tests {
 
     #[test]
     fn s12_missing_merge_target_explains_the_target_not_a_moved_head() {
-        let sb = Sandbox::new("notarget");
+        let sb = Sandbox::new("groups", "notarget");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature work");
@@ -1435,7 +1384,7 @@ mod tests {
 
     #[test]
     fn s12_shallow_history_unknown_merge_is_not_ready() {
-        let sb = Sandbox::new("shallow");
+        let sb = Sandbox::new("groups", "shallow");
         let a = sb.with_origin();
         sb.g(&a, &["checkout", "-q", "-b", "feature"]);
         sb.commit(&a, "f.txt", "feature work");
