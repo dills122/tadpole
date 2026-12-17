@@ -1661,7 +1661,13 @@ pub fn rollback(
         }
     }
     let restored_state = kept_state.is_some();
-    let rolled_back_from = ctx.manifest.version.clone();
+    // The version being left is the one the upgrade went to: `install.json` names it only after a
+    // finished upgrade (it moves forward in upgrade-verify), so after an interrupted one or a
+    // failed check it still names the old version. The kept record says where it was going.
+    let rolled_back_from = prev.record["to_version"]
+        .as_str()
+        .map(String::from)
+        .unwrap_or_else(|| ctx.manifest.version.clone());
     ctx.manifest.version = prev.version.clone();
     if let Some(path) = ctx.manifest_path() {
         if let Err(e) = ctx.manifest.save(&path) {

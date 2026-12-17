@@ -468,6 +468,7 @@ A successful `tadpole setup --rollback` (from Terminal or from the app) writes `
 { "schema": 1, "rolled_back_from": "0.1.0-alpha.5", "rolled_back_to": "0.1.0-alpha.4", "at": "2026-12-17T10:00:00Z" }
 ```
 
+- `rolled_back_from` is the version the upgrade was going to, read from the kept record (`previous/<old>/before.json`, `to_version`): after a finish that failed after replacing, `install.json` still names the old version.
 - `update.held` is `true` when the file is there and `rolled_back_from` equals this helper's version. A **newer** helper is not held: installing another update is a new choice.
 - **Cleared** by a successful `upgrade-verify` (any setup run that finishes an upgrade), and by `--upgrade-only --release-hold` once its gates pass. `tadpole uninstall` removes it. Older versions never read it.
 - The rollback's JSON gains `"held": true` when the file was written.

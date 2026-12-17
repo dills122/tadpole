@@ -742,3 +742,56 @@ fn a_rollback_without_keep_app_still_asks_the_app_to_quit_and_a_terminal_setup_c
     assert_eq!(out.code, exit::OK, "{}", out.text);
     assert!(!hold_file(&s).exists());
 }
+
+#[test]
+fn going_back_after_a_finish_that_failed_after_replacing_still_holds_the_version_left() {
+    // Review of #910: after `failed_after_replace` the record still names the OLD version (it moves
+    // forward only in upgrade-verify), so the hold must name the version from the kept record.
+    let s = scratch();
+    let host = Fake::good();
+    let app = installed_with_app(&s, &host);
+    let old = programs(&s);
+    new_build(&s, "v2");
+    *host.doctor_failing.borrow_mut() = vec!["the service is not happy".into()];
+    let (out, _) = run_events(&s, &host, "1.3.0", finish_flags(&app));
+    assert_eq!(result_of(&out).0, "failed_after_replace", "{}", out.text);
+    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(m.version, "1.2.3", "the case this test is for");
+
+    // "Go back to 1.2.3" from the failure state.
+    let back = run_as(
+        &s,
+        &host,
+        "1.3.0",
+        Flags {
+            rollback: true,
+            keep_app: true,
+            ..app.clone()
+        },
+        yes(),
+    );
+    assert_eq!(back.json["outcome"], json!("rolled_back"), "{}", back.text);
+    assert_eq!(programs(&s), old);
+    let hold: Value =
+        serde_json::from_str(&std::fs::read_to_string(hold_file(&s)).unwrap()).unwrap();
+    assert_eq!(hold["rolled_back_from"], json!("1.3.0"), "{hold}");
+    assert_eq!(hold["rolled_back_to"], json!("1.2.3"), "{hold}");
+    assert!(
+        back.text.contains("version 1.3.0 again by itself"),
+        "{}",
+        back.text
+    );
+
+    // The next launch does not re-apply 1.3.0 by itself.
+    host.doctor_failing.borrow_mut().clear();
+    assert_eq!(dry(&s, &host, "1.3.0").json["update"]["held"], json!(true));
+    gated(
+        &s,
+        &host,
+        "1.3.0",
+        finish_flags(&app),
+        "held_after_rollback",
+    );
+}
