@@ -795,3 +795,43 @@ fn going_back_after_a_finish_that_failed_after_replacing_still_holds_the_version
         "held_after_rollback",
     );
 }
+
+#[test]
+fn a_missing_recorded_program_is_not_up_to_date_but_a_decision() {
+    // Review of #910: a recorded install whose `tadpoled` is gone must not read as up to date.
+    for (v, build) in [("1.3.0", true), ("1.2.3", false)] {
+        let s = scratch();
+        let host = Fake::good();
+        let app = installed_with_app(&s, &host);
+        if build {
+            new_build(&s, "v2");
+        }
+        let daemon = s.home.path().join(".tadpole/bin/tadpoled");
+        std::fs::remove_file(&daemon).unwrap();
+        let u = dry(&s, &host, v).json["update"].clone();
+        assert_eq!(u["pending"], json!(true), "{v}: {u}");
+        host.calls.borrow_mut().clear();
+        let (out, events) = run_events(&s, &host, v, finish_flags(&app));
+        assert_eq!(out.code, exit::REFUSED, "{v}: {}", out.text);
+        assert_eq!(
+            result_of(&out),
+            (
+                "refused_needs_decision",
+                Some("changed_outside_tadpole"),
+                None
+            ),
+            "{v}: {}",
+            out.json
+        );
+        assert!(
+            out.text.contains("bin/tadpoled") && out.text.contains("missing"),
+            "{}",
+            out.text
+        );
+        assert!(
+            events.is_empty() && host.calls.borrow().is_empty(),
+            "{events:?}"
+        );
+        assert!(!daemon.exists(), "nothing was put back by itself");
+    }
+}

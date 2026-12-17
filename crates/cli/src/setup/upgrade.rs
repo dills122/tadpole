@@ -402,12 +402,41 @@ pub(super) fn clear_hold(ctx: &Ctx<'_>) -> Result<(), Problem> {
     }
 }
 
+/// The installed programs setup recorded that are no longer the files it placed: missing, not
+/// an executable file, or with other bytes. Each with what is wrong, as `~/...` text. A program
+/// `install.json` does not list is not looked at (not placed by setup). Read-only.
+fn damaged_programs(ctx: &Ctx<'_>) -> Vec<String> {
+    let Some(home) = ctx.install_dir() else {
+        return Vec::new();
+    };
+    ["bin/tadpole", "bin/tadpoled", "shimbin/git"]
+        .iter()
+        .map(|rel| home.join(rel))
+        .filter_map(|p| {
+            let want = recorded_sha(ctx, &p)?;
+            let what = if !p.exists() {
+                "is missing"
+            } else if !is_executable_file(&p) {
+                "is not an executable file"
+            } else if sha_of(&p).as_deref() != Some(want) {
+                "is not the file Tadpole installed"
+            } else {
+                return None;
+            };
+            Some(format!("{} {what}", ctx.tilde(&p)))
+        })
+        .collect()
+}
+
 /// The `update` object of `tadpole --json setup` (finish-updating.md section 13.1). Read-only;
 /// `ctx.manifest` must already be the record on disk.
 pub(super) fn update_object(ctx: &Ctx<'_>) -> Value {
     let recorded = ctx.manifest_on_disk;
     let interrupted = recorded && interrupted_upgrade(ctx).is_some();
-    let pending = recorded && (is_upgrade(ctx).is_some() || interrupted);
+    // A recorded program that is missing or changed is not "nothing to do" either (review of #910):
+    // `is_upgrade` cannot compare a file that is not there.
+    let pending =
+        recorded && (is_upgrade(ctx).is_some() || interrupted || !damaged_programs(ctx).is_empty());
     let direction = pending.then(|| match version_order(&ctx.manifest.version, ctx.version) {
         std::cmp::Ordering::Less => "upgrade",
         std::cmp::Ordering::Greater => "downgrade",
@@ -453,36 +482,26 @@ pub(super) fn upgrade_only_gate(ctx: &Ctx<'_>) -> Option<Gate> {
             return Some(Gate::Needs("kept_version_blocks", p));
         }
     }
+    // Before "up to date": `is_upgrade` cannot compare a recorded program that is missing or
+    // not executable, and says "no upgrade" for it (review of #910).
+    if !interrupted {
+        let damaged = damaged_programs(ctx);
+        if !damaged.is_empty() {
+            return Some(Gate::Needs(
+                "changed_outside_tadpole",
+                problem(
+                    format!(
+                        "{}: something other than Tadpole changed {}.",
+                        damaged.join("; "),
+                        if damaged.len() == 1 { "it" } else { "them" },
+                    ),
+                    "Decide whether to put this version's programs in place (run `tadpole setup` in Terminal: it shows every step first), or find out what changed them. Nothing was changed.",
+                ),
+            ));
+        }
+    }
     if !interrupted && is_upgrade(ctx).is_none() {
         return Some(Gate::UpToDate);
-    }
-    if !interrupted {
-        if let Some(home) = ctx.install_dir() {
-            let changed: Vec<String> = ["bin/tadpole", "bin/tadpoled", "shimbin/git"]
-                .iter()
-                .map(|rel| home.join(rel))
-                .filter(|p| {
-                    p.is_file()
-                        && recorded_sha(ctx, p)
-                            .is_some_and(|want| sha_of(p).as_deref() != Some(want))
-                })
-                .map(|p| ctx.tilde(&p))
-                .collect();
-            if !changed.is_empty() {
-                return Some(Gate::Needs(
-                    "changed_outside_tadpole",
-                    problem(
-                        format!(
-                            "{} {} not the file Tadpole installed: something else changed {}.",
-                            changed.join(" and "),
-                            if changed.len() == 1 { "is" } else { "are" },
-                            if changed.len() == 1 { "it" } else { "them" },
-                        ),
-                        "Decide whether to replace it with this version's program (run `tadpole setup` in Terminal: it shows every step first), or find out what changed it. Nothing was changed.",
-                    ),
-                ));
-            }
-        }
     }
     if held(ctx) && !ctx.flags.release_hold {
         return Some(Gate::Needs(

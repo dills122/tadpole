@@ -376,7 +376,7 @@ Every `tadpole --json setup` run that goes through the steps (with or without `-
 
 | Key | Type | Meaning |
 |---|---|---|
-| `pending` | bool | The programs this helper would place differ (SHA-256 of `tadpole` or `tadpoled`) from the installed ones that setup recorded in `install.json`, or an earlier upgrade was interrupted. `false` when there is no install record, or the installed programs were not placed by setup. |
+| `pending` | bool | The programs this helper would place differ (SHA-256 of `tadpole` or `tadpoled`) from the installed ones that setup recorded in `install.json`, or an earlier upgrade was interrupted, or a program `install.json` records (`bin/tadpole`, `bin/tadpoled`, `shimbin/git`) is missing, not executable or changed. `false` when there is no install record, or the installed programs were not placed by setup. |
 | `from` | string or null | The version in `install.json`; `null` without a record. |
 | `to` | string | This helper's own version. |
 | `direction` | `"upgrade"`, `"downgrade"`, `"same_version"` or null | `null` when not pending. Order: the numbers, then the pre-release by SemVer, and a trailing `-rc<N>` sorts **before** the same version without it (the rule `SetupNeed.swift` uses since #875). `same_version` means the bytes differ but the version text is the same (a development build). |
@@ -403,8 +403,8 @@ plus `--release-hold` after the person presses **Update now** on a held install,
 |---|---|---|
 | 1 | No `install.json` | `not_set_up` |
 | 2 | More than one kept version, or a rollback that did not finish (#514) | `kept_version_blocks` |
-| 3 | Not pending and not interrupted | result `up_to_date` (exit 0) |
-| 4 | Not interrupted, and an installed program (`bin/tadpole`, `bin/tadpoled`, `shimbin/git`) is not the file `install.json` records | `changed_outside_tadpole` |
+| 3 | Not interrupted, and a program `install.json` records (`bin/tadpole`, `bin/tadpoled`, `shimbin/git`) is missing, not an executable file, or not the file it records | `changed_outside_tadpole` |
+| 4 | Not pending and not interrupted | result `up_to_date` (exit 0) |
 | 5 | `held` and no `--release-hold` | `held_after_rollback` |
 | 6 | `direction` is `downgrade` | `downgrade` |
 | 7 | `git-shim.conf` pins a Git that is no longer an executable file, and no `--git` | `pinned_git_missing` |
