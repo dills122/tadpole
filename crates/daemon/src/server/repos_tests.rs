@@ -5,86 +5,15 @@
 
 use super::waits::{self, HANG_GUARD};
 use super::*;
-use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
-use std::process::Command;
-use tadpole_core::types::{BackendId, Capability, Support, VolumeId};
+use tadpole_core::types::{BackendId, Support, VolumeId};
 
 use crate::marker;
 use crate::registry::{Availability, Management, RepoRecord};
+use crate::testsupport::Sandbox;
+
+use super::testkit::*;
 
 // ---- helpers --------------------------------------------------------------
-
-struct Sandbox {
-    root: PathBuf,
-    _dir: tempfile::TempDir,
-}
-
-impl Sandbox {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        // Git prints real paths; /var is a symlink to /private/var on macOS.
-        let root = dir.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("home")).unwrap();
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        Sandbox { root, _dir: dir }
-    }
-
-    fn git(&self) -> tadpole_core::git::Git {
-        tadpole_core::git::Git::new().scrubbed(self.root.join("home"))
-    }
-
-    fn run(&self, cwd: &Path, args: &[&str]) {
-        crate::testsupport::git(self.root.join("home"), cwd, args);
-    }
-
-    fn repo(&self, rel: &str) -> PathBuf {
-        let dir = self.root.join(rel);
-        std::fs::create_dir_all(&dir).unwrap();
-        self.run(&dir, &["init", "-q", "-b", "main"]);
-        std::fs::write(dir.join("README"), "hello\n").unwrap();
-        self.run(&dir, &["add", "-A"]);
-        self.run(&dir, &["commit", "-q", "-m", "first"]);
-        dir
-    }
-
-    fn linked(&self, repo: &Path, rel: &str, branch: &str) -> PathBuf {
-        let dir = self.root.join(rel);
-        self.run(
-            repo,
-            &["worktree", "add", "-q", "-b", branch, dir.to_str().unwrap()],
-        );
-        dir
-    }
-
-    fn registry(&self) -> Registry {
-        Registry::open(&self.root.join("db/registry.db")).unwrap()
-    }
-
-    fn enroller_with(&self, support: fn(&Path) -> Support) -> Enroller {
-        Enroller::with_probe(
-            self.git(),
-            Box::new(move |p| {
-                Ok(Capability {
-                    volume: VolumeId(std::fs::metadata(p).unwrap().dev()),
-                    support: support(p),
-                })
-            }),
-        )
-    }
-
-    fn server(&self) -> Server {
-        Server::new(self.registry())
-            .with_enroller(self.enroller_with(|_| Support::Supported))
-            .with_socket_path(self.root.join("run/t.sock"))
-            // The real idle detector sees the files these tests just wrote as in use. A
-            // fixed answer keeps the list's state fields deterministic.
-            .with_removal_env(RemovalEnv {
-                git_home: Some(self.root.join("home")),
-                idle: Some(Arc::new(|_, _, _| tadpole_core::clone::idle::Idle::Yes)),
-            })
-    }
-}
 
 /// Worktree rows with `merge.checked_at` (the time of the check) blanked, so two calls a
 /// second apart compare equal.
@@ -99,62 +28,8 @@ fn without_check_time(mut rows: Value) -> Value {
     rows
 }
 
-fn req(id: i64, method: &str, params: Value) -> String {
-    json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": id, "method": method, "params": params})
-        .to_string()
-}
-
-fn schema() -> Value {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/schema.json");
-    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
-}
-
-/// Send one request and check the reply against the schema: a result must match the
-/// method's `result`, an error must be an `ErrorResponse` of a declared kind.
-fn rpc(server: &Server, method: &str, params: Value) -> Value {
-    let (conn, _rx) = server.connect();
-    let out = server.handle_line(&conn, &req(1, method, params));
-    server.activate(&out);
-    assert_eq!(out.lines.len(), 1);
-    let reply: Value = serde_json::from_str(&out.lines[0]).unwrap();
-    let s = schema();
-    let composed = if reply.get("error").is_some() {
-        json!({"$schema": "https://json-schema.org/draft/2020-12/schema",
-               "$defs": s["$defs"], "allOf": [{"$ref": "#/$defs/ErrorResponse"}]})
-    } else {
-        json!({"$schema": "https://json-schema.org/draft/2020-12/schema",
-               "$defs": s["$defs"], "allOf": [{"$ref": "#/$defs/Response",
-               "properties": {"result": s["x-methods"][method]["result"]}}]})
-    };
-    let v = jsonschema::validator_for(&composed).unwrap();
-    let bad: Vec<String> = v
-        .iter_errors(&reply)
-        .map(|e| format!("{e} at {}", e.instance_path()))
-        .collect();
-    assert!(bad.is_empty(), "{method}: {bad:?}\n{reply}");
-    reply
-}
-
-fn ok(server: &Server, method: &str, params: Value) -> Value {
-    let reply = rpc(server, method, params);
-    assert!(reply.get("error").is_none(), "{method}: {reply}");
-    reply["result"].clone()
-}
-
-fn err_kind(server: &Server, method: &str, params: Value) -> String {
-    let reply = rpc(server, method, params);
-    reply["error"]["data"]["kind"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{method} should fail: {reply}"))
-        .to_owned()
-}
-
 fn marker_text(common_dir: &Path) -> Option<&'static str> {
     marker::read(common_dir).map(marker::Marker::as_text)
-}
-
-fn s(p: &Path) -> &str {
-    p.to_str().unwrap()
 }
 
 // ---- time ------------------------------------------------------------------
@@ -519,18 +394,6 @@ fn sync_markers_makes_the_disk_agree_with_the_registry() {
 
 // ---- worktrees ---------------------------------------------------------------
 
-/// A subscriber to the `worktrees` topic. Keep the `Conn`: dropping it ends nothing here,
-/// but the receiver is only fed while the subscription is active.
-fn subscribe_worktrees(server: &Server) -> (Conn, std::sync::mpsc::Receiver<String>) {
-    let (conn, rx) = server.connect();
-    let sub = server.handle_line(
-        &conn,
-        &req(1, "events.subscribe", json!({"topics": ["worktrees"]})),
-    );
-    server.activate(&sub);
-    (conn, rx)
-}
-
 /// Block until the next `events.worktreeChanged` of any kind arrives, and return it.
 fn next_worktree_changed(rx: &std::sync::mpsc::Receiver<String>) -> Value {
     loop {
@@ -557,7 +420,7 @@ fn next_space_event(rx: &std::sync::mpsc::Receiver<String>) -> Value {
 
 /// Call `worktrees.list` until every row of the repository has space numbers. Each time a
 /// row is still unmeasured it waits for the scan's own announcement (see
-/// [`next_space_event`]); it never polls a clock. Subscribe with [`subscribe_worktrees`]
+/// [`next_space_event`]); it never polls a clock. Subscribe with [`subscribe`] to `worktrees`
 /// before the first list, which is what starts the scan.
 fn wait_for_space(server: &Server, repo_id: &str, rx: &std::sync::mpsc::Receiver<String>) -> Value {
     loop {
@@ -1105,7 +968,7 @@ fn a_slow_list_does_not_hold_up_a_cheap_call_on_the_same_connection() {
     // list has to wait for that look, and the look waits for this test.
     sb.linked(&slow, "wts/slow-x", "sx");
     let hint = [crate::reconcile::Hint::Repo(RepoId::new(id))];
-    crate::reconcile::Reconciler::new(sb.git())
+    crate::reconcile::Reconciler::new(sb.scrubbed_git())
         .pass(&server.registry, Some(&hint))
         .unwrap();
     slow_repo.armed.store(true, Ordering::SeqCst);
@@ -1254,7 +1117,7 @@ fn worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     let wt = sb.linked(&main, "wts/feature", "feature");
-    sb.run(
+    sb.git(
         &main,
         &["worktree", "lock", "--reason", "on a usb stick", s(&wt)],
     );
@@ -1267,7 +1130,7 @@ fn worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path() {
     // The first list never waits for the space scan: it answers "not measured yet" and the
     // numbers arrive from the background scan. The wait is for the scan's own
     // announcement, not a clock (#557).
-    let (_conn, rx) = subscribe_worktrees(&server);
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
     wait_for_space(&server, &id, &rx);
     let all = ok(&server, "worktrees.list", json!({}));
     let one = ok(&server, "worktrees.list", json!({"repo_id": id}));

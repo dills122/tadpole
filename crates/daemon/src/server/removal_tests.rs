@@ -13,185 +13,28 @@ use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::Duration;
 use tadpole_core::clone::idle::{Idle, IdlePolicy};
-use tadpole_core::types::{Capability, Support, VolumeId};
+use tadpole_core::types::VolumeId;
 
-use crate::enroll::Enroller;
 use crate::registry::WorktreeId;
 use crate::server::removal::IdleFn;
+use crate::testsupport::Sandbox;
 
-const DAY: i64 = 86_400;
+use super::testkit::*;
 
-struct Sandbox {
-    root: PathBuf,
-    _dir: tempfile::TempDir,
-}
-
-impl Sandbox {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("home")).unwrap();
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        Sandbox { root, _dir: dir }
-    }
-
-    fn home(&self) -> PathBuf {
-        self.root.join("home")
-    }
-
-    fn git(&self, cwd: &Path, args: &[&str]) -> String {
-        crate::testsupport::git(self.home(), cwd, args)
-    }
-
-    fn repo(&self, rel: &str) -> PathBuf {
-        let dir = self.root.join(rel);
-        std::fs::create_dir_all(&dir).unwrap();
-        self.git(&dir, &["init", "-q", "-b", "main"]);
-        std::fs::write(dir.join("README"), "hello\n").unwrap();
-        self.git(&dir, &["add", "-A"]);
-        self.git(&dir, &["commit", "-q", "-m", "first"]);
-        dir
-    }
-
-    fn add_worktree(&self, repo: &Path, at: &Path, branch: &str) {
-        self.git(
-            repo,
-            &["worktree", "add", "-q", "-b", branch, at.to_str().unwrap()],
-        );
-    }
-
-    /// A linked worktree whose branch gained a commit and was merged into `main`: the one
-    /// shape that can be ready to remove.
-    fn merged(&self, repo: &Path, at: &Path, name: &str) {
-        self.add_worktree(repo, at, name);
-        std::fs::write(at.join(format!("{name}.txt")), "work\n").unwrap();
-        self.git(at, &["add", "-A"]);
-        self.git(at, &["commit", "-q", "-m", name]);
-        self.git(repo, &["merge", "-q", "--no-ff", "-m", name, name]);
-    }
-
-    /// A linked worktree with a commit that is not in `main` and an untracked file.
-    fn dirty(&self, repo: &Path, at: &Path, name: &str) {
-        self.add_worktree(repo, at, name);
-        std::fs::write(at.join(format!("{name}.txt")), "work\n").unwrap();
-        self.git(at, &["add", "-A"]);
-        self.git(at, &["commit", "-q", "-m", name]);
-        std::fs::write(at.join("notes.txt"), "mine\n").unwrap();
-    }
-
-    fn server(&self) -> Server {
-        self.server_with_idle(Arc::new(|_, _, _| Idle::Yes))
-    }
-
-    fn server_with_idle(&self, idle: IdleFn) -> Server {
-        let enroller = Enroller::with_probe(
-            tadpole_core::git::Git::new().scrubbed(self.home()),
-            Box::new(|p| {
-                Ok(Capability {
-                    volume: VolumeId(std::fs::metadata(p).unwrap().dev()),
-                    support: Support::Supported,
-                })
-            }),
-        );
-        Server::new(Registry::open(&self.root.join("db/registry.db")).unwrap())
-            .with_enroller(enroller)
-            .with_socket_path(self.root.join("run/t.sock"))
-            .with_removal_env(RemovalEnv {
-                git_home: Some(self.home()),
-                idle: Some(idle),
-            })
-    }
-
-    /// Every worktree path Git lists for `repo`, and the local branches.
-    fn git_state(&self, repo: &Path) -> (Vec<String>, Vec<String>) {
-        let listed = self
-            .git(repo, &["worktree", "list", "--porcelain"])
-            .lines()
-            .filter_map(|l| l.strip_prefix("worktree "))
-            .map(|p| p.replace(repo.to_str().unwrap(), "<repo>"))
-            .collect();
-        let branches = self
-            .git(repo, &["branch", "--format=%(refname:short)"])
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        (listed, branches)
-    }
-}
-
-fn req(id: i64, method: &str, params: Value) -> String {
-    json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": id, "method": method, "params": params})
-        .to_string()
-}
-
-fn schema() -> Value {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/schema.json");
-    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
-}
-
-/// Send one request and check the reply against the schema.
-fn rpc(server: &Server, method: &str, params: Value) -> Value {
-    let (conn, _rx) = server.connect();
-    let out = server.handle_line(&conn, &req(1, method, params));
-    assert_eq!(out.lines.len(), 1);
-    let reply: Value = serde_json::from_str(&out.lines[0]).unwrap();
-    let s = schema();
-    let composed = if reply.get("error").is_some() {
-        json!({"$schema": "https://json-schema.org/draft/2020-12/schema",
-               "$defs": s["$defs"], "allOf": [{"$ref": "#/$defs/ErrorResponse"}]})
-    } else {
-        json!({"$schema": "https://json-schema.org/draft/2020-12/schema",
-               "$defs": s["$defs"], "allOf": [{"$ref": "#/$defs/Response",
-               "properties": {"result": s["x-methods"][method]["result"]}}]})
-    };
-    let v = jsonschema::validator_for(&composed).unwrap();
-    let bad: Vec<String> = v
-        .iter_errors(&reply)
-        .map(|e| format!("{e} at {}", e.instance_path()))
+/// Every worktree path Git lists for `repo`, and the local branches.
+fn git_state(sb: &Sandbox, repo: &Path) -> (Vec<String>, Vec<String>) {
+    let listed = sb
+        .git(repo, &["worktree", "list", "--porcelain"])
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .map(|p| p.replace(repo.to_str().unwrap(), "<repo>"))
         .collect();
-    assert!(bad.is_empty(), "{method}: {bad:?}\n{reply}");
-    reply
-}
-
-fn ok(server: &Server, method: &str, params: Value) -> Value {
-    let reply = rpc(server, method, params);
-    assert!(reply.get("error").is_none(), "{method}: {reply}");
-    reply["result"].clone()
-}
-
-fn err_kind(server: &Server, method: &str, params: Value) -> String {
-    let reply = rpc(server, method, params);
-    reply["error"]["data"]["kind"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{method} should fail: {reply}"))
-        .to_owned()
-}
-
-/// Enroll `main`, mark every linked worktree as quiet for 40 days, and return the
-/// repository id and a path-to-id map of its worktrees.
-fn enroll(server: &Server, main: &Path) -> (String, std::collections::BTreeMap<PathBuf, String>) {
-    let r = ok(
-        server,
-        "repos.enroll",
-        json!({"path": main.to_str().unwrap()}),
-    );
-    let repo = r["repo"]["id"].as_str().unwrap().to_owned();
-    let list = ok(server, "worktrees.list", json!({"repo_id": repo}));
-    let mut ids = std::collections::BTreeMap::new();
-    for w in list["worktrees"].as_array().unwrap() {
-        ids.insert(
-            PathBuf::from(w["path"].as_str().unwrap()),
-            w["id"].as_str().unwrap().to_owned(),
-        );
-    }
-    let quiet = repos::now_secs() - 40 * DAY;
-    let mut reg = server.registry();
-    for id in ids.values() {
-        reg.set_last_activity(&WorktreeId::new(id.clone()), Some(quiet))
-            .unwrap();
-    }
-    drop(reg);
-    (repo, ids)
+    let branches = sb
+        .git(repo, &["branch", "--format=%(refname:short)"])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    (listed, branches)
 }
 
 // ---- the wiring -------------------------------------------------------------
@@ -213,10 +56,8 @@ fn preview_and_remove_finish_while_another_repository_holds_the_space_gate() {
 
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
-    let server = sb.server();
-    let (_, ids) = enroll(&server, &main);
+    let done = sb.merged(&main, "wts/done", "done");
+    let (server, _, ids) = sb.enrolled_server(&main);
     let id = &ids[&done];
 
     // Switch reporters after enrollment so the target has no cached measurement.
@@ -248,19 +89,16 @@ fn preview_and_remove_finish_while_another_repository_holds_the_space_gate() {
 fn preview_then_remove_leaves_the_same_git_state_as_plain_git() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
+    let done = sb.merged(&main, "wts/done", "done");
     // The twin gets the same history and a plain `git worktree remove`.
     let twin = sb.repo("twin");
-    let twin_done = sb.root.join("wts/twin-done");
-    sb.merged(&twin, &twin_done, "done");
+    let twin_done = sb.merged(&twin, "wts/twin-done", "done");
 
-    let server = sb.server();
-    let (repo, ids) = enroll(&server, &main);
+    let (server, repo, ids) = sb.enrolled_server(&main);
     let id = &ids[&done];
 
     // Preview: nothing changes.
-    let before = sb.git_state(&main);
+    let before = git_state(&sb, &main);
     let p = ok(
         &server,
         "worktrees.remove",
@@ -276,7 +114,7 @@ fn preview_then_remove_leaves_the_same_git_state_as_plain_git() {
         json!({"staged_files": 0, "unstaged_files": 0, "untracked_files": 0, "ignored_files": 0})
     );
     assert!(done.join("done.txt").is_file());
-    assert_eq!(sb.git_state(&main), before);
+    assert_eq!(git_state(&sb, &main), before);
 
     // The cleanup list offers it as ready and selectable.
     let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
@@ -299,8 +137,8 @@ fn preview_then_remove_leaves_the_same_git_state_as_plain_git() {
 
     // Plain Git does the same on the twin; the Git state matches.
     sb.git(&twin, &["worktree", "remove", twin_done.to_str().unwrap()]);
-    let (listed, branches) = sb.git_state(&main);
-    let (twin_listed, twin_branches) = sb.git_state(&twin);
+    let (listed, branches) = git_state(&sb, &main);
+    let (twin_listed, twin_branches) = git_state(&sb, &twin);
     assert_eq!(listed, vec!["<repo>".to_owned()]);
     assert_eq!(twin_listed, vec!["<repo>".to_owned()]);
     assert_eq!(
@@ -322,19 +160,16 @@ fn preview_then_remove_leaves_the_same_git_state_as_plain_git() {
 fn normal_removal_refuses_what_it_should_and_changes_nothing() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let dirty = sb.root.join("wts/dirty");
-    sb.dirty(&main, &dirty, "dirty");
-    let locked = sb.root.join("wts/held");
-    sb.merged(&main, &locked, "held");
+    let dirty = sb.dirty(&main, "wts/dirty", "dirty");
+    let locked = sb.merged(&main, "wts/held", "held");
     sb.git(&main, &["worktree", "lock", locked.to_str().unwrap()]);
 
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let (server, _repo, ids) = sb.enrolled_server(&main);
     // A known positive estimate for #573, independent of concurrent list scans.
     let (ctl, reporter) = crate::space_report::controlled::blocking(crate::space_report::CACHE_TTL);
     ctl.release();
     let server = server.with_space(Box::leak(Box::new(reporter)));
-    let before = sb.git_state(&main);
+    let before = git_state(&sb, &main);
 
     // Local files and unmerged work: skipped, kept for review. The preview names the data.
     let p = ok(
@@ -405,7 +240,7 @@ fn normal_removal_refuses_what_it_should_and_changes_nothing() {
         ),
         "invalid_params"
     );
-    assert_eq!(sb.git_state(&main), before);
+    assert_eq!(git_state(&sb, &main), before);
 }
 
 /// Audit E S02 (#573): a repository on an absent volume is never read or touched. Its
@@ -415,10 +250,8 @@ fn normal_removal_refuses_what_it_should_and_changes_nothing() {
 fn a_repository_on_an_absent_volume_is_never_touched() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let wt = sb.root.join("wts/away");
-    sb.merged(&main, &wt, "away");
-    let server = sb.server();
-    let (repo, ids) = enroll(&server, &main);
+    let wt = sb.merged(&main, "wts/away", "away");
+    let (server, repo, ids) = sb.enrolled_server(&main);
     let id = &ids[&wt];
 
     // The volume the repository was on is gone: what the path resolves to now is on another
@@ -454,8 +287,7 @@ fn a_removal_git_stops_part_way_is_not_answered_as_git_refused() {
     use std::os::unix::fs::PermissionsExt;
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let wt = sb.root.join("wts/cached");
-    sb.add_worktree(&main, &wt, "cached");
+    let wt = sb.linked(&main, "wts/cached", "cached");
     std::fs::write(wt.join(".gitignore"), "cache/\n").unwrap();
     std::fs::write(wt.join("cached.txt"), "work\n").unwrap();
     sb.git(&wt, &["add", "-A"]);
@@ -466,8 +298,7 @@ fn a_removal_git_stops_part_way_is_not_answered_as_git_refused() {
     std::fs::write(ro.join("f"), "x").unwrap();
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let (server, _repo, ids) = sb.enrolled_server(&main);
     let p = ok(
         &server,
         "worktrees.remove",
@@ -482,7 +313,7 @@ fn a_removal_git_stops_part_way_is_not_answered_as_git_refused() {
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     // Plain Git: no longer listed; the folder is still there.
-    let (listed, _) = sb.git_state(&main);
+    let (listed, _) = git_state(&sb, &main);
     assert!(!listed.iter().any(|p| p.ends_with("cached")), "{listed:?}");
     assert!(ro.join("f").exists());
     assert_eq!(r["result"]["status"], "failed", "{r}");
@@ -497,10 +328,8 @@ fn a_removal_git_stops_part_way_is_not_answered_as_git_refused() {
 fn a_paused_repository_is_not_touched() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
-    let server = sb.server();
-    let (repo, ids) = enroll(&server, &main);
+    let done = sb.merged(&main, "wts/done", "done");
+    let (server, repo, ids) = sb.enrolled_server(&main);
     ok(&server, "repos.pause", json!({"repo_id": repo}));
 
     assert_eq!(
@@ -537,10 +366,8 @@ fn a_paused_repository_is_not_touched() {
 fn errors_are_the_kinds_the_schema_declares() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let dirty = sb.root.join("wts/dirty");
-    sb.dirty(&main, &dirty, "dirty");
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let dirty = sb.dirty(&main, "wts/dirty", "dirty");
+    let (server, _repo, ids) = sb.enrolled_server(&main);
     let s = schema();
     let declared = |method: &str, kind: &str| {
         s["x-methods"][method]["errors"]
@@ -590,14 +417,10 @@ fn destructive_calls_need_the_review_the_user_was_shown() {
     let main = sb.repo("proj");
     // `*.log` is ignored but is not something the secrets check holds back.
     std::fs::write(main.join(".git/info/exclude"), "*.log\n").unwrap();
-    let done = sb.root.join("wts/done");
-    let late = sb.root.join("wts/late");
-    let dirty = sb.root.join("wts/dirty");
-    sb.merged(&main, &done, "done");
-    sb.merged(&main, &late, "late");
-    sb.dirty(&main, &dirty, "dirty");
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let done = sb.merged(&main, "wts/done", "done");
+    let late = sb.merged(&main, "wts/late", "late");
+    let dirty = sb.dirty(&main, "wts/dirty", "dirty");
+    let (server, _repo, ids) = sb.enrolled_server(&main);
 
     // Never previewed: normal, bulk and force all delete nothing.
     assert_eq!(
@@ -722,14 +545,10 @@ fn a_kept_review_authorises_one_call_only() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     std::fs::write(main.join(".git/info/exclude"), "*.log\n").unwrap();
-    let forced = sb.root.join("wts/forced");
-    let bulk = sb.root.join("wts/bulk");
-    let swapped = sb.root.join("wts/swapped");
-    sb.dirty(&main, &forced, "forced");
-    sb.merged(&main, &bulk, "bulk");
-    sb.merged(&main, &swapped, "swapped");
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let forced = sb.dirty(&main, "wts/forced", "forced");
+    let bulk = sb.merged(&main, "wts/bulk", "bulk");
+    let swapped = sb.merged(&main, "wts/swapped", "swapped");
+    let (server, _repo, ids) = sb.enrolled_server(&main);
 
     // Force: the review is used up by a call that was withdrawn.
     ok(
@@ -807,7 +626,7 @@ fn a_kept_review_authorises_one_call_only() {
         "changed"
     );
     assert!(swapped.join("swapped.txt").is_file());
-    let (listed, _) = sb.git_state(&main);
+    let (listed, _) = git_state(&sb, &main);
     assert_eq!(listed.len(), 4, "nothing was removed: {listed:?}");
 }
 
@@ -818,10 +637,8 @@ fn a_kept_review_authorises_one_call_only() {
 fn a_refused_apply_uses_up_the_kept_review() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let wt = sb.root.join("wts/feat");
-    sb.merged(&main, &wt, "feat");
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let wt = sb.merged(&main, "wts/feat", "feat");
+    let (server, _repo, ids) = sb.enrolled_server(&main);
 
     let p = ok(
         &server,
@@ -878,10 +695,8 @@ fn a_refused_apply_uses_up_the_kept_review() {
 fn an_apply_whose_look_fails_uses_up_the_kept_review() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let wt = sb.root.join("wts/feat");
-    sb.merged(&main, &wt, "feat");
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let wt = sb.merged(&main, "wts/feat", "feat");
+    let (server, _repo, ids) = sb.enrolled_server(&main);
 
     ok(
         &server,
@@ -920,14 +735,10 @@ fn an_apply_whose_look_fails_uses_up_the_kept_review() {
 fn a_removal_that_cannot_be_journaled_is_skipped_not_git_refused() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let one = sb.root.join("wts/one");
-    let bulk = sb.root.join("wts/bulk");
-    let forced = sb.root.join("wts/forced");
-    sb.merged(&main, &one, "one");
-    sb.merged(&main, &bulk, "bulk");
-    sb.dirty(&main, &forced, "forced");
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let one = sb.merged(&main, "wts/one", "one");
+    let bulk = sb.merged(&main, "wts/bulk", "bulk");
+    let forced = sb.dirty(&main, "wts/forced", "forced");
+    let (server, _repo, ids) = sb.enrolled_server(&main);
     for wt in [&one, &forced] {
         ok(
             &server,
@@ -970,7 +781,7 @@ fn a_removal_that_cannot_be_journaled_is_skipped_not_git_refused() {
     assert_eq!(c["skipped"][0]["reason"], "error", "{c}");
     assert!(one.join("one.txt").is_file() && bulk.join("bulk.txt").is_file());
     assert!(forced.join("notes.txt").is_file());
-    let (listed, _) = sb.git_state(&main);
+    let (listed, _) = git_state(&sb, &main);
     assert_eq!(listed.len(), 4, "nothing was removed: {listed:?}");
 }
 
@@ -981,10 +792,8 @@ fn a_removal_that_cannot_be_journaled_is_skipped_not_git_refused() {
 fn cleanup_reports_a_removed_worktree_whose_path_git_spells_differently() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let wt = sb.root.join("wts/feat");
-    sb.merged(&main, &wt, "feat");
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let wt = sb.merged(&main, "wts/feat", "feat");
+    let (server, _repo, ids) = sb.enrolled_server(&main);
     // The registry holds the same place, spelled another way.
     let id = WorktreeId::new(ids[&wt].clone());
     let mut reg = server.registry();
@@ -1017,10 +826,8 @@ fn cleanup_reports_a_removed_worktree_whose_path_git_spells_differently() {
 fn force_on_a_dirty_worktree_needs_the_exact_path() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let dirty = sb.root.join("wts/dirty");
-    sb.dirty(&main, &dirty, "dirty");
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let dirty = sb.dirty(&main, "wts/dirty", "dirty");
+    let (server, _repo, ids) = sb.enrolled_server(&main);
     let id = &ids[&dirty];
 
     // Without a confirmation, or with the wrong one, nothing is deleted.
@@ -1088,7 +895,7 @@ fn force_on_a_dirty_worktree_needs_the_exact_path() {
     );
     assert_eq!(r["result"]["status"], "removed", "{r}");
     assert!(!dirty.exists());
-    let (listed, branches) = sb.git_state(&main);
+    let (listed, branches) = git_state(&sb, &main);
     assert_eq!(listed, vec!["<repo>".to_owned()]);
     assert!(branches.contains(&"dirty".to_owned()), "branch kept");
 }
@@ -1099,8 +906,7 @@ fn force_on_a_dirty_worktree_needs_the_exact_path() {
 fn a_repository_inside_an_ignored_directory_is_named_kept_by_remove_and_forceable() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let wt = sb.root.join("wts/held");
-    sb.merged(&main, &wt, "held");
+    let wt = sb.merged(&main, "wts/held", "held");
     std::fs::write(wt.join(".gitignore"), "vendor/\n").unwrap();
     sb.git(&wt, &["add", "-A"]);
     sb.git(&wt, &["commit", "-q", "-m", "ignore"]);
@@ -1111,8 +917,7 @@ fn a_repository_inside_an_ignored_directory_is_named_kept_by_remove_and_forceabl
     std::fs::write(dep.join("only-here.txt"), "unpushed\n").unwrap();
     sb.git(&dep, &["add", "-A"]);
     sb.git(&dep, &["commit", "-q", "-m", "unpushed"]);
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let (server, _repo, ids) = sb.enrolled_server(&main);
     let id = &ids[&wt];
 
     let p = ok(
@@ -1153,10 +958,8 @@ fn a_repository_inside_an_ignored_directory_is_named_kept_by_remove_and_forceabl
 fn force_is_refused_for_main_and_for_a_worktree_normal_removal_can_take() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
-    let server = sb.server();
-    let (_repo, ids) = enroll(&server, &main);
+    let done = sb.merged(&main, "wts/done", "done");
+    let (server, _repo, ids) = sb.enrolled_server(&main);
 
     let m = ok(
         &server,
@@ -1182,14 +985,10 @@ fn force_is_refused_for_main_and_for_a_worktree_normal_removal_can_take() {
 fn cleanup_offers_and_removes_only_what_is_ready() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let a = sb.root.join("wts/a");
-    let b = sb.root.join("wts/b");
-    let dirty = sb.root.join("wts/dirty");
-    sb.merged(&main, &a, "a");
-    sb.merged(&main, &b, "b");
-    sb.dirty(&main, &dirty, "dirty");
-    let server = sb.server();
-    let (repo, ids) = enroll(&server, &main);
+    let a = sb.merged(&main, "wts/a", "a");
+    let b = sb.merged(&main, "wts/b", "b");
+    let dirty = sb.dirty(&main, "wts/dirty", "dirty");
+    let (server, repo, ids) = sb.enrolled_server(&main);
 
     let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
     let by_path = |path: &Path| -> Value {
@@ -1265,7 +1064,7 @@ fn cleanup_offers_and_removes_only_what_is_ready() {
     assert_eq!(r["failed"], json!([]));
     assert!(!a.exists() && !b.exists());
     assert!(dirty.join("notes.txt").is_file());
-    let (listed, branches) = sb.git_state(&main);
+    let (listed, branches) = git_state(&sb, &main);
     assert_eq!(listed.len(), 2, "main and the dirty worktree: {listed:?}");
     assert!(branches.contains(&"a".to_owned()) && branches.contains(&"b".to_owned()));
 
@@ -1353,11 +1152,9 @@ fn active_just_now(server: &Server, ids: &std::collections::BTreeMap<PathBuf, St
 fn a_clean_settled_worktree_is_removed_after_preview_and_confirmation_like_plain_git() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let fresh = sb.root.join("wts/fresh");
-    sb.add_worktree(&main, &fresh, "fresh");
+    let fresh = sb.linked(&main, "wts/fresh", "fresh");
     let twin = sb.repo("twin");
-    let twin_fresh = sb.root.join("wts/twin-fresh");
-    sb.add_worktree(&twin, &twin_fresh, "fresh");
+    let twin_fresh = sb.linked(&twin, "wts/twin-fresh", "fresh");
 
     let det = Detector::new();
     let server = sb.server_with_idle(det.idle_fn());
@@ -1378,7 +1175,7 @@ fn a_clean_settled_worktree_is_removed_after_preview_and_confirmation_like_plain
 
     // Past it: nothing blocks, the preview shows a clean worktree with nothing at risk.
     det.pass_the_settle();
-    let before = sb.git_state(&main);
+    let before = git_state(&sb, &main);
     let p = ok(
         &server,
         "worktrees.remove",
@@ -1391,7 +1188,7 @@ fn a_clean_settled_worktree_is_removed_after_preview_and_confirmation_like_plain
     );
     assert_eq!(p["preview"]["commits_at_risk"], 0);
     assert!(fresh.is_dir());
-    assert_eq!(sb.git_state(&main), before, "a preview changes nothing");
+    assert_eq!(git_state(&sb, &main), before, "a preview changes nothing");
 
     // Bulk cleanup keeps its rules: this worktree is not offered there.
     let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
@@ -1409,9 +1206,9 @@ fn a_clean_settled_worktree_is_removed_after_preview_and_confirmation_like_plain
     assert_eq!(r["result"]["reason"], Value::Null);
     assert!(!fresh.exists(), "directory gone");
     sb.git(&twin, &["worktree", "remove", twin_fresh.to_str().unwrap()]);
-    assert_eq!(sb.git_state(&main), sb.git_state(&twin));
+    assert_eq!(git_state(&sb, &main), git_state(&sb, &twin));
     assert!(
-        sb.git_state(&main).1.contains(&"fresh".to_owned()),
+        git_state(&sb, &main).1.contains(&"fresh".to_owned()),
         "the branch is kept"
     );
     assert_eq!(sb.git(&main, &["status", "--porcelain"]), "");
@@ -1426,8 +1223,7 @@ fn a_clean_settled_worktree_is_removed_with_the_real_idle_scan() {
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let fresh = sb.root.join("wts/fresh");
-    sb.add_worktree(&main, &fresh, "fresh");
+    let fresh = sb.linked(&main, "wts/fresh", "fresh");
 
     let passed = Arc::new(AtomicBool::new(false));
     let clock = passed.clone();
@@ -1477,7 +1273,7 @@ fn a_clean_settled_worktree_is_removed_with_the_real_idle_scan() {
     assert_eq!(r["result"]["status"], "removed", "{r}");
     assert!(!fresh.exists(), "directory gone");
     assert!(
-        sb.git_state(&main).1.contains(&"fresh".to_owned()),
+        git_state(&sb, &main).1.contains(&"fresh".to_owned()),
         "branch kept"
     );
     assert_eq!(sb.git(&main, &["status", "--porcelain"]), "");
@@ -1487,10 +1283,8 @@ fn a_clean_settled_worktree_is_removed_with_the_real_idle_scan() {
 fn the_clean_settled_path_needs_the_kept_review_and_rechecks() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let a = sb.root.join("wts/a");
-    let b = sb.root.join("wts/b");
-    sb.add_worktree(&main, &a, "a");
-    sb.add_worktree(&main, &b, "b");
+    let a = sb.linked(&main, "wts/a", "a");
+    let b = sb.linked(&main, "wts/b", "b");
     let det = Detector::new();
     det.pass_the_settle();
     let server = sb.server_with_idle(det.idle_fn());
@@ -1558,17 +1352,15 @@ fn the_clean_settled_path_needs_the_kept_review_and_rechecks() {
 fn dirty_or_at_risk_worktrees_with_unreadable_processes_are_still_refused() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let dirty = sb.root.join("wts/dirty");
-    let detached = sb.root.join("wts/detached");
-    sb.dirty(&main, &dirty, "dirty");
-    sb.add_worktree(&main, &detached, "detached");
+    let dirty = sb.dirty(&main, "wts/dirty", "dirty");
+    let detached = sb.linked(&main, "wts/detached", "detached");
     sb.git(&detached, &["checkout", "-q", "--detach"]);
     let det = Detector::new();
     det.pass_the_settle();
     let server = sb.server_with_idle(det.idle_fn());
     let (_repo, ids) = enroll(&server, &main);
     active_just_now(&server, &ids);
-    let before = sb.git_state(&main);
+    let before = git_state(&sb, &main);
 
     for path in [&dirty, &detached] {
         let id = &ids[path];
@@ -1585,7 +1377,7 @@ fn dirty_or_at_risk_worktrees_with_unreadable_processes_are_still_refused() {
         assert_eq!(r["result"]["status"], "skipped", "{r}");
     }
     assert!(dirty.join("notes.txt").is_file() && detached.is_dir());
-    assert_eq!(sb.git_state(&main), before);
+    assert_eq!(git_state(&sb, &main), before);
 }
 
 /// Owner decision Q35 (2026-12-10, issue #540): force removal uses the relaxed idle policy,
@@ -1595,8 +1387,7 @@ fn dirty_or_at_risk_worktrees_with_unreadable_processes_are_still_refused() {
 fn force_works_on_a_stock_mac_and_plain_removal_of_the_same_worktree_stays_refused() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let dirty = sb.root.join("wts/dirty");
-    sb.dirty(&main, &dirty, "dirty");
+    let dirty = sb.dirty(&main, "wts/dirty", "dirty");
     let det = Detector::new();
     det.pass_the_settle();
     let server = sb.server_with_idle(det.idle_fn());
@@ -1631,7 +1422,7 @@ fn force_works_on_a_stock_mac_and_plain_removal_of_the_same_worktree_stays_refus
     );
     assert_eq!(r["result"]["status"], "removed", "{r}");
     assert!(!dirty.exists());
-    let (_, branches) = sb.git_state(&main);
+    let (_, branches) = git_state(&sb, &main);
     assert!(branches.contains(&"dirty".to_owned()), "branch kept");
 }
 
@@ -1639,8 +1430,7 @@ fn force_works_on_a_stock_mac_and_plain_removal_of_the_same_worktree_stays_refus
 fn a_process_that_can_be_described_still_blocks_force_on_a_stock_mac() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let dirty = sb.root.join("wts/dirty");
-    sb.dirty(&main, &dirty, "dirty");
+    let dirty = sb.dirty(&main, "wts/dirty", "dirty");
     let det = Detector::new();
     det.pass_the_settle();
     let server = sb.server_with_idle(det.idle_fn());
@@ -1689,12 +1479,9 @@ fn a_process_that_can_be_described_still_blocks_force_on_a_stock_mac() {
 fn the_list_fills_the_state_fields_and_agrees_with_cleanup_candidates() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    let dirty = sb.root.join("wts/dirty");
-    sb.merged(&main, &done, "done");
-    sb.dirty(&main, &dirty, "dirty");
-    let server = sb.server();
-    let (repo, _ids) = enroll(&server, &main);
+    let done = sb.merged(&main, "wts/done", "done");
+    let dirty = sb.dirty(&main, "wts/dirty", "dirty");
+    let (server, repo, _ids) = sb.enrolled_server(&main);
 
     let list = ok(&server, "worktrees.list", json!({"repo_id": repo}));
     let row = |path: &Path| -> Value {
@@ -1756,10 +1543,8 @@ fn the_list_fills_the_state_fields_and_agrees_with_cleanup_candidates() {
 fn a_paused_repository_is_never_listed_as_current() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
-    let server = sb.server();
-    let (repo, _ids) = enroll(&server, &main);
+    sb.merged(&main, "wts/done", "done");
+    let (server, repo, _ids) = sb.enrolled_server(&main);
     ok(&server, "repos.pause", json!({"repo_id": repo}));
 
     let list = ok(&server, "worktrees.list", json!({"repo_id": repo}));
@@ -1782,8 +1567,7 @@ fn the_list_and_cleanup_reuse_a_recent_look_but_inspect_looks_again() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
+    let done = sb.merged(&main, "wts/done", "done");
     let looks = Arc::new(AtomicUsize::new(0));
     let counter = looks.clone();
     let server = sb.server_with_idle(Arc::new(move |_, _, _| {
@@ -1859,10 +1643,8 @@ fn the_list_and_cleanup_reuse_a_recent_look_but_inspect_looks_again() {
 fn a_stale_stored_look_never_feeds_a_removal_decision() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
-    let server = sb.server();
-    let (repo, ids) = enroll(&server, &main);
+    let done = sb.merged(&main, "wts/done", "done");
+    let (server, repo, ids) = sb.enrolled_server(&main);
     let group_of = |v: &Value| v["worktree"]["cleanup"]["group"].clone();
     let inspect = || {
         ok(
@@ -1948,12 +1730,9 @@ fn a_stale_stored_look_never_feeds_a_removal_decision() {
 fn a_look_that_failed_is_remembered_and_not_retried_or_waited_for_inside_the_window() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
-    let gone = sb.root.join("wts/gone");
-    sb.merged(&main, &gone, "gone");
-    let server = sb.server();
-    let (repo, _ids) = enroll(&server, &main);
+    let done = sb.merged(&main, "wts/done", "done");
+    let gone = sb.merged(&main, "wts/gone", "gone");
+    let (server, repo, _ids) = sb.enrolled_server(&main);
     // Git no longer lists it, so no look can be taken (the registry has not noticed yet).
     sb.git(
         &main,
@@ -2002,8 +1781,7 @@ fn prewarming_makes_the_first_looks_before_anyone_asks() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
+    let done = sb.merged(&main, "wts/done", "done");
     {
         // An earlier run of the daemon enrolled it.
         let first = sb.server();
@@ -2103,8 +1881,7 @@ fn a_squash_merged_branch_with_its_upstream_deleted_is_ready_and_a_branch_with_u
     sb.git(&late, &["add", "-A"]);
     sb.git(&late, &["commit", "-q", "-m", "extra"]);
 
-    let server = sb.server();
-    let (repo, ids) = enroll(&server, &main);
+    let (server, repo, ids) = sb.enrolled_server(&main);
     // Both were quiet for 40 days, as far as the registry knows.
     for w in [&done, &late] {
         server
@@ -2141,10 +1918,8 @@ fn a_squash_merged_branch_with_its_upstream_deleted_is_ready_and_a_branch_with_u
 fn a_worktree_with_no_recorded_activity_shows_what_its_own_history_says_but_is_never_active() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
-    let server = sb.server();
-    let (repo, ids) = enroll(&server, &main);
+    let done = sb.merged(&main, "wts/done", "done");
+    let (server, repo, ids) = sb.enrolled_server(&main);
     server
         .registry()
         .set_last_activity(&WorktreeId::new(ids[&done].clone()), None)
@@ -2190,8 +1965,7 @@ fn a_removal_waits_for_the_services_own_look_of_that_worktree() {
     use tadpole_core::clone::idle::Busy;
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
+    let done = sb.merged(&main, "wts/done", "done");
 
     // The probe stands in for the real scan: while the look of `done` is "inside" (its Git
     // is running there), any other check of `done` sees a process in it.
@@ -2265,8 +2039,7 @@ fn a_removal_whose_own_look_does_not_end_in_time_deletes_nothing_and_keeps_the_r
     use std::sync::mpsc;
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let done = sb.root.join("wts/done");
-    sb.merged(&main, &done, "done");
+    let done = sb.merged(&main, "wts/done", "done");
 
     // A look of `done` that holds until the test lets it end.
     let armed = Arc::new(AtomicBool::new(false));
@@ -2326,9 +2099,8 @@ fn cleanup_over_several_repositories_deletes_nothing_while_its_own_looks_run_and
     use std::sync::mpsc;
     let sb = Sandbox::new();
     let (a, b) = (sb.repo("proj-a"), sb.repo("proj-b"));
-    let (wa, wb) = (sb.root.join("wts/a-done"), sb.root.join("wts/b-done"));
-    sb.merged(&a, &wa, "adone");
-    sb.merged(&b, &wb, "bdone");
+    let wa = sb.merged(&a, "wts/a-done", "adone");
+    let wb = sb.merged(&b, "wts/b-done", "bdone");
 
     let armed = Arc::new(AtomicBool::new(false));
     let (started_tx, started_rx) = mpsc::channel::<()>();

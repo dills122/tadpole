@@ -5,130 +5,20 @@
 
 use super::waits::HANG_GUARD;
 use super::*;
-use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
 use tadpole_core::clone::idle::{Idle, IdlePolicy};
-use tadpole_core::types::{Capability, Coverage, Support, VolumeId};
+use tadpole_core::types::Coverage;
 
-use crate::enroll::Enroller;
 use crate::registry::{Availability, WorktreeId};
 use crate::server::removal::IdleFn;
+use crate::testsupport::Sandbox;
 
-const DAY: i64 = 86_400;
-
-struct Sandbox {
-    root: PathBuf,
-    _dir: tempfile::TempDir,
-}
-
-impl Sandbox {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("home")).unwrap();
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        Sandbox { root, _dir: dir }
-    }
-
-    fn home(&self) -> PathBuf {
-        self.root.join("home")
-    }
-
-    fn git(&self, cwd: &Path, args: &[&str]) {
-        crate::testsupport::git(self.home(), cwd, args);
-    }
-
-    fn repo(&self, rel: &str) -> PathBuf {
-        let dir = self.root.join(rel);
-        std::fs::create_dir_all(&dir).unwrap();
-        self.git(&dir, &["init", "-q", "-b", "main"]);
-        std::fs::write(dir.join("README"), "hello\n").unwrap();
-        self.git(&dir, &["add", "-A"]);
-        self.git(&dir, &["commit", "-q", "-m", "first"]);
-        dir
-    }
-
-    fn add_worktree(&self, repo: &Path, at: &Path, branch: &str) {
-        self.git(
-            repo,
-            &["worktree", "add", "-q", "-b", branch, at.to_str().unwrap()],
-        );
-    }
-
-    /// A linked worktree whose branch gained a commit and was merged into `main`: the one
-    /// shape that can be ready to remove.
-    fn merged(&self, repo: &Path, at: &Path, name: &str) {
-        self.add_worktree(repo, at, name);
-        std::fs::write(at.join(format!("{name}.txt")), "work\n").unwrap();
-        self.git(at, &["add", "-A"]);
-        self.git(at, &["commit", "-q", "-m", name]);
-        self.git(repo, &["merge", "-q", "--no-ff", "-m", name, name]);
-    }
-
-    /// A linked worktree with a commit that is not in `main` and an untracked file.
-    fn dirty(&self, repo: &Path, at: &Path, name: &str) {
-        self.add_worktree(repo, at, name);
-        std::fs::write(at.join(format!("{name}.txt")), "work\n").unwrap();
-        self.git(at, &["add", "-A"]);
-        self.git(at, &["commit", "-q", "-m", name]);
-        std::fs::write(at.join("notes.txt"), "mine\n").unwrap();
-    }
-
-    fn server_with_idle(&self, idle: IdleFn) -> Server {
-        let enroller = Enroller::with_probe(
-            tadpole_core::git::Git::new().scrubbed(self.home()),
-            Box::new(|p| {
-                Ok(Capability {
-                    volume: VolumeId(std::fs::metadata(p).unwrap().dev()),
-                    support: Support::Supported,
-                })
-            }),
-        );
-        Server::new(Registry::open(&self.root.join("db/registry.db")).unwrap())
-            .with_enroller(enroller)
-            .with_socket_path(self.root.join("run/t.sock"))
-            .with_removal_env(RemovalEnv {
-                git_home: Some(self.home()),
-                idle: Some(idle),
-            })
-    }
-
-    fn server(&self) -> Server {
-        self.server_with_idle(Arc::new(|_, _, _| Idle::Yes))
-    }
-}
-
-fn req(id: i64, method: &str, params: Value) -> String {
-    json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": id, "method": method, "params": params})
-        .to_string()
-}
-
-fn ok(server: &Server, method: &str, params: Value) -> Value {
-    let (conn, _rx) = server.connect();
-    let out = server.handle_line(&conn, &req(1, method, params));
-    let reply: Value = serde_json::from_str(&out.lines[0]).unwrap();
-    assert!(reply.get("error").is_none(), "{method}: {reply}");
-    reply["result"].clone()
-}
+use super::testkit::{ok, req, subscribe};
 
 /// Enroll `main`, mark every worktree as quiet for 40 days, return the repository id.
 fn enroll(server: &Server, main: &Path) -> String {
-    let r = ok(
-        server,
-        "repos.enroll",
-        json!({"path": main.to_str().unwrap()}),
-    );
-    let repo = r["repo"]["id"].as_str().unwrap().to_owned();
-    let list = ok(server, "worktrees.list", json!({"repo_id": repo}));
-    let quiet = repos::now_secs() - 40 * DAY;
-    let mut reg = server.registry();
-    for w in list["worktrees"].as_array().unwrap() {
-        reg.set_last_activity(&WorktreeId::new(w["id"].as_str().unwrap()), Some(quiet))
-            .unwrap();
-    }
-    repo
+    super::testkit::enroll(server, main).0
 }
 
 // ---- #202: repos.list counts ------------------------------------------------
@@ -166,10 +56,9 @@ fn list_counts(server: &Server, repo: &str) -> (u64, u64) {
 fn repo_counts_equal_what_worktrees_list_and_cleanup_candidates_say() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    sb.merged(&main, &sb.root.join("wts/done"), "done");
-    sb.dirty(&main, &sb.root.join("wts/dirty"), "dirty");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    sb.merged(&main, "wts/done", "done");
+    sb.dirty(&main, "wts/dirty", "dirty");
+    let (server, repo, _) = sb.enrolled_server(&main);
 
     // One dirty and one clean old worktree: neither count is the old constant 0.
     assert_eq!(repo_counts(&server, &repo), (1, 1));
@@ -194,9 +83,8 @@ fn repo_counts_equal_what_worktrees_list_and_cleanup_candidates_say() {
 fn repo_counts_follow_a_change_in_the_worktrees() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    sb.merged(&main, &sb.root.join("wts/done"), "done");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    sb.merged(&main, "wts/done", "done");
+    let (server, repo, _) = sb.enrolled_server(&main);
     assert_eq!(repo_counts(&server, &repo), (0, 1));
 
     // Activity moved: it is current now, so it is in neither group.
@@ -224,10 +112,9 @@ fn repo_counts_follow_a_change_in_the_worktrees() {
 fn worktrees_made_before_the_install_date_are_not_counted_but_stay_listed() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    sb.merged(&main, &sb.root.join("wts/done"), "done");
-    sb.dirty(&main, &sb.root.join("wts/dirty"), "dirty");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    sb.merged(&main, "wts/done", "done");
+    sb.dirty(&main, "wts/dirty", "dirty");
+    let (server, repo, _) = sb.enrolled_server(&main);
     assert_eq!(repo_counts(&server, &repo), (1, 1));
 
     // Tadpole was installed after both worktrees were made: the dirty one no longer counts
@@ -247,10 +134,9 @@ fn worktrees_made_before_the_install_date_are_not_counted_but_stay_listed() {
 fn worktrees_made_after_the_install_date_are_counted_as_before() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    sb.merged(&main, &sb.root.join("wts/done"), "done");
-    sb.dirty(&main, &sb.root.join("wts/dirty"), "dirty");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    sb.merged(&main, "wts/done", "done");
+    sb.dirty(&main, "wts/dirty", "dirty");
+    let (server, repo, _) = sb.enrolled_server(&main);
     server
         .registry()
         .set_installed_at_once(repos::now_secs() - 3600)
@@ -262,9 +148,8 @@ fn worktrees_made_after_the_install_date_are_counted_as_before() {
 fn a_worktree_made_before_its_repository_was_added_is_not_counted_either() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    sb.dirty(&main, &sb.root.join("wts/dirty"), "dirty");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    sb.dirty(&main, "wts/dirty", "dirty");
+    let (server, repo, _) = sb.enrolled_server(&main);
     // Installed long ago, but this repository was added an hour from now: its worktree
     // (made now) predates that.
     {
@@ -284,9 +169,8 @@ fn a_worktree_made_before_its_repository_was_added_is_not_counted_either() {
 fn a_legacy_worktree_is_not_an_attention_item_even_before_a_pass_clears_its_miss() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    sb.add_worktree(&main, &sb.root.join("wts/old"), "old");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    sb.linked(&main, "wts/old", "old");
+    let (server, repo, _) = sb.enrolled_server(&main);
     let id = {
         let list = ok(&server, "worktrees.list", json!({"repo_id": repo}));
         let row = list["worktrees"]
@@ -305,7 +189,7 @@ fn a_legacy_worktree_is_not_an_attention_item_even_before_a_pass_clears_its_miss
         .set_coverage(&id, Coverage::Unknown)
         .unwrap();
     server.refresh_attention();
-    let (_conn, rx) = subscribe_attention(&server);
+    let (_conn, rx) = subscribe(&server, json!(["attention"]));
     // An old row still says `missed` (recorded by an earlier build).
     server
         .registry()
@@ -324,10 +208,9 @@ fn a_legacy_worktree_is_not_an_attention_item_even_before_a_pass_clears_its_miss
 fn a_paused_repository_counts_what_the_list_says_not_a_measured_zero() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    sb.merged(&main, &sb.root.join("wts/done"), "done");
-    sb.dirty(&main, &sb.root.join("wts/dirty"), "dirty");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    sb.merged(&main, "wts/done", "done");
+    sb.dirty(&main, "wts/dirty", "dirty");
+    let (server, repo, _) = sb.enrolled_server(&main);
 
     // Not looked at: both linked worktrees are listed `needs_review` (unavailable), and
     // the repository row says the same. Nothing is offered as ready.
@@ -342,7 +225,7 @@ fn a_paused_repository_counts_what_the_list_says_not_a_measured_zero() {
 fn a_slow_look_does_not_hold_the_registry_lock() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    sb.merged(&main, &sb.root.join("wts/done"), "done");
+    sb.merged(&main, "wts/done", "done");
     let armed = Arc::new(AtomicBool::new(false));
     // The look says it has started, and blocks until the test lets it go. Nothing here waits
     // on a clock: the guard only turns a lost signal into a failure that says so.
@@ -391,16 +274,6 @@ fn a_slow_look_does_not_hold_the_registry_lock() {
 
 // ---- #201: events.attentionChanged ------------------------------------------
 
-fn subscribe_attention(server: &Server) -> (Conn, Receiver<String>) {
-    let (conn, rx) = server.connect();
-    let out = server.handle_line(
-        &conn,
-        &req(1, "events.subscribe", json!({"topics": ["attention"]})),
-    );
-    server.activate(&out);
-    (conn, rx)
-}
-
 fn attention_events(rx: &Receiver<String>) -> Vec<Value> {
     let mut out = Vec::new();
     while let Ok(line) = rx.try_recv() {
@@ -420,10 +293,8 @@ fn status_attention(server: &Server) -> Value {
 fn attention_changed_is_sent_once_per_change_with_the_current_items() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let wt = sb.root.join("wts/plain");
-    sb.add_worktree(&main, &wt, "plain");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    sb.linked(&main, "wts/plain", "plain");
+    let (server, repo, _) = sb.enrolled_server(&main);
     let id = {
         let list = ok(&server, "worktrees.list", json!({"repo_id": repo}));
         let row = list["worktrees"]
@@ -442,7 +313,7 @@ fn attention_changed_is_sent_once_per_change_with_the_current_items() {
         .set_coverage(&id, Coverage::Unknown)
         .unwrap();
     server.refresh_attention();
-    let (_conn, rx) = subscribe_attention(&server);
+    let (_conn, rx) = subscribe(&server, json!(["attention"]));
     assert!(attention_events(&rx).is_empty());
 
     // A worktree the shim missed: coverage `missed` is an attention item.
@@ -491,9 +362,8 @@ fn attention_changed_is_sent_once_per_change_with_the_current_items() {
 fn a_repository_that_moves_is_an_attention_change_made_by_a_repos_call() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
-    let (_conn, rx) = subscribe_attention(&server);
+    let (server, repo, _) = sb.enrolled_server(&main);
+    let (_conn, rx) = subscribe(&server, json!(["attention"]));
 
     // The registry now says the repository moved (what a reconcile pass records). The next
     // repos.* change publishes the attention change without a pass.
@@ -514,10 +384,8 @@ fn a_repository_that_moves_is_an_attention_change_made_by_a_repos_call() {
 fn a_subscriber_to_other_topics_gets_no_attention_event() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let wt = sb.root.join("wts/plain");
-    sb.add_worktree(&main, &wt, "plain");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    sb.linked(&main, "wts/plain", "plain");
+    let (server, repo, _) = sb.enrolled_server(&main);
     let (conn, rx) = server.connect();
     let out = server.handle_line(
         &conn,
@@ -564,10 +432,9 @@ fn the_live_daemon_publishes_attention_after_a_pass_and_not_on_every_pass() {
     let repo = enroll(&server, &main);
     // The pass enrolling asked for is over before the subscription starts.
     server.reconcile_now();
-    let (_conn, rx) = subscribe_attention(&server);
+    let (_conn, rx) = subscribe(&server, json!(["attention"]));
 
-    let wt = sb.root.join("wts/plain");
-    sb.add_worktree(&main, &wt, "plain");
+    let wt = sb.linked(&main, "wts/plain", "plain");
     server.reconcile_now();
     let events = attention_events(&rx);
     assert_eq!(events.len(), 1, "once, for the one change: {events:?}");
@@ -653,10 +520,8 @@ fn missed_counts(server: &Server, repo: &str) -> (u64, u64) {
 fn a_worktree_whose_directory_is_gone_is_never_missed_or_an_attention_item() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let wt = sb.root.join("wts/plain");
-    sb.add_worktree(&main, &wt, "plain");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    let wt = sb.linked(&main, "wts/plain", "plain");
+    let (server, repo, _) = sb.enrolled_server(&main);
     let id = linked_id(&server, &repo);
     server
         .registry()
@@ -669,7 +534,7 @@ fn a_worktree_whose_directory_is_gone_is_never_missed_or_an_attention_item() {
         "a present miss counts"
     );
     assert_eq!(status_attention(&server).as_array().unwrap().len(), 1);
-    let (_conn, rx) = subscribe_attention(&server);
+    let (_conn, rx) = subscribe(&server, json!(["attention"]));
 
     // Deleted by hand; the reconcile pass notices the directory is gone.
     std::fs::remove_dir_all(&wt).unwrap();
@@ -700,10 +565,8 @@ fn a_miss_on_an_offline_volume_is_kept_as_it_is() {
     // An offline volume is not "gone": the row keeps its miss until the volume is back.
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let wt = sb.root.join("wts/plain");
-    sb.add_worktree(&main, &wt, "plain");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    sb.linked(&main, "wts/plain", "plain");
+    let (server, repo, _) = sb.enrolled_server(&main);
     let id = linked_id(&server, &repo);
     server
         .registry()
@@ -745,8 +608,7 @@ fn mark_as_made_by_tadpole(main: &Path, name: &str) {
 fn the_main_checkout_is_unmanaged_the_moment_enroll_returns() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let server = sb.server();
-    let repo = enroll(&server, &main);
+    let (server, repo, _) = sb.enrolled_server(&main);
     assert_eq!(coverage_of(&server, &repo, "main"), ["unmanaged"]);
 }
 
@@ -754,11 +616,9 @@ fn the_main_checkout_is_unmanaged_the_moment_enroll_returns() {
 fn enrolling_again_after_a_release_shows_managed_worktrees_as_managed_at_once() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    sb.add_worktree(&main, &sb.root.join("wts/mine"), "mine");
+    sb.linked(&main, "wts/mine", "mine");
     mark_as_made_by_tadpole(&main, "mine");
-    let server = sb.server();
-
-    let repo = enroll(&server, &main);
+    let (server, repo, _) = sb.enrolled_server(&main);
     assert_eq!(coverage_of(&server, &repo, "linked"), ["managed"]);
 
     ok(&server, "repos.remove", json!({"repo_id": repo}));
@@ -813,7 +673,7 @@ fn a_volume_under_its_minimum_is_one_attention_change_and_clears_when_space_retu
     let server = server_with_free(&sb, &free);
     let repo = enroll(&server, &main);
     let volume = volume_of(&server, &repo);
-    let (_conn, rx) = subscribe_attention(&server);
+    let (_conn, rx) = subscribe(&server, json!(["attention"]));
 
     // No minimum chosen: nothing is low, however little is free.
     free.store(1, SeqCst);
@@ -878,7 +738,7 @@ fn repeated_failed_passes_are_daemon_trouble_and_one_good_pass_clears_it() {
     let main = sb.repo("proj");
     let server = sb.server();
     enroll(&server, &main);
-    let (_conn, rx) = subscribe_attention(&server);
+    let (_conn, rx) = subscribe(&server, json!(["attention"]));
 
     // One or two bad passes in a row can be a passing hiccup.
     server.attention.pass_failed();
@@ -914,8 +774,7 @@ fn repeated_failed_passes_are_daemon_trouble_and_one_good_pass_clears_it() {
 fn the_live_loop_reports_daemon_trouble_when_passes_keep_failing() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let server = sb.server();
-    let _repo = enroll(&server, &main);
+    let (server, _repo, _) = sb.enrolled_server(&main);
     let db = sb.root.join("db/registry.db");
     let sql = rusqlite::Connection::open(&db).unwrap();
     sql.execute_batch("ALTER TABLE worktree RENAME TO worktree_hidden")
@@ -927,7 +786,7 @@ fn the_live_loop_reports_daemon_trouble_when_passes_keep_failing() {
         },
         tadpole_core::git::Git::new().scrubbed(sb.home()),
     );
-    let (_conn, rx) = subscribe_attention(&server);
+    let (_conn, rx) = subscribe(&server, json!(["attention"]));
     // Passes are made to happen one at a time (`reconcile_now`) until the daemon says it is in
     // trouble. How many it takes depends on whether the startup pass ran separately, so the
     // test counts passes, not time: it is said after the third failure, and never later than

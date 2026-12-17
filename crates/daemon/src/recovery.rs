@@ -267,120 +267,71 @@ mod tests {
 
     use tadpole_core::clone::backend::{CreateOptions, PathRepoResolver};
     use tadpole_core::clone::publish::Publication;
-    use tadpole_core::types::{
-        BackendId, Capability, CommitId, CreateRequest, RecoveryReport, Support, Target, VolumeId,
-    };
+    use tadpole_core::types::{BackendId, CommitId, CreateRequest, RecoveryReport, Target};
 
-    use crate::enroll::{EnrollOutcome, Enroller};
+    use crate::testsupport::Sandbox;
 
     const CHILD_ENV: &str = "TREEPOOL_2_8_CHILD";
     /// Hard cap on kill points tried per operation (creation makes fewer Git calls).
     const MAX_POINTS: u32 = 80;
 
-    struct Sandbox {
-        root: PathBuf,
-        _dir: tempfile::TempDir,
+    /// The shared sandbox plus `bin` (the killer script) and `wts` (the new worktrees).
+    fn sandbox() -> Sandbox {
+        let sb = Sandbox::new();
+        for d in ["bin", "wts"] {
+            fs::create_dir_all(sb.root.join(d)).unwrap();
+        }
+        sb
     }
 
-    impl Sandbox {
-        fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
-            for d in ["home", "db", "bin", "wts"] {
-                fs::create_dir_all(root.join(d)).unwrap();
-            }
-            Sandbox { root, _dir: dir }
+    /// A repository with a few tracked files, one of them executable, in a directory.
+    fn repo_with_files(sb: &Sandbox, rel: &str) -> PathBuf {
+        let dir = sb.root.join(rel);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        sb.git(&dir, &["init", "-q", "-b", "main"]);
+        fs::write(dir.join(".gitignore"), "ignored/\n").unwrap();
+        fs::write(dir.join("README"), "hello\n").unwrap();
+        for i in 0..6 {
+            fs::write(dir.join(format!("src/f{i}.txt")), format!("file {i}\n")).unwrap();
         }
+        fs::write(dir.join("run.sh"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(dir.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        sb.git(&dir, &["add", "-A"]);
+        sb.git(&dir, &["commit", "-q", "-m", "first"]);
+        dir
+    }
 
-        fn home(&self) -> PathBuf {
-            self.root.join("home")
-        }
+    fn head(sb: &Sandbox, repo: &Path) -> String {
+        sb.git(repo, &["rev-parse", "HEAD"])
+    }
 
-        fn git(&self) -> Git {
-            Git::new().scrubbed(self.home())
-        }
-
-        fn db(&self) -> PathBuf {
-            self.root.join("db/registry.db")
-        }
-
-        fn registry(&self) -> Registry {
-            Registry::open(&self.db()).unwrap()
-        }
-
-        fn run(&self, cwd: &Path, args: &[&str]) -> String {
-            crate::testsupport::git(self.home(), cwd, args)
-        }
-
-        /// A repository with a few tracked files, one of them executable, in a directory.
-        fn repo(&self, rel: &str) -> PathBuf {
-            let dir = self.root.join(rel);
-            fs::create_dir_all(dir.join("src")).unwrap();
-            self.run(&dir, &["init", "-q", "-b", "main"]);
-            fs::write(dir.join(".gitignore"), "ignored/\n").unwrap();
-            fs::write(dir.join("README"), "hello\n").unwrap();
-            for i in 0..6 {
-                fs::write(dir.join(format!("src/f{i}.txt")), format!("file {i}\n")).unwrap();
-            }
-            fs::write(dir.join("run.sh"), "#!/bin/sh\n").unwrap();
-            fs::set_permissions(dir.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
-            self.run(&dir, &["add", "-A"]);
-            self.run(&dir, &["commit", "-q", "-m", "first"]);
-            dir
-        }
-
-        fn head(&self, repo: &Path) -> String {
-            self.run(repo, &["rev-parse", "HEAD"])
-        }
-
-        fn enroller(&self) -> Enroller {
-            Enroller::with_probe(
-                self.git(),
-                Box::new(|p| {
-                    Ok(Capability {
-                        volume: VolumeId(fs::metadata(p).unwrap().dev()),
-                        support: Support::Supported,
-                    })
-                }),
+    /// The Git a killable process uses: a script that dies with its parent on call `at`.
+    fn killer_git(sb: &Sandbox, tag: &str, at: u32) -> Git {
+        let script = sb.root.join("bin/git-killer");
+        if !script.exists() {
+            fs::write(
+                &script,
+                "#!/bin/sh\n\
+                 n=$(( $(cat \"$TP_COUNT\" 2>/dev/null || echo 0) + 1 ))\n\
+                 echo $n > \"$TP_COUNT\"\n\
+                 if [ \"$n\" = \"$TP_KILL_AT\" ]; then kill -9 $PPID; i=0; \
+                 while kill -0 $PPID 2>/dev/null && [ $i -lt 20000 ]; do i=$((i+1)); done; \
+                 exit 137; fi\n\
+                 exec /usr/bin/git \"$@\"\n",
             )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        let count = sb.root.join(format!("count-{tag}"));
+        let _ = fs::remove_file(&count);
+        sb.scrubbed_git()
+            .program(script)
+            .env("TP_COUNT", count)
+            .env("TP_KILL_AT", at.to_string())
+    }
 
-        fn enroll(&self, reg: &mut Registry, path: &Path) -> RepoRecord {
-            match self.enroller().enroll(reg, path).expect("enroll") {
-                EnrollOutcome::Enrolled { repo, .. }
-                | EnrollOutcome::AlreadyEnrolled { repo, .. } => repo,
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-
-        /// The Git a killable process uses: a script that dies with its parent on call `at`.
-        fn killer_git(&self, tag: &str, at: u32) -> Git {
-            let script = self.root.join("bin/git-killer");
-            if !script.exists() {
-                fs::write(
-                    &script,
-                    "#!/bin/sh\n\
-                     n=$(( $(cat \"$TP_COUNT\" 2>/dev/null || echo 0) + 1 ))\n\
-                     echo $n > \"$TP_COUNT\"\n\
-                     if [ \"$n\" = \"$TP_KILL_AT\" ]; then kill -9 $PPID; i=0; \
-                     while kill -0 $PPID 2>/dev/null && [ $i -lt 20000 ]; do i=$((i+1)); done; \
-                     exit 137; fi\n\
-                     exec /usr/bin/git \"$@\"\n",
-                )
-                .unwrap();
-                fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            let count = self.root.join(format!("count-{tag}"));
-            let _ = fs::remove_file(&count);
-            self.git()
-                .program(script)
-                .env("TP_COUNT", count)
-                .env("TP_KILL_AT", at.to_string())
-        }
-
-        fn wt(&self, name: &str) -> PathBuf {
-            self.root.join("wts").join(name)
-        }
+    fn wt_path(sb: &Sandbox, name: &str) -> PathBuf {
+        sb.root.join("wts").join(name)
     }
 
     fn mode_word(m: Publication) -> &'static str {
@@ -398,14 +349,11 @@ mod tests {
             return;
         };
         let p: Vec<&str> = spec.split(';').collect();
-        let sb = Sandbox {
-            root: PathBuf::from(p[1]),
-            _dir: tempfile::tempdir().unwrap(),
-        };
+        let sb = Sandbox::reopen(PathBuf::from(p[1]));
         let at: u32 = p[2].parse().unwrap();
         match p[0] {
             "create" => {
-                let git = sb.killer_git("create", at);
+                let git = killer_git(&sb, "create", at);
                 let main = sb.root.join(p[4]);
                 let mode = if p[3] == "hidden" {
                     Publication::Hidden
@@ -417,8 +365,8 @@ mod tests {
                     .with_publication(mode);
                 let req = CreateRequest {
                     repo: RepoId::new(main.to_string_lossy()),
-                    worktree_path: sb.wt(p[5]),
-                    target: Target::Detached(CommitId::new(sb.head(&main))),
+                    worktree_path: wt_path(&sb, p[5]),
+                    target: Target::Detached(CommitId::new(head(&sb, &main))),
                 };
                 let _ = backend.create(&req, &CreateOptions::default());
             }
@@ -485,7 +433,7 @@ mod tests {
     }
 
     fn listed(sb: &Sandbox, main: &Path) -> Vec<PathBuf> {
-        sb.git()
+        sb.scrubbed_git()
             .worktree_list(main)
             .unwrap()
             .into_iter()
@@ -516,7 +464,7 @@ mod tests {
 
     /// `deep` also compares the tree, index and status with a plain-Git worktree.
     fn whole_or_gone(sb: &Sandbox, main: &Path, name: &str, what: &str, deep: bool) {
-        let wt = sb.wt(name);
+        let wt = wt_path(sb, name);
         let found = listed(sb, main);
         let registered = found.iter().filter(|p| **p == wt).count();
         assert!(registered <= 1, "{what}: registered {registered} times");
@@ -538,7 +486,7 @@ mod tests {
                 return;
             }
             let plain = sb.root.join(format!("plain-{name}"));
-            sb.run(
+            sb.git(
                 main,
                 &[
                     "worktree",
@@ -546,7 +494,7 @@ mod tests {
                     "-q",
                     "--detach",
                     plain.to_str().unwrap(),
-                    &sb.head(main),
+                    &head(sb, main),
                 ],
             );
             assert_eq!(
@@ -555,16 +503,16 @@ mod tests {
                 "{what}: tree differs from plain Git"
             );
             assert_eq!(
-                sb.run(&wt, &["ls-files", "-s"]),
-                sb.run(&plain, &["ls-files", "-s"]),
+                sb.git(&wt, &["ls-files", "-s"]),
+                sb.git(&plain, &["ls-files", "-s"]),
                 "{what}: index differs from plain Git"
             );
             assert_eq!(
-                sb.run(&wt, &["status", "--porcelain=v1"]),
+                sb.git(&wt, &["status", "--porcelain=v1"]),
                 "",
                 "{what}: status is not clean"
             );
-            sb.run(
+            sb.git(
                 main,
                 &["worktree", "remove", "--force", plain.to_str().unwrap()],
             );
@@ -583,8 +531,8 @@ mod tests {
     /// A repository, enrolled, with one creation killed at Git call `at`. Returns `None` if
     /// creation finished before that call.
     fn killed_creation(at: u32, mode: Publication) -> Option<(Sandbox, PathBuf)> {
-        let sb = Sandbox::new();
-        let main = sb.repo("main");
+        let sb = sandbox();
+        let main = repo_with_files(&sb, "main");
         let mut reg = sb.registry();
         sb.enroll(&mut reg, &main);
         drop(reg);
@@ -595,7 +543,7 @@ mod tests {
     /// exactly what the first did, and the result must be whole or gone each time.
     fn recover_and_restart_twice(sb: &Sandbox, main: &Path, what: &str) {
         let reg = sb.registry();
-        let recovery = Recovery::new(sb.git());
+        let recovery = Recovery::new(sb.scrubbed_git());
         let first = recovery.run(&reg).unwrap();
         assert_eq!(first.failed(), 0, "{what}: {first:?}");
         assert!(first.needs_attention().is_empty(), "{what}: {first:?}");
@@ -625,17 +573,19 @@ mod tests {
             };
             killed += 1;
             let what = format!("{} creation killed at git call {at}", mode_word(mode));
-            let before = Recovery::new(sb.git()).run(&sb.registry()).unwrap();
+            let before = Recovery::new(sb.scrubbed_git())
+                .run(&sb.registry())
+                .unwrap();
             acted += before.acted();
             // `recover_and_restart_twice` starts from the settled state: run 1 above did
             // the work, so its first run here is already a repeat and must do nothing.
             let reg = sb.registry();
-            let again = Recovery::new(sb.git()).run(&reg).unwrap();
+            let again = Recovery::new(sb.scrubbed_git()).run(&reg).unwrap();
             assert_eq!(again.acted(), 0, "{what}: a settled repository acted again");
             assert!(before.needs_attention().is_empty(), "{what}: {before:?}");
             assert_eq!(before.failed(), 0, "{what}: {before:?}");
             assert_whole_or_gone(&sb, &main, "a", &what);
-            let third = Recovery::new(sb.git()).run(&reg).unwrap();
+            let third = Recovery::new(sb.scrubbed_git()).run(&reg).unwrap();
             assert_eq!(
                 third, again,
                 "{what}: the third run differs from the second"
@@ -676,7 +626,7 @@ mod tests {
             !before.is_empty() && !leftovers(&sb, &main).is_empty(),
             "the kill left nothing to protect"
         );
-        let recovery = Recovery::new(sb.git());
+        let recovery = Recovery::new(sb.scrubbed_git());
         let summary = recovery.run(&reg).unwrap();
         assert_eq!(summary.repos.len(), 1);
         assert_eq!(summary.repos[0].outcome, Outcome::Skipped(Skipped::Paused));
@@ -708,7 +658,7 @@ mod tests {
             !before.is_empty() && !leftovers(&sb, &main).is_empty(),
             "the kill left nothing to protect"
         );
-        let summary = Recovery::new(sb.git()).run(&reg).unwrap();
+        let summary = Recovery::new(sb.scrubbed_git()).run(&reg).unwrap();
         assert_eq!(summary.repos.len(), 1);
         assert_eq!(
             summary.repos[0].outcome,
@@ -719,8 +669,8 @@ mod tests {
 
     #[test]
     fn a_failed_repository_is_not_quiet_and_is_logged() {
-        let sb = Sandbox::new();
-        let a = sb.repo("a");
+        let sb = sandbox();
+        let a = repo_with_files(&sb, "a");
         let mut reg = sb.registry();
         sb.enroll(&mut reg, &a);
         drop(reg);
@@ -732,7 +682,9 @@ mod tests {
         lines.insert(0, "this line is not a journal entry");
         fs::write(&journal, lines.join("\n") + "\n").unwrap();
 
-        let summary = Recovery::new(sb.git()).run(&sb.registry()).unwrap();
+        let summary = Recovery::new(sb.scrubbed_git())
+            .run(&sb.registry())
+            .unwrap();
         assert_eq!(summary.failed(), 1, "{summary:?}");
         assert_eq!(summary.acted(), 0, "{summary:?}");
         assert!(summary.needs_attention().is_empty(), "{summary:?}");
@@ -770,9 +722,9 @@ mod tests {
 
     #[test]
     fn run_repo_on_an_unknown_id_is_none() {
-        let sb = Sandbox::new();
+        let sb = sandbox();
         let reg = sb.registry();
-        let got = Recovery::new(sb.git())
+        let got = Recovery::new(sb.scrubbed_git())
             .run_repo(&reg, &RepoId::new("repo_missing"))
             .unwrap();
         assert!(got.is_none());
@@ -780,8 +732,8 @@ mod tests {
 
     #[test]
     fn a_repository_that_cannot_be_checked_does_not_stop_the_others() {
-        let sb = Sandbox::new();
-        let (a, b) = (sb.repo("a"), sb.repo("b"));
+        let sb = sandbox();
+        let (a, b) = (repo_with_files(&sb, "a"), repo_with_files(&sb, "b"));
         let mut reg = sb.registry();
         let (ra, rb) = (sb.enroll(&mut reg, &a), sb.enroll(&mut reg, &b));
         drop(reg);
@@ -798,7 +750,7 @@ mod tests {
         fs::write(&journal, &damaged).unwrap();
 
         let reg = sb.registry();
-        let summary = Recovery::new(sb.git()).run(&reg).unwrap();
+        let summary = Recovery::new(sb.scrubbed_git()).run(&reg).unwrap();
         let outcome = |id: &RepoId| {
             &summary
                 .repos
@@ -823,17 +775,19 @@ mod tests {
 
     #[test]
     fn the_log_line_has_counts_only_and_is_absent_when_quiet() {
-        let sb = Sandbox::new();
-        let main = sb.repo("main");
+        let sb = sandbox();
+        let main = repo_with_files(&sb, "main");
         let mut reg = sb.registry();
         sb.enroll(&mut reg, &main);
-        let quiet = Recovery::new(sb.git()).run(&reg).unwrap();
+        let quiet = Recovery::new(sb.scrubbed_git()).run(&reg).unwrap();
         assert!(quiet.is_quiet());
         assert_eq!(quiet.log_line(), None);
         drop(reg);
 
         let (sb, main) = killed_creation(9, Publication::InPlace).expect("kill point 9");
-        let summary = Recovery::new(sb.git()).run(&sb.registry()).unwrap();
+        let summary = Recovery::new(sb.scrubbed_git())
+            .run(&sb.registry())
+            .unwrap();
         let line = summary.log_line().expect("something was settled");
         assert!(line.contains("restart recovery"), "{line}");
         let root = sb.root.to_string_lossy().into_owned();
@@ -843,20 +797,20 @@ mod tests {
 
     #[test]
     fn at_startup_survives_a_registry_with_nothing_in_it() {
-        let sb = Sandbox::new();
+        let sb = sandbox();
         let reg = sb.registry();
-        let summary = at_startup(&reg, &sb.git());
+        let summary = at_startup(&reg, &sb.scrubbed_git());
         assert!(summary.repos.is_empty() && summary.is_quiet());
     }
 
     #[test]
     fn at_startup_survives_a_registry_that_cannot_be_read() {
-        let sb = Sandbox::new();
+        let sb = sandbox();
         let mut reg = sb.registry();
         // Drop every table: `repos()` now fails, while the daemon must still start.
         reg.migrate_down(0).unwrap();
         assert!(reg.repos().is_err(), "the registry is still readable");
-        let summary = at_startup(&reg, &sb.git());
+        let summary = at_startup(&reg, &sb.scrubbed_git());
         assert!(summary.repos.is_empty() && summary.is_quiet());
     }
 }

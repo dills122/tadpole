@@ -11,100 +11,18 @@ use std::time::Duration;
 
 use tadpole_core::backend::StorageBackend;
 use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
-use tadpole_core::git::Git;
 use tadpole_core::types::{
-    Capability, CommitId, Coverage, CreateOutcome, CreateRequest, RepoId, Support, Target, VolumeId,
+    CommitId, Coverage, CreateOutcome, CreateRequest, RepoId, Target, VolumeId,
 };
 
-use crate::enroll::{EnrollOutcome, Enroller};
+use crate::enroll::EnrollOutcome;
 use crate::registry::{Availability, Head, Presence, RepoRecord};
+use crate::testsupport::Sandbox;
 
 // ---- helpers --------------------------------------------------------------
 
-struct Sandbox {
-    root: PathBuf,
-    _dir: tempfile::TempDir,
-}
-
-impl Sandbox {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        // Git prints real paths; /var is a symlink to /private/var on macOS.
-        let root = dir.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("home")).unwrap();
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        Sandbox { root, _dir: dir }
-    }
-
-    fn home(&self) -> PathBuf {
-        self.root.join("home")
-    }
-
-    fn git(&self) -> Git {
-        Git::new().scrubbed(self.home())
-    }
-
-    fn registry(&self) -> Registry {
-        Registry::open(&self.root.join("db/registry.db")).unwrap()
-    }
-
-    fn run_in(&self, home: &Path, cwd: &Path, args: &[&str]) -> String {
-        crate::testsupport::git(home, cwd, args)
-    }
-
-    fn run(&self, cwd: &Path, args: &[&str]) -> String {
-        self.run_in(&self.home(), cwd, args)
-    }
-
-    /// A repository with one commit at `<root>/<rel>`.
-    fn repo_in(&self, base: &Path, rel: &str) -> PathBuf {
-        let dir = base.join(rel);
-        std::fs::create_dir_all(&dir).unwrap();
-        self.run(&dir, &["init", "-q", "-b", "main"]);
-        std::fs::write(dir.join("README"), "hello\n").unwrap();
-        self.run(&dir, &["add", "-A"]);
-        self.run(&dir, &["commit", "-q", "-m", "first"]);
-        dir
-    }
-
-    fn repo(&self, rel: &str) -> PathBuf {
-        self.repo_in(&self.root, rel)
-    }
-
-    /// A linked worktree of `repo` at `at`, on a new branch `branch`, made by plain Git.
-    fn linked_at(&self, repo: &Path, at: &Path, branch: &str) -> PathBuf {
-        self.run(
-            repo,
-            &["worktree", "add", "-q", "-b", branch, at.to_str().unwrap()],
-        );
-        at.to_path_buf()
-    }
-
-    fn linked(&self, repo: &Path, rel: &str, branch: &str) -> PathBuf {
-        self.linked_at(repo, &self.root.join(rel), branch)
-    }
-
-    fn enroll(&self, reg: &mut Registry, path: &Path) -> RepoRecord {
-        let enroller = Enroller::with_probe(self.git(), Box::new(|p| Ok(supported_at(p))));
-        match enroller.enroll(reg, path).expect("enroll") {
-            EnrollOutcome::Enrolled { repo, .. } | EnrollOutcome::AlreadyEnrolled { repo, .. } => {
-                repo
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    fn reconciler(&self) -> Reconciler {
-        Reconciler::new(self.git())
-    }
-}
-
-fn supported_at(path: &Path) -> Capability {
-    use std::os::unix::fs::MetadataExt;
-    Capability {
-        volume: VolumeId(std::fs::metadata(path).unwrap().dev()),
-        support: Support::Supported,
-    }
+fn reconciler(sb: &Sandbox) -> Reconciler {
+    Reconciler::new(sb.scrubbed_git())
 }
 
 fn rows(reg: &Registry, repo: &RepoRecord) -> Vec<WorktreeRecord> {
@@ -118,7 +36,7 @@ fn row_at(reg: &Registry, repo: &RepoRecord, path: &Path) -> Option<WorktreeReco
 }
 
 fn listed(sb: &Sandbox, repo: &Path) -> Vec<PathBuf> {
-    sb.git()
+    sb.scrubbed_git()
         .worktree_list(repo)
         .unwrap()
         .into_iter()
@@ -127,11 +45,11 @@ fn listed(sb: &Sandbox, repo: &Path) -> Vec<PathBuf> {
 }
 
 fn branch_exists(sb: &Sandbox, repo: &Path, name: &str) -> bool {
-    !sb.run(repo, &["branch", "--list", name]).is_empty()
+    !sb.git(repo, &["branch", "--list", name]).is_empty()
 }
 
 fn reconcile(sb: &Sandbox, reg: &mut Registry) -> PassReport {
-    sb.reconciler().reconcile_all(reg).expect("reconcile")
+    reconciler(sb).reconcile_all(reg).expect("reconcile")
 }
 
 fn outcome<'a>(report: &'a PassReport, repo: &RepoRecord) -> &'a RepoOutcome {
@@ -205,7 +123,7 @@ fn a_worktree_added_and_removed_through_git_follows_git() {
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
     assert_eq!(rows(&reg, &repo).len(), 1);
-    let rc = sb.reconciler(); // one running daemon: it remembers where it saw things
+    let rc = reconciler(&sb); // one running daemon: it remembers where it saw things
 
     let wt = sb.linked(&main, "wts/feat", "feat");
     let report = rc.reconcile_all(&mut reg).unwrap();
@@ -226,7 +144,7 @@ fn a_worktree_added_and_removed_through_git_follows_git() {
     assert_eq!(obs(outcome(&report, &repo), &main).origin, Origin::Primary);
 
     // Removed through Git: directory and registration both go, the row follows.
-    sb.run(&main, &["worktree", "remove", wt.to_str().unwrap()]);
+    sb.git(&main, &["worktree", "remove", wt.to_str().unwrap()]);
     let report = rc.reconcile_all(&mut reg).unwrap();
     assert!(row_at(&reg, &repo, &wt).is_none(), "Git removed it");
     assert_eq!(outcome(&report, &repo).removed.len(), 1);
@@ -260,9 +178,9 @@ fn a_worktree_created_through_the_backend_is_recorded_as_shim_created() {
 
     // The shim calls `create_view` on the clone backend (create dispatch in the shim
     // binary is not wired yet, item 1.6 notes), so this is the same code path.
-    let backend =
-        CloneBackend::new(Arc::new(PathRepoResolver::with_git(sb.git()))).with_git(sb.git());
-    let head = CommitId::new(sb.run(&main, &["rev-parse", "HEAD"]));
+    let backend = CloneBackend::new(Arc::new(PathRepoResolver::with_git(sb.scrubbed_git())))
+        .with_git(sb.scrubbed_git());
+    let head = CommitId::new(sb.git(&main, &["rev-parse", "HEAD"]));
     let made = backend
         .create_view(&CreateRequest {
             repo: RepoId::new(main.to_string_lossy()),
@@ -300,20 +218,7 @@ fn an_unfinished_shim_creation_is_reported_as_creating_not_found_later() {
     // A registered worktree whose operation record is still on disk and has no marker:
     // the shim registered it and has not finished.
     let wt = sb.linked(&main, "wts/half", "half");
-    let ops = main.join(".git/tadpole/ops");
-    std::fs::create_dir_all(&ops).unwrap();
-    let mut rec = Vec::new();
-    for (k, v) in [
-        ("worktree", wt.to_str().unwrap()),
-        ("staging", "/nonexistent-staging"),
-        ("kind", "create"),
-    ] {
-        rec.extend_from_slice(k.as_bytes());
-        rec.push(0);
-        rec.extend_from_slice(v.as_bytes());
-        rec.push(0);
-    }
-    std::fs::write(ops.join("op-123"), rec).unwrap();
+    crate::testsupport::unfinished_creation(&main.join(".git"), "op-123", &wt);
 
     let report = reconcile(&sb, &mut reg);
     assert_eq!(
@@ -404,7 +309,7 @@ fn a_directory_moved_by_hand_and_repaired_keeps_its_row() {
         Presence::Missing
     );
 
-    sb.run(&main, &["worktree", "repair", new.to_str().unwrap()]);
+    sb.git(&main, &["worktree", "repair", new.to_str().unwrap()]);
     reconcile(&sb, &mut reg);
     let row = reg.worktree(&id).unwrap().expect("same row, same id");
     assert_eq!(row.path, new);
@@ -440,7 +345,7 @@ fn locked_and_prunable_are_recorded_and_locks_are_never_changed() {
     let user = sb.linked(&main, "wts/user", "user");
     let ours = sb.linked(&main, "wts/ours", "ours");
     let unlocked = sb.linked(&main, "wts/open", "open");
-    sb.run(
+    sb.git(
         &main,
         &[
             "worktree",
@@ -450,7 +355,7 @@ fn locked_and_prunable_are_recorded_and_locks_are_never_changed() {
             user.to_str().unwrap(),
         ],
     );
-    sb.run(&main, &["worktree", "lock", ours.to_str().unwrap()]);
+    sb.git(&main, &["worktree", "lock", ours.to_str().unwrap()]);
     let repo = sb.enroll(&mut reg, &main);
     std::fs::remove_dir_all(&user).unwrap();
     std::fs::remove_dir_all(&unlocked).unwrap();
@@ -509,7 +414,7 @@ fn a_moved_repository_is_flagged_not_duplicated() {
     assert!(row_at(&reg, &repo, &wt).is_some());
 
     // The Enroller still sees a candidate, not a new repository, at the new place.
-    let enroller = Enroller::with_probe(sb.git(), Box::new(|p| Ok(supported_at(p))));
+    let enroller = sb.enroller();
     let out = enroller.enroll(&mut reg, &moved).unwrap();
     assert!(
         matches!(out, EnrollOutcome::MovedCandidate { .. }),
@@ -588,7 +493,7 @@ fn an_unreadable_path_is_unknown_not_missing() {
     let repo = sb.enroll(&mut reg, &main);
     let dir = wt.parent().unwrap().to_path_buf();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let report = sb.reconciler().reconcile_all(&mut reg);
+    let report = reconciler(&sb).reconcile_all(&mut reg);
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     let report = report.unwrap();
     assert_eq!(
@@ -738,9 +643,9 @@ fn a_worktree_on_an_unmounted_volume_is_unknown_and_nothing_is_pruned_or_dropped
     let main = sb.repo("proj");
     let wt = sb.linked_at(&main, &img.mount.join("wt"), "usb");
     std::fs::write(wt.join("staged.txt"), "staged only").unwrap();
-    sb.run(&wt, &["add", "staged.txt"]);
+    sb.git(&wt, &["add", "staged.txt"]);
     let repo = sb.enroll(&mut reg, &main);
-    let rc = sb.reconciler();
+    let rc = reconciler(&sb);
     rc.reconcile_all(&mut reg).unwrap();
     assert_eq!(
         row_at(&reg, &repo, &wt).unwrap().presence,
@@ -771,7 +676,7 @@ fn a_worktree_on_an_unmounted_volume_is_unknown_and_nothing_is_pruned_or_dropped
         Presence::Present
     );
     assert_eq!(
-        sb.run(&wt, &["status", "--porcelain"]),
+        sb.git(&wt, &["status", "--porcelain"]),
         "A  staged.txt",
         "the worktree came back intact"
     );
@@ -790,11 +695,11 @@ fn a_registration_git_pruned_while_the_volume_was_away_keeps_its_record() {
     let main = sb.repo("proj");
     let wt = sb.linked_at(&main, &img.mount.join("wt"), "usb");
     let repo = sb.enroll(&mut reg, &main);
-    let rc = sb.reconciler();
+    let rc = reconciler(&sb);
     rc.reconcile_all(&mut reg).unwrap();
 
     img.detach().expect("detach");
-    sb.run(&main, &["worktree", "prune"]); // what `git gc` or the user may do
+    sb.git(&main, &["worktree", "prune"]); // what `git gc` or the user may do
     assert!(!listed(&sb, &main).contains(&wt), "Git forgot it");
     let report = rc.reconcile_all(&mut reg).unwrap();
     let o = outcome(&report, &repo);
@@ -834,8 +739,8 @@ fn after_a_restart_an_unlisted_row_on_an_offline_volume_is_kept() {
     reg.set_last_activity(&id, Some(77)).unwrap();
 
     img.detach().expect("detach");
-    sb.run(&main, &["worktree", "prune"]);
-    let restarted = sb.reconciler(); // no device memory
+    sb.git(&main, &["worktree", "prune"]);
+    let restarted = reconciler(&sb); // no device memory
     for pass in 0..2 {
         let report = restarted.reconcile_all(&mut reg).unwrap();
         let o = outcome(&report, &repo);
@@ -872,8 +777,8 @@ fn after_a_restart_a_worktree_git_removed_from_a_populated_directory_is_dropped(
     let wt = sb.linked(&main, "wts/gone", "gone");
     sb.linked(&main, "wts/stay", "stay");
     let repo = sb.enroll(&mut reg, &main);
-    sb.run(&main, &["worktree", "remove", wt.to_str().unwrap()]);
-    let restarted = sb.reconciler();
+    sb.git(&main, &["worktree", "remove", wt.to_str().unwrap()]);
+    let restarted = reconciler(&sb);
     let report = restarted.reconcile_all(&mut reg).unwrap();
     assert_eq!(outcome(&report, &repo).removed.len(), 1);
     assert!(row_at(&reg, &repo, &wt).is_none());
@@ -889,8 +794,8 @@ fn after_a_restart_a_sole_child_git_removed_lingers_as_unknown_by_design() {
     let main = sb.repo("proj");
     let wt = sb.linked(&main, "wts/only", "only");
     let repo = sb.enroll(&mut reg, &main);
-    sb.run(&main, &["worktree", "remove", wt.to_str().unwrap()]);
-    let restarted = sb.reconciler();
+    sb.git(&main, &["worktree", "remove", wt.to_str().unwrap()]);
+    let restarted = reconciler(&sb);
     let report = restarted.reconcile_all(&mut reg).unwrap();
     assert!(outcome(&report, &repo).removed.is_empty());
     assert_eq!(
@@ -899,9 +804,9 @@ fn after_a_restart_a_sole_child_git_removed_lingers_as_unknown_by_design() {
     );
     // The same running daemon that saw it present does drop it.
     let wt2 = sb.linked(&main, "wts2/only", "only2");
-    let running = sb.reconciler();
+    let running = reconciler(&sb);
     running.reconcile_all(&mut reg).unwrap();
-    sb.run(&main, &["worktree", "remove", wt2.to_str().unwrap()]);
+    sb.git(&main, &["worktree", "remove", wt2.to_str().unwrap()]);
     let report = running.reconcile_all(&mut reg).unwrap();
     assert_eq!(outcome(&report, &repo).removed.len(), 1);
     assert!(row_at(&reg, &repo, &wt2).is_none());
@@ -925,8 +830,8 @@ fn after_a_restart_a_checkout_deleted_on_an_online_other_volume_is_dropped_not_o
             std::fs::write(img.mount.join("other.txt"), "x").unwrap();
         }
         let repo = sb.enroll(&mut reg, &main);
-        sb.run(&main, &["worktree", "remove", wt.to_str().unwrap()]);
-        let restarted = sb.reconciler(); // no device memory
+        sb.git(&main, &["worktree", "remove", wt.to_str().unwrap()]);
+        let restarted = reconciler(&sb); // no device memory
         let report = restarted.reconcile_all(&mut reg).unwrap();
         let o = outcome(&report, &repo);
         assert_eq!(
@@ -954,11 +859,11 @@ fn a_remembered_device_that_no_longer_matches_stays_offline_even_if_the_mount_po
     let main = sb.repo("proj");
     let wt = sb.linked_at(&main, &img.mount.join("wt"), "usb");
     let repo = sb.enroll(&mut reg, &main);
-    let rc = sb.reconciler();
+    let rc = reconciler(&sb);
     rc.reconcile_all(&mut reg).unwrap(); // remembers the image's device for `wt`
     img.detach().expect("detach");
     std::fs::write(img.mount.join("other.txt"), "x").unwrap();
-    sb.run(&main, &["worktree", "prune"]);
+    sb.git(&main, &["worktree", "prune"]);
     let report = rc.reconcile_all(&mut reg).unwrap();
     let o = outcome(&report, &repo);
     assert!(o.removed.is_empty(), "{o:?}");
@@ -974,10 +879,10 @@ fn a_repository_on_an_unmounted_volume_is_volume_offline_and_comes_back() {
         return;
     };
     let mut reg = sb.registry();
-    let main = sb.repo_in(&img.mount, "proj");
+    let main = sb.repo_at(&img.mount.join("proj"));
     let wt = sb.linked_at(&main, &img.mount.join("wt"), "feat");
     let repo = sb.enroll(&mut reg, &main);
-    let rc = sb.reconciler();
+    let rc = reconciler(&sb);
     rc.reconcile_all(&mut reg).unwrap();
 
     img.detach().expect("detach");
@@ -1016,7 +921,7 @@ fn a_hint_picks_what_to_look_at_and_is_never_taken_as_fact() {
     let repo_b = sb.enroll(&mut reg, &b);
     let wa = sb.linked(&a, "wts/wa", "wa");
     let wb = sb.linked(&b, "wts/wb", "wb");
-    let rc = sb.reconciler();
+    let rc = reconciler(&sb);
 
     // A hint about `a` looks at `a` only: `b`'s change waits for the periodic pass.
     let report = rc
@@ -1059,7 +964,7 @@ fn the_loop_catches_a_change_with_no_hint_and_acts_on_a_hint_early() {
     let repo = sb.enroll(&mut reg, &main);
     let reg = Arc::new(Mutex::new(reg));
     let (tx, rx) = mpsc::channel();
-    let handle = Arc::new(sb.reconciler()).spawn(
+    let handle = Arc::new(reconciler(&sb)).spawn(
         Arc::clone(&reg),
         Duration::from_millis(100),
         move |r: &PassReport| {
@@ -1090,7 +995,7 @@ fn the_loop_catches_a_change_with_no_hint_and_acts_on_a_hint_early() {
     // A hint is serviced without waiting for the interval: use a long-interval loop.
     handle.stop();
     let (tx2, rx2) = mpsc::channel();
-    let slow = Arc::new(sb.reconciler()).spawn(
+    let slow = Arc::new(reconciler(&sb)).spawn(
         Arc::clone(&reg),
         Duration::from_secs(3600),
         move |r: &PassReport| {
@@ -1115,7 +1020,7 @@ fn a_row_added_while_git_was_being_read_is_not_dropped() {
     let mut reg = sb.registry();
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
-    let rc = sb.reconciler();
+    let rc = reconciler(&sb);
 
     let plan = rc.plan_repo(&reg, &repo.id).unwrap().expect("plan");
     // Another component adds a worktree (and its coverage) after the plan was made.
@@ -1141,7 +1046,7 @@ fn the_device_rules_for_a_missing_worktree_hold_with_injected_device_numbers() {
     let sb = Sandbox::new();
     let here = std::fs::metadata(&sb.root).unwrap().dev();
     let (ours, elsewhere) = (VolumeId(here), VolumeId(here.wrapping_add(1)));
-    let rc = sb.reconciler();
+    let rc = reconciler(&sb);
 
     // An empty parent on another device than the repository's, nothing remembered: it may be
     // the mount point an unmounted volume left. Not Missing, and nothing vouches (RC02).

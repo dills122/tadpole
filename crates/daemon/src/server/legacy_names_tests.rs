@@ -111,7 +111,6 @@ fn a_repository_whose_old_state_could_not_be_moved_is_daemon_trouble_for_that_re
 #[test]
 fn a_released_repository_with_old_state_can_be_enrolled_again_without_a_restart() {
     use std::os::unix::fs::MetadataExt;
-    use std::process::Command;
     use tadpole_core::types::{Capability, Support, VolumeId};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -124,21 +123,7 @@ fn a_released_repository_with_old_state_can_be_enrolled_again_without_a_restart(
         &["config", "commit.gpgsign", "false"],
         &["commit", "-q", "--allow-empty", "-m", "first"],
     ] {
-        let out = Command::new("/usr/bin/git")
-            .args(args)
-            .current_dir(&repo)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", &home)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}");
+        crate::testsupport::git(&home, &repo, args);
     }
     // What `release` (without --purge) leaves behind in a repository from before the rename.
     let old = repo.join(".git/treepool"); // legacy-name: state kept by `release`

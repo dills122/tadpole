@@ -334,77 +334,27 @@ mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
 
-    use tadpole_core::git::Git;
-    use tadpole_core::types::{Capability, Support, VolumeId};
+    use crate::testsupport::Sandbox;
 
-    use crate::enroll::{EnrollOutcome, Enroller};
-
-    struct Sandbox {
-        root: PathBuf,
-        _dir: tempfile::TempDir,
-    }
-
-    impl Sandbox {
-        fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
-            fs::create_dir_all(root.join("home")).unwrap();
-            fs::create_dir_all(root.join("db")).unwrap();
-            Sandbox { root, _dir: dir }
+    /// A repository with one commit and a linked worktree, both dirty in every way.
+    fn repo_with_worktree(sb: &Sandbox) -> (PathBuf, PathBuf) {
+        let main = sb.root.join("proj");
+        fs::create_dir_all(&main).unwrap();
+        sb.git(&main, &["init", "-q", "-b", "main"]);
+        fs::write(main.join(".gitignore"), "ignored/\n").unwrap();
+        fs::write(main.join("tracked.txt"), "one\n").unwrap();
+        sb.git(&main, &["add", "-A"]);
+        sb.git(&main, &["commit", "-q", "-m", "first"]);
+        let wt = sb.linked(&main, "proj-wt", "feat");
+        for dir in [&main, &wt] {
+            fs::write(dir.join("staged.txt"), "staged\n").unwrap();
+            sb.git(dir, &["add", "staged.txt"]);
+            fs::write(dir.join("tracked.txt"), "one\nunstaged edit\n").unwrap();
+            fs::create_dir_all(dir.join("ignored")).unwrap();
+            fs::write(dir.join("ignored/build.o"), "ignored bytes\n").unwrap();
+            fs::write(dir.join("untracked.txt"), "untracked\n").unwrap();
         }
-
-        fn registry(&self) -> Registry {
-            Registry::open(&self.root.join("db/registry.db")).unwrap()
-        }
-
-        fn run(&self, cwd: &Path, args: &[&str]) -> String {
-            crate::testsupport::git(self.root.join("home"), cwd, args)
-        }
-
-        /// A repository with one commit and a linked worktree, both dirty in every way.
-        fn repo_with_worktree(&self) -> (PathBuf, PathBuf) {
-            let main = self.root.join("proj");
-            fs::create_dir_all(&main).unwrap();
-            self.run(&main, &["init", "-q", "-b", "main"]);
-            fs::write(main.join(".gitignore"), "ignored/\n").unwrap();
-            fs::write(main.join("tracked.txt"), "one\n").unwrap();
-            self.run(&main, &["add", "-A"]);
-            self.run(&main, &["commit", "-q", "-m", "first"]);
-            let wt = self.root.join("proj-wt");
-            self.run(
-                &main,
-                &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
-            );
-            for dir in [&main, &wt] {
-                fs::write(dir.join("staged.txt"), "staged\n").unwrap();
-                self.run(dir, &["add", "staged.txt"]);
-                fs::write(dir.join("tracked.txt"), "one\nunstaged edit\n").unwrap();
-                fs::create_dir_all(dir.join("ignored")).unwrap();
-                fs::write(dir.join("ignored/build.o"), "ignored bytes\n").unwrap();
-                fs::write(dir.join("untracked.txt"), "untracked\n").unwrap();
-            }
-            (main, wt)
-        }
-
-        /// Enroll the way the server's handler does: registry, then the `enabled` marker.
-        fn enroll(&self, reg: &mut Registry, path: &Path) -> RepoRecord {
-            let enroller = Enroller::with_probe(
-                Git::new().scrubbed(self.root.join("home")),
-                Box::new(|p| {
-                    Ok(Capability {
-                        volume: VolumeId(fs::metadata(p).unwrap().dev()),
-                        support: Support::Supported,
-                    })
-                }),
-            );
-            let repo = match enroller.enroll(reg, path).expect("enroll") {
-                EnrollOutcome::Enrolled { repo, .. }
-                | EnrollOutcome::AlreadyEnrolled { repo, .. } => repo,
-                other => panic!("unexpected {other:?}"),
-            };
-            marker::write(&repo.common_dir, Marker::Enabled).unwrap();
-            repo
-        }
+        (main, wt)
     }
 
     /// Every file, directory and symlink under `root` (skipping Tadpole's own state
@@ -460,12 +410,12 @@ mod tests {
     #[test]
     fn leaving_restores_plain_git_and_touches_no_worktree_byte() {
         let sb = Sandbox::new();
-        let (main, wt) = sb.repo_with_worktree();
+        let (main, wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         // Settle Git's own index refresh, then look at everything.
-        let status_main = sb.run(&main, &["status", "--porcelain=v1", "--ignored"]);
-        let status_wt = sb.run(&wt, &["status", "--porcelain=v1", "--ignored"]);
+        let status_main = sb.git(&main, &["status", "--porcelain=v1", "--ignored"]);
+        let status_wt = sb.git(&wt, &["status", "--porcelain=v1", "--ignored"]);
         let index_wt = fs::read(repo.common_dir.join("worktrees/proj-wt/index")).unwrap();
         let (before_main, before_wt) = (snapshot(&main), snapshot(&wt));
         assert_eq!(marker::read(&repo.common_dir), Some(Marker::Enabled));
@@ -486,18 +436,18 @@ mod tests {
         assert_eq!(snapshot(&wt), before_wt);
         // Ordinary Git resumes with the original index and files.
         assert_eq!(
-            sb.run(&main, &["status", "--porcelain=v1", "--ignored"]),
+            sb.git(&main, &["status", "--porcelain=v1", "--ignored"]),
             status_main
         );
         assert_eq!(
-            sb.run(&wt, &["status", "--porcelain=v1", "--ignored"]),
+            sb.git(&wt, &["status", "--porcelain=v1", "--ignored"]),
             status_wt
         );
         assert_eq!(
             fs::read(repo.common_dir.join("worktrees/proj-wt/index")).unwrap(),
             index_wt
         );
-        assert!(sb.run(&main, &["worktree", "list"]).contains("proj-wt"));
+        assert!(sb.git(&main, &["worktree", "list"]).contains("proj-wt"));
         assert_eq!(
             fs::read_to_string(wt.join("untracked.txt")).unwrap(),
             "untracked\n"
@@ -507,15 +457,15 @@ mod tests {
     #[test]
     fn leaving_twice_says_not_found_and_enrolling_again_works() {
         let sb = Sandbox::new();
-        let (main, _wt) = sb.repo_with_worktree();
+        let (main, _wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         leave(&mut reg, &repo.id, false).unwrap();
         assert!(matches!(
             leave(&mut reg, &repo.id, false),
             Err(LeaveError::NotFound(_))
         ));
-        let again = sb.enroll(&mut reg, &main);
+        let again = sb.enroll_enabled(&mut reg, &main);
         assert_eq!(again.id, repo.id);
         assert_eq!(marker::read(&repo.common_dir), Some(Marker::Enabled));
     }
@@ -527,9 +477,9 @@ mod tests {
             PendingReason::OperationInProgress,
         ] {
             let sb = Sandbox::new();
-            let (main, wt) = sb.repo_with_worktree();
+            let (main, wt) = repo_with_worktree(&sb);
             let mut reg = sb.registry();
-            let repo = sb.enroll(&mut reg, &main);
+            let repo = sb.enroll_enabled(&mut reg, &main);
             set_coverage(&mut reg, &repo.id, Coverage::Pending { reason });
             let before = (snapshot(&main), snapshot(&wt));
 
@@ -559,9 +509,9 @@ mod tests {
     #[test]
     fn a_creation_that_finished_after_the_row_was_written_does_not_block_leaving() {
         let sb = Sandbox::new();
-        let (main, _wt) = sb.repo_with_worktree();
+        let (main, _wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         set_coverage(
             &mut reg,
             &repo.id,
@@ -594,9 +544,9 @@ mod tests {
     #[test]
     fn a_marker_does_not_hide_an_operation_record_that_is_still_there() {
         let sb = Sandbox::new();
-        let (main, _wt) = sb.repo_with_worktree();
+        let (main, _wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         set_coverage(
             &mut reg,
             &repo.id,
@@ -628,9 +578,9 @@ mod tests {
     fn a_settling_worktree_does_not_block_leaving() {
         // Leaving moves no bytes, so a recent change is not a reason to wait.
         let sb = Sandbox::new();
-        let (main, _wt) = sb.repo_with_worktree();
+        let (main, _wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         set_coverage(
             &mut reg,
             &repo.id,
@@ -644,9 +594,9 @@ mod tests {
     #[test]
     fn an_unfinished_creation_refuses_and_changes_nothing() {
         let sb = Sandbox::new();
-        let (main, _wt) = sb.repo_with_worktree();
+        let (main, _wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         let ops = repo.common_dir.join("tadpole/ops");
         fs::create_dir_all(&ops).unwrap();
         fs::write(ops.join("op_1"), "record").unwrap();
@@ -662,9 +612,9 @@ mod tests {
     #[test]
     fn a_marker_that_cannot_be_written_keeps_the_repository_registered() {
         let sb = Sandbox::new();
-        let (main, _wt) = sb.repo_with_worktree();
+        let (main, _wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         // The state directory is replaced by a symlink: the marker writer refuses it.
         let elsewhere = sb.root.join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
@@ -689,9 +639,9 @@ mod tests {
     #[test]
     fn a_malformed_admin_id_stays_busy_and_changes_nothing() {
         let sb = Sandbox::new();
-        let (main, wt) = sb.repo_with_worktree();
+        let (main, wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         let linked = reg
             .worktrees(&repo.id)
             .unwrap()
@@ -731,9 +681,9 @@ mod tests {
     #[test]
     fn purge_removes_only_the_state_directory() {
         let sb = Sandbox::new();
-        let (main, wt) = sb.repo_with_worktree();
+        let (main, wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         let state = repo.common_dir.join("tadpole");
         fs::write(state.join("journal.log"), "entries").unwrap();
         fs::create_dir_all(state.join("conflicts/empty-dir")).unwrap();
@@ -748,7 +698,7 @@ mod tests {
         assert_eq!(snapshot(&main), before_main);
         assert_eq!(snapshot(&wt), before_wt);
         assert_eq!(
-            sb.run(&main, &["status", "--porcelain=v1"]).lines().count(),
+            sb.git(&main, &["status", "--porcelain=v1"]).lines().count(),
             3
         );
     }
@@ -759,9 +709,9 @@ mod tests {
     fn purge_is_refused_before_anything_changes_when_kept_copies_exist() {
         for sub in ["conflicts", "swap"] {
             let sb = Sandbox::new();
-            let (main, _wt) = sb.repo_with_worktree();
+            let (main, _wt) = repo_with_worktree(&sb);
             let mut reg = sb.registry();
-            let repo = sb.enroll(&mut reg, &main);
+            let repo = sb.enroll_enabled(&mut reg, &main);
             let state = repo.common_dir.join("tadpole");
             fs::create_dir_all(state.join(sub)).unwrap();
             let kept = state.join(sub).join("a.txt");
@@ -795,9 +745,9 @@ mod tests {
     #[test]
     fn purge_is_refused_when_a_kept_copy_is_nested_in_a_subdirectory() {
         let sb = Sandbox::new();
-        let (main, _wt) = sb.repo_with_worktree();
+        let (main, _wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         let state = repo.common_dir.join("tadpole");
         let kept = state.join("conflicts/sub/a.txt");
         fs::create_dir_all(kept.parent().unwrap()).unwrap();
@@ -817,9 +767,9 @@ mod tests {
     #[test]
     fn purge_without_a_state_directory_reports_nothing_there() {
         let sb = Sandbox::new();
-        let (main, wt) = sb.repo_with_worktree();
+        let (main, wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         fs::remove_dir_all(repo.common_dir.join("tadpole")).unwrap();
         let (before_main, before_wt) = (snapshot(&main), snapshot(&wt));
 
@@ -840,9 +790,9 @@ mod tests {
     #[test]
     fn purge_refuses_a_plain_file_in_place_of_the_state_directory() {
         let sb = Sandbox::new();
-        let (main, wt) = sb.repo_with_worktree();
+        let (main, wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         let state = repo.common_dir.join("tadpole");
         fs::remove_dir_all(&state).unwrap();
         fs::write(&state, "not a directory").unwrap();
@@ -878,9 +828,9 @@ mod tests {
     #[test]
     fn purge_is_refused_while_a_removal_is_recorded_as_unfinished() {
         let sb = Sandbox::new();
-        let (main, wt) = sb.repo_with_worktree();
+        let (main, wt) = repo_with_worktree(&sb);
         let mut reg = sb.registry();
-        let repo = sb.enroll(&mut reg, &main);
+        let repo = sb.enroll_enabled(&mut reg, &main);
         let state = repo.common_dir.join("tadpole");
         let log = state.join("removals.log");
         fs::write(&log, "op-1\tremove\tintent\n").unwrap();
@@ -925,9 +875,9 @@ mod tests {
         }
         for shape in [Shape::Neither, Shape::HeadOnly, Shape::ObjectsOnly] {
             let sb = Sandbox::new();
-            let (main, _wt) = sb.repo_with_worktree();
+            let (main, _wt) = repo_with_worktree(&sb);
             let mut reg = sb.registry();
-            let repo = sb.enroll(&mut reg, &main);
+            let repo = sb.enroll_enabled(&mut reg, &main);
             let bogus = sb.root.join("not-git");
             fs::create_dir_all(bogus.join("tadpole")).unwrap();
             match shape {

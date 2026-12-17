@@ -944,21 +944,7 @@ fn facts_source_failure_leaves_registry_untouched() {
 // ---- fixture: a real Git repository in a disposable directory -------------
 
 fn git(dir: &Path, home: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .env("HOME", home)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-        .output()
-        .expect("run git");
-    assert!(out.status.success(), "git {args:?} failed");
-    String::from_utf8(out.stdout).unwrap()
+    crate::testsupport::git(home, dir, args)
 }
 
 /// Test-only reader of `git worktree list --porcelain`. Item 2.4 owns the real one.
