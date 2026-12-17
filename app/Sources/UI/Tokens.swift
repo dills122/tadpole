@@ -116,6 +116,11 @@ public enum UITextColor {
     /// Contrast and a selected row in a key window get full primary. The reason the row is muted stays in words and a
     /// symbol (the presence chip), so the muting is never the only cue.
     public static let muted = UIMutedText()
+    /// The words of a small text action on a quiet line (the sidebar update footer's "Check for Updates", "Try Again",
+    /// "What's new"). The system link colour, not the accent colour: accent-coloured text measured 4.02:1 on white in light
+    /// (issue #600), the link colour clears 4.5:1 in light and dark (`LinkTextContrastTests`). Never a capsule: a quiet line
+    /// stays one row.
+    public static let link = Color(nsColor: .linkColor)
 }
 
 /// The muted text colour as a style: primary on an emphasized selection (white on the accent colour) and with Increase

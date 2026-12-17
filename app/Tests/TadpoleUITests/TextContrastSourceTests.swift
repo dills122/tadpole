@@ -51,7 +51,8 @@ final class TextContrastSourceTests: XCTestCase {
     }
 
     /// Issue #600: accent-coloured text (a `.link` button) measured 4.02:1 on white in light, under 4.5:1. Only About's links are
-    /// left, in the system link colour (5.26:1 [measured]); everything else is a bordered button with primary words.
+    /// left, in the system link colour (5.26:1 [measured]); everything else is a bordered button with primary words, or, on a
+    /// quiet one-row line (the sidebar update footer), a plain button whose words take `UITextColor.link` (`LinkTextContrastTests`).
     func testNoButtonIsDrawnAsAccentColouredLinkText() throws {
         var offenders: [String] = []
         for (name, lines) in try swiftSources() {
@@ -62,7 +63,7 @@ final class TextContrastSourceTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(offenders, [], "use .bordered with primary words, not accent link text")
+        XCTAssertEqual(offenders, [], "use .bordered with primary words, or UITextColor.link words; not accent link text")
     }
 
     /// Issue #600: the destructive button's words are primary; its red is a symbol (allowed above: it sits on an `Image`).

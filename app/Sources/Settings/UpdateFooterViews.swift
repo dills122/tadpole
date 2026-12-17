@@ -63,25 +63,30 @@ public struct UpdateFooterContent: View {
 
     // MARK: Quiet line (S0 to S3, S9)
 
+    /// One row, the height of "Up to date": symbol and short words on the left; on the right the grey detail, or the
+    /// line's one action as link-coloured words (no capsule), and S9's dismiss.
     private var quiet: some View {
         let p = presentation
-        return VStack(alignment: .leading, spacing: UISpacing.scale[0] / 2) {
-            HStack(alignment: .firstTextBaseline, spacing: UISpacing.scale[0]) {
-                UpdateSymbol(presentation: p)
-                Text(p.title).foregroundStyle(p.tone == .good ? UITextColor.content : UITextColor.hint).uiPathLine()
-                Spacer(minLength: UISpacing.scale[0])
-                if let detail = p.detail { Text(detail).foregroundStyle(UITextColor.hint).uiPathLine() }
-                if p.dismissible {
-                    Button { perform(.finish(.dismissDone)) } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.borderless).foregroundStyle(UITextColor.hint)
-                        .accessibilityLabel("Dismiss \(p.title)")
+        return HStack(alignment: .firstTextBaseline, spacing: UISpacing.scale[0]) {
+            UpdateSymbol(presentation: p)
+            // The widest words that fit whole ("Updated" beside "What's new" at the ideal width); none rather than "…".
+            if p.lineTitles.count > 1 {
+                ViewThatFits(in: .horizontal) {
+                    ForEach(Array(p.lineTitles.enumerated()), id: \.offset) { _, words in quietTitle(words).fixedSize() }
                 }
+            } else {
+                quietTitle(p.title).uiPathLine()
             }
-            // A small bordered button with primary words, not accent link text (contrast, TextContrastSourceTests).
+            Spacer(minLength: UISpacing.scale[0])
+            if let detail = p.detail { Text(detail).foregroundStyle(UITextColor.hint).uiPathLine() }
             if let button = p.button {
-                Button(button.title) { if let a = button.action { perform(a) } else { openPopover() } }
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
-                    .accessibilityLabel(button.title)
+                UpdateFooterLink(title: button.title) { if let a = button.action { perform(a) } else { openPopover() } }
+            }
+            if p.dismissible {
+                Button { perform(.finish(.dismissDone)) } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).foregroundStyle(UITextColor.hint)
+                    .help("Dismiss")
+                    .accessibilityLabel("Dismiss \(p.title)")
             }
         }
         .font(UIType.font(.subheadline))
@@ -93,6 +98,10 @@ public struct UpdateFooterContent: View {
         .help(p.help ?? "")
         .accessibilityElement(children: .contain)
         .accessibilityLabel(p.accessibilityLabel)
+    }
+
+    private func quietTitle(_ words: String) -> some View {
+        Text(words).foregroundStyle(presentation.tone == .good ? UITextColor.content : UITextColor.hint)
     }
 
     // MARK: Card (S4 to S8, S10 to S12)
@@ -144,6 +153,28 @@ public struct UpdateFooterContent: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(p.accessibilityLabel)
         .modifier(ShowDetailsAction(enabled: p.opensPopover, open: openPopover))
+    }
+}
+
+/// A quiet line's one action (S1 before a check, S3, S9): plain words in the system link colour at the end of the row, no
+/// bordered capsule, so the line stays the height of "Up to date". Still a real button: Tab reaches it with keyboard
+/// navigation on, VoiceOver reads its words as a button, and the pointer becomes a hand. Never cut: the title gives way.
+/// No help of its own: its words are whole, and hovering it shows the row's help (the full sentence or version).
+struct UpdateFooterLink: View {
+    let title: String
+    let action: () -> Void
+
+    init(title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) { Text(title).foregroundStyle(UITextColor.link) }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .uiPointer()
+            .accessibilityLabel(title)
     }
 }
 

@@ -31,18 +31,24 @@ public struct UpdatePresentation: Equatable, Sendable {
 
     public let look: Look
     public let tone: StatusTone
-    /// SF Symbol for the state. Nil only for S0 and a quiet S1 before any check (the words stand alone).
+    /// SF Symbol for the state. Nil only for S0 (the words stand alone).
     public let symbol: String?
     /// True for S2 and S7: a spinner instead of the symbol (static with Reduce Motion).
     public let spinner: Bool
     public let title: String
+    /// The words a quiet line may show, widest first: a later entry only where the earlier one would be cut beside the
+    /// line's action. An empty last entry lets the words go at the narrowest sidebar (the symbol and the action stay).
+    /// S9: "Updated to alpha.6", "Updated", none; S1 before a check: "alpha.5", none. Otherwise just the title, cut in the
+    /// middle if it must be. The help text and VoiceOver keep the whole title.
+    public let lineTitles: [String]
     /// The second line (a card), or the trailing word of a quiet line.
     public let detail: String?
     /// "3 of 6" on S7.
     public let counter: String?
     /// 0 to 1 for a progress bar (S5, S7). Nil: no bar.
     public let progress: Double?
-    /// The footer's one action, drawn as a button on a card and as a link on a quiet line.
+    /// The footer's one action: a small bordered button on a card, link-coloured words at the end of a quiet line (S1 before
+    /// a check, S3, S9), so a quiet line stays one row.
     public let button: Button?
     /// A click on the footer itself opens the popover (S8, S10 to S12).
     public let opensPopover: Bool
@@ -71,9 +77,12 @@ public struct UpdatePresentation: Equatable, Sendable {
             return quiet(title: Words.updatesOffAlone, help: v.map { Words.versionHelp($0) },
                          label: Words.updatesOffAlone + (v.map { ", Tadpole \($0)" } ?? ""))
         case .upToDate(let v, nil):
+            // One quiet row like "Up to date", but a dashed circle: nothing has been checked yet, so no tick.
+            let version = v.map { Words.versionHelp($0) } ?? "Tadpole"
+            let title = v.map(short) ?? "Tadpole"
             return quiet(
-                title: v.map { "Tadpole \(short($0))" } ?? "Tadpole", button: Button(Words.checkForUpdates, .check),
-                help: v.map { Words.versionHelp($0) }, label: "Tadpole \(v ?? ""). \(Words.checkForUpdates)")
+                symbol: "circle.dashed", title: title, lineTitles: [title, ""], button: Button(Words.checkForUpdates, .check),
+                help: version, label: "\(version). \(Words.checkForUpdates)")
         case .upToDate(let v, .some(let checked)):
             return quiet(
                 symbol: "checkmark.circle", title: Words.upToDate, detail: v.map(short), help: Words.checkedHelp(checked),
@@ -81,9 +90,10 @@ public struct UpdatePresentation: Equatable, Sendable {
         case .checking:
             return quiet(spinner: true, title: Words.checking, label: Words.checking)
         case .checkFailed:
+            // Short on the line so "Try Again" fits beside it; the whole sentence is the help text and what VoiceOver reads.
             return quiet(
-                symbol: "exclamationmark.triangle", title: Words.couldNotCheck, button: Button(Words.tryAgain, .check),
-                label: Words.couldNotCheck)
+                symbol: "exclamationmark.triangle", title: Words.couldNotCheckShort, button: Button(Words.tryAgain, .check),
+                help: Words.couldNotCheck, label: Words.couldNotCheck)
         case .available(let v):
             return card(
                 tone: .accent, symbol: "arrow.down.circle.fill", title: Words.available, detail: short(v),
@@ -125,7 +135,8 @@ public struct UpdatePresentation: Equatable, Sendable {
         case .done(let v):
             return UpdatePresentation(
                 look: .quiet, tone: .good, symbol: "checkmark.circle.fill", spinner: false, title: Words.updatedTo(short(v)),
-                detail: nil, counter: nil, progress: nil, button: Button(Words.whatsNew, .whatsNew), opensPopover: false,
+                lineTitles: [Words.updatedTo(short(v)), Words.updatedTo(""), ""], detail: nil, counter: nil, progress: nil,
+                button: Button(Words.whatsNew, .whatsNew), opensPopover: false,
                 tapAction: nil, help: Words.versionHelp(v), popover: nil, dismissible: true, menuBarDot: false, popoverLine: true,
                 toolbarPill: false, accessibilityLabel: Words.updatedTo(v))
         case .needsAttention(let a):
@@ -202,11 +213,13 @@ public struct UpdatePresentation: Equatable, Sendable {
     }
 
     private static func quiet(
-        symbol: String? = nil, spinner: Bool = false, title: String, detail: String? = nil, button: Button? = nil,
-        help: String? = nil, label: String, tap: UpdateAction? = nil
+        symbol: String? = nil, spinner: Bool = false, title: String, lineTitles: [String]? = nil, detail: String? = nil,
+        button: Button? = nil, help: String? = nil, label: String, tap: UpdateAction? = nil
     ) -> UpdatePresentation {
         UpdatePresentation(
-            look: .quiet, tone: .neutral, symbol: symbol, spinner: spinner, title: title, detail: detail, counter: nil, progress: nil,
+            look: .quiet, tone: .neutral, symbol: symbol, spinner: spinner, title: title, lineTitles: lineTitles ?? [title],
+            detail: detail, counter: nil,
+            progress: nil,
             button: button, opensPopover: false, tapAction: tap, help: help, popover: nil, dismissible: false,
             menuBarDot: false, popoverLine: false, toolbarPill: false, accessibilityLabel: label)
     }
@@ -218,13 +231,15 @@ public struct UpdatePresentation: Equatable, Sendable {
         line: Bool = false, pill: Bool = false, label: String
     ) -> UpdatePresentation {
         UpdatePresentation(
-            look: .card, tone: tone, symbol: symbol, spinner: spinner, title: title, detail: detail, counter: counter, progress: progress,
+            look: .card, tone: tone, symbol: symbol, spinner: spinner, title: title, lineTitles: [title], detail: detail, counter: counter,
+            progress: progress,
             button: button, opensPopover: popover != nil, tapAction: nil, help: help, popover: popover, dismissible: false,
             menuBarDot: dot, popoverLine: line, toolbarPill: pill, accessibilityLabel: label)
     }
 
     init(
-        look: Look, tone: StatusTone, symbol: String?, spinner: Bool, title: String, detail: String?, counter: String?,
+        look: Look, tone: StatusTone, symbol: String?, spinner: Bool, title: String, lineTitles: [String], detail: String?,
+        counter: String?,
         progress: Double?, button: Button?, opensPopover: Bool, tapAction: UpdateAction?, help: String?, popover: Popover?,
         dismissible: Bool,
         menuBarDot: Bool, popoverLine: Bool, toolbarPill: Bool, accessibilityLabel: String
@@ -234,6 +249,7 @@ public struct UpdatePresentation: Equatable, Sendable {
         self.symbol = symbol
         self.spinner = spinner
         self.title = title
+        self.lineTitles = lineTitles
         self.detail = detail
         self.counter = counter
         self.progress = progress
@@ -257,6 +273,7 @@ public struct UpdatePresentation: Equatable, Sendable {
         public static let upToDate = "Up to date"
         public static let checking = "Checking for updates…"
         public static let couldNotCheck = "Couldn't check for updates"
+        public static let couldNotCheckShort = "Couldn't check"
         public static let tryAgain = "Try Again"
         public static let available = "Update available"
         public static let install = "Install…"
