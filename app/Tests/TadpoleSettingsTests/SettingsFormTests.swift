@@ -211,14 +211,9 @@ final class SettingsFormTests: XCTestCase {
     }
 
     func testNoTestConstructsTheRealLoginItem() throws {
-        var dir = URL(fileURLWithPath: #filePath)
-        dir.deleteLastPathComponent()
-        dir.deleteLastPathComponent()
-        let me = URL(fileURLWithPath: #filePath).lastPathComponent
         let name = "CLILoginItem" + "("
-        for case let url as URL in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
-            if url.lastPathComponent == me { continue }
-            XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains(name), "\(url.lastPathComponent) builds the real login item")
+        for (file, text) in try appTestSources() {
+            XCTAssertFalse(text.contains(name), "\(file) builds the real login item")
         }
     }
 }

@@ -130,9 +130,7 @@ final class SetupWiringTests: XCTestCase {
     }
 
     func testTheSettingsPageIsGivenTheUpdatesSectionAndTheHelpLinks() throws {
-        var dir = URL(fileURLWithPath: #filePath)
-        for _ in 0..<3 { dir.deleteLastPathComponent() }
-        let text = try String(contentsOf: dir.appendingPathComponent("Sources/App/Window/MainSectionContent.swift"), encoding: .utf8)
+        let text = try appSource("App/Window/MainSectionContent.swift")
         XCTAssertTrue(text.contains("updates: model.updates"), "Settings gets the app's update client")
         XCTAssertTrue(text.contains("info: model.about"), "Settings gets Help and information")
     }
@@ -145,41 +143,25 @@ final class SetupWiringTests: XCTestCase {
     }
 
     func testNoTestBuildsTheRealAboutSource() throws {
-        var dir = URL(fileURLWithPath: #filePath)
-        dir.deleteLastPathComponent()
-        dir.deleteLastPathComponent()
-        let me = URL(fileURLWithPath: #filePath).lastPathComponent
         let name = "AboutSource" + ".live" + "("
-        for case let url as URL in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
-            if url.lastPathComponent == me { continue }
-            XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains(name), "\(url.lastPathComponent) builds the real About source")
+        for (file, text) in try appTestSources() {
+            XCTAssertFalse(text.contains(name), "\(file) builds the real About source")
         }
     }
 
     func testNoTestBuildsTheRealUpdateClient() throws {
-        var dir = URL(fileURLWithPath: #filePath)
-        dir.deleteLastPathComponent()
-        dir.deleteLastPathComponent()
-        let me = URL(fileURLWithPath: #filePath).lastPathComponent
         // The real client is Sparkle and would ask the real update address; tests use a fake `UpdateChecking`.
         let names = ["SparkleUpdate" + "Checker" + "(", "SPUStandard" + "UpdaterController", "import " + "Sparkle"]
-        for case let url as URL in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
-            if url.lastPathComponent == me { continue }
-            let text = try String(contentsOf: url, encoding: .utf8)
-            for name in names { XCTAssertFalse(text.contains(name), "\(url.lastPathComponent) uses the real update client (\(name))") }
+        for (file, text) in try appTestSources() {
+            for name in names { XCTAssertFalse(text.contains(name), "\(file) uses the real update client (\(name))") }
         }
     }
 
     func testNoTestBuildsTheRealSetupModel() throws {
-        var dir = URL(fileURLWithPath: #filePath)
-        dir.deleteLastPathComponent()
-        dir.deleteLastPathComponent()
-        let me = URL(fileURLWithPath: #filePath).lastPathComponent
         // `live` reads the real home folder; tests build the model with fakes.
         let name = "SetupModel" + ".live" + "("
-        for case let url as URL in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
-            if url.lastPathComponent == me { continue }
-            XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains(name), "\(url.lastPathComponent) builds the real setup model")
+        for (file, text) in try appTestSources() {
+            XCTAssertFalse(text.contains(name), "\(file) builds the real setup model")
         }
     }
 }

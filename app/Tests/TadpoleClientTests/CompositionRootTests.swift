@@ -1,13 +1,11 @@
 import Foundation
 import XCTest
+import TadpoleTestSupport
 
 /// Composition has one root (ADR-6.5, swift-arch WP4): `main` builds one `AppEnvironment`, and no model, scene or helper
 /// reaches for a process-wide singleton or a real daemon adapter by itself. Read from the sources, so it needs no build.
 final class CompositionRootTests: XCTestCase {
-    private var sources: URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources")
-    }
+    private var sources: URL { appSourceURL() }
 
     /// Every line of every source file, with its path and line number.
     private func lines() -> [(where: String, text: String)] {

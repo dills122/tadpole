@@ -42,9 +42,7 @@ final class UpdateFinishWiringTests: XCTestCase {
         let controller = UpdateFinishController(
             bundle: URL(fileURLWithPath: "/Applications/Fake Tadpole.app"), home: "/nonexistent-home", runner: runner,
             verifier: Passes(), appBusy: { guardian.isBusy() }, sleeper: { _ in }, copy: { _ in })
-        let client = DaemonClient(
-            socketPath: NSTemporaryDirectory() + "tp-fin-\(UInt32.random(in: 0..<999_999))/s.sock",
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let client = absentClient("tp-fin")
         let about = AboutSource(appVersion: "0.1.0-alpha.5", installedVersion: { nil }, opener: NoLinkOpener(), finishing: controller)
         let m = AppModel(client: client, registrar: NoLaunchd(), aboutSource: about, workGuard: guardian)
         XCTAssertFalse(m.finishRunning)

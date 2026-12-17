@@ -134,10 +134,7 @@ public final class HostProbe {
 
     /// Writes `rep` as `<name>.png` under `$TADPOLE_HOST_PROBE_DIR` when that is set; does nothing otherwise.
     public static func write(_ rep: NSBitmapImageRep, _ name: String) {
-        guard let dir = ProcessInfo.processInfo.environment["TADPOLE_HOST_PROBE_DIR"] else { return }
-        let url = URL(fileURLWithPath: dir, isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        try? rep.representation(using: .png, properties: [:])?.write(to: url.appendingPathComponent("\(name).png"))
+        try? EvidencePNG.write(rep, name, to: "TADPOLE_HOST_PROBE_DIR")
     }
 
     /// Detaches the controller; the panel was never shown.

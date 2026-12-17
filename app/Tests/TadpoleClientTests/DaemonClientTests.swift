@@ -551,9 +551,7 @@ final class DaemonClientTests: XCTestCase {
     /// No test may construct the real launchd registrar: it edits the owner's login items.
     func testNoTestFileNamesTheRealRegistrar() throws {
         let forbidden = ["ServiceManagement" + "LaunchAgentRegistrar", "SMApp" + "Service"]
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<2 { root.deleteLastPathComponent() }  // app/Tests
-        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!
+        let files = FileManager.default.enumerator(at: appTestsURL(), includingPropertiesForKeys: nil)!
         var scanned = 0
         for case let url as URL in files where url.pathExtension == "swift" {
             let text = try String(contentsOf: url, encoding: .utf8)

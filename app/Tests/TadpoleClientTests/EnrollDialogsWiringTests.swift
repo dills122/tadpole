@@ -12,9 +12,7 @@ import TadpoleRepos
 final class EnrollDialogsWiringTests: XCTestCase {
     func connect(_ daemon: TestDaemon) async throws -> DaemonClient {
         try daemon.start()
-        let client = DaemonClient(
-            socketPath: daemon.path,
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let client = fastClient(daemon.path)
         await client.start()
         // Wait for the client's own "connected", then ask: no retry on a clock.
         await Wait.finishes("the client connects") {

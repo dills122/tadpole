@@ -70,8 +70,6 @@ final class AttentionLinesTests: XCTestCase {
     /// L3: drawn offscreen in light and dark, not blank, the lower half used. With `TADPOLE_LONG_LIST_PNG_DIR` set the
     /// pictures are written there for a person to look at; nothing is compared with a golden picture.
     func testThePageDrawsInLightAndDark() throws {
-        let dir = ProcessInfo.processInfo.environment["TADPOLE_LONG_LIST_PNG_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-        if let dir { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let probe = ScrollCostProbe(page(12))
             defer { probe.close() }
@@ -81,7 +79,7 @@ final class AttentionLinesTests: XCTestCase {
             let share = ScrollCostProbe.contentShare(rep)
             XCTAssertGreaterThan(share.whole, 0.003, "\(name) is blank (\(share))")
             XCTAssertGreaterThan(share.lowerHalf, 0.002, "\(name): nothing in its lower half (\(share))")
-            if let dir { try rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name).png")) }
+            try EvidencePNG.write(rep, name, to: "TADPOLE_LONG_LIST_PNG_DIR")
         }
     }
 }

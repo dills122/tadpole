@@ -45,9 +45,7 @@ final class AppModelTests: XCTestCase {
 
     func makeModel(registrar: FakeRegistrar) -> AppModel {
         AppModel(
-            client: DaemonClient(
-                socketPath: absentSocketPath(),
-                policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))),
+            client: fastClient(absentSocketPath()),
             registrar: registrar)
     }
 

@@ -3,15 +3,13 @@ import SwiftUI
 import XCTest
 import TadpoleUI
 @testable import TadpoleSetup
+import TadpoleTestSupport
 
 /// Draws every screen of the setup sheet offscreen, light and dark, with a very long path. Set
 /// `TADPOLE_SETUP_RENDER_DIR` to also write the pictures out (the PR's pictures were made this way). The pictures
 /// were looked at by the author; nothing here has been seen on a real Mac. [unverified]
 @MainActor
 final class SetupViewRenderTests: XCTestCase {
-    static var outDir: URL? {
-        ProcessInfo.processInfo.environment["TADPOLE_SETUP_RENDER_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-    }
 
     static let longPath = "/Users/example/Code/a-very-long-folder-name-for-a-client-project/with/many/nested/folders/and/a-repository-called-something-quite-long"
 
@@ -42,11 +40,7 @@ final class SetupViewRenderTests: XCTestCase {
             rep.size = size
             host.cacheDisplay(in: host.bounds, to: rep)
             XCTAssertNotNil(rep.cgImage, name, file: file, line: line)
-            if let dir = Self.outDir {
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                try? rep.representation(using: .png, properties: [:])?
-                    .write(to: dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
-            }
+            try? EvidencePNG.write(rep, "\(name)-\(dark ? "dark" : "light")", to: "TADPOLE_SETUP_RENDER_DIR")
         }
     }
 
@@ -132,10 +126,7 @@ final class SetupViewRenderTests: XCTestCase {
             else { return XCTFail("no bitmap", file: file, line: line) }
             rep.size = size
             host.cacheDisplay(in: host.bounds, to: rep)
-            if let dir = Self.outDir {
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
-            }
+            try? EvidencePNG.write(rep, "\(name)-\(dark ? "dark" : "light")", to: "TADPOLE_SETUP_RENDER_DIR")
         }
     }
 

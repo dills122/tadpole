@@ -3,15 +3,13 @@ import SwiftUI
 import XCTest
 import TadpoleUI
 @testable import TadpoleSettings
+import TadpoleTestSupport
 
 /// Draws the About sheet and the Settings Updates and Help sections offscreen, light and dark. Set `TADPOLE_ABOUT_RENDER_DIR`
 /// to write the pictures out. Headless only: nothing is shown on a display. Looked at by the author; not seen on a real Mac.
 /// [unverified]
 @MainActor
 final class AboutRenderTests: XCTestCase {
-    static var outDir: URL? {
-        ProcessInfo.processInfo.environment["TADPOLE_ABOUT_RENDER_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-    }
 
     /// The main window's smallest height (`MainWindowMetrics.minHeight`, 540) less the 40 pt margin a sheet keeps
     /// (`UISheet.maxHeight`): About must fit in it without scrolling.
@@ -43,10 +41,7 @@ final class AboutRenderTests: XCTestCase {
         else { XCTFail("no bitmap", file: file, line: line); return nil }
         rep.size = size
         host.cacheDisplay(in: host.bounds, to: rep)
-        if let dir = Self.outDir {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
-        }
+        try? EvidencePNG.write(rep, "\(name)-\(dark ? "dark" : "light")", to: "TADPOLE_ABOUT_RENDER_DIR")
         return Shot(size: size, rep: rep)
     }
 

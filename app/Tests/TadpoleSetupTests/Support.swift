@@ -1,23 +1,22 @@
 import Foundation
 import XCTest
 @testable import TadpoleSetup
+import TadpoleTestSupport
 
 /// The real `tadpole setup --json` answers, captured on 2026-12-09 in a scratch HOME with made-up paths
 /// (`dryrun-*`), and two modeled run answers (`run-*`, written from crates/cli/src/setup/mod.rs `report()` and
 /// `with_epilogue()`; a real run changes the machine, so none was made here). [measured] for dryrun-*, [modeled] for run-*.
 enum Fixture {
-    static func data(_ name: String, file: StaticString = #filePath) -> Data {
-        let url = URL(fileURLWithPath: "\(file)").deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/\(name).json")
-        return (try? Data(contentsOf: url)) ?? Data()
+    static func data(_ name: String) -> Data {
+        (try? Data(contentsOf: setupFixtureURL(name))) ?? Data()
     }
 
-    static func text(_ name: String, file: StaticString = #filePath) -> String {
-        String(decoding: data(name, file: file), as: UTF8.self)
+    static func text(_ name: String) -> String {
+        String(decoding: data(name), as: UTF8.self)
     }
 
-    static func report(_ name: String, file: StaticString = #filePath) throws -> SetupReport {
-        guard case .report(let report) = SetupReply.parse(stdout: text(name, file: file)) else {
+    static func report(_ name: String) throws -> SetupReport {
+        guard case .report(let report) = SetupReply.parse(stdout: text(name)) else {
             throw XCTSkip("fixture \(name) did not parse")
         }
         return report

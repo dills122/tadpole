@@ -20,63 +20,13 @@ import TadpoleUI
 /// paint the window's sidebar, toolbar or the system popover frame (they are AppKit chrome that
 /// needs a real screen), so those are not in the pictures. [unverified on a real Mac]
 @MainActor
-final class UIPolishRenderTests: XCTestCase {
+final class UIPolishRenderTests: RenderHarness {
     static let popoverWidth: CGFloat = 360
 
-    final class NoLaunchd: LaunchAgentRegistrar, @unchecked Sendable {
-        func status() -> LaunchAgentStatus { .notFound }
-        func register() throws {}
-        func unregister() throws {}
-    }
-
-    @MainActor final class NoActivation: ActivationControlling {
-        func setRegular() {}
-        func setAccessory() {}
-        func activate() {}
-    }
-
-    /// The real popover has an "Open Tadpole" button because the app installs a window lifecycle.
-    let lifecycle = WindowLifecycle(activation: NoActivation())
-
-    /// A shim directory first on PATH, so the Git shim line shows a shim that is first and the output
-    /// never depends on the machine's own PATH. It lives in a temporary root unique to this test
-    /// invocation, which is the only thing teardown removes (concurrent runs from other worktrees
-    /// and anything else in the temp directory are untouched).
-    private var shimProbe: PathShimProbe?
-    private var tempRoot: URL?
-    /// Windows made for drawing stay alive until the test ends: an AppKit table view released in an
-    /// autorelease pool after its window is gone crashed the test (EXC_BAD_ACCESS in objc_release).
-    private var windows: [NSWindow] = []
-
-    override func setUp() async throws {
-        // The table remembers its sort in UserDefaults; start every drawing from the default.
-        UserDefaults.standard.removeObject(forKey: "tadpole.worktrees.sort")
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tadpole-polish-\(UUID().uuidString)", isDirectory: true)
-        let shim = root.appendingPathComponent("shimbin", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        try FileManager.default.createDirectory(at: shim, withIntermediateDirectories: false)
-        FileManager.default.createFile(atPath: shim.appendingPathComponent("git").path, contents: Data("#!/bin/sh\n".utf8),
-                                       attributes: [.posixPermissions: 0o755])
-        FileManager.default.createFile(atPath: shim.appendingPathComponent("git-shim.conf").path, contents: Data())
-        tempRoot = root
-        // The probe is given this PATH; the process's own PATH is never changed (#465 F3).
-        shimProbe = PathShimProbe(path: shim.path + ":/usr/bin:/bin")
-    }
-
-    override func tearDown() async throws {
-        UserDefaults.standard.removeObject(forKey: "tadpole.worktrees.sort")
-        for w in windows { w.contentView = nil; w.orderOut(nil) }
-        windows = []
-        // Only the directory this invocation made: under the temp directory and with its own unique name.
-        if let tempRoot,
-           tempRoot.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL,
-           tempRoot.lastPathComponent.hasPrefix("tadpole-polish-") {
-            try? FileManager.default.removeItem(at: tempRoot)
-        }
-        tempRoot = nil
-    }
+    override class var outputVariable: String { "TREEPOOL_POLISH_DIR" }
+    override class var scratchPrefix: String { "tadpole-polish-" }
+    override class var lightBackdrop: Color { Color(white: 0.96) }
+    override class var defaultWidth: CGFloat { 400 }
 
     /// #465 F3: the shim directory is given to the Settings probe, not put on the PATH of the whole test process, where
     /// every other test running in it (and every child it starts) would see it.
@@ -86,99 +36,12 @@ final class UIPolishRenderTests: XCTestCase {
         guard case .first = try XCTUnwrap(shimProbe).check() else { return XCTFail("the probe is not given the shim directory") }
     }
 
-    static var outDir: URL? {
-        ProcessInfo.processInfo.environment["TREEPOOL_POLISH_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-    }
-
-    func started(_ handler: TestDaemon.Handler? = nil) async throws -> (AppModel, TestDaemon) {
-        let daemon = try TestDaemon(handler: handler ?? PolishFixtures.handler())
-        try daemon.start()
-        let client = DaemonClient(
-            socketPath: daemon.path,
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
-        let model = AppModel(client: client, registrar: NoLaunchd(), shimProbe: shimProbe)
-        model.start()
-        try await waitFor("the model's first load") { model.repos.hasLoaded && model.status != nil }
-        return (model, daemon)
-    }
-
-    /// Waits until `condition` is true, and wakes only when something it reads changes: the
-    /// models are `@Observable`, so each change they make is the signal. No clock and no polling
-    /// (checklist 3.4, #562). The test keeps every window it drew alive, so each poll step of the
-    /// old 8 s wall-clock wait redrew all of them and took seconds under load; waiting on the
-    /// change itself makes a slow machine slow, never wrong. `condition` must read only
-    /// observable state, or this would wait for a change that never comes.
-    func waitFor(_ what: String, _ condition: @escaping @MainActor () -> Bool) async throws {
-        while !condition() {
-            await withCheckedContinuation { (changed: CheckedContinuation<Void, Never>) in
-                withObservationTracking { _ = condition() } onChange: { changed.resume() }
-            }
-        }
-    }
-
-    // MARK: Drawing
-
-    struct Shot {
-        let size: CGSize
-        let image: NSBitmapImageRep?
-        let host: NSHostingView<AnyView>
-    }
-
-    /// Lays `view` out the way the system would host it: a fixed size for the window, the fitting
-    /// size at a fixed width for the popover.
-    @discardableResult
-    func shoot<V: View>(_ view: V, _ name: String, dark: Bool, size: CGSize? = nil, width: CGFloat? = nil,
-                        scale: CGFloat = 2) -> Shot {
-        // An opaque backdrop: the popover's material and the window's own background are not drawn
-        // offscreen, and a transparent picture hides light text on a light viewer.
-        let backdrop = dark ? Color(white: 0.12) : Color(white: 0.96)
-        let host = NSHostingView(rootView: AnyView(
-            view.environment(\.colorScheme, dark ? .dark : .light).background(backdrop)))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width ?? size?.width ?? 400, height: size?.height ?? 800),
-                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        windows.append(window)
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        window.contentView = host
-        let finalSize: CGSize
-        if let size {
-            finalSize = size
-        } else {
-            let fit = host.fittingSize
-            finalSize = CGSize(width: width ?? fit.width, height: fit.height)
-        }
-        window.setContentSize(finalSize)
-        host.frame = CGRect(origin: .zero, size: finalSize)
-        host.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
-        host.layoutSubtreeIfNeeded()
-        window.displayIfNeeded()
-        var out: NSBitmapImageRep?
-        if let dir = Self.outDir {
-            let rep = NSBitmapImageRep(
-                bitmapDataPlanes: nil, pixelsWide: Int(finalSize.width * scale), pixelsHigh: Int(finalSize.height * scale),
-                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-            rep.size = finalSize
-            host.cacheDisplay(in: host.bounds, to: rep)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let file = dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png")
-            try? rep.representation(using: .png, properties: [:])?.write(to: file)
-            out = rep
-        }
-        return Shot(size: finalSize, image: out, host: host)
-    }
-
     func popover(_ model: AppModel, _ name: String) {
         for dark in [false, true] { shoot(MenuBarContentView(model: model).environment(\.windowLifecycle, lifecycle), "popover-\(name)", dark: dark, width: Self.popoverWidth) }
     }
 
     func window(_ model: AppModel, _ name: String) {
-        for size in [CGSize(width: 1100, height: 680), CGSize(width: 860, height: 540)] {
-            for dark in [false, true] {
-                shoot(MainWindowView(model: model).environment(\.windowLifecycle, lifecycle), "window-\(Int(size.width))-\(name)", dark: dark, size: size, scale: 1)
-            }
-        }
+        windows(model) { "window-\($0)-\(name)" }
     }
 
     // MARK: Screens
@@ -214,15 +77,7 @@ final class UIPolishRenderTests: XCTestCase {
         popover(empty, "6-empty")
         await empty.stop()
         d1.stop()
-        let dead = AppModel(
-            client: DaemonClient(socketPath: NSTemporaryDirectory() + "tp-none-\(UInt32.random(in: 0..<999_999))/s.sock",
-                                 policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))),
-            registrar: NoLaunchd(), shimProbe: shimProbe)
-        dead.start()
-        try await waitFor("the first connection attempt to fail") {
-            if case .daemonDown = dead.connection { return true }
-            return false
-        }
+        let dead = try await serviceDown()
         popover(dead, "7-service-down")
         await dead.stop()
     }
@@ -254,15 +109,7 @@ final class UIPolishRenderTests: XCTestCase {
             await model.stop()
             daemon.stop()
         }
-        let dead = AppModel(
-            client: DaemonClient(socketPath: NSTemporaryDirectory() + "tp-none-\(UInt32.random(in: 0..<999_999))/s.sock",
-                                 policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))),
-            registrar: NoLaunchd(), shimProbe: shimProbe)
-        dead.start()
-        try await waitFor("the first connection attempt to fail") {
-            if case .daemonDown = dead.connection { return true }
-            return false
-        }
+        let dead = try await serviceDown()
         draw(dead, "6-service-down", screens: [screens[0]])
         await dead.stop()
     }

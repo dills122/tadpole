@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import TadpoleUI
+import TadpoleTestSupport
 
 final class TokensTests: XCTestCase {
     func testSpacingIsOnTheFourPointGrid() {
@@ -70,9 +71,7 @@ final class TokensTests: XCTestCase {
 
     /// 4.3: `.caption` and `.caption2` are not used for content.
     func testNoCaptionStylesInTheUISources() throws {
-        let dir = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/UI")
+        let dir = appSourceURL("UI")
         let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" }
         XCTAssertFalse(files.isEmpty)

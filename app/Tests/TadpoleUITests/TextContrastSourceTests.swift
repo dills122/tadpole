@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 @testable import TadpoleUI
+import TadpoleTestSupport
 
 /// UI pass 2 (docs/usability/ui-pass-2/): words are never drawn in system orange, red or green. Read against the
 /// white window background in light, those colours measured 2.31:1, 3.57:1 and 2.22:1 [measured: NSColor resolved in
@@ -19,9 +20,7 @@ final class TextContrastSourceTests: XCTestCase {
     static let allowed: Set<String> = []
 
     private func swiftSources() throws -> [(name: String, lines: [String])] {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources")
+        let root = appSourceURL()
         let walker = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
         var out: [(String, [String])] = []
         for case let url as URL in walker where url.pathExtension == "swift" {

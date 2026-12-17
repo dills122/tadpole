@@ -21,9 +21,7 @@ final class AppWiringTests: XCTestCase {
     func testMenuBarContentShowsTheReposTheDaemonReported() async throws {
         let daemon = try TestDaemon()
         try daemon.start()
-        let client = DaemonClient(
-            socketPath: daemon.path,
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let client = fastClient(daemon.path)
         let model = AppModel(client: client, registrar: NoLaunchd())
         let before = try height(of: model)
         XCTAssertFalse(model.repos.hasLoaded)
@@ -45,9 +43,7 @@ final class AppWiringTests: XCTestCase {
     func testOpeningARepoInTheWindowLoadsItsWorktreesFromTheDaemon() async throws {
         let daemon = try TestDaemon()
         try daemon.start()
-        let client = DaemonClient(
-            socketPath: daemon.path,
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let client = fastClient(daemon.path)
         let model = AppModel(client: client, registrar: NoLaunchd())
         XCTAssertNil(model.workspace.worktrees)
         model.start()

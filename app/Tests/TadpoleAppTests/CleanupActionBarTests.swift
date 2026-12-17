@@ -175,9 +175,7 @@ final class CleanupActionBarTests: XCTestCase {
     }
 
     func testWindowToolbarContainsOnlyRefreshAndEnroll() throws {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources/App/Window/MainWindowView.swift")
-        let source = try String(contentsOf: file, encoding: .utf8)
+        let source = try appSource("App/Window/MainWindowView.swift")
         let toolbar = try XCTUnwrap(source.components(separatedBy: ".toolbar {").dropFirst().first?
             .components(separatedBy: "// The dialogs").first)
         XCTAssertFalse(toolbar.contains("CleanupToolbarItems"))
@@ -185,9 +183,7 @@ final class CleanupActionBarTests: XCTestCase {
         XCTAssertFalse(toolbar.contains("borderedProminent"))
         XCTAssertTrue(toolbar.contains("Label(\"Refresh\""))
         XCTAssertTrue(toolbar.contains("Label(\"Enroll Repository…\""))
-        let barFile = file.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Cleanup/CleanupActionBar.swift")
-        let bar = try String(contentsOf: barFile, encoding: .utf8)
+        let bar = try appSource("Cleanup/CleanupActionBar.swift")
         XCTAssertTrue(bar.contains("Button(\"Clear\", action: clear)"), "the tested callback is wired to Clear")
         XCTAssertTrue(bar.contains("Button { Task { await review() } }"), "the tested guarded callback is wired to Review")
         XCTAssertFalse(bar.contains("keyboardShortcut"), "Return and Escape keep their existing meaning")

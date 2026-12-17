@@ -15,11 +15,7 @@ import TadpoleTestSupport
 // MARK: fakes (no daemon, no program, no update address)
 
 /// The real `tadpole setup --json` answers the setup tests use (TadpoleSetupTests/Fixtures).
-private func setupFixture(_ name: String, file: StaticString = #filePath) -> String {
-    let url = URL(fileURLWithPath: "\(file)").deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("TadpoleSetupTests/Fixtures/\(name).json")
-    return String(decoding: (try? Data(contentsOf: url)) ?? Data(), as: UTF8.self)
-}
+private func fixtureText(_ name: String) -> String { (try? setupFixture(name)) ?? "" }
 
 /// One gate a fake's real (changing) call waits at until the test lets it go. `@unchecked Sendable`: every field is read
 /// and written under `lock`.
@@ -59,10 +55,10 @@ private final class GatedSetupRunner: SetupRunner, @unchecked Sendable {
     func run(arguments: [String]) async throws -> SetupRunOutput {
         if arguments.contains("--dry-run") {
             let name = lock.withLock { dryRuns.count > 1 ? dryRuns.removeFirst() : dryRuns[0] }
-            return SetupRunOutput(exitCode: 0, stdout: setupFixture(name), stderr: "")
+            return SetupRunOutput(exitCode: 0, stdout: fixtureText(name), stderr: "")
         }
         await gate.wait()
-        return SetupRunOutput(exitCode: 0, stdout: setupFixture("run-done"), stderr: "")
+        return SetupRunOutput(exitCode: 0, stdout: fixtureText("run-done"), stderr: "")
     }
 }
 
@@ -211,9 +207,7 @@ final class UpdateSafetyTests: XCTestCase {
     func testARunningCleanupRemovalIsSeenByTheGuard() async throws {
         let g = WorkGuard()
         let performer = GatedCleanupPerformer()
-        let c = DaemonClient(
-            socketPath: NSTemporaryDirectory() + "tp-upd-\(UInt32.random(in: 0..<999_999))/s.sock",
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let c = absentClient("tp-upd")
         let model = AppModel(
             client: c, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(),
             reposSource: FakeReposSource(empty: false), cleanupPerformer: performer, workGuard: g)
@@ -433,9 +427,7 @@ final class UpdateSafetyTests: XCTestCase {
     /// The one Sparkle file passes both of Sparkle's questions through `WaitingUpdate` (no test may load the Sparkle module, so
     /// this reads the source).
     func testTheSparkleWindowsAnswerThroughTheGuard() throws {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/App/SparkleUpdateChecker.swift")
-        let text = try String(contentsOf: file, encoding: .utf8)
+        let text = try appSource("App/SparkleUpdateChecker.swift")
         XCTAssertTrue(text.contains("inner.showReady(toInstallAndRelaunch: answered(stage: .installing, reply: reply))"))
         XCTAssertTrue(text.contains("inner.showUpdateFound(with: appcastItem, state: state, reply: answered(stage: Self.stage(state.stage), reply: reply))"))
         XCTAssertTrue(text.contains("waiting.cycleEnded()"))

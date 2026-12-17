@@ -156,9 +156,7 @@ final class PresentationTests: XCTestCase {
 
     /// The control that promised protection is gone from the screen: no "Decline new worktrees" choice is offered.
     func testNoControlOffersToDeclineNewWorktrees() throws {
-        var sources = URL(fileURLWithPath: #filePath)
-        for _ in 0..<3 { sources.deleteLastPathComponent() }
-        sources.appendPathComponent("Sources/Settings")
+        let sources = appSourceURL("Settings")
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         for case let url as URL in files where url.pathExtension == "swift" {
             let text = try String(contentsOf: url, encoding: .utf8)
