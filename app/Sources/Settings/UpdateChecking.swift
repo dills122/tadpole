@@ -13,6 +13,12 @@ public protocol UpdateChecking: AnyObject {
     func setDailyCheck(_ on: Bool)
     /// "Check now": asks the update address once and shows the update client's own window.
     func checkNow()
+    /// When the last check ran to an answer (Sparkle keeps it across launches). Nil when no check has run.
+    var lastCheckDate: Date? { get }
+}
+
+public extension UpdateChecking {
+    var lastCheckDate: Date? { nil }
 }
 
 /// Where nothing real is wired (tests that do not care, previews, an unpackaged build): cannot update, does nothing.
@@ -30,8 +36,14 @@ public final class NoUpdateChecker: UpdateChecking {
 @MainActor
 public protocol UpdaterEngine: AnyObject {
     var automaticallyChecksForUpdates: Bool { get set }
+    /// Sparkle's own record of the last check (`SPUUpdater.lastUpdateCheckDate`).
+    var lastUpdateCheckDate: Date? { get }
     func start() throws
     func checkForUpdates()
+}
+
+public extension UpdaterEngine {
+    var lastUpdateCheckDate: Date? { nil }
 }
 
 /// The update client's opt-in rule (tenet 10, owner decision 2026-12-09): building it asks nothing and turns nothing on. It
@@ -52,6 +64,7 @@ public final class UpdateClient: UpdateChecking {
 
     public var isAvailable: Bool { true }
     public var dailyCheckEnabled: Bool { engine.automaticallyChecksForUpdates }
+    public var lastCheckDate: Date? { engine.lastUpdateCheckDate }
 
     public func setDailyCheck(_ on: Bool) {
         engine.automaticallyChecksForUpdates = on

@@ -1,8 +1,15 @@
 import TadpoleClient
 
-/// The status item's spoken value. Artwork stays static; words expose the current state.
+/// The status item's spoken value. The artwork changes only by the update dot; words expose the current state.
 enum MenuBarStatus {
-    static func value(connection: ConnectionState, attention: Int, busy: Bool) -> String {
+    /// `update`: the footer's words when an update waits for the person (the menu bar dot, #909); it is said first.
+    static func value(connection: ConnectionState, attention: Int, busy: Bool, update: String? = nil) -> String {
+        let main = core(connection: connection, attention: attention, busy: busy)
+        guard let update else { return main }
+        return "\(update); \(main.prefix(1).lowercased())\(main.dropFirst())"
+    }
+
+    private static func core(connection: ConnectionState, attention: Int, busy: Bool) -> String {
         if busy { return "Setting up or removing something" }
         let service: String
         switch connection {

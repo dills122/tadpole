@@ -22,6 +22,33 @@ enum BrandImages {
         menuImage
     }
 
+    /// The same template mark with a small dot at its top right: an update waits for the person (owner decision 11,
+    /// 2026-12-17: S4, S6, S10 to S12). Still a template, so the system tints it like the plain mark; the icon itself does not
+    /// change, and the status item's spoken value says the words ("Update available"). Built once.
+    static func menuBarTemplateWithDot() -> NSImage? { dottedMenuImage }
+
+    private static let dottedMenuImage: NSImage? = menuImage.map { withDot($0) }
+
+    /// Draws `image` with a filled dot of a third of its height at the top right, cut out from the mark so it reads at
+    /// menu bar size. Pure drawing, tested for size and template.
+    static func withDot(_ image: NSImage) -> NSImage {
+        let size = image.size
+        let dotted = NSImage(size: size, flipped: false) { rect in
+            image.draw(in: rect)
+            let d = max(4, (rect.height / 3).rounded())
+            let dot = NSRect(x: rect.maxX - d, y: rect.maxY - d, width: d, height: d)
+            NSGraphicsContext.current?.compositingOperation = .clear
+            NSBezierPath(ovalIn: dot.insetBy(dx: -1, dy: -1)).fill()
+            NSGraphicsContext.current?.compositingOperation = .sourceOver
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: dot).fill()
+            return true
+        }
+        dotted.isTemplate = true
+        dotted.accessibilityDescription = "Tadpole, update available"
+        return dotted
+    }
+
     /// Full-colour mark, 256 px, shown at 24 pt; pick the variant for the current appearance.
     static func mark(for scheme: ColorScheme, points: CGFloat = 24) -> NSImage? {
         let cached = scheme == .dark ? darkMark : lightMark

@@ -87,7 +87,8 @@ public struct TadpoleMenuBarScene: Scene {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Tadpole")
                 .accessibilityValue(MenuBarStatus.value(
-                    connection: model.connection, attention: model.attentionGroupCount, busy: model.isBusyWithWork))
+                    connection: model.connection, attention: model.attentionGroupCount, busy: model.isBusyWithWork,
+                    update: model.updateStatus.presentation.menuBarDot ? model.updateStatus.presentation.title : nil))
         }
         .menuBarExtraStyle(.window)
     }
@@ -95,9 +96,11 @@ public struct TadpoleMenuBarScene: Scene {
     @ViewBuilder private var iconLabel: some View {
         switch model.connection {
         case .connected, .connecting, .idle:
-            // Template image: the system tints it for light, dark and selected states.
-            // Falls back to the old symbol if the resource cannot be loaded.
-            if let mark = BrandImages.menuBarTemplate() {
+            // Template image: the system tints it for light, dark and selected states. A small dot when an update waits
+            // for the person (owner decision 11, #909). Falls back to the old symbol if the resource cannot be loaded.
+            if model.updateStatus.presentation.menuBarDot, let dotted = BrandImages.menuBarTemplateWithDot() {
+                Image(nsImage: dotted)
+            } else if let mark = BrandImages.menuBarTemplate() {
                 Image(nsImage: mark)
             } else {
                 Image(systemName: "tree")

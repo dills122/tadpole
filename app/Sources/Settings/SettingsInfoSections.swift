@@ -2,7 +2,8 @@ import SwiftUI
 import TadpoleUI
 
 /// Settings' Updates section (moved from the About sheet, owner 2026-12-11): the opt-in daily switch (off until turned
-/// on), Check now, and what a check asks and sends. A section of its own so it composes with any page layout.
+/// on), what installing an update also changes, and what a check asks and sends. Check now lives in the sidebar footer and
+/// the app menu (owner decision 13, 2026-12-17). A section of its own so it composes with any page layout.
 public struct UpdatesSectionView: View {
     let model: UpdatesModel
     /// Settings (owner decision 2026-12-15, the default): one short line here; the full note is under "What an update
@@ -18,19 +19,14 @@ public struct UpdatesSectionView: View {
         let p = model.presentation
         UISection(foldsNote ? nil : AboutStrings.updateTitle.text) {
             if p.updatesInApp {
+                // Check now moved to the sidebar footer and Tadpole ▸ Check for Updates… (owner decision 13, 2026-12-17, #909).
                 HStack(spacing: UISpacing.betweenRows) {
                     Toggle(AboutStrings.dailyCheck.text, isOn: Binding(get: { model.dailyCheckOn }, set: { model.setDailyCheck($0) }))
                         .toggleStyle(.switch)
                         .help(AboutStrings.dailyCheckHelp.text)
-                    if foldsNote { checkNow }
                     Spacer(minLength: 0)
                 }
-                if !foldsNote {
-                    HStack(spacing: UISpacing.betweenRows) {
-                        checkNow
-                        Spacer(minLength: 0)
-                    }
-                }
+                Text(UpdatePresentation.Words.settingsLine).uiExplanation()
             } else {
                 HStack(spacing: UISpacing.betweenRows) {
                     Button(AboutStrings.openReleases.text) { model.checkNow() }
@@ -39,6 +35,8 @@ public struct UpdatesSectionView: View {
                     Spacer(minLength: 0)
                 }
             }
+            // What installing an update also changes, before the person installs one (owner decision 1, 2026-12-17).
+            if p.updatesInApp { Text(UpdatePresentation.Words.consent).uiExplanation().textSelection(.enabled) }
             if foldsNote {
                 Text(p.updatesInApp ? AboutStrings.updateShortNote.text : AboutStrings.openReleasesHelp.text).uiExplanation()
             } else {
@@ -55,12 +53,6 @@ public struct UpdatesSectionView: View {
         }
         // The recorded version is a file: read when the section is shown, never while it draws.
         .onAppear { model.refresh() }
-    }
-
-    private var checkNow: some View {
-        Button(AboutStrings.checkNow.text) { model.checkNow() }
-            .help(AboutStrings.checkNowHelp.text)
-            .accessibilityLabel(AboutStrings.a11yCheckNow.text)
     }
 }
 

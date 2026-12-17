@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import TadpoleClient
 import TadpoleRepos
+import TadpoleSettings
 import TadpoleUI
 
 /// The menu bar popover: a summary and four actions (item UI-2, docs/design/app-ui.md 4.6.1).
@@ -125,7 +126,12 @@ public struct MenuBarContentView: View {
                              showsDetails: $showsActionErrorDetails)
                     .reportsFrame("popover-banner-action-error")
             }
-            if let held = model.updateHeldNotice {
+            // One line while an update concerns the person, the footer's words and its one button (#909). It replaces the
+            // held-update banner: S6 "Updates after the current work finishes" says the same.
+            if model.updateStatus.presentation.popoverLine {
+                UpdatePopoverLine(model: model.updateStatus) { openInWindow(model.section) }
+                    .reportsFrame("popover-update-line")
+            } else if let held = model.updateHeldNotice {
                 InlineBanner(tone: .neutral, message: held)
                     .reportsFrame("popover-banner-held-update")
             }

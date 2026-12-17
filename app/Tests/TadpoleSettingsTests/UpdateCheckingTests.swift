@@ -226,12 +226,15 @@ final class UpdateCheckingTests: XCTestCase {
         for _ in 0..<3 { dir.deleteLastPathComponent() }
         let text = try String(contentsOf: dir.appendingPathComponent("Sources/Settings/SettingsInfoSections.swift"), encoding: .utf8)
         for needed in ["AboutStrings.updateTitle.text", "Text(p.updateNote)", "AboutStrings.dailyCheck.text",
-                       "set: { model.setDailyCheck($0) }", "Button(AboutStrings.checkNow.text) { model.checkNow() }",
-                       ".accessibilityLabel(AboutStrings.a11yCheckNow.text)", "Button(AboutStrings.finishUpdating.text) { model.finishUpdating() }",
+                       "set: { model.setDailyCheck($0) }", "UpdatePresentation.Words.settingsLine", "UpdatePresentation.Words.consent",
+                       "Button(AboutStrings.finishUpdating.text) { model.finishUpdating() }",
                        "model.refresh()", "AboutStrings.helpTitle.text", "Text(presentation.speedLine)", "Text(presentation.licenseLine)",
                        ".accessibilityLabel(link.accessibilityLabel)"] {
             XCTAssertTrue(text.contains(needed), "the Settings sections lost \(needed)")
         }
+        // Owner decision 13 (2026-12-17, #909): Check now moved to the sidebar footer and Tadpole ▸ Check for Updates….
+        // Deliberately changed from "Settings has a Check now button".
+        XCTAssertFalse(text.contains("Button(AboutStrings.checkNow.text)"), "Settings no longer has Check now")
         let settings = try String(contentsOf: dir.appendingPathComponent("Sources/Settings/SettingsScreen.swift"), encoding: .utf8)
         XCTAssertTrue(settings.contains("UpdatesSectionView(model: updates)"), "Settings shows the Updates section")
         XCTAssertTrue(settings.contains("HelpInfoSectionView("), "Settings shows Help and information")

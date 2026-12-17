@@ -63,8 +63,11 @@ public final class AppModel {
     @ObservationIgnored public let launchers: LaunchersModel
     /// The About sheet (item #348; cut down to icon, name, version, credit and two links, owner 2026-12-11).
     @ObservationIgnored public let about: AboutModel
-    /// Settings' Updates section: the opt-in switch, Check now and what a check sends (moved from About, 2026-12-11).
+    /// Settings' Updates section: the opt-in switch, the consent sentence and what a check sends (moved from About, 2026-12-11).
     @ObservationIgnored public let updates: UpdatesModel
+    /// Where an update stands (S0 to S12, owner decisions 2026-12-17, #909): the one model the sidebar footer, the toolbar
+    /// pill, the menu bar dot and popover line and the app menu read.
+    @ObservationIgnored public let updateStatus: UpdateStatusModel
     /// The main window's own screens and selected section (item UI-1, docs/design/app-ui.md 4.5).
     @ObservationIgnored public let workspace: WindowWorkspace
     /// Whether the main window's sidebar is shown (the View menu item and the window share it).
@@ -107,6 +110,12 @@ public final class AppModel {
         self.about = AboutModel(info: appInfo, opener: aboutSource.opener)
         self.updates = UpdatesModel(
             info: appInfo, installedVersion: aboutSource.installedVersion, opener: aboutSource.opener, updater: aboutSource.updater)
+        let status = UpdateStatusModel(
+            updater: aboutSource.updater, appVersion: aboutSource.appVersion, finishing: aboutSource.finishing,
+            opener: aboutSource.opener,
+            heldBy: { [workGuard] in workGuard.update == .heldForWork ? UpdateStatusModel.heldByWork : nil })
+        self.updateStatus = status
+        aboutSource.events.attach { status.apply($0) }
         self.client = client
         self.statusStore = environment.status
         self.registrar = registrar

@@ -15,17 +15,25 @@ public struct AboutSource {
     public let opener: LinkOpening
     /// The update client. `NoUpdateChecker` (cannot update itself) unless wired.
     public let updater: UpdateChecking
+    /// Sparkle's events on their way to the update status model (S1 to S6). The Sparkle wrapper sends, the app model listens.
+    public let events: UpdateEventRelay
+    /// The automatic finish after an update's relaunch (S7 to S12). `NoUpdateFinishing` until treepool-578's controller is
+    /// wired here (#909, PR 3).
+    public let finishing: UpdateFinishing
 
     @MainActor
     public init(
         appVersion: String?, build: String? = nil, installedVersion: @escaping @MainActor () -> String?, opener: LinkOpening,
-        updater: UpdateChecking = NoUpdateChecker()
+        updater: UpdateChecking = NoUpdateChecker(), events: UpdateEventRelay = UpdateEventRelay(),
+        finishing: UpdateFinishing = NoUpdateFinishing()
     ) {
         self.appVersion = appVersion
         self.build = build
         self.installedVersion = installedVersion
         self.opener = opener
         self.updater = updater
+        self.events = events
+        self.finishing = finishing
     }
 
     /// Nothing wired (tests, previews).
@@ -43,11 +51,13 @@ public struct AboutSource {
         let packaged = bundle.bundleURL.pathExtension == "app"
         let version = packaged ? bundle.infoDictionary?["CFBundleShortVersionString"] as? String : nil
         let build = packaged ? bundle.infoDictionary?["CFBundleVersion"] as? String : nil
+        let events = UpdateEventRelay()
         return AboutSource(
             appVersion: version, build: build,
             installedVersion: { if case .version(let v) = InstallRecord.read(home: home) { return v } else { return nil } },
             opener: WorkspaceLinkOpener(),
-            updater: SparkleUpdateChecker.make(bundle: bundle, workGuard: workGuard) ?? NoUpdateChecker())
+            updater: SparkleUpdateChecker.make(bundle: bundle, workGuard: workGuard, events: events) ?? NoUpdateChecker(),
+            events: events)
     }
 }
 
