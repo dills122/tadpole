@@ -88,6 +88,12 @@ final class UpdatePresentationTests: XCTestCase {
         XCTAssertEqual([finishing.title, finishing.detail, finishing.counter], ["Finishing update…", "Git keeps working", "3 of 6"])
         XCTAssertEqual(finishing.progress, 0.5)
         XCTAssertNil(finishing.button, "S7 cannot be stopped")
+        // Before the run's plan arrives (#909 PR 3): "Finishing update…" alone, no "0 of 0" and no bar.
+        let starting = p(.finishing(step: 0, of: 0))
+        XCTAssertEqual(starting.title, "Finishing update…")
+        XCTAssertNil(starting.counter)
+        XCTAssertNil(starting.progress)
+        XCTAssertEqual(starting.accessibilityLabel, "Finishing update… Git keeps working")
 
         let waiting = p(.waiting(.worktreeBeingCreated))
         XCTAssertEqual([waiting.title, waiting.detail], ["Update waiting", "Until a worktree is made"])

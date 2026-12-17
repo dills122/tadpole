@@ -107,10 +107,14 @@ public struct UpdatePresentation: Equatable, Sendable {
                 tone: .neutral, symbol: "pause.circle", title: Words.ready, detail: Words.waitsForWork, help: sentence,
                 dot: true, line: true, pill: true, label: "\(Words.ready). \(sentence)")
         case .finishing(let step, let of):
+            // Before the run's plan arrives the number of steps is not known yet (`of` is 0): no counter, no bar.
+            let known = of > 0
             return card(
-                tone: .accent, spinner: true, title: Words.finishing, detail: Words.gitKeepsWorking, counter: "\(step) of \(of)",
-                progress: of > 0 ? Double(step) / Double(of) : nil, line: true,
-                label: "\(Words.finishing) Step \(step) of \(of). \(Words.gitKeepsWorking)")
+                tone: .accent, spinner: true, title: Words.finishing, detail: Words.gitKeepsWorking,
+                counter: known ? "\(step) of \(of)" : nil, progress: known ? Double(step) / Double(of) : nil, line: true,
+                label: known
+                    ? "\(Words.finishing) Step \(step) of \(of). \(Words.gitKeepsWorking)"
+                    : "\(Words.finishing) \(Words.gitKeepsWorking)")
         case .waiting(let reason):
             let sentence = Words.waitSentence(reason)
             return card(
