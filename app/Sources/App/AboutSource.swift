@@ -20,12 +20,14 @@ public struct AboutSource {
     /// The automatic finish after an update's relaunch (S7 to S12). `NoUpdateFinishing` until treepool-578's controller is
     /// wired here (#909, PR 3).
     public let finishing: UpdateFinishing
+    /// The last check that answered "no update", kept across launches. In memory unless wired (tests never touch defaults).
+    public let checkRecord: UpdateCheckRecord
 
     @MainActor
     public init(
         appVersion: String?, build: String? = nil, installedVersion: @escaping @MainActor () -> String?, opener: LinkOpening,
         updater: UpdateChecking = NoUpdateChecker(), events: UpdateEventRelay = UpdateEventRelay(),
-        finishing: UpdateFinishing = NoUpdateFinishing()
+        finishing: UpdateFinishing = NoUpdateFinishing(), checkRecord: UpdateCheckRecord = MemoryUpdateCheckRecord()
     ) {
         self.appVersion = appVersion
         self.build = build
@@ -34,6 +36,7 @@ public struct AboutSource {
         self.updater = updater
         self.events = events
         self.finishing = finishing
+        self.checkRecord = checkRecord
     }
 
     /// Nothing wired (tests, previews).
@@ -57,7 +60,17 @@ public struct AboutSource {
             installedVersion: { if case .version(let v) = InstallRecord.read(home: home) { return v } else { return nil } },
             opener: WorkspaceLinkOpener(),
             updater: SparkleUpdateChecker.make(bundle: bundle, workGuard: workGuard, events: events) ?? NoUpdateChecker(),
-            events: events)
+            events: events, checkRecord: DefaultsUpdateCheckRecord())
+    }
+}
+
+/// The last confirmed "no update" answer, in the app's own preferences. Built only by `live()`.
+@MainActor
+final class DefaultsUpdateCheckRecord: UpdateCheckRecord {
+    static let key = "UpdateLastNoUpdateAnswer"
+    var lastNoUpdate: Date? {
+        get { UserDefaults.standard.object(forKey: Self.key) as? Date }
+        set { UserDefaults.standard.set(newValue, forKey: Self.key) }
     }
 }
 

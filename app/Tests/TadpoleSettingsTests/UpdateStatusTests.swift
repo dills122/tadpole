@@ -9,12 +9,8 @@ import TadpoleUI
 final class FakeUpdateChecking: UpdateChecking {
     var isAvailable: Bool
     var dailyCheckEnabled = false
-    var lastCheckDate: Date?
     private(set) var checks = 0
-    init(available: Bool = true, lastCheck: Date? = nil) {
-        isAvailable = available
-        lastCheckDate = lastCheck
-    }
+    init(available: Bool = true) { isAvailable = available }
     func setDailyCheck(_ on: Bool) { dailyCheckEnabled = on }
     func checkNow() { checks += 1 }
 }
@@ -130,6 +126,23 @@ final class UpdateStatusTests: XCTestCase {
         XCTAssertEqual(download.state(appVersion: nil, heldBy: nil), .available(version: "5"))
     }
 
+    /// Review of #911 (Codex P2): the wrapper sends `.skip` for "Remind Me Later" on a prepared update and for a cancel during
+    /// an unrelated quit (`PreparedUpdatePolicy`). Sparkle did not skip the version, so it stays offered.
+    func testASkipFromAPreparedUpdateKeepsItOffered() {
+        for stage: UpdateStage in [.downloaded, .installing] {
+            var flow = SparkleUpdateFlow()
+            flow.apply(.found(version: "0.1.0-alpha.5", stage: stage))
+            flow.apply(.answered(.skip))
+            flow.apply(.sessionEnded)
+            XCTAssertEqual(flow.state(appVersion: "0.1.0-alpha.4", heldBy: nil), .available(version: "0.1.0-alpha.5"), "\(stage)")
+        }
+        var downloading = SparkleUpdateFlow()
+        downloading.apply(.found(version: "5", stage: .notDownloaded))
+        downloading.apply(.answered(.install))
+        downloading.apply(.answered(.skip))
+        XCTAssertEqual(downloading.state(appVersion: "4", heldBy: nil), .available(version: "5"))
+    }
+
     // MARK: The model
 
     private func model(
@@ -148,9 +161,27 @@ final class UpdateStatusTests: XCTestCase {
         XCTAssertEqual(updater.checks, 0)
     }
 
-    func testSparkleKeepsTheLastCheckAcrossLaunches() {
+    /// Review of #911 (Codex P2): only a check that answered "no update" counts, and it is kept across launches in its own
+    /// record. Sparkle's own last-check date is also set by failed checks and by checks that found an update, so it is not
+    /// used: the footer says "Check for Updates" until a confirmed answer exists.
+    func testOnlyAConfirmedNoUpdateAnswerIsKeptAcrossLaunches() {
+        let record = MemoryUpdateCheckRecord()
+        let first = UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: record)
+        XCTAssertEqual(first.state, .upToDate(version: "4", lastChecked: nil))
+        first.apply(.checkStarted)
+        first.apply(.failed)
+        XCTAssertNil(record.lastNoUpdate, "a failed check is no answer")
+        first.apply(.checkStarted)
+        first.apply(.found(version: "5", stage: .notDownloaded))
+        XCTAssertNil(record.lastNoUpdate, "a check that found an update is not \"up to date\"")
         let at = Date(timeIntervalSince1970: 5_000)
-        XCTAssertEqual(model(FakeUpdateChecking(lastCheck: at)).state, .upToDate(version: "0.1.0-alpha.4", lastChecked: at))
+        first.apply(.noUpdate(at: at))
+        XCTAssertEqual(record.lastNoUpdate, at)
+        // The next launch reads the record, not Sparkle's date.
+        let next = UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: record)
+        XCTAssertEqual(next.state, .upToDate(version: "4", lastChecked: at))
+        let fresh = UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: MemoryUpdateCheckRecord())
+        XCTAssertEqual(fresh.state, .upToDate(version: "4", lastChecked: nil))
     }
 
     func testEventsFromTheRelayReachTheModelEvenBeforeItListens() {

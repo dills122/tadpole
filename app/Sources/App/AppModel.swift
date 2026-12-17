@@ -113,7 +113,8 @@ public final class AppModel {
         let status = UpdateStatusModel(
             updater: aboutSource.updater, appVersion: aboutSource.appVersion, finishing: aboutSource.finishing,
             opener: aboutSource.opener,
-            heldBy: { [workGuard] in workGuard.update == .heldForWork ? UpdateStatusModel.heldByWork : nil })
+            heldBy: { [workGuard] in workGuard.update == .heldForWork ? UpdateStatusModel.heldByWork : nil },
+            record: aboutSource.checkRecord)
         self.updateStatus = status
         aboutSource.events.attach { status.apply($0) }
         self.client = client

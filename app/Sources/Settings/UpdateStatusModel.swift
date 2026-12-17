@@ -75,7 +75,12 @@ public struct SparkleUpdateFlow: Equatable, Sendable {
             switch (answer, stage) {
             case (.install, .available(let v)): stage = .downloading(v, expected: nil, received: 0, preparing: false)
             case (.install, .ready(let v)): stage = .installing(v)
-            case (.skip, _): stage = .idle
+            // "Skip this version" exists only where the update is offered. From a download, a prepared or an installing
+            // update, `.skip` is the wrapper's cancel ("Remind Me Later" on a prepared update, or a quit nobody chose,
+            // `PreparedUpdatePolicy`): Sparkle did not skip the version, so it stays offered (review of #911).
+            case (.skip, .available): stage = .idle
+            case (.skip, _):
+                if let v = version { stage = .available(v) }
             // Later, or a quit nobody chose while it waited (#546): the update stays offered (578 section 4.2).
             case (.dismiss, .ready(let v)): stage = v.map(Stage.available) ?? .idle
             default: break
@@ -117,6 +122,20 @@ public struct SparkleUpdateFlow: Equatable, Sendable {
         case .ready(let v), .installing(let v): return .readyToRelaunch(version: v, heldBy: heldBy)
         }
     }
+}
+
+/// Where the last check that answered "no update" is kept across launches (review of #911). Sparkle's own last-check date
+/// is not used: it is also set by checks that failed or found an update, so it cannot say "Up to date".
+@MainActor
+public protocol UpdateCheckRecord: AnyObject {
+    var lastNoUpdate: Date? { get set }
+}
+
+/// In memory: tests, previews, and a copy that cannot update itself.
+@MainActor
+public final class MemoryUpdateCheckRecord: UpdateCheckRecord {
+    public var lastNoUpdate: Date?
+    public init(_ lastNoUpdate: Date? = nil) { self.lastNoUpdate = lastNoUpdate }
 }
 
 /// Carries Sparkle's events to the status model. Built before the app model (with the update client, `AboutSource.live`);
@@ -170,20 +189,20 @@ public final class UpdateStatusModel {
     @ObservationIgnored private let finishing: UpdateFinishing
     @ObservationIgnored private let opener: LinkOpening
     @ObservationIgnored private let heldBy: @MainActor () -> String?
-    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let record: UpdateCheckRecord
 
     public init(
         updater: UpdateChecking, appVersion: String?, finishing: UpdateFinishing = NoUpdateFinishing(),
         opener: LinkOpening = NoLinkOpener(), heldBy: @escaping @MainActor () -> String? = { nil },
-        now: @escaping @MainActor () -> Date = { Date() }
+        record: UpdateCheckRecord = MemoryUpdateCheckRecord()
     ) {
         self.updater = updater
         self.appVersion = appVersion
         self.finishing = finishing
         self.opener = opener
         self.heldBy = heldBy
-        self.now = now
-        self.flow = SparkleUpdateFlow(lastChecked: updater.lastCheckDate)
+        self.record = record
+        self.flow = SparkleUpdateFlow(lastChecked: record.lastNoUpdate)
     }
 
     /// The one state to show now.
@@ -209,7 +228,11 @@ public final class UpdateStatusModel {
     /// The work a held relaunch waits for, as S6 names it ("Updates after the current work finishes").
     public static let heldByWork = "the current work"
 
-    public func apply(_ event: SparkleUpdateEvent) { flow.apply(event) }
+    public func apply(_ event: SparkleUpdateEvent) {
+        flow.apply(event)
+        // Only a confirmed "no update" answer is kept for the next launch.
+        if case .noUpdate(let at) = event { record.lastNoUpdate = at }
+    }
 
     public func perform(_ action: UpdateAction) {
         switch action {

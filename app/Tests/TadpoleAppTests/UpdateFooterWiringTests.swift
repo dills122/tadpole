@@ -12,7 +12,6 @@ import TadpoleTestSupport
 private final class OfflineUpdater: UpdateChecking {
     var isAvailable = true
     var dailyCheckEnabled = false
-    var lastCheckDate: Date?
     private(set) var checks = 0
     func setDailyCheck(_ on: Bool) {}
     func checkNow() { checks += 1 }
