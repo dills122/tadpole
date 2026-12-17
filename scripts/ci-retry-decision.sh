@@ -1,26 +1,9 @@
 #!/usr/bin/env bash
-# Decide whether a failed CI run on main should get its one automatic retry.
-#
-#   gh api --paginate repos/<owner>/<repo>/actions/runs/<id>/jobs | scripts/ci-retry-decision.sh
-#
-# Reads the jobs API output on stdin (one or more JSON objects, each with a
-# `jobs` array). Prints `retry` or `no` on stdout and the reason on stderr.
-# Always exits 0 unless jq is missing or the input is not JSON (then it prints
-# `no`: a retry is only ever an optimisation, never needed for correctness).
-#
-# Retry only when every job that did not succeed is one of:
-#   - `rust` or `swift` with conclusion `cancelled` that never started a single
-#     step (no step with a started_at): the macOS runner pool starved the job;
-#   - `mac`, the macOS verdict, which fails because of that (the aggregate is strict). `check`
-#     (the ubuntu verdict) is never part of this: a red `check` is a real result, never retried.
-# A job that started and failed (or was cancelled after starting a step, for
-# example by its timeout) is a real result: never retried. Any other failed or
-# cancelled job (changes, fmt) is never retried either.
-# A macOS job replaced by a newer push to main (job-level concurrency) looks the same in the jobs
-# API (cancelled, no step), but then `mac` is cancelled too (it cancels its own run, see ci.yml)
-# and the workflow never calls this script for a cancelled run; if it does, `mac` cancelled is
-# "any other job" below, so the answer is `no`.
-# See docs/ci.md, "Runner starvation retry".
+# Read paginated jobs JSON for one completed attempt. Print retry or no.
+# Only rust/swift can be starved. mac may fail on the first attempt or
+# report INFRA (success) on subsequent attempts. A cancelled mac means
+# supersession or cancellation of the whole run. Never retry that or a
+# failed sibling, including the separate Ubuntu verdict.
 set -u
 
 jobs_json="$(jq -s '[.[] | (.jobs // [])[]]' 2>/dev/null)" || {
@@ -30,11 +13,20 @@ jobs_json="$(jq -s '[.[] | (.jobs // [])[]]' 2>/dev/null)" || {
 }
 
 verdict="$(printf '%s' "$jobs_json" | jq -r '
-    def started: ([.steps[]? | select(.started_at != null)] | length) > 0;
-    def starved: (.name == "rust" or .name == "swift") and .conclusion == "cancelled" and (started | not);
+    # Keep in sync with the checkout-free mac aggregate in ci.yml.
+    def starved:
+        (.name == "rust" or .name == "swift") and .conclusion == "cancelled"
+        and has("runner_name") and (.runner_name == "" or .runner_name == null)
+        and has("runner_id") and (.runner_id == 0 or .runner_id == null)
+        and (.steps | type == "array")
+        and all(.steps[]; .status == "queued" and has("started_at") and .started_at == null and .conclusion == null);
     def fine: .conclusion == "success" or .conclusion == "skipped";
-    [.[] | select(fine | not)] as $bad
+    [.[] | select(.name == "mac" or .name == "rust" or .name == "swift")] as $gates
+    | [.[] | select(fine | not)] as $bad
     | if ($bad | length) == 0 then "no: nothing failed"
+      elif ($gates | group_by(.name) | any(length > 1)) then "no: duplicate macOS jobs"
+      elif ($gates | any(.name == "mac" and (.conclusion == "success" or .conclusion == "failure")) | not)
+        then "no: missing or cancelled mac verdict"
       elif ([$bad[] | select(starved)] | length) == 0 then "no: no macOS job was starved before its first step"
       elif ([$bad[] | select((starved or (.name == "mac" and .conclusion == "failure")) | not)] | length) > 0
         then "no: a job other than a starved macOS job or mac did not succeed: "

@@ -473,10 +473,12 @@ FAKE_DIR="$(safe_tmp_dir ci-check-fake)" || exit 2
 TMPS+=("$FAKE_DIR")
 NEWER="$(runs_json 1002:101:newsha 1001:100:oldsha 999:99:older)"
 printf '%s' "$NEWER" >"$FAKE_DIR/runs.json"
+printf '%s' '{"jobs":[{"name":"rust","conclusion":"cancelled","runner_name":"","runner_id":0,"steps":[]},{"name":"swift","conclusion":"cancelled","runner_name":"","runner_id":0,"steps":[]}]}' >"$FAKE_DIR/jobs-1001.json"
 jobs_json changes:success fmt:success rust:null swift:null check:null >"$FAKE_DIR/jobs-1002.json"
 sup "rust replaced while pending, newer run took the slot" superseded cancelled success
 sup "swift replaced while pending, newer run took the slot" superseded success cancelled
 sup "both replaced, newer run holds both" superseded cancelled cancelled
+sup "abandoned Swift, API cancelled, newer run holds slot" superseded success abandoned
 jobs_json changes:success fmt:success rust:success swift:skipped check:null >"$FAKE_DIR/jobs-1002.json"
 sup "rust replaced, newer run ran rust (swift skipped there)" superseded cancelled success
 sup "both replaced but the newer run skipped swift" plain cancelled cancelled
@@ -547,25 +549,37 @@ stale_mac "stale flag set but rust ran and succeeded anyway" pass true success
 printf '%s' "$(runs_json 1001:100:oldsha)" >"$FAKE_DIR/runs.json"
 stale_mac "stale flag set but the evidence is gone: red, not silently green" plain true skipped
 
-# The macOS verdict on a starved job (docs/ci.md, "The two verdicts"): attempt 1 is red so ci-retry.yml
-# re-runs it once; attempt 2 or later is INFRA (exit 0 with a warning) only when the jobs API of THIS
-# attempt shows no step of the cancelled job ever started. A job cancelled after a step started (its
-# timeout, a hand cancel) is a real result: red on every attempt. No answer from GitHub: red.
-# infra <name> <pass|fail> <attempt> <steps: none|started|unreadable> [rust result] [swift result]
-echo "-- the mac aggregate on starved jobs: retry once, then INFRA (stub gh)"
+# First starvation is red. Repeat starvation warns and exits 0 only with
+# proof of cancellation without a runner or started steps on THIS attempt.
+# infra <name> <pass|fail> <attempt> <jobs fixture> [rust result] [swift result]
+echo "-- the mac aggregate on starved jobs: retry, then INFRA (stub gh)"
 printf '%s' "$(runs_json 1001:100:oldsha 999:99:older)" >"$FAKE_DIR/runs.json"
 infra() {
     local name="$1" want="$2" attempt="$3" steps="$4" rust="${5:-cancelled}" swift="${6:-success}" got=pass out=""
+    local row='{"conclusion":"cancelled","runner_name":"","runner_id":0,"steps":[]}'
     case "$steps" in
-    none) printf '%s' '{"jobs":[{"name":"rust","steps":[{"name":"Set up job","started_at":null}]},{"name":"swift","steps":[{"name":"Set up job","started_at":null}]}]}' >"$FAKE_DIR/jobs-1001.json" ;;
-    started) printf '%s' '{"jobs":[{"name":"rust","steps":[{"name":"Set up job","started_at":"2026-12-09T10:00:00Z"}]},{"name":"swift","steps":[{"name":"Set up job","started_at":"2026-12-09T10:00:00Z"}]}]}' >"$FAKE_DIR/jobs-1001.json" ;;
-    *) rm -f "$FAKE_DIR/jobs-1001.json" ;;
+    none) row="$(jq '.steps=[{"status":"queued","started_at":null}]' <<<"$row")" ;;
+    empty) ;;
+    started) row="$(jq '.steps=[{"status":"completed","started_at":"2026-12-09T10:00:00Z"}]' <<<"$row")" ;;
+    assigned) row="$(jq '.runner_name="runner"' <<<"$row")" ;;
+    missing) row="$(jq 'del(.steps)' <<<"$row")" ;;
+    failure) row="$(jq '.conclusion="failure"' <<<"$row")" ;;
+    unreadable) row="" ;;
     esac
+    if [ -n "$row" ]; then
+        jq '{jobs:[(. + {name:"rust"}),(. + {name:"swift"})]}' <<<"$row" >"$FAKE_DIR/jobs-1001.json"
+    else
+        rm -f "$FAKE_DIR/jobs-1001.json"
+    fi
     out="$(PATH="$STUB_DIR/bin:$PATH" FAKE_DIR="$FAKE_DIR" EVENT_NAME="${INFRA_EVENT:-push}" REF=refs/heads/main \
         REPO=o/r RUN_ID=1001 RUN_NUMBER=100 RUN_ATTEMPT="$attempt" SUPERSEDE_WAIT=0 GH_TOKEN=x \
         MAC=true CHANGES=success RUST_FLAG=true SWIFT_FLAG=true RUST="$rust" SWIFT="$swift" \
         bash -c "$AGG" 2>&1)" || got=fail
     report "INFRA: $name" "$got" "$want"
+    case "$attempt:$out" in
+    1:*"INFRA:"*"did NOT run"*) report "INFRA: $name (first attempt diagnosis)" ok ok ;;
+    1:*) report "INFRA: $name (first attempt diagnosis)" "no diagnosis" ok ;;
+    esac
     case "$want:$out" in
     pass:*"INFRA:"*"did NOT run"*) report "INFRA: $name (says the tests did not run)" ok ok ;;
     pass:*) report "INFRA: $name (says the tests did not run)" "no warning" ok ;;
@@ -580,6 +594,17 @@ infra "attempt 2, rust FAILED (not cancelled): never INFRA" fail 2 none failure
 infra "attempt 2, rust starved and swift failed: never INFRA" fail 2 none cancelled failure
 infra "attempt 2, both starved" pass 2 none cancelled cancelled
 INFRA_EVENT=schedule infra "nightly, attempt 2, starved: INFRA" pass 2 none
+
+INFRA_EVENT=pull_request infra "PR Swift abandoned, API cancelled" pass 2 empty success abandoned
+INFRA_EVENT=schedule infra "nightly Swift abandoned, API cancelled" pass 2 empty success abandoned
+infra "abandoned on first attempt" fail 1 empty success abandoned
+infra "abandoned after start" fail 2 started success abandoned
+infra "abandoned with runner" fail 2 assigned success abandoned
+infra "abandoned without steps field" fail 2 missing success abandoned
+infra "abandoned but API says failure" fail 2 failure success abandoned
+infra "abandoned with failed sibling" fail 2 empty failure abandoned
+infra "cancelled with runner" fail 2 assigned
+infra "fourth attempt starved" pass 4 empty success abandoned
 
 # Structure of ci.yml: the job list (a PR run starts only changes, fmt and check; rust and swift
 # are skipped by their `if` unless the run-mac label is on), and the macOS coalescing groups.
