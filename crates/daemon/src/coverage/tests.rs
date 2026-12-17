@@ -9,110 +9,43 @@ use std::sync::Arc;
 use serde_json::Value;
 use tadpole_core::backend::StorageBackend;
 use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
-use tadpole_core::git::Git;
-use tadpole_core::types::{
-    Capability, CommitId, CreateOutcome, CreateRequest, Support, Target, VolumeId,
-};
+use tadpole_core::types::{CommitId, CreateOutcome, CreateRequest, Target};
 
-use crate::enroll::{EnrollOutcome, Enroller};
 use crate::install_epoch;
 use crate::marker::{self, Marker};
 use crate::reconcile::Reconciler;
 use crate::registry::{RepoRecord, WorktreeRecord};
+use crate::testsupport::Sandbox;
 
 // ---- helpers --------------------------------------------------------------
 
-struct Sandbox {
-    root: PathBuf,
-    _dir: tempfile::TempDir,
+/// A linked worktree made through the clone backend, the code path the shim runs.
+fn through_shim(sb: &Sandbox, repo: &Path, rel: &str, branch: &str) -> PathBuf {
+    let backend = CloneBackend::new(Arc::new(PathRepoResolver::with_git(sb.scrubbed_git())))
+        .with_git(sb.scrubbed_git());
+    let head = CommitId::new(sb.git(repo, &["rev-parse", "HEAD"]));
+    let made = backend
+        .create_view(&CreateRequest {
+            repo: RepoId::new(repo.to_string_lossy()),
+            worktree_path: sb.root.join(rel),
+            target: Target::NewBranch {
+                name: branch.into(),
+                at: head,
+            },
+        })
+        .expect("create through the backend");
+    let CreateOutcome::Created(view) = made else {
+        panic!("the backend delegated: {made:?}");
+    };
+    view.path
 }
 
-impl Sandbox {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("home")).unwrap();
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        Sandbox { root, _dir: dir }
-    }
-
-    fn git(&self) -> Git {
-        Git::new().scrubbed(self.root.join("home"))
-    }
-
-    fn registry(&self) -> Registry {
-        Registry::open(&self.root.join("db/registry.db")).unwrap()
-    }
-
-    fn run(&self, cwd: &Path, args: &[&str]) -> String {
-        crate::testsupport::git(self.root.join("home"), cwd, args)
-    }
-
-    fn repo(&self, rel: &str) -> PathBuf {
-        let dir = self.root.join(rel);
-        std::fs::create_dir_all(&dir).unwrap();
-        self.run(&dir, &["init", "-q", "-b", "main"]);
-        std::fs::write(dir.join("README"), "hello\n").unwrap();
-        self.run(&dir, &["add", "-A"]);
-        self.run(&dir, &["commit", "-q", "-m", "first"]);
-        dir
-    }
-
-    /// A linked worktree made by plain Git: the shim was bypassed.
-    fn bypass(&self, repo: &Path, rel: &str, branch: &str) -> PathBuf {
-        let at = self.root.join(rel);
-        self.run(
-            repo,
-            &["worktree", "add", "-q", "-b", branch, at.to_str().unwrap()],
-        );
-        at
-    }
-
-    /// A linked worktree made through the clone backend, the code path the shim runs.
-    fn through_shim(&self, repo: &Path, rel: &str, branch: &str) -> PathBuf {
-        let backend = CloneBackend::new(Arc::new(PathRepoResolver::with_git(self.git())))
-            .with_git(self.git());
-        let head = CommitId::new(self.run(repo, &["rev-parse", "HEAD"]));
-        let made = backend
-            .create_view(&CreateRequest {
-                repo: RepoId::new(repo.to_string_lossy()),
-                worktree_path: self.root.join(rel),
-                target: Target::NewBranch {
-                    name: branch.into(),
-                    at: head,
-                },
-            })
-            .expect("create through the backend");
-        let CreateOutcome::Created(view) = made else {
-            panic!("the backend delegated: {made:?}");
-        };
-        view.path
-    }
-
-    fn enroll(&self, reg: &mut Registry, path: &Path) -> RepoRecord {
-        let enroller = Enroller::with_probe(
-            self.git(),
-            Box::new(|p| {
-                use std::os::unix::fs::MetadataExt;
-                Ok(Capability {
-                    volume: VolumeId(std::fs::metadata(p).unwrap().dev()),
-                    support: Support::Supported,
-                })
-            }),
-        );
-        match enroller.enroll(reg, path).expect("enroll") {
-            EnrollOutcome::Enrolled { repo, .. } | EnrollOutcome::AlreadyEnrolled { repo, .. } => {
-                repo
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    /// Reconcile everything, then apply coverage from what the pass saw.
-    fn pass(&self, reg: &mut Registry) -> Vec<Change> {
-        let report = Reconciler::new(self.git()).reconcile_all(reg).unwrap();
-        apply_pass(reg, &report).unwrap()
-    }
+/// Reconcile everything, then apply coverage from what the pass saw.
+fn pass(sb: &Sandbox, reg: &mut Registry) -> Vec<Change> {
+    let report = Reconciler::new(sb.scrubbed_git())
+        .reconcile_all(reg)
+        .unwrap();
+    apply_pass(reg, &report).unwrap()
 }
 
 fn row_at(reg: &Registry, repo: &RepoRecord, path: &Path) -> WorktreeRecord {
@@ -137,10 +70,10 @@ fn s10_bypassing_the_shim_once_flags_the_worktree() {
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
 
-    let through = sb.through_shim(&main, "wts/through", "through");
-    let bypassed = sb.bypass(&main, "wts/bypassed", "bypassed"); // plain Git, once
+    let through = through_shim(&sb, &main, "wts/through", "through");
+    let bypassed = sb.linked(&main, "wts/bypassed", "bypassed"); // plain Git, once
 
-    let changes = sb.pass(&mut reg);
+    let changes = pass(&sb, &mut reg);
 
     assert_eq!(row_at(&reg, &repo, &through).coverage, Coverage::Managed);
     assert_eq!(
@@ -162,7 +95,7 @@ fn s10_bypassing_the_shim_once_flags_the_worktree() {
     assert_eq!(missed[0].worktree, row_at(&reg, &repo, &bypassed).id);
 
     // The same facts a second time change nothing, and Git and the disk are untouched.
-    assert!(sb.pass(&mut reg).is_empty(), "idempotent");
+    assert!(pass(&sb, &mut reg).is_empty(), "idempotent");
     assert_eq!(row_at(&reg, &repo, &bypassed).coverage, Coverage::Missed);
 }
 
@@ -173,9 +106,11 @@ fn coverage_is_not_claimed_before_a_pass_observes_it() {
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
-    let through = sb.through_shim(&main, "wts/through", "through");
+    let through = through_shim(&sb, &main, "wts/through", "through");
     // Reconcile alone records the facts and claims nothing.
-    Reconciler::new(sb.git()).reconcile_all(&mut reg).unwrap();
+    Reconciler::new(sb.scrubbed_git())
+        .reconcile_all(&mut reg)
+        .unwrap();
     assert_eq!(row_at(&reg, &repo, &through).coverage, Coverage::Unknown);
 }
 
@@ -188,13 +123,13 @@ fn a_miss_survives_pause_and_a_paused_creation_is_not_a_miss_on_resume() {
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
-    let missed = sb.bypass(&main, "wts/missed", "missed");
-    sb.pass(&mut reg);
+    let missed = sb.linked(&main, "wts/missed", "missed");
+    pass(&sb, &mut reg);
     assert_eq!(row_at(&reg, &repo, &missed).coverage, Coverage::Missed);
 
     marker::write(&repo.common_dir, Marker::Paused).unwrap();
-    let while_paused = sb.bypass(&main, "wts/paused", "paused");
-    sb.pass(&mut reg);
+    let while_paused = sb.linked(&main, "wts/paused", "paused");
+    pass(&sb, &mut reg);
     assert_eq!(
         row_at(&reg, &repo, &missed).coverage,
         Coverage::Missed,
@@ -206,7 +141,7 @@ fn a_miss_survives_pause_and_a_paused_creation_is_not_a_miss_on_resume() {
     );
 
     enabled(&repo);
-    sb.pass(&mut reg);
+    pass(&sb, &mut reg);
     assert_eq!(
         row_at(&reg, &repo, &while_paused).coverage,
         Coverage::Unmanaged,
@@ -221,9 +156,9 @@ fn an_unreadable_marker_makes_no_claim_about_a_found_worktree() {
     let mut reg = sb.registry();
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
-    let found = sb.bypass(&main, "wts/found", "found");
+    let found = sb.linked(&main, "wts/found", "found");
     std::fs::remove_file(marker::path(&repo.common_dir)).ok();
-    sb.pass(&mut reg);
+    pass(&sb, &mut reg);
     assert_eq!(row_at(&reg, &repo, &found).coverage, Coverage::Unknown);
 }
 
@@ -234,23 +169,10 @@ fn an_unfinished_creation_is_pending_not_missed() {
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
-    let wt = sb.bypass(&main, "wts/half", "half");
+    let wt = sb.linked(&main, "wts/half", "half");
     // The shim registered it and has not finished: an operation record, no marker.
-    let ops = repo.common_dir.join("tadpole/ops");
-    std::fs::create_dir_all(&ops).unwrap();
-    let mut rec = Vec::new();
-    for (k, v) in [
-        ("worktree", wt.to_str().unwrap()),
-        ("staging", "/nonexistent-staging"),
-        ("kind", "create"),
-    ] {
-        rec.extend_from_slice(k.as_bytes());
-        rec.push(0);
-        rec.extend_from_slice(v.as_bytes());
-        rec.push(0);
-    }
-    std::fs::write(ops.join("op-1"), rec).unwrap();
-    sb.pass(&mut reg);
+    crate::testsupport::unfinished_creation(&repo.common_dir, "op-1", &wt);
+    pass(&sb, &mut reg);
     assert_eq!(
         row_at(&reg, &repo, &wt).coverage,
         Coverage::Pending {
@@ -266,11 +188,11 @@ fn a_missing_worktree_directory_keeps_its_coverage() {
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
-    let wt = sb.bypass(&main, "wts/gone", "gone");
-    sb.pass(&mut reg);
+    let wt = sb.linked(&main, "wts/gone", "gone");
+    pass(&sb, &mut reg);
     assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Missed);
     std::fs::remove_dir_all(&wt).unwrap();
-    sb.pass(&mut reg);
+    pass(&sb, &mut reg);
     assert_eq!(
         row_at(&reg, &repo, &wt).coverage,
         Coverage::Missed,
@@ -376,18 +298,18 @@ fn a_worktree_made_before_the_install_date_is_unmanaged_not_missed() {
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
-    let old = sb.bypass(&main, "wts/old", "old");
+    let old = sb.linked(&main, "wts/old", "old");
     // Tadpole was "installed" an hour after plain Git made it.
     reg.set_installed_at_once(now_s() + 3600).unwrap();
 
-    let changes = sb.pass(&mut reg);
+    let changes = pass(&sb, &mut reg);
 
     assert_eq!(row_at(&reg, &repo, &old).coverage, Coverage::Unmanaged);
     assert!(changes.iter().all(|c| c.to != Coverage::Missed));
     assert!(changes
         .iter()
         .any(|c| c.why == Why::CreatedBeforeInstall && c.worktree == row_at(&reg, &repo, &old).id));
-    assert!(sb.pass(&mut reg).is_empty(), "idempotent");
+    assert!(pass(&sb, &mut reg).is_empty(), "idempotent");
 }
 
 #[test]
@@ -398,8 +320,8 @@ fn a_worktree_made_after_the_install_date_is_missed_as_before() {
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
     reg.set_installed_at_once(now_s() - 3600).unwrap();
-    let fresh = sb.bypass(&main, "wts/fresh", "fresh");
-    sb.pass(&mut reg);
+    let fresh = sb.linked(&main, "wts/fresh", "fresh");
+    pass(&sb, &mut reg);
     assert_eq!(row_at(&reg, &repo, &fresh).coverage, Coverage::Missed);
 }
 
@@ -410,9 +332,9 @@ fn with_no_install_date_nothing_changes() {
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
-    let wt = sb.bypass(&main, "wts/wt", "wt");
+    let wt = sb.linked(&main, "wts/wt", "wt");
     assert_eq!(reg.installed_at().unwrap(), None);
-    sb.pass(&mut reg);
+    pass(&sb, &mut reg);
     assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Missed);
 }
 
@@ -423,12 +345,12 @@ fn a_miss_recorded_before_the_date_was_known_is_withdrawn_for_an_old_worktree() 
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
-    let old = sb.bypass(&main, "wts/old", "old");
-    sb.pass(&mut reg);
+    let old = sb.linked(&main, "wts/old", "old");
+    pass(&sb, &mut reg);
     assert_eq!(row_at(&reg, &repo, &old).coverage, Coverage::Missed);
     // The upgrade records the date; the next pass clears the old miss.
     reg.set_installed_at_once(now_s() + 3600).unwrap();
-    sb.pass(&mut reg);
+    pass(&sb, &mut reg);
     assert_eq!(row_at(&reg, &repo, &old).coverage, Coverage::Unmanaged);
 }
 
@@ -439,11 +361,11 @@ fn a_worktree_the_shim_made_is_managed_whatever_the_date_says() {
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
-    let through = sb.through_shim(&main, "wts/through", "through");
+    let through = through_shim(&sb, &main, "wts/through", "through");
     // A clock set far into the future at install: the date is later than everything.
     reg.set_installed_at_once(now_s() + 10 * 365 * 86_400)
         .unwrap();
-    sb.pass(&mut reg);
+    pass(&sb, &mut reg);
     assert_eq!(row_at(&reg, &repo, &through).coverage, Coverage::Managed);
 }
 
@@ -457,8 +379,8 @@ fn a_clock_set_back_after_install_does_not_hide_a_new_miss() {
     // The date was recorded long ago; "now" on the disk is much later than it, whatever
     // the clock reads today.
     reg.set_installed_at_once(1_000).unwrap();
-    let wt = sb.bypass(&main, "wts/wt", "wt");
-    sb.pass(&mut reg);
+    let wt = sb.linked(&main, "wts/wt", "wt");
+    pass(&sb, &mut reg);
     assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Missed);
 }
 
@@ -471,8 +393,8 @@ fn each_repository_has_its_own_cutoff_and_a_worktree_between_the_dates_is_legacy
     enabled(&ra);
     enabled(&rb);
     let (wa, wb) = (
-        sb.bypass(&ma, "wts/a1", "a1"),
-        sb.bypass(&mb, "wts/b1", "b1"),
+        sb.linked(&ma, "wts/a1", "a1"),
+        sb.linked(&mb, "wts/b1", "b1"),
     );
     // Installed an hour ago, so both worktrees are newer than the install. Repository A
     // was added before they were made; repository B only an hour from now.
@@ -480,7 +402,7 @@ fn each_repository_has_its_own_cutoff_and_a_worktree_between_the_dates_is_legacy
     set_enrolled(&mut reg, &ra, now_s() - 1800);
     set_enrolled(&mut reg, &rb, now_s() + 3600);
 
-    let changes = sb.pass(&mut reg);
+    let changes = pass(&sb, &mut reg);
 
     assert_eq!(row_at(&reg, &ra, &wa).coverage, Coverage::Missed);
     assert_eq!(row_at(&reg, &rb, &wb).coverage, Coverage::Unmanaged);
@@ -499,10 +421,10 @@ fn a_worktree_older_than_the_install_reads_before_install_whatever_the_repositor
     let main = sb.repo("a");
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
-    let wt = sb.bypass(&main, "wts/a1", "a1");
+    let wt = sb.linked(&main, "wts/a1", "a1");
     reg.set_installed_at_once(now_s() + 3600).unwrap();
     set_enrolled(&mut reg, &repo, now_s() + 7200);
-    let changes = sb.pass(&mut reg);
+    let changes = pass(&sb, &mut reg);
     assert_eq!(
         changes
             .iter()
@@ -521,10 +443,10 @@ fn an_enrollment_date_earlier_than_the_install_changes_nothing() {
     let main = sb.repo("a");
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
-    let wt = sb.bypass(&main, "wts/a1", "a1");
+    let wt = sb.linked(&main, "wts/a1", "a1");
     reg.set_installed_at_once(now_s() + 3600).unwrap();
     set_enrolled(&mut reg, &repo, 10);
-    sb.pass(&mut reg);
+    pass(&sb, &mut reg);
     assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Unmanaged);
 }
 
@@ -535,11 +457,11 @@ fn an_unknown_enrollment_date_leaves_the_install_date_alone() {
     let main = sb.repo("a");
     let repo = sb.enroll(&mut reg, &main);
     enabled(&repo);
-    let wt = sb.bypass(&main, "wts/a1", "a1");
+    let wt = sb.linked(&main, "wts/a1", "a1");
     reg.set_installed_at_once(now_s() - 3600).unwrap();
     // The date is forgotten (a v1 or rebuilt row).
     clear_enrolled(&mut reg, &repo);
-    sb.pass(&mut reg);
+    pass(&sb, &mut reg);
     assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Missed);
 }
 

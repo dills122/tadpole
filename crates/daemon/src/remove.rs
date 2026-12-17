@@ -1233,13 +1233,6 @@ mod tests {
         }
     }
 
-    /// The listing Git itself gives, to prove nothing was removed or pruned.
-    fn registered(fx: &Fx, repo: &Path, wt: &Path) -> bool {
-        fx.git(repo, &["worktree", "list", "--porcelain"])
-            .lines()
-            .any(|l| l.strip_prefix("worktree ").map(Path::new) == Some(wt))
-    }
-
     fn not_ready(outcome: &Outcome) -> &Classification {
         match outcome {
             Outcome::Refused(Refused::NotReady(c)) => c,
@@ -1302,7 +1295,7 @@ mod tests {
         let c = not_ready(&out);
         assert_eq!(c.protection, Some(Protection::Locked));
         assert!(c.reasons.contains(&Reason::Locked));
-        assert!(wt.join("feature.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("feature.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1347,7 +1340,7 @@ mod tests {
         let c = not_ready(&out);
         assert_eq!(c.group, Group::Current);
         assert!(c.reasons.contains(&Reason::InUse(Busy::RecentChange)));
-        assert!(wt.join("feature.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("feature.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1368,7 +1361,7 @@ mod tests {
         busy.store(true, Ordering::SeqCst);
         let out = r.remove(&rq, &confirm);
         assert_eq!(not_ready(&out).group, Group::Current);
-        assert!(wt.join("feature.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("feature.txt").exists() && fx.registered(&main, &wt));
 
         // Quiet again: removal is allowed, nothing sticky.
         busy.store(false, Ordering::SeqCst);
@@ -1446,20 +1439,6 @@ mod tests {
 
     // ---- local data that cannot be read (#568) -----------------------------------
 
-    /// A Git that runs `/usr/bin/git`, except for the `sh` `case` `arms` matched against
-    /// ` <args> ` first.
-    fn git_wrapper(fx: &Fx, arms: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let p = fx.root.join("git-wrapper");
-        fs::write(
-            &p,
-            format!("#!/bin/sh\ncase \" $* \" in\n{arms}\nesac\nexec /usr/bin/git \"$@\"\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-        p
-    }
-
     /// Previews and removes with `r` and a confirmation made while the worktree was
     /// ready: both refuse with every `unknown` reason, and nothing is deleted.
     fn assert_unknown_refuses(
@@ -1497,7 +1476,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(wt, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert!(wt.join("feature.txt").exists() && registered(fx, main, wt));
+        assert!(wt.join("feature.txt").exists() && fx.registered(main, wt));
     }
 
     #[test]
@@ -1506,10 +1485,7 @@ mod tests {
         let (main, wt) = fx.merged();
         let clk = clock();
         let confirm = ready_confirmation(&fx.remover(&clk), &req(&main, &wt));
-        let git = git_wrapper(
-            &fx,
-            "*\" status \"*) echo 'fatal: index unreadable' >&2; exit 128;;",
-        );
+        let git = fx.git_wrapper("*\" status \"*) echo 'fatal: index unreadable' >&2; exit 128;;");
         let r = fx.remover(&clk).with_git_program(&git);
         assert_unknown_refuses(
             &fx,
@@ -1543,10 +1519,8 @@ mod tests {
             }
         }
         let _restore = Searchable(wt.clone());
-        let git = git_wrapper(
-            &fx,
-            "*\" status \"*) /usr/bin/git \"$@\"; rc=$?; chmod 600 .; exit $rc;;",
-        );
+        let git =
+            fx.git_wrapper("*\" status \"*) /usr/bin/git \"$@\"; rc=$?; chmod 600 .; exit $rc;;");
         let r = fx.remover(&clk).with_git_program(&git);
         assert_unknown_refuses(&fx, &r, &main, &wt, &confirm, &[LocalItem::Submodules]);
     }
@@ -1557,7 +1531,7 @@ mod tests {
         let (main, wt) = fx.merged();
         let clk = clock();
         let confirm = ready_confirmation(&fx.remover(&clk), &req(&main, &wt));
-        let git = git_wrapper(&fx, "*\" --git-path \"*) exit 128;;");
+        let git = fx.git_wrapper("*\" --git-path \"*) exit 128;;");
         let r = fx.remover(&clk).with_git_program(&git);
         assert_unknown_refuses(&fx, &r, &main, &wt, &confirm, &[LocalItem::Conflicts]);
     }
@@ -1632,7 +1606,7 @@ mod tests {
                 .contains(&Reason::LocalData(LocalItem::Ignored)),
             "{out:?}"
         );
-        assert!(wt.exists() && registered(fx, main, wt));
+        assert!(wt.exists() && fx.registered(main, wt));
         preview
     }
 
@@ -1780,7 +1754,7 @@ mod tests {
         assert!(not_ready(&small.remove(&rq, &confirm))
             .reasons
             .contains(&Reason::LocalData(LocalItem::Ignored)));
-        assert!(wt.join("build/deep/f0").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("build/deep/f0").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1867,7 +1841,7 @@ mod tests {
         assert_eq!(preview.classification.group, Group::ReadyToRemove);
         assert_eq!(preview.at_risk.ignored.total, 5);
         assert!(matches!(confirm_and_remove(&r, &rq), Outcome::Removed(_)));
-        assert!(!wt.exists() && !registered(&fx, &main, &wt));
+        assert!(!wt.exists() && !fx.registered(&main, &wt));
     }
 
     /// #573 D27: a `CACHEDIR.TAG` or `pyvenv.cfg` that is a folder, not a file, does not mark
@@ -2048,7 +2022,7 @@ mod tests {
         assert_eq!(c.group, Group::Unknown);
         assert!(c.reasons.contains(&Reason::DirectoryMissing));
         // Git still lists it: nothing pruned it.
-        assert!(registered(&fx, &main, &wt));
+        assert!(fx.registered(&main, &wt));
     }
 
     // ---- withdrawn: ready, but not what was confirmed --------------------------
@@ -2119,7 +2093,7 @@ mod tests {
         let r = fx.remover(&clk);
         let err = r.git_remove(&main, &wt).unwrap_err();
         assert!(!err.is_empty());
-        assert!(wt.join("late.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("late.txt").exists() && fx.registered(&main, &wt));
     }
 
     // ---- the removal journal (issue #373) --------------------------------------
@@ -2172,7 +2146,7 @@ mod tests {
         let confirm = ready_confirmation(&r, &rq);
         fs::write(wt.join("late.txt"), "arrived after the preview\n").unwrap();
         assert!(!matches!(r.remove(&rq, &confirm), Outcome::Removed(_)));
-        assert!(wt.exists() && registered(&fx, &main, &wt));
+        assert!(wt.exists() && fx.registered(&main, &wt));
         assert!(removal_journal(&main).is_empty());
     }
 
@@ -2194,7 +2168,7 @@ mod tests {
             }
             other => panic!("expected NotJournaled, got {other:?}"),
         }
-        assert!(wt.exists() && registered(&fx, &main, &wt));
+        assert!(wt.exists() && fx.registered(&main, &wt));
     }
 
     /// Issue #528: a read-only folder inside an ignored one. Plain Git deletes what it can,
@@ -2214,7 +2188,7 @@ mod tests {
         fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
 
         // Plain Git's own answer: the registration is gone, the folder is not.
-        assert!(!registered(&fx, &main, &wt));
+        assert!(!fx.registered(&main, &wt));
         assert!(ro.join("f").exists());
         assert_eq!(
             out,
@@ -2255,7 +2229,7 @@ mod tests {
         assert_eq!(preview.branch.as_deref(), Some("refs/heads/feat"));
         assert_eq!(preview.at_risk.ignored.shown, [PathBuf::from("target/")]);
         // The preview is read-only.
-        assert!(wt.join("target/out").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("target/out").exists() && fx.registered(&main, &wt));
 
         let confirm = Confirmation::from_preview(&preview).unwrap();
         let out = r.remove(&rq, &confirm);
@@ -2268,7 +2242,7 @@ mod tests {
             })
         );
         assert!(!wt.exists(), "directory is gone");
-        assert!(!registered(&fx, &main, &wt));
+        assert!(!fx.registered(&main, &wt));
         assert_eq!(fx.git(&main, &["rev-parse", "refs/heads/feat"]), branch_tip);
         assert_eq!(fx.git(&main, &["rev-parse", "main"]), main_tip);
         assert!(main.join("README").exists() && main.join("feature.txt").exists());
@@ -2369,14 +2343,14 @@ mod tests {
         assert_ne!(preview.classification.group, Group::ReadyToRemove);
         assert!(preview.clean_settled && preview.removable(), "{preview:?}");
         assert!(
-            wt.exists() && registered(&fx, &main, &wt),
+            wt.exists() && fx.registered(&main, &wt),
             "preview is read-only"
         );
 
         let confirm = Confirmation::from_preview(&preview).expect("confirmable");
         let out = r.remove(&rq, &confirm);
         assert!(matches!(out, Outcome::Removed(_)), "{out:?}");
-        assert!(!wt.exists() && !registered(&fx, &main, &wt));
+        assert!(!wt.exists() && !fx.registered(&main, &wt));
         assert_eq!(
             fx.git(&main, &["rev-parse", "--verify", "refs/heads/fresh"]),
             fx.git(&main, &["rev-parse", "main"]),
@@ -2418,7 +2392,7 @@ mod tests {
             r.remove(&rq, &forged),
             Outcome::Refused(Refused::NotReady(_))
         ));
-        assert!(wt.exists() && registered(&fx, &main, &wt));
+        assert!(wt.exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -2443,7 +2417,7 @@ mod tests {
         let r = exception(&fx, &clk, &probe);
         assert!(!r.preview(&rq).unwrap().removable());
         assert_eq!(probe.policies(), [IdlePolicy::Strict]);
-        assert!(wt.exists() && registered(&fx, &main, &wt));
+        assert!(wt.exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -2474,7 +2448,7 @@ mod tests {
             !preview.removable() && !preview.clean_settled,
             "{preview:?}"
         );
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -2539,7 +2513,7 @@ mod tests {
         assert!(!r.preview(&rq).unwrap().removable());
         fx.git(&main, &["worktree", "unlock", wt.to_str().unwrap()]);
         assert!(!r.preview(&recent(&main, &main)).unwrap().removable());
-        assert!(wt.join("x.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("x.txt").exists() && fx.registered(&main, &wt));
     }
 
     /// Audit A F4 (M1): each of these drops out of the "clean" list in
@@ -2574,7 +2548,7 @@ mod tests {
             r.remove(&rq, &confirm),
             Outcome::Refused(Refused::NotReady(_))
         ));
-        assert!(wt.join("vendor/dep/only-here.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("vendor/dep/only-here.txt").exists() && fx.registered(&main, &wt));
         fs::remove_dir_all(wt.join("vendor")).unwrap();
         assert!(r.preview(&rq).unwrap().removable());
 
@@ -2599,7 +2573,7 @@ mod tests {
         assert!(!p.clean_settled && !p.removable(), "{p:?}");
         fs::remove_file(&merge_head).unwrap();
         assert!(r.preview(&rq).unwrap().removable());
-        assert!(registered(&fx, &main, &wt));
+        assert!(fx.registered(&main, &wt));
     }
 
     #[test]
@@ -2618,7 +2592,7 @@ mod tests {
             matches!(out, Outcome::Refused(Refused::NotReady(_))),
             "{out:?}"
         );
-        assert!(wt.join("late.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("late.txt").exists() && fx.registered(&main, &wt));
         fs::remove_file(wt.join("late.txt")).unwrap();
 
         fx.commit_file(&wt, "more.txt", "more\n");
@@ -2626,7 +2600,7 @@ mod tests {
             r.remove(&rq, &confirm),
             Outcome::Withdrawn(vec![Changed::Head])
         );
-        assert!(wt.join("more.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("more.txt").exists() && fx.registered(&main, &wt));
     }
 
     // ---- #573: fingerprints, policies, truthful results and the ignored walk ----
@@ -2647,7 +2621,7 @@ mod tests {
             r.remove(&rq, &confirm),
             Outcome::Withdrawn(vec![Changed::Branch])
         );
-        assert!(wt.join("feature.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("feature.txt").exists() && fx.registered(&main, &wt));
     }
 
     /// #573 D18: the second, relaxed idle question belongs to the clean-settled exception's
@@ -2694,7 +2668,7 @@ mod tests {
         let fx = Fx::new();
         let (main, wt) = fx.merged();
         let clk = clock();
-        let git = git_wrapper(&fx, "*\" worktree remove \"*) exit 0;;");
+        let git = fx.git_wrapper("*\" worktree remove \"*) exit 0;;");
         let r = fx.remover(&clk).with_git_program(&git);
         let rq = req(&main, &wt);
         let confirm = ready_confirmation(&r, &rq);
@@ -2708,7 +2682,7 @@ mod tests {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
-        assert!(wt.join("feature.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("feature.txt").exists() && fx.registered(&main, &wt));
     }
 
     /// A walk over `wt` with one ignored entry and the stock budget.

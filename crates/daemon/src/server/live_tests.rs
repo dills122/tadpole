@@ -56,19 +56,8 @@ fn spool_line(id: &str, kind: &str, at: i64, label: Option<&str>, extra: &str) -
 
 fn live_server(sb: &Sandbox, config: live::LiveConfig) -> Server {
     let server = sb.server();
-    server.start_live(config, sb.git());
+    server.start_live(config, sb.scrubbed_git());
     server
-}
-
-/// A live subscriber to `topics`. Keep the `Conn` alive while the events are expected.
-fn subscribe_live(server: &Server, topics: Value) -> (Conn, std::sync::mpsc::Receiver<String>) {
-    let (conn, rx) = server.connect();
-    let out = server.handle_line(
-        &conn,
-        &req(1, "events.subscribe", json!({"topics": topics})),
-    );
-    server.activate(&out);
-    (conn, rx)
 }
 
 #[test]
@@ -111,7 +100,7 @@ fn a_worktree_with_the_creation_marker_reports_managed() {
         .as_str()
         .unwrap()
         .to_owned();
-    let (_conn, rx) = subscribe_live(&server, json!(["worktrees"]));
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
 
     // What the clone backend leaves when a creation finishes (reconcile.rs MANAGED_MARKER).
     let admin = main.join(".git/worktrees/made");
@@ -262,8 +251,8 @@ fn inspect_and_the_list_both_ask_git_for_the_merge_status() {
     let same = sb.linked(&main, "wts/same", "same");
     let ahead = sb.linked(&main, "wts/ahead", "ahead");
     std::fs::write(ahead.join("new.txt"), "work\n").unwrap();
-    sb.run(&ahead, &["add", "-A"]);
-    sb.run(&ahead, &["commit", "-q", "-m", "work"]);
+    sb.git(&ahead, &["add", "-A"]);
+    sb.git(&ahead, &["commit", "-q", "-m", "work"]);
     let server = sb.server();
     let id = enroll(&server, &main);
 
@@ -332,15 +321,9 @@ fn the_daemons_managed_agrees_with_the_clone_backends_inspect() {
     let server = live_server(&sb, manual());
     let id = enroll(&server, &main);
 
-    let backend =
-        CloneBackend::new(Arc::new(PathRepoResolver::with_git(sb.git()))).with_git(sb.git());
-    let head = {
-        let out = Command::new("/usr/bin/git")
-            .args(["-C", s(&main), "rev-parse", "HEAD"])
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    };
+    let backend = CloneBackend::new(Arc::new(PathRepoResolver::with_git(sb.scrubbed_git())))
+        .with_git(sb.scrubbed_git());
+    let head = sb.git(&main, &["rev-parse", "HEAD"]);
     let made = sb.root.join("wts/cloned");
     let outcome = backend
         .create(
@@ -392,8 +375,8 @@ fn inspect_does_not_present_a_stale_commits_merge_status_as_current() {
 
     // A commit lands after the last pass; no hint is raised for commits.
     std::fs::write(wt.join("new.txt"), "work\n").unwrap();
-    sb.run(&wt, &["add", "-A"]);
-    sb.run(&wt, &["commit", "-q", "-m", "work"]);
+    sb.git(&wt, &["add", "-A"]);
+    sb.git(&wt, &["commit", "-q", "-m", "work"]);
     let after = merge_of();
     assert_eq!(after["state"], "unknown", "{after}");
     assert_eq!(after["checked_at"], Value::Null);
@@ -401,7 +384,7 @@ fn inspect_does_not_present_a_stale_commits_merge_status_as_current() {
 
     // Once the registry has caught up, the real answer is given.
     {
-        let rec = Reconciler::new(sb.git());
+        let rec = Reconciler::new(sb.scrubbed_git());
         let hint = [crate::reconcile::Hint::Repo(RepoId::new(id.clone()))];
         rec.pass(&server.registry, Some(&hint)).unwrap();
     }
@@ -460,8 +443,8 @@ fn a_worktrees_subscriber_sees_git_derived_updates_and_removals() {
 
     // A commit moves the worktree's HEAD: no spool event, no coverage change.
     std::fs::write(wt.join("n.txt"), "x\n").unwrap();
-    sb.run(&wt, &["add", "-A"]);
-    sb.run(&wt, &["commit", "-q", "-m", "n"]);
+    sb.git(&wt, &["add", "-A"]);
+    sb.git(&wt, &["commit", "-q", "-m", "n"]);
     server.reconcile_now();
     let ev = find_event(&sent_so_far(&rx), "an update for the moved HEAD", |n| {
         from_the_pass(n) && n["params"]["worktree_id"] == wid
@@ -495,7 +478,7 @@ fn a_worktrees_subscriber_sees_git_derived_updates_and_removals() {
     );
 
     // `git worktree remove` takes the row away: a removal names the worktree.
-    sb.run(&main, &["worktree", "remove", "--force", s(&wt)]);
+    sb.git(&main, &["worktree", "remove", "--force", s(&wt)]);
     server.reconcile_now();
     let removed = find_event(&sent_so_far(&rx), "a removal", |n| {
         n["method"] == "events.worktreeChanged" && n["params"]["change"] == "removed"
@@ -526,7 +509,7 @@ fn a_moved_worktree_is_announced_so_a_worktrees_subscriber_refetches_its_path() 
     // Same admin directory, so the same id; only the path differs. HEAD, presence and
     // coverage stay as they were.
     let after = sb.root.join("wts/after");
-    sb.run(&main, &["worktree", "move", s(&wt), s(&after)]);
+    sb.git(&main, &["worktree", "move", s(&wt), s(&after)]);
     // A move is announced as `presence` (see `changed_fields`), and the row is committed to
     // the registry before the event goes out. The pass has ended when `reconcile_now`
     // returns, so its events are all there; the space scan's own (`["space"]`) are not the
@@ -587,12 +570,12 @@ fn the_running_daemon_reports_existing_worktrees_and_keeps_the_report_current() 
 
     // A state change (Git locks it) is picked up by the next pass, with no hint from us
     // beyond the periodic pass.
-    sb.run(&main, &["worktree", "lock", wt.to_str().unwrap()]);
+    sb.git(&main, &["worktree", "lock", wt.to_str().unwrap()]);
     server.reconcile_now();
     let entry = adoption_entry(&server, &wt).unwrap();
     assert_eq!(entry["reasons"], json!(["ReshareOff", "Locked"]));
     assert_eq!(entry["candidate"], false);
-    sb.run(&main, &["worktree", "unlock", wt.to_str().unwrap()]);
+    sb.git(&main, &["worktree", "unlock", wt.to_str().unwrap()]);
 
     // Pause, then resume.
     ok(&server, "repos.pause", json!({"repo_id": id}));
@@ -635,7 +618,7 @@ fn an_unchanged_pass_announces_no_worktree_change() {
     let _id = enroll(&server, &main);
     // Settle the first pass over the enrolled repository so its snapshot exists.
     server.reconcile_now();
-    let (_conn, rx) = subscribe_live(&server, json!(["worktrees"]));
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
 
     // Two passes with nothing changed between them: the second announces nothing.
     server.reconcile_now();
@@ -666,7 +649,7 @@ fn the_first_pass_after_restart_announces_a_removal_made_before_it() {
     drop(server);
 
     // While no daemon runs, the worktree leaves Git; the registry still holds its row.
-    sb.run(&main, &["worktree", "remove", "--force", s(&wt)]);
+    sb.git(&main, &["worktree", "remove", "--force", s(&wt)]);
     {
         let reg = sb.registry();
         assert!(
@@ -680,8 +663,8 @@ fn the_first_pass_after_restart_announces_a_removal_made_before_it() {
 
     // Subscribe before the live loops start, so the first pass's event is heard.
     let server = sb.server();
-    let (_conn, rx) = subscribe_live(&server, json!(["worktrees"]));
-    server.start_live(manual(), sb.git());
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+    server.start_live(manual(), sb.scrubbed_git());
     server.reconcile_now();
     let removed = find_event(
         &sent_so_far(&rx),
@@ -702,7 +685,7 @@ fn added_events_are_sent_in_ascending_worktree_id_order() {
     let server = live_server(&sb, manual());
     let _id = enroll(&server, &main);
     server.reconcile_now();
-    let (_conn, rx) = subscribe_live(&server, json!(["worktrees"]));
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
 
     // Eight rows make an accidental ascending HashMap iteration order negligible
     // (1/8!): removing `added.sort()` fails the order check almost surely.
@@ -733,9 +716,9 @@ fn removing_a_worktree_publishes_repo_changed() {
     let server = live_server(&sb, manual());
     let id = enroll(&server, &main);
     server.reconcile_now();
-    let (_conn, rx) = subscribe_live(&server, json!(["repos"]));
+    let (_conn, rx) = subscribe(&server, json!(["repos"]));
 
-    sb.run(&main, &["worktree", "remove", "--force", s(&wt)]);
+    sb.git(&main, &["worktree", "remove", "--force", s(&wt)]);
     server.reconcile_now();
     let changed = find_event(&sent_so_far(&rx), "events.repoChanged for the repo", |n| {
         n["method"] == "events.repoChanged" && n["params"]["repo_id"] == id

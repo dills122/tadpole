@@ -10,92 +10,33 @@ use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use tadpole_core::git::Git;
-use tadpole_core::types::{Capability, Support, VolumeId};
+use tadpole_core::types::VolumeId;
 
-use crate::enroll::{EnrollOutcome, Enroller};
 use crate::reconcile::Reconciler;
-use crate::registry::{Management, RepoRecord};
+use crate::registry::Management;
+use crate::testsupport::Sandbox;
 
 // ---- helpers --------------------------------------------------------------
 
-struct Sandbox {
-    root: PathBuf,
-    _dir: tempfile::TempDir,
+/// A repository with an ignored directory and a second tracked file.
+fn repo_with_ignored(sb: &Sandbox, rel: &str) -> PathBuf {
+    let dir = sb.root.join(rel);
+    fs::create_dir_all(&dir).unwrap();
+    sb.git(&dir, &["init", "-q", "-b", "main"]);
+    fs::write(dir.join(".gitignore"), "ignored/\n").unwrap();
+    fs::write(dir.join("README"), "hello\n").unwrap();
+    fs::write(dir.join("tracked.txt"), "one\n").unwrap();
+    sb.git(&dir, &["add", "-A"]);
+    sb.git(&dir, &["commit", "-q", "-m", "first"]);
+    dir
 }
 
-impl Sandbox {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        fs::create_dir_all(root.join("home")).unwrap();
-        fs::create_dir_all(root.join("db")).unwrap();
-        Sandbox { root, _dir: dir }
-    }
-
-    fn git(&self) -> Git {
-        Git::new().scrubbed(self.root.join("home"))
-    }
-
-    fn registry(&self) -> Registry {
-        Registry::open(&self.root.join("db/registry.db")).unwrap()
-    }
-
-    fn run(&self, cwd: &Path, args: &[&str]) -> String {
-        crate::testsupport::git(self.root.join("home"), cwd, args)
-    }
-
-    fn repo(&self, rel: &str) -> PathBuf {
-        let dir = self.root.join(rel);
-        fs::create_dir_all(&dir).unwrap();
-        self.run(&dir, &["init", "-q", "-b", "main"]);
-        fs::write(dir.join(".gitignore"), "ignored/\n").unwrap();
-        fs::write(dir.join("README"), "hello\n").unwrap();
-        fs::write(dir.join("tracked.txt"), "one\n").unwrap();
-        self.run(&dir, &["add", "-A"]);
-        self.run(&dir, &["commit", "-q", "-m", "first"]);
-        dir
-    }
-
-    /// A linked worktree made by plain Git, so it predates (or bypasses) the service.
-    fn existing(&self, repo: &Path, rel: &str, branch: &str) -> PathBuf {
-        let at = self.root.join(rel);
-        self.run(
-            repo,
-            &["worktree", "add", "-q", "-b", branch, at.to_str().unwrap()],
-        );
-        at
-    }
-
-    fn enroller(&self) -> Enroller {
-        Enroller::with_probe(
-            self.git(),
-            Box::new(|p| {
-                Ok(Capability {
-                    volume: VolumeId(fs::metadata(p).unwrap().dev()),
-                    support: Support::Supported,
-                })
-            }),
-        )
-    }
-
-    fn enroll(&self, reg: &mut Registry, path: &Path) -> RepoRecord {
-        let repo = match self.enroller().enroll(reg, path).expect("enroll") {
-            EnrollOutcome::Enrolled { repo, .. } | EnrollOutcome::AlreadyEnrolled { repo, .. } => {
-                repo
-            }
-            other => panic!("unexpected {other:?}"),
-        };
-        // The server's enroll handler writes this marker; the shim reads it.
-        crate::marker::write(&repo.common_dir, crate::marker::Marker::Enabled).unwrap();
-        repo
-    }
-
-    /// Reconcile, then record coverage from what the pass saw: the daemon's own order.
-    fn pass(&self, reg: &mut Registry) {
-        let report = Reconciler::new(self.git()).reconcile_all(reg).unwrap();
-        crate::coverage::apply_pass(reg, &report).unwrap();
-    }
+/// Reconcile, then record coverage from what the pass saw: the daemon's own order.
+fn pass(sb: &Sandbox, reg: &mut Registry) {
+    let report = Reconciler::new(sb.scrubbed_git())
+        .reconcile_all(reg)
+        .unwrap();
+    crate::coverage::apply_pass(reg, &report).unwrap();
 }
 
 fn finding_at<'a>(all: &'a [Finding], path: &Path) -> &'a Finding {
@@ -142,7 +83,7 @@ fn snapshot(root: &Path) -> Vec<String> {
 /// A worktree with every kind of content S9 names: staged, unstaged, ignored, untracked.
 fn make_dirty(sb: &Sandbox, wt: &Path) {
     fs::write(wt.join("staged.txt"), "staged\n").unwrap();
-    sb.run(wt, &["add", "staged.txt"]);
+    sb.git(wt, &["add", "staged.txt"]);
     fs::write(wt.join("tracked.txt"), "one\nunstaged edit\n").unwrap();
     fs::create_dir_all(wt.join("ignored")).unwrap();
     fs::write(wt.join("ignored/build.o"), "ignored bytes\n").unwrap();
@@ -154,11 +95,11 @@ fn make_dirty(sb: &Sandbox, wt: &Path) {
 #[test]
 fn an_existing_worktree_is_reported_missed_and_blocked_by_reshare_off() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt-existing", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt-existing", "feature");
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
 
     let all = detect(&reg).unwrap();
     // Only the linked worktree; the main checkout is never an adoption candidate.
@@ -174,15 +115,15 @@ fn an_existing_worktree_is_reported_missed_and_blocked_by_reshare_off() {
 #[test]
 fn a_worktree_that_cannot_be_shared_says_why() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let locked = sb.existing(&repo, "wt-locked", "locked");
-    let missing = sb.existing(&repo, "wt-missing", "missing");
-    sb.run(&repo, &["worktree", "lock", locked.to_str().unwrap()]);
+    let repo = repo_with_ignored(&sb, "repo");
+    let locked = sb.linked(&repo, "wt-locked", "locked");
+    let missing = sb.linked(&repo, "wt-missing", "missing");
+    sb.git(&repo, &["worktree", "lock", locked.to_str().unwrap()]);
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     fs::remove_dir_all(&missing).unwrap();
-    sb.pass(&mut reg);
+    pass(&sb, &mut reg);
 
     let all = detect(&reg).unwrap();
     let l = finding_at(&all, &locked);
@@ -194,18 +135,18 @@ fn a_worktree_that_cannot_be_shared_says_why() {
     // The directory is still gone and the lock is still there: nothing was repaired.
     assert!(!missing.exists());
     assert!(sb
-        .run(&repo, &["worktree", "list", "--porcelain"])
+        .git(&repo, &["worktree", "list", "--porcelain"])
         .contains("locked"));
 }
 
 #[test]
 fn a_worktree_on_another_volume_is_not_a_candidate() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     let mut reg = sb.registry();
-    let rec = sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    let rec = sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     // Pretend the repository lives on a different device than the worktree.
     let mut moved = rec.clone();
     moved.volume = VolumeId(rec.volume.0 + 1);
@@ -220,11 +161,11 @@ fn a_worktree_on_another_volume_is_not_a_candidate() {
 #[test]
 fn a_paused_repository_is_reported_and_not_a_candidate() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     let mut reg = sb.registry();
-    let rec = sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    let rec = sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     sb.enroller().pause(&mut reg, &rec.id).unwrap();
     assert_eq!(
         reg.repo(&rec.id).unwrap().unwrap().management,
@@ -242,16 +183,16 @@ fn an_unmanaged_worktree_in_an_enabled_repository_is_not_a_candidate() {
     // Made while the repository was paused, then the repository resumed: coverage is
     // Unmanaged (sticky). The service was not meant to manage it, so nothing is claimed.
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
+    let repo = repo_with_ignored(&sb, "repo");
     let mut reg = sb.registry();
-    let rec = sb.enroll(&mut reg, &repo);
+    let rec = sb.enroll_enabled(&mut reg, &repo);
     sb.enroller().pause(&mut reg, &rec.id).unwrap();
     crate::marker::write(&rec.common_dir, crate::marker::Marker::Paused).unwrap();
-    let wt = sb.existing(&repo, "wt", "feature");
-    sb.pass(&mut reg);
+    let wt = sb.linked(&repo, "wt", "feature");
+    pass(&sb, &mut reg);
     sb.enroller().resume(&mut reg, &rec.id).unwrap();
     crate::marker::write(&rec.common_dir, crate::marker::Marker::Enabled).unwrap();
-    sb.pass(&mut reg);
+    pass(&sb, &mut reg);
 
     let all = detect(&reg).unwrap();
     let f = finding_at(&all, &wt);
@@ -263,12 +204,12 @@ fn an_unmanaged_worktree_in_an_enabled_repository_is_not_a_candidate() {
 #[test]
 fn a_worktree_path_that_is_a_symlink_or_not_a_directory_is_not_a_candidate() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let linked = sb.existing(&repo, "wt-link", "one");
-    let file = sb.existing(&repo, "wt-file", "two");
+    let repo = repo_with_ignored(&sb, "repo");
+    let linked = sb.linked(&repo, "wt-link", "one");
+    let file = sb.linked(&repo, "wt-file", "two");
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     // Swap the directories behind the registry's back; no reconcile runs after this.
     let elsewhere = sb.root.join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
@@ -288,12 +229,14 @@ fn a_worktree_path_that_is_a_symlink_or_not_a_directory_is_not_a_candidate() {
 #[test]
 fn a_worktree_not_yet_classified_says_so_and_is_not_a_candidate() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
+    sb.enroll_enabled(&mut reg, &repo);
     // Reconcile without applying coverage: the row exists, coverage is not decided.
-    Reconciler::new(sb.git()).reconcile_all(&mut reg).unwrap();
+    Reconciler::new(sb.scrubbed_git())
+        .reconcile_all(&mut reg)
+        .unwrap();
 
     let all = detect(&reg).unwrap();
     let f = finding_at(&all, &wt);
@@ -306,22 +249,22 @@ fn a_worktree_not_yet_classified_says_so_and_is_not_a_candidate() {
 fn a_worktree_made_through_the_service_is_not_listed() {
     // A Managed row is not an "existing worktree to adopt"; only found-later ones are.
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
+    let repo = repo_with_ignored(&sb, "repo");
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     assert!(detect(&reg).unwrap().is_empty());
 }
 
 #[test]
 fn detecting_changes_nothing_on_disk_with_a_writer_holding_a_file_open() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     make_dirty(&sb, &wt);
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
 
     // A writer holds a tracked file open and has unflushed-looking activity.
     let mut writer = File::options()
@@ -332,7 +275,7 @@ fn detecting_changes_nothing_on_disk_with_a_writer_holding_a_file_open() {
 
     // Git may refresh the index when it reads status, so read it before the snapshot and
     // after the comparison, never in between.
-    let before_status = sb.run(&wt, &["status", "--porcelain=v2", "--ignored"]);
+    let before_status = sb.git(&wt, &["status", "--porcelain=v2", "--ignored"]);
     let before_wt = snapshot(&wt);
     let before_repo = snapshot(&repo);
 
@@ -344,7 +287,7 @@ fn detecting_changes_nothing_on_disk_with_a_writer_holding_a_file_open() {
     assert_eq!(snapshot(&wt), before_wt, "worktree changed");
     assert_eq!(snapshot(&repo), before_repo, "repository changed");
     assert_eq!(
-        sb.run(&wt, &["status", "--porcelain=v2", "--ignored"]),
+        sb.git(&wt, &["status", "--porcelain=v2", "--ignored"]),
         before_status
     );
     // The held writer is not an input to the report and not an obstacle to it.
@@ -357,12 +300,12 @@ fn detecting_changes_nothing_on_disk_with_a_writer_holding_a_file_open() {
 #[test]
 fn staged_unstaged_ignored_and_untracked_content_is_identical_after_detecting() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     make_dirty(&sb, &wt);
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
 
     let read = |p: &str| fs::read(wt.join(p)).unwrap();
     let observe = || {
@@ -371,10 +314,10 @@ fn staged_unstaged_ignored_and_untracked_content_is_identical_after_detecting() 
             read("tracked.txt"),
             read("ignored/build.o"),
             read("untracked.txt"),
-            sb.run(&wt, &["diff", "--cached", "--stat"]),
-            sb.run(&wt, &["diff", "--stat"]),
-            sb.run(&wt, &["ls-files", "--others", "--exclude-standard"]),
-            sb.run(
+            sb.git(&wt, &["diff", "--cached", "--stat"]),
+            sb.git(&wt, &["diff", "--stat"]),
+            sb.git(&wt, &["ls-files", "--others", "--exclude-standard"]),
+            sb.git(
                 &wt,
                 &["ls-files", "--others", "--ignored", "--exclude-standard"],
             ),
@@ -394,11 +337,11 @@ fn staged_unstaged_ignored_and_untracked_content_is_identical_after_detecting() 
 #[test]
 fn the_registry_is_not_written_by_detecting() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    sb.linked(&repo, "wt", "feature");
     let mut reg = sb.registry();
-    let rec = sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    let rec = sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     let before = reg.snapshot().unwrap();
     let pending = reg.pending_adoptions(&rec.id).unwrap();
 
@@ -412,11 +355,11 @@ fn the_registry_is_not_written_by_detecting() {
 #[test]
 fn refresh_is_quiet_when_nothing_changed_and_reports_what_changed() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let first = sb.existing(&repo, "wt1", "one");
+    let repo = repo_with_ignored(&sb, "repo");
+    let first = sb.linked(&repo, "wt1", "one");
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
 
     let mut adopter = Adopter::new();
     let d = adopter.refresh(&reg).unwrap();
@@ -426,7 +369,7 @@ fn refresh_is_quiet_when_nothing_changed_and_reports_what_changed() {
     assert_eq!(adopter.refresh(&reg).unwrap(), Delta::default());
 
     // A state change (the worktree is locked) is picked up on the next refresh.
-    sb.run(&repo, &["worktree", "lock", first.to_str().unwrap()]);
+    sb.git(&repo, &["worktree", "lock", first.to_str().unwrap()]);
     let d = adopter.refresh(&reg).unwrap();
     assert_eq!(d.changed.len(), 1, "{d:?}");
     assert_eq!(
@@ -435,16 +378,16 @@ fn refresh_is_quiet_when_nothing_changed_and_reports_what_changed() {
     );
 
     // A new existing worktree appears after a reconcile pass.
-    let second = sb.existing(&repo, "wt2", "two");
-    sb.pass(&mut reg);
+    let second = sb.linked(&repo, "wt2", "two");
+    pass(&sb, &mut reg);
     let d = adopter.refresh(&reg).unwrap();
     assert_eq!(d.added.len(), 1, "{d:?}");
     assert!(finding_at(&adopter.findings(), &second).candidate);
 
     // One goes away from Git's list and the registry: reported as gone.
-    sb.run(&repo, &["worktree", "unlock", first.to_str().unwrap()]);
-    sb.run(&repo, &["worktree", "remove", first.to_str().unwrap()]);
-    sb.pass(&mut reg);
+    sb.git(&repo, &["worktree", "unlock", first.to_str().unwrap()]);
+    sb.git(&repo, &["worktree", "remove", first.to_str().unwrap()]);
+    pass(&sb, &mut reg);
     let d = adopter.refresh(&reg).unwrap();
     assert_eq!(d.gone.len(), 1, "{d:?}");
 }
@@ -452,13 +395,13 @@ fn refresh_is_quiet_when_nothing_changed_and_reports_what_changed() {
 #[test]
 fn a_restart_repeats_the_same_answer() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    sb.existing(&repo, "wt1", "one");
-    let locked = sb.existing(&repo, "wt2", "two");
-    sb.run(&repo, &["worktree", "lock", locked.to_str().unwrap()]);
+    let repo = repo_with_ignored(&sb, "repo");
+    sb.linked(&repo, "wt1", "one");
+    let locked = sb.linked(&repo, "wt2", "two");
+    sb.git(&repo, &["worktree", "lock", locked.to_str().unwrap()]);
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
 
     let mut a = Adopter::new();
     a.refresh(&reg).unwrap();
@@ -478,11 +421,11 @@ fn a_restart_repeats_the_same_answer() {
 #[test]
 fn the_value_names_each_reason_in_words() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     let mut a = Adopter::new();
     a.refresh(&reg).unwrap();
 
@@ -503,11 +446,11 @@ fn the_value_names_each_reason_in_words() {
 #[test]
 fn a_worktree_of_an_unavailable_repository_is_not_a_candidate() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     let mut reg = sb.registry();
-    let rec = sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    let rec = sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
 
     for availability in [Availability::Moved, Availability::VolumeOffline] {
         let mut changed = rec.clone();
@@ -528,11 +471,11 @@ fn a_worktree_of_an_unavailable_repository_is_not_a_candidate() {
 #[test]
 fn a_pending_worktree_is_not_listed_as_existing_to_adopt() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     let mut reg = sb.registry();
-    let rec = sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    let rec = sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     let row = reg
         .worktrees(&rec.id)
         .unwrap()
@@ -560,11 +503,11 @@ fn a_pending_worktree_is_not_listed_as_existing_to_adopt() {
 #[test]
 fn an_offline_or_unknown_presence_is_unreadable_not_missing() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     let mut reg = sb.registry();
-    let rec = sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    let rec = sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     let mut row = reg
         .worktrees(&rec.id)
         .unwrap()
@@ -596,11 +539,11 @@ fn an_offline_or_unknown_presence_is_unreadable_not_missing() {
 #[test]
 fn a_present_row_whose_directory_vanished_is_not_present() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     // Delete the directory behind the registry's back; no reconcile runs after this, so
     // the row still says Present and only detect's stat can see it is gone.
     fs::remove_dir_all(&wt).unwrap();
@@ -614,11 +557,11 @@ fn a_present_row_whose_directory_vanished_is_not_present() {
 #[test]
 fn an_admin_id_that_is_not_a_single_component_is_unreadable() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     let mut reg = sb.registry();
-    let rec = sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    let rec = sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     let row = reg
         .worktrees(&rec.id)
         .unwrap()
@@ -652,13 +595,13 @@ fn an_admin_id_that_is_not_a_single_component_is_unreadable() {
 #[test]
 fn the_summary_counts_only_candidates() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let plain = sb.existing(&repo, "wt-plain", "plain");
-    let locked = sb.existing(&repo, "wt-locked", "locked");
-    sb.run(&repo, &["worktree", "lock", locked.to_str().unwrap()]);
+    let repo = repo_with_ignored(&sb, "repo");
+    let plain = sb.linked(&repo, "wt-plain", "plain");
+    let locked = sb.linked(&repo, "wt-locked", "locked");
+    sb.git(&repo, &["worktree", "lock", locked.to_str().unwrap()]);
     let mut reg = sb.registry();
-    sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
 
     let mut a = Adopter::new();
     a.refresh(&reg).unwrap();
@@ -673,11 +616,11 @@ fn the_summary_counts_only_candidates() {
 #[test]
 fn an_admin_directory_that_cannot_be_stat_ed_is_unreadable() {
     let sb = Sandbox::new();
-    let repo = sb.repo("repo");
-    let wt = sb.existing(&repo, "wt", "feature");
+    let repo = repo_with_ignored(&sb, "repo");
+    let wt = sb.linked(&repo, "wt", "feature");
     let mut reg = sb.registry();
-    let rec = sb.enroll(&mut reg, &repo);
-    sb.pass(&mut reg);
+    let rec = sb.enroll_enabled(&mut reg, &repo);
+    pass(&sb, &mut reg);
     let row = reg
         .worktrees(&rec.id)
         .unwrap()

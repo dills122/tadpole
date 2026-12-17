@@ -8,15 +8,12 @@ use tadpole_core::types::{BackendId, VolumeId};
 
 use crate::registry::{Availability, Management, RepoRecord};
 
+use super::testkit::{req, schema};
+
 // ---- helpers --------------------------------------------------------------
 
 fn golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/golden")
-}
-
-fn schema() -> Value {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/schema.json");
-    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
 }
 
 fn validator(root: &Value, sub: Value) -> jsonschema::Validator {
@@ -58,11 +55,6 @@ fn seeded(dir: &Path, queue: usize) -> Server {
     reg.set_repo_setting(&RepoId::new("repo_d4e5f6"), "inactivity_days", &json!(14))
         .unwrap();
     Server::with_queue(reg, queue)
-}
-
-fn req(id: i64, method: &str, params: Value) -> String {
-    json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": id, "method": method, "params": params})
-        .to_string()
 }
 
 fn call(server: &Server, conn: &Conn, line: &str) -> Value {

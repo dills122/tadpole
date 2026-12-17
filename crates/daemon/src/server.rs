@@ -55,6 +55,8 @@ mod repos;
 #[cfg(test)]
 mod repos_tests;
 #[cfg(test)]
+mod testkit;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod waits;

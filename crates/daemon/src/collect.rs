@@ -460,26 +460,10 @@ mod tests {
 
         /// A repository with one commit on `main`, and a linked worktree on `feat`.
         fn pair(&self) -> (PathBuf, PathBuf) {
-            let main = self.root.join("main-repo");
-            fs::create_dir_all(&main).unwrap();
-            self.git(&main, &["init", "-q", "-b", "main"]);
-            fs::write(main.join("README"), "hello\n").unwrap();
-            self.git(&main, &["add", "-A"]);
-            self.git(&main, &["commit", "-q", "-m", "first"]);
-            let wt = self.root.join("wt-feat");
-            self.git(
-                &main,
-                &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
-            );
+            let main = self.repo("main-repo");
+            let wt = self.linked(&main, "wt-feat", "feat");
             (main, wt)
         }
-
-        fn registered(&self, main: &Path, wt: &Path) -> bool {
-            self.git(main, &["worktree", "list", "--porcelain"])
-                .lines()
-                .any(|l| l.strip_prefix("worktree ").map(Path::new) == Some(wt))
-        }
-
         /// The worktree's directory goes away without Git knowing (a volume unmounts).
         fn offline(&self, wt: &Path) -> PathBuf {
             let away = self.root.join("away");

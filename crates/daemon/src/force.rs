@@ -912,12 +912,6 @@ mod tests {
         }
     }
 
-    fn registered(fx: &Fx, repo: &Path, wt: &Path) -> bool {
-        fx.git(repo, &["worktree", "list", "--porcelain"])
-            .lines()
-            .any(|l| l.strip_prefix("worktree ").map(Path::new) == Some(wt))
-    }
-
     fn typed(review: &ForceReview) -> ForceConfirmation {
         ForceConfirmation::new(review, &review.phrase).unwrap()
     }
@@ -956,7 +950,7 @@ mod tests {
             assert_eq!(ForceConfirmation::new(&review, prefix), Err(NotConfirmed));
         }
         // Cancelling is not confirming: nothing was touched.
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
         // A trailing newline from a text field is the one tolerated difference.
         let nl = format!("{}\n", review.phrase);
         assert!(ForceConfirmation::new(&review, &nl).is_ok());
@@ -1015,7 +1009,7 @@ mod tests {
         }
         let reasons = blocked(r.review(&rq));
         assert!(reasons.contains(&Reason::Locked));
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1037,7 +1031,7 @@ mod tests {
         assert!(reasons
             .iter()
             .any(|x| matches!(x, Reason::InUse(Busy::Cwd { .. }))));
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1064,7 +1058,7 @@ mod tests {
             }
             other => panic!("expected a block, got {other:?}"),
         }
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1085,7 +1079,7 @@ mod tests {
         fs::remove_dir_all(&gone).unwrap();
         let reasons = blocked(fx.remover(&clk).review(&req(&main, &gone_wt)));
         assert!(reasons.contains(&Reason::DirectoryMissing));
-        assert!(registered(&fx, &main, &gone_wt));
+        assert!(fx.registered(&main, &gone_wt));
     }
 
     // ---- the relaxed idle policy (owner decision Q35, 2026-12-10, issue #540) -----------
@@ -1156,7 +1150,7 @@ mod tests {
         // And the recheck, which asks again, removes after the exact typed path.
         let out = r.force_remove(&rq, &typed(&review));
         assert!(matches!(out, Outcome::Removed(_)), "{out:?}");
-        assert!(!wt.exists() && !registered(&fx, &main, &wt));
+        assert!(!wt.exists() && !fx.registered(&main, &wt));
         assert!(
             mac.only_relaxed(),
             "force asked: {:?}",
@@ -1212,7 +1206,7 @@ mod tests {
             }
             other => panic!("expected a block, got {other:?}"),
         }
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1241,7 +1235,7 @@ mod tests {
                 Outcome::Refused(Refused::Blocked(_))
             ));
         }
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1366,21 +1360,7 @@ mod tests {
             matches!(out, Outcome::Refused(Refused::Blocked(_))),
             "{out:?}"
         );
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
-    }
-
-    /// A Git that runs `/usr/bin/git`, except for the `sh` `case` `arms` matched against
-    /// ` <args> ` first.
-    fn git_wrapper(fx: &Fx, arms: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let p = fx.root.join("git-wrapper");
-        fs::write(
-            &p,
-            format!("#!/bin/sh\ncase \" $* \" in\n{arms}\nesac\nexec /usr/bin/git \"$@\"\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-        p
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1390,7 +1370,7 @@ mod tests {
         let clk = clock();
         let confirm = typed(&fx.remover(&clk).review(&req(&main, &wt)).unwrap());
         // The unfinished-operation probe fails: conflicts are unknown.
-        let git = git_wrapper(&fx, "*\" --git-path \"*) exit 128;;");
+        let git = fx.git_wrapper("*\" --git-path \"*) exit 128;;");
         let r = fx.remover(&clk).with_git_program(&git);
         let reasons = blocked(r.review(&req(&main, &wt)));
         assert!(
@@ -1404,7 +1384,7 @@ mod tests {
             matches!(out, Outcome::Refused(Refused::Blocked(_))),
             "{out:?}"
         );
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1418,7 +1398,7 @@ mod tests {
         let reasons = blocked(fx.remover(&clk).review(&req(&main, &wt)));
         assert!(reasons.contains(&Reason::PresenceUnknown), "{reasons:?}");
         assert!(reasons.contains(&Reason::IdleNotChecked), "{reasons:?}");
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1445,7 +1425,7 @@ mod tests {
             "an unreadable path is not hashed as absent: {out:?}"
         );
         fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(sub.join("draft.txt").exists() && registered(&fx, &main, &wt));
+        assert!(sub.join("draft.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1455,13 +1435,10 @@ mod tests {
         let clk = clock();
         let flag = fx.root.join("fail-diff");
         // Fails only the content read force makes, and only once the flag exists.
-        let git = git_wrapper(
-            &fx,
-            &format!(
-                "*\" diff-index -p --binary \"*) [ -e '{}' ] && exit 128;;",
-                flag.display()
-            ),
-        );
+        let git = fx.git_wrapper(&format!(
+            "*\" diff-index -p --binary \"*) [ -e '{}' ] && exit 128;;",
+            flag.display()
+        ));
         let r = fx.remover(&clk).with_git_program(&git);
         let rq = req(&main, &wt);
         let confirm = typed(&r.review(&rq).unwrap());
@@ -1471,7 +1448,7 @@ mod tests {
             matches!(out, Outcome::Refused(Refused::StateUnreadable(_))),
             "{out:?}"
         );
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1488,7 +1465,7 @@ mod tests {
             r.force_remove(&rq, &confirm),
             Outcome::Withdrawn(vec![Changed::Assessment])
         );
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1539,7 +1516,7 @@ mod tests {
             r.force_remove(&rq, &confirm),
             Outcome::Withdrawn(vec![Changed::LocalContent])
         );
-        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch.txt").exists() && fx.registered(&main, &wt));
 
         // Unchanged since the last review: removal goes ahead.
         let confirm = typed(&r.review(&rq).unwrap());
@@ -1579,7 +1556,7 @@ mod tests {
             Outcome::Withdrawn(vec![Changed::LocalContent])
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), edited);
-        assert!(registered(&fx, &main, &wt));
+        assert!(fx.registered(&main, &wt));
     }
 
     /// A merged worktree that ignores `patterns`; normal removal works until something is put
@@ -1619,7 +1596,7 @@ mod tests {
             r.force_remove(&rq, &typed(&review)),
             Outcome::Removed(_)
         ));
-        assert!(!wt.exists() && !registered(&fx, &main, &wt));
+        assert!(!wt.exists() && !fx.registered(&main, &wt));
     }
 
     #[test]
@@ -1670,7 +1647,7 @@ mod tests {
             r.force_remove(&rq, &confirm),
             Outcome::Withdrawn(vec![Changed::LocalContent])
         );
-        assert!(wt.join("scratch/a.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("scratch/a.txt").exists() && fx.registered(&main, &wt));
 
         // The same inside an ignored directory.
         let confirm = typed(&r.review(&rq).unwrap());
@@ -1679,7 +1656,7 @@ mod tests {
             r.force_remove(&rq, &confirm),
             Outcome::Withdrawn(vec![Changed::LocalContent])
         );
-        assert!(wt.join("build/b.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("build/b.txt").exists() && fx.registered(&main, &wt));
 
         let confirm = typed(&r.review(&rq).unwrap());
         assert!(matches!(r.force_remove(&rq, &confirm), Outcome::Removed(_)));
@@ -1698,7 +1675,7 @@ mod tests {
         fs::write(wt.join("late.txt"), "new work\n").unwrap();
         let out = r.force_remove(&rq, &confirm);
         assert_eq!(out, Outcome::Withdrawn(vec![Changed::AtRisk]));
-        assert!(wt.join("late.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("late.txt").exists() && fx.registered(&main, &wt));
 
         // A new commit moves HEAD.
         let confirm = typed(&r.review(&rq).unwrap());
@@ -1707,7 +1684,7 @@ mod tests {
             Outcome::Withdrawn(changed) => assert!(changed.contains(&Changed::Head)),
             other => panic!("expected withdrawal, got {other:?}"),
         }
-        assert!(wt.join("more.txt").exists() && registered(&fx, &main, &wt));
+        assert!(wt.join("more.txt").exists() && fx.registered(&main, &wt));
     }
 
     // ---- the forced removal ----------------------------------------------------
@@ -1762,7 +1739,7 @@ mod tests {
         assert_eq!(done.removed.branch.as_deref(), Some("refs/heads/feat"));
         assert_eq!(done.removed.branch_intact, Some(true));
         assert_eq!(done.detached_commit, None);
-        assert!(!wt.exists() && !registered(&fx, &main, &wt));
+        assert!(!wt.exists() && !fx.registered(&main, &wt));
         assert!(!fx
             .git(&main, &["rev-parse", "--verify", "refs/heads/feat"])
             .is_empty());
@@ -1806,7 +1783,7 @@ mod tests {
         let out = r.force_remove(&rq, &typed(&review));
         fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert!(!registered(&fx, &main, &wt));
+        assert!(!fx.registered(&main, &wt));
         assert!(ro.join("f").exists());
         match &out {
             Outcome::PartlyRemoved {
@@ -1840,7 +1817,7 @@ mod tests {
             }
             other => panic!("expected NotJournaled, got {other:?}"),
         }
-        assert!(wt.exists() && registered(&fx, &main, &wt));
+        assert!(wt.exists() && fx.registered(&main, &wt));
     }
 
     /// Issue #531 F6: the last content check runs after the journal is on disk, so an edit
@@ -1867,7 +1844,7 @@ mod tests {
             fs::read_to_string(&scratch).unwrap(),
             "saved by an editor during the flush\n"
         );
-        assert!(registered(&fx, &main, &wt));
+        assert!(fx.registered(&main, &wt));
         let text = fs::read_to_string(main.join(".git/tadpole/removals.log")).unwrap();
         let states: Vec<&str> = text
             .lines()
@@ -1981,16 +1958,7 @@ mod tests {
         let (main, wt) = fx.unmerged();
         fx.commit_file(&main, "feature.txt", "other side\n");
         fx.git(&wt, &["checkout", "-q", "-b", "side", "main"]);
-        let merge = Command::new("/usr/bin/git")
-            .args(["merge", "feat"])
-            .current_dir(&wt)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", fx.home())
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .output()
-            .unwrap();
+        let merge = crate::testsupport::try_git(fx.home(), &wt, &["merge", "feat"]);
         assert!(!merge.status.success());
         let clk = clock();
         let r = fx.remover(&clk);
@@ -2003,7 +1971,7 @@ mod tests {
             r.force_remove(&rq, &typed(&review)),
             Outcome::Removed(_)
         ));
-        assert!(!wt.exists() && !registered(&fx, &main, &wt));
+        assert!(!wt.exists() && !fx.registered(&main, &wt));
     }
 
     #[test]

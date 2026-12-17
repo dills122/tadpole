@@ -4,80 +4,14 @@
 use super::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tadpole_core::git::Git;
 use tadpole_core::types::{
     BackendError, Capability, Coverage, Support, UnsupportedReason, VolumeId,
 };
 
 use crate::registry::{Availability, Management, Presence, RepoRecord, Snapshot};
+use crate::testsupport::Sandbox;
 
 // ---- helpers --------------------------------------------------------------
-
-struct Sandbox {
-    root: PathBuf,
-    _dir: tempfile::TempDir,
-}
-
-impl Sandbox {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        // Git prints real paths; /var is a symlink to /private/var on macOS.
-        let root = dir.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("home")).unwrap();
-        std::fs::create_dir_all(root.join("db")).unwrap();
-        Sandbox { root, _dir: dir }
-    }
-
-    fn home(&self) -> PathBuf {
-        self.root.join("home")
-    }
-
-    fn git(&self) -> Git {
-        Git::new().scrubbed(self.home())
-    }
-
-    fn registry(&self) -> Registry {
-        Registry::open(&self.root.join("db/registry.db")).unwrap()
-    }
-
-    fn run(&self, cwd: &Path, args: &[&str]) -> String {
-        crate::testsupport::git(self.home(), cwd, args)
-    }
-
-    /// A repository with one commit at `<root>/<rel>`.
-    fn repo(&self, rel: &str) -> PathBuf {
-        let dir = self.root.join(rel);
-        std::fs::create_dir_all(&dir).unwrap();
-        self.run(&dir, &["init", "-q", "-b", "main"]);
-        std::fs::write(dir.join("README"), "hello\n").unwrap();
-        self.run(&dir, &["add", "-A"]);
-        self.run(&dir, &["commit", "-q", "-m", "first"]);
-        dir
-    }
-
-    /// A linked worktree of `repo` at `<root>/<rel>`, on a new branch `branch`.
-    fn linked(&self, repo: &Path, rel: &str, branch: &str) -> PathBuf {
-        let dir = self.root.join(rel);
-        self.run(
-            repo,
-            &["worktree", "add", "-q", "-b", branch, dir.to_str().unwrap()],
-        );
-        dir
-    }
-
-    fn enroller(&self) -> Enroller {
-        Enroller::with_probe(self.git(), Box::new(|p| Ok(supported_at(p))))
-    }
-}
-
-/// Like the real probe: reports the device the path is on.
-fn supported_at(path: &Path) -> Capability {
-    use std::os::unix::fs::MetadataExt;
-    Capability {
-        volume: VolumeId(std::fs::metadata(path).unwrap().dev()),
-        support: Support::Supported,
-    }
-}
 
 fn enroll(sb: &Sandbox, reg: &mut Registry, path: &Path) -> EnrollOutcome {
     sb.enroller()
@@ -192,7 +126,7 @@ fn enrollment_records_heads_and_marks_coverage_unknown() {
     let mut reg = sb.registry();
     let main = sb.repo("proj");
     sb.linked(&main, "wt-a", "a");
-    sb.run(
+    sb.git(
         &main,
         &[
             "worktree",
@@ -229,7 +163,7 @@ fn a_path_that_is_not_a_repository_is_refused_and_nothing_is_written() {
     let plain = sb.root.join("Documents");
     std::fs::create_dir_all(&plain).unwrap();
     let bare = sb.root.join("bare.git");
-    sb.run(&sb.root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    sb.git(&sb.root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
     let main = sb.repo("proj");
     let inside_git = main.join(".git");
 
@@ -248,7 +182,7 @@ fn an_unsupported_or_unreadable_volume_is_refused_and_nothing_is_written() {
     let mut reg = sb.registry();
     let main = sb.repo("proj");
     let enroller = |f: fn() -> Result<Capability, BackendError>| {
-        Enroller::with_probe(sb.git(), Box::new(move |_| f()))
+        Enroller::with_probe(sb.scrubbed_git(), Box::new(move |_| f()))
     };
 
     let e = enroller(|| {
@@ -294,7 +228,7 @@ fn the_real_volume_probe_accepts_a_repository_on_this_volume() {
     let sb = Sandbox::new();
     let mut reg = sb.registry();
     let main = sb.repo("proj");
-    let out = Enroller::new(sb.git()).enroll(&mut reg, &main);
+    let out = Enroller::new(sb.scrubbed_git()).enroll(&mut reg, &main);
     match out {
         Ok(EnrollOutcome::Enrolled { repo, .. }) => assert_ne!(repo.volume, VolumeId(0)),
         // A CI volume that is not APFS is a typed refusal, never a panic.
@@ -635,12 +569,12 @@ fn resume_reconciles_against_git_and_keeps_owner_state() {
 
     // While paused: Git adds one worktree, Git removes one, the owner deletes one by hand.
     let added = sb.linked(&main, "wt-added", "added");
-    sb.run(
+    sb.git(
         &main,
         &["worktree", "remove", "--force", drop_it.to_str().unwrap()],
     );
     std::fs::remove_dir_all(&hand).unwrap();
-    sb.run(&keep, &["commit", "-q", "--allow-empty", "-m", "more"]);
+    sb.git(&keep, &["commit", "-q", "--allow-empty", "-m", "more"]);
     assert_eq!(
         admin_ids(&reg, repo_of(&out)).len(),
         4,
@@ -786,7 +720,7 @@ fn confirm_move_records_the_volume_the_repository_now_lives_on() {
     let (old, new_main) = flagged_move(&sb, &mut reg);
     // The new location reports another volume, as after a move to an external drive.
     let elsewhere = Enroller::with_probe(
-        sb.git(),
+        sb.scrubbed_git(),
         Box::new(|_| {
             Ok(Capability {
                 volume: VolumeId(31_337),
@@ -809,7 +743,7 @@ fn confirm_move_refuses_a_volume_that_cannot_host_clones_and_changes_nothing() {
     let (old, new_main) = flagged_move(&sb, &mut reg);
     let before = reg.snapshot().unwrap();
     let with = |f: fn() -> Result<Capability, BackendError>| {
-        Enroller::with_probe(sb.git(), Box::new(move |_| f()))
+        Enroller::with_probe(sb.scrubbed_git(), Box::new(move |_| f()))
     };
 
     let e = with(|| {

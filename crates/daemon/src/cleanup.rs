@@ -375,43 +375,7 @@ mod tests {
         }
 
         fn repo(&self) -> PathBuf {
-            let dir = self.root.join("main-repo");
-            fs::create_dir_all(&dir).unwrap();
-            self.git(&dir, &["init", "-q", "-b", "main"]);
-            fs::write(dir.join("README"), "hello\n").unwrap();
-            self.git(&dir, &["add", "-A"]);
-            self.git(&dir, &["commit", "-q", "-m", "first"]);
-            dir
-        }
-
-        /// A linked worktree on a new branch that gained a commit and was merged into
-        /// `main`: the one shape that can be ready to remove.
-        fn merged(&self, main: &Path, name: &str) -> PathBuf {
-            let at = self.root.join(name);
-            self.git(
-                main,
-                &["worktree", "add", "-q", "-b", name, at.to_str().unwrap()],
-            );
-            self.commit_file(&at, &format!("{name}.txt"), "work\n");
-            self.git(main, &["merge", "-q", "--no-ff", "-m", name, name]);
-            at
-        }
-
-        /// A linked worktree with a commit that is not in `main`.
-        fn unmerged(&self, main: &Path, name: &str) -> PathBuf {
-            let at = self.root.join(name);
-            self.git(
-                main,
-                &["worktree", "add", "-q", "-b", name, at.to_str().unwrap()],
-            );
-            self.commit_file(&at, &format!("{name}.txt"), "work\n");
-            at
-        }
-
-        fn registered(&self, repo: &Path, wt: &Path) -> bool {
-            self.git(repo, &["worktree", "list", "--porcelain"])
-                .lines()
-                .any(|l| l.strip_prefix("worktree ").map(Path::new) == Some(wt))
+            self.0.repo("main-repo")
         }
     }
 
@@ -440,11 +404,11 @@ mod tests {
     fn only_ready_worktrees_are_offered_and_the_rest_say_why() {
         let fx = Fx::new();
         let main = fx.repo();
-        let ready = fx.merged(&main, "done");
-        let unmerged = fx.unmerged(&main, "wip"); // old and quiet, but not merged
-        let locked = fx.merged(&main, "held");
+        let ready = fx.merged(&main, "done", "done");
+        let unmerged = fx.unmerged(&main, "wip", "wip"); // old and quiet, but not merged
+        let locked = fx.merged(&main, "held", "held");
         fx.git(&main, &["worktree", "lock", locked.to_str().unwrap()]);
-        let dirty = fx.merged(&main, "dirty");
+        let dirty = fx.merged(&main, "dirty", "dirty");
         fs::write(dirty.join("scratch.txt"), "mine\n").unwrap(); // untracked local file
 
         let clk = ManualClock::at(T0);
@@ -491,8 +455,8 @@ mod tests {
     fn age_alone_and_unknown_activity_are_never_offered() {
         let fx = Fx::new();
         let main = fx.repo();
-        let merged = fx.merged(&main, "done");
-        let unmerged = fx.unmerged(&main, "wip");
+        let merged = fx.merged(&main, "done", "done");
+        let unmerged = fx.unmerged(&main, "wip", "wip");
         let clk = ManualClock::at(T0);
         let c = cleaner(&fx, &clk);
 
@@ -530,8 +494,8 @@ mod tests {
     fn selecting_a_path_that_is_not_offered_fails_the_whole_selection() {
         let fx = Fx::new();
         let main = fx.repo();
-        let ready = fx.merged(&main, "done");
-        let unmerged = fx.unmerged(&main, "wip");
+        let ready = fx.merged(&main, "done", "done");
+        let unmerged = fx.unmerged(&main, "wip", "wip");
         let clk = ManualClock::at(T0);
         let offer = cleaner(&fx, &clk).offer(&[item(&main, &ready), item(&main, &unmerged)]);
         assert_eq!(
@@ -819,7 +783,7 @@ mod tests {
         let strict = || Settings::default();
 
         // Strict is Unknown and nothing is offered, as before.
-        let ready = fx.merged(&main, "done");
+        let ready = fx.merged(&main, "done", "done");
         let c = lenient_cleaner(&fx, &clk, strict(), Idle::Yes, &asked);
         let offer = c.offer(&[item(&main, &ready)]);
         assert!(offer.ready.is_empty());
@@ -858,17 +822,17 @@ mod tests {
         let main = fx.repo();
         let clk = ManualClock::at(T0);
 
-        let dirty = fx.merged(&main, "dirty");
+        let dirty = fx.merged(&main, "dirty", "dirty");
         fs::write(dirty.join("scratch.txt"), "mine\n").unwrap();
-        let tracked = fx.merged(&main, "tracked");
+        let tracked = fx.merged(&main, "tracked", "tracked");
         fs::write(tracked.join("tracked.txt"), "edited\n").unwrap();
-        let unmerged = fx.unmerged(&main, "wip");
-        let locked = fx.merged(&main, "held");
+        let unmerged = fx.unmerged(&main, "wip", "wip");
+        let locked = fx.merged(&main, "held", "held");
         fx.git(&main, &["worktree", "lock", locked.to_str().unwrap()]);
-        let recent = fx.merged(&main, "recent");
-        let detached = fx.merged(&main, "detached");
+        let recent = fx.merged(&main, "recent", "recent");
+        let detached = fx.merged(&main, "detached", "detached");
         fx.git(&detached, &["checkout", "-q", "--detach"]);
-        let no_record = fx.merged(&main, "norecord");
+        let no_record = fx.merged(&main, "norecord", "norecord");
 
         let items = [
             item(&main, &dirty),
@@ -915,12 +879,12 @@ mod tests {
     fn with_the_real_scan_a_quiet_clean_merged_worktree_is_selectable_and_the_rest_are_not() {
         let fx = Fx::new();
         let main = fx.repo();
-        let ready = fx.merged(&main, "done");
-        let dirty = fx.merged(&main, "dirty");
+        let ready = fx.merged(&main, "done", "done");
+        let dirty = fx.merged(&main, "dirty", "dirty");
         fs::write(dirty.join("scratch.txt"), "mine\n").unwrap();
-        let at_risk = fx.merged(&main, "risk");
+        let at_risk = fx.merged(&main, "risk", "risk");
         fx.git(&at_risk, &["checkout", "-q", "--detach"]);
-        let held = fx.merged(&main, "held");
+        let held = fx.merged(&main, "held", "held");
         let holder = crate::test_child::TestChild::spawn(
             std::process::Command::new("sleep")
                 .arg("120")
@@ -967,9 +931,9 @@ mod tests {
     fn selected_worktrees_are_removed_and_the_rest_stay() {
         let fx = Fx::new();
         let main = fx.repo();
-        let a = fx.merged(&main, "a");
-        let b = fx.merged(&main, "b");
-        let keep = fx.merged(&main, "keep");
+        let a = fx.merged(&main, "a", "a");
+        let b = fx.merged(&main, "b", "b");
+        let keep = fx.merged(&main, "keep", "keep");
         let clk = ManualClock::at(T0);
         let c = cleaner(&fx, &clk);
         let offer = c.offer(&[item(&main, &a), item(&main, &b), item(&main, &keep)]);
@@ -1000,8 +964,8 @@ mod tests {
     fn activity_that_resumes_before_confirm_skips_only_that_entry() {
         let fx = Fx::new();
         let main = fx.repo();
-        let a = fx.merged(&main, "a");
-        let b = fx.merged(&main, "b");
+        let a = fx.merged(&main, "a", "a");
+        let b = fx.merged(&main, "b", "b");
         let clk = ManualClock::at(T0);
         let busy: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let probe_busy = Arc::clone(&busy);
@@ -1042,7 +1006,7 @@ mod tests {
     fn activity_recorded_after_the_offer_skips_the_entry_even_when_the_probe_says_idle() {
         let fx = Fx::new();
         let main = fx.repo();
-        let wt = fx.merged(&main, "feat");
+        let wt = fx.merged(&main, "feat", "feat");
         let clk = ManualClock::at(T0);
         let c = cleaner(&fx, &clk); // the idle probe always says Idle::Yes
         let selection = c.offer(&[item(&main, &wt)]).select_all();
@@ -1067,7 +1031,7 @@ mod tests {
     fn an_entry_that_changed_since_the_offer_is_withdrawn() {
         let fx = Fx::new();
         let main = fx.repo();
-        let wt = fx.merged(&main, "feat");
+        let wt = fx.merged(&main, "feat", "feat");
         fx.commit_file(&wt, ".gitignore", "target/\ndist/\n");
         fx.git(&main, &["merge", "-q", "--no-ff", "-m", "merge2", "feat"]);
         fs::create_dir_all(wt.join("target")).unwrap();
@@ -1097,7 +1061,7 @@ mod tests {
     fn a_file_added_after_the_offer_is_refused_not_removed() {
         let fx = Fx::new();
         let main = fx.repo();
-        let wt = fx.merged(&main, "feat");
+        let wt = fx.merged(&main, "feat", "feat");
         let clk = ManualClock::at(T0);
         let c = cleaner(&fx, &clk);
         let selection = c.offer(&[item(&main, &wt)]).select_all();
@@ -1118,8 +1082,8 @@ mod tests {
     fn a_repository_inside_an_ignored_directory_is_never_removed_by_cleanup() {
         let fx = Fx::new();
         let main = fx.repo();
-        let plain = fx.merged(&main, "plain");
-        let held = fx.merged(&main, "held");
+        let plain = fx.merged(&main, "plain", "plain");
+        let held = fx.merged(&main, "held", "held");
         fx.commit_file(&held, ".gitignore", "vendor/\n");
         fx.git(&main, &["merge", "-q", "--no-ff", "-m", "ignore", "held"]);
         let clk = ManualClock::at(T0);
@@ -1156,7 +1120,7 @@ mod tests {
     fn an_estimate_counts_what_removal_frees() {
         let fx = Fx::new();
         let main = fx.repo();
-        let wt = fx.merged(&main, "feat");
+        let wt = fx.merged(&main, "feat", "feat");
         fx.commit_file(&wt, ".gitignore", "big/\n");
         fx.git(&main, &["merge", "-q", "--no-ff", "-m", "merge2", "feat"]);
         fs::create_dir_all(wt.join("big")).unwrap();
