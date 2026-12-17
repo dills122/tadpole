@@ -200,6 +200,67 @@ final class UpdateFinishControllerTests: XCTestCase {
         XCTAssertEqual(threads.all, [false, false], "the look's check and the finish's check, both off the main thread")
     }
 
+    /// A verifier whose `hold`-th call (and later ones) waits until the test releases it, as a slow check would.
+    final class SlowVerifier: BundleVerifying, @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0  // Protected by `lock`.
+        private let gate = DispatchSemaphore(value: 0)
+        let hold: Int
+        let answer: BundleCheck
+        init(hold: Int, answer: BundleCheck) { self.hold = hold; self.answer = answer }
+        var calls: Int { lock.withLock { count } }
+        func release() { for _ in 0..<8 { gate.signal() } }
+        func check(bundle: URL) -> BundleCheck {
+            let n: Int = lock.withLock { count += 1; return count }
+            if n >= hold { gate.wait() }
+            return answer
+        }
+    }
+
+    /// Review of #912: a choice made while the bundle check of a scheduled retry is under way starts no second run.
+    func testAChoiceDuringTheCheckStartsNoSecondRun() async {
+        let verifier = SlowVerifier(hold: 3, answer: .verified(helpers: helpers))
+        let runner = ScriptedRunner([
+            Self.look(), Self.finish("refused_retryable", retry: "another_setup_running"), Self.finish("done"), Self.finish("done"),
+        ])
+        let c = UpdateFinishController(
+            bundle: bundle, home: home, runner: runner, verifier: verifier, appBusy: { false }, sleeper: { _ in }, copy: { _ in })
+        c.launch()
+        // The scheduled retry is inside its check (the third one).
+        for _ in 0..<100_000 where verifier.calls < 3 { await Task.yield() }
+        XCTAssertEqual(verifier.calls, 3)
+        c.perform(.retryNow)
+        c.perform(.tryAgain)
+        verifier.release()
+        await c.settled()
+        XCTAssertEqual(runner.calls.filter { $0.contains("--upgrade-only") }.count, 2, "the first try and ONE retry")
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+        XCTAssertFalse(c.isRunning)
+    }
+
+    /// Review of #912: the app's own work that started during the check is waited for, not raced.
+    func testWorkThatStartedDuringTheCheckIsWaitedFor() async {
+        let verifier = SlowVerifier(hold: 2, answer: .verified(helpers: helpers))
+        var busy = false
+        let gate = Gate()
+        let runner = ScriptedRunner([Self.look(), Self.finish("done")])
+        let c = UpdateFinishController(
+            bundle: bundle, home: home, runner: runner, verifier: verifier, appBusy: { busy },
+            sleeper: { _ in await gate.pass() }, copy: { _ in })
+        c.launch()
+        for _ in 0..<100_000 where verifier.calls < 2 { await Task.yield() }
+        busy = true  // a removal starts while the finish's check runs
+        verifier.release()
+        // Bounded: code that raced the work would run the finish instead of waiting (and never reach the gate).
+        for _ in 0..<100_000 where c.phase != .waiting(.workInApp) && runner.calls.count < 2 { await Task.yield() }
+        XCTAssertEqual(c.phase, .waiting(.workInApp))
+        XCTAssertEqual(runner.calls.filter { $0.contains("--upgrade-only") }.count, 0, "nothing ran under the work")
+        busy = false
+        gate.open()
+        await c.settled()
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+    }
+
     func testADeveloperBuildNeverFinishesByItself() async {
         let (c, runner) = make([Self.look()], check: .unsignedBuild)
         await launched(c)

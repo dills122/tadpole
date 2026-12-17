@@ -44,6 +44,8 @@ public final class UpdateFinishController: UpdateFinishing {
     @ObservationIgnored private let gitCandidates: @Sendable () -> [String]
     @ObservationIgnored private let pinnedGit: @Sendable () -> String?
 
+    /// True while the bundle check before a look or a run is under way: one at a time, and no choice starts another.
+    @ObservationIgnored private var checking = false
     @ObservationIgnored private var retriesUsed = 0
     @ObservationIgnored private var retriedAfterReplace = false
     @ObservationIgnored private var lookSawPending = false
@@ -112,7 +114,13 @@ public final class UpdateFinishController: UpdateFinishing {
     /// this one (review of #912). A look that cannot be read is shown (S12, with Copy Report and the Terminal route),
     /// never swallowed.
     private func look() async {
-        switch await checkBundle() {
+        guard !checking, !isRunning else { return }
+        checking = true
+        let checked = await checkBundle()
+        checking = false
+        // A look that was replaced while it checked stops here.
+        guard !Task.isCancelled else { return }
+        switch checked {
         case .unsignedBuild:
             terminalOnly = true
             phase = nil
@@ -180,7 +188,8 @@ public final class UpdateFinishController: UpdateFinishing {
         default:
             break
         }
-        guard !isRunning else { return }
+        // Nothing new while a run, or the bundle check before one, is under way (review of #912).
+        guard !isRunning, !checking else { return }
         // A choice is a fresh start: the automatic tries count again from zero.
         retriesUsed = 0
         retriedAfterReplace = false
@@ -221,8 +230,20 @@ public final class UpdateFinishController: UpdateFinishing {
             schedule(after: Self.workInAppDelay, job)
             return
         }
+        guard !checking, !isRunning else { return }
         let helpers: [String: String]
-        switch await checkBundle() {
+        checking = true
+        let checked = await checkBundle()
+        checking = false
+        // The check suspends: a cancelled task stops, and the app's own work that started meanwhile is waited for, not
+        // raced (review of #912). `isRunning` is still false here, so `appBusy` does not count this finish.
+        guard !Task.isCancelled else { return }
+        if appBusy() {
+            phase = .waiting(.workInApp)
+            schedule(after: Self.workInAppDelay, job)
+            return
+        }
+        switch checked {
         case .unsignedBuild:
             terminalOnly = true
             phase = nil
