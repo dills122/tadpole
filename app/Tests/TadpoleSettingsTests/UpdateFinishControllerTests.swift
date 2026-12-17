@@ -238,6 +238,32 @@ final class UpdateFinishControllerTests: XCTestCase {
         XCTAssertFalse(c.isRunning)
     }
 
+    /// Review of #912 (Codex): Try again, then Go back while Try again's bundle check runs, launches exactly one helper,
+    /// and the phase is S7 from the moment the run is reserved, so the old buttons are gone during the check.
+    func testTryAgainThenGoBackDuringTheCheckLaunchesExactlyOneHelper() async {
+        let failed = Self.finish("failed_after_replace", reason: "Broken.")
+        // Checks 1 to 3 (look, first try, automatic retry) pass at once; the 4th (Try again's) is held.
+        let verifier = SlowVerifier(hold: 4, answer: .verified(helpers: helpers))
+        let runner = ScriptedRunner([Self.look(), failed, failed, Self.finish("done"),
+                                     .init(stdout: #"{"outcome":"rolled_back","version":"1.2.3","held":true}"#)])
+        let c = UpdateFinishController(
+            bundle: bundle, home: home, runner: runner, verifier: verifier, appBusy: { false }, sleeper: { _ in }, copy: { _ in })
+        c.launch()
+        for _ in 0..<100_000 where c.phase != .failedStuck(reason: "Broken.", old: "1.2.3") { await Task.yield() }
+        XCTAssertEqual(c.phase, .failedStuck(reason: "Broken.", old: "1.2.3"))
+        let before = runner.calls.count
+        c.perform(.tryAgain)
+        for _ in 0..<100_000 where verifier.calls < 4 { await Task.yield() }
+        XCTAssertEqual(c.phase, .finishing(step: 0, of: 0), "reserved: S7 shows during the check, the failure's buttons are gone")
+        c.perform(.goBack)
+        verifier.release()
+        await c.settled()
+        let launched = Array(runner.calls.dropFirst(before))
+        XCTAssertEqual(launched, [finishArgs], "exactly one helper, the finish; no rollback")
+        XCTAssertEqual(c.phase, .done(version: "1.3.0"))
+        XCTAssertFalse(c.isRunning)
+    }
+
     /// Review of #912: the app's own work that started during the check is waited for, not raced.
     func testWorkThatStartedDuringTheCheckIsWaitedFor() async {
         let verifier = SlowVerifier(hold: 2, answer: .verified(helpers: helpers))

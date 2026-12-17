@@ -46,6 +46,8 @@ public final class UpdateFinishController: UpdateFinishing {
 
     /// True while the bundle check before a look or a run is under way: one at a time, and no choice starts another.
     @ObservationIgnored private var checking = false
+    /// Which run owns the run state: a continuation of an older one (cancelled or superseded) changes nothing.
+    @ObservationIgnored private var generation = 0
     @ObservationIgnored private var retriesUsed = 0
     @ObservationIgnored private var retriedAfterReplace = false
     @ObservationIgnored private var lookSawPending = false
@@ -232,12 +234,25 @@ public final class UpdateFinishController: UpdateFinishing {
         }
         guard !checking, !isRunning else { return }
         let helpers: [String: String]
+        // Reserve the run before the check suspends: S7 shows (the previous state's buttons go away) and `perform`
+        // refuses another choice until this run has ended (review of #912).
+        generation += 1
+        let mine = generation
         checking = true
+        phase = .finishing(step: 0, of: 0)
         let checked = await checkBundle()
+        // Only the run that owns the state goes on: a superseded continuation changes nothing, and a cancelled one gives
+        // the state back (never leaves `checking` set).
+        guard mine == generation, !Task.isCancelled else {
+            if mine == generation {
+                checking = false
+                phase = nil
+            }
+            return
+        }
         checking = false
-        // The check suspends: a cancelled task stops, and the app's own work that started meanwhile is waited for, not
-        // raced (review of #912). `isRunning` is still false here, so `appBusy` does not count this finish.
-        guard !Task.isCancelled else { return }
+        // The app's own work that started during the check is waited for, not raced. `isRunning` is still false here, so
+        // `appBusy` does not count this finish.
         if appBusy() {
             phase = .waiting(.workInApp)
             schedule(after: Self.workInAppDelay, job)
@@ -273,6 +288,8 @@ public final class UpdateFinishController: UpdateFinishing {
         }
         sink.finish()
         await consumer.value
+        // Only the owning run clears the busy flag.
+        guard mine == generation else { return }
         isRunning = false
 
         guard let output else {
