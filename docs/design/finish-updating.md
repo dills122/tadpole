@@ -2,6 +2,8 @@
 
 2026-12-11 · worker session treepool-334 · **Status: design, not built. The owner answered its six questions on 2026-12-11 ([section 12](#12-decisions-owner-2026-12-11)); it ships in alpha.4, not alpha.3 (decision 5).** The owner's decision of 2026-12-11 ("yes, doc first", relayed by the coordinating orchestrator, [brief entry](../brief.md#2026-12-11-owner-decision-a-no-terminal-finish-updating-design-first)) asked for this document before any code. It changes no code, workflow or script. It expands **slice 2** of the [update plan](updates.md#10-build-plan-estimates-and-open-questions) ("the app runs Finish Updating itself"); where it differs from that row (scope, size), this page is the newer proposal and the row is kept as the record. The owner's answers to its six questions are recorded in [section 12](#12-decisions-owner-2026-12-11); where an answer differs from this page's recommendation (decision 5), the answer wins and the text below follows it.
 
+> **Superseded in part on 2026-12-17** (owner decisions, [brief entry](../brief.md#2026-12-17-owner-decisions-zero-touch-update-finish-and-the-update-footer-909), tracker [#909](https://github.com/dills122/tadpole/issues/909)). The in-app finish was not built for alpha.4. It is now **zero-touch**: after an update the app runs the finish **by itself** when nothing needs a decision, with no offer page and no Finish Update press. Superseded, kept below as the record: decisions 1 to 3 of [section 12](#12-decisions-owner-2026-12-11) (consent once per update by a press; the offer opening by itself; no in-app undo), the offer and press of [section 3.1](#31-step-by-step) steps 3 and 4, the consent text of [section 5.1](#51-what-the-person-agrees-to), and "rollback stays manual" in [section 10](#10-what-stays-manual-and-why). The exact command-line contract that replaces the sketches of [section 4.2](#42-flags-what-exists-and-what-is-new) is [section 13](#13-the-command-line-contract-for-the-automatic-finish-2026-12-17). Kept: the engine, the bundle checks of section 5.2, the failure table of section 6 and the rehearsal of section 8.
+
 Labels: **[measured]** a run, a test or an observation on a real Mac, with the evidence named; **[read in code]** read from `main` at `d535ed93` (or from the named pull request), not run; **[inferred]** reasoned from the above; **[unverified]** not checked. "Old" and "new" mean the version installed before and after the update.
 
 ## 1. The problem
@@ -350,5 +352,140 @@ The owner answered the six questions of the first version of this page on **2026
 6. **Two tasks or one?** Options: (a) two sequential tasks, each one pull request, CLI flags first, then the app; (b) one task, one larger pull request. **Decided 2026-12-11: (a), two sequential tasks** (as recommended).
 
 **Still open:** none of the six. The copy drafts of [section 3.3](#33-copy-drafts) are drafts for the owner's review when the app task starts.
+
+**Superseded 2026-12-17:** decisions 1, 2 and 3 above, by the owner's decisions on [#909](https://github.com/dills122/tadpole/issues/909) ([brief entry](../brief.md#2026-12-17-owner-decisions-zero-touch-update-finish-and-the-update-footer-909)): installing an update counts as consent and the app finishes by itself (1); the offer no longer opens by itself, the sidebar footer shows progress (2); a one-click "Go back to {old}" on the failure state, with a hold so the next launch does not undo it (3). Decision 4 stands for alpha.5 (the Terminal line, now with `--keep-app`). Decision 6 is kept in spirit: three pull requests, command line first.
+
+## 13. The command-line contract for the automatic finish (2026-12-17)
+
+Pull request 1 of 3 for alpha.5 ([#909](https://github.com/dills122/tadpole/issues/909)). The app (pull request 3) is built against exactly this. Every key below is **additive**: existing keys (`outcome`, `changed`, `steps`, `doctor`, `what_now`) keep their meaning, and a reader ignores keys and event types it does not know. All JSON is printed on stdout with the global `--json`; progress events go to stderr. Paths and repository names never appear in `update`, `finish` or any event.
+
+### 13.1 The `update` object
+
+Every `tadpole --json setup` run that goes through the steps (with or without `--dry-run`; not `--rollback` or `--retire-rollback`) has a top-level `update`, worked out **read-only before any step runs**:
+
+```json
+"update": {
+  "pending": true,
+  "from": "0.1.0-alpha.4",
+  "to": "0.1.0-alpha.5",
+  "direction": "upgrade",
+  "interrupted": false,
+  "held": false
+}
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `pending` | bool | The programs this helper would place differ (SHA-256 of `tadpole` or `tadpoled`) from the installed ones that setup recorded in `install.json`, or an earlier upgrade was interrupted. `false` when there is no install record, or the installed programs were not placed by setup. |
+| `from` | string or null | The version in `install.json`; `null` without a record. |
+| `to` | string | This helper's own version. |
+| `direction` | `"upgrade"`, `"downgrade"`, `"same_version"` or null | `null` when not pending. Order: the numbers, then the pre-release by SemVer, and a trailing `-rc<N>` sorts **before** the same version without it (the rule `SetupNeed.swift` uses since #875). `same_version` means the bytes differ but the version text is the same (a development build). |
+| `interrupted` | bool | An earlier upgrade stopped before its check; a run finishes it and keeps the complete old copy (#494). |
+| `held` | bool | The person went back from version `to` with `--rollback` and has not chosen to update again ([13.5](#135-the-hold-after-a-rollback)). |
+
+The app's launch policy (decision 1 of [#909](https://github.com/dills122/tadpole/issues/909)) reads only this object to decide whether to start the finish: it starts when `pending` is true, `direction` is `upgrade` (or `interrupted` is true) and `held` is false.
+
+### 13.2 `tadpole setup --upgrade-only`
+
+What the app runs (one shared constant in the app and the rehearsal harness):
+
+```text
+<bundle>/Contents/Helpers/tadpole --json setup --yes --keep-app --upgrade-only --events --app <bundle>
+```
+
+plus `--release-hold` after the person presses **Update now** on a held install, and `--git <path>` after the person picks a Git on the `pinned_git_missing` page (decision 6).
+
+- **Steps run:** `preflight`, `manifest`, `upgrade-prep`, `binaries`, `shim`, `service-login` (only reloads a login agent the person chose before), `service`, `upgrade-verify`, then the doctor report as after any full run. **Never** `path-line`, `enrol`, `selftest`, `app`, `app-login`: no shell file, login item, repository or app record is touched.
+- **Allowed with it:** `--yes`, `--keep-app`, `--app`, `--events`, `--release-hold`, `--git`, and the global `--json`. **Usage error (exit 2), nothing read or changed,** with any of `--dry-run`, `--rollback`, `--restore-state`, `--retire-rollback`, `--remove-added-shell-lines`, `--add-path-line`, `--shell`, `--login-service`, `--login-app`, `--no-service`, `--repo`, `--self-test`, `--only`, `--from`. `--release-hold` without `--upgrade-only` is a usage error.
+- **Gates, in this order, before anything is changed.** The first that applies ends the run with `finish.result = "refused_needs_decision"` (or `up_to_date`) and exit 4 (exit 0 for `up_to_date`). No event is printed.
+
+| # | Gate | `needs_attention_kind` / result |
+|---|---|---|
+| 1 | No `install.json` | `not_set_up` |
+| 2 | More than one kept version, or a rollback that did not finish (#514) | `kept_version_blocks` |
+| 3 | Not pending and not interrupted | result `up_to_date` (exit 0) |
+| 4 | Not interrupted, and an installed program (`bin/tadpole`, `bin/tadpoled`, `shimbin/git`) is not the file `install.json` records | `changed_outside_tadpole` |
+| 5 | `held` and no `--release-hold` | `held_after_rollback` |
+| 6 | `direction` is `downgrade` | `downgrade` |
+| 7 | `git-shim.conf` pins a Git that is no longer an executable file, and no `--git` | `pinned_git_missing` |
+
+  With `--release-hold`, once the gates pass, the hold is removed before anything else is written (the person's choice is recorded even if the run then fails).
+
+### 13.3 The `finish` object
+
+Only with `--upgrade-only`, next to the usual keys:
+
+```json
+"finish": {
+  "result": "done",
+  "needs_attention_kind": null,
+  "retry_reason": null,
+  "service_restarted": false,
+  "reason": null,
+  "from": "0.1.0-alpha.4",
+  "to": "0.1.0-alpha.5"
+}
+```
+
+| `result` | What is true afterwards | Footer state (S0 to S12, #909) |
+|---|---|---|
+| `done` | Every step done or already done; `upgrade-verify` passed; `install.json` is at `to`; the hold, if any, is gone. Doctor findings stay in `doctor`, as today. | S9 after the app's own checksum after-check |
+| `up_to_date` | Nothing was pending (another run finished it). Nothing changed. | S1, or S9 if this launch saw it pending |
+| `refused_retryable` | Nothing was changed; the old service still runs (or was never stopped). `retry_reason` says why. | S8, retried by the app |
+| `refused_needs_decision` | Nothing was changed. `needs_attention_kind` says which page to show. | S10 |
+| `failed_before_replace` | The old service was stopped, then the run failed before any program was replaced. Setup tried to start the old service again: `service_restarted` says whether it answers. | S11 if `service_restarted`, else S12 |
+| `failed_after_replace` | A program was replaced, or a later step failed. Running the same command again finishes the run (#494). | the app retries once, then S12 |
+
+- `needs_attention_kind`: `not_set_up`, `kept_version_blocks`, `changed_outside_tadpole`, `held_after_rollback`, `downgrade`, `pinned_git_missing`, or `other` (a step refused for any other reason, for example preflight); `null` unless `result` is `refused_needs_decision`. The app adds its own two kinds, `bundle_check_failed` and `repeated_failure`, which the command line never reports.
+- `retry_reason`: `worktree_being_created` (the freeze check), `another_setup_running` (the record lock, or `install.json` changed after the plan), `service_did_not_stop` (the stop or the wait for it failed); `null` unless `result` is `refused_retryable`.
+- `service_restarted`: `true` only for `failed_before_replace` when the old service answers again.
+- `reason`: the plain sentences (what happened, then how to fix it) for Details and Copy Report; `null` for `done` and `up_to_date`.
+- **Exit codes** are those of any setup run (0, 1 failure, 4 refused) and are not a second signal: the app reads `finish.result`.
+
+### 13.4 Progress events (`--events`)
+
+JSON Lines on **stderr**, one object per line, written and flushed as each happens. Stdout is unchanged. `--events` goes with any `setup` run that applies steps (not `--dry-run`, `--rollback` or `--retire-rollback`).
+
+```text
+{"event":"plan","of":6,"ids":["manifest","upgrade-prep","binaries","shim","service","upgrade-verify"]}
+{"event":"step","n":1,"of":6,"id":"manifest","state":"started"}
+{"event":"step","n":1,"of":6,"id":"manifest","state":"done"}
+{"event":"step","n":2,"of":6,"id":"upgrade-prep","state":"started"}
+{"event":"waiting","id":"upgrade-prep","for":"service_stop"}
+{"event":"step","n":2,"of":6,"id":"upgrade-prep","state":"done"}
+...
+```
+
+- `plan` comes once, when applying starts (after the look, the gates and the lock): `of` is the number of steps that will run, `ids` their ids in order. A run that refuses or finds nothing to do prints no events.
+- `step` `state` is `started`, then one of `done`, `failed` or `skipped`. `n` counts from 1 among the steps that run (the footer's "n of m"), not the step's place in the full list.
+- `waiting` (`for: "service_stop"`) comes once while setup waits for the old service to let go of its socket (up to about 10 s, #646).
+
+### 13.5 The hold after a rollback
+
+A successful `tadpole setup --rollback` (from Terminal or from the app) writes `~/.tadpole/update-hold.json`:
+
+```json
+{ "schema": 1, "rolled_back_from": "0.1.0-alpha.5", "rolled_back_to": "0.1.0-alpha.4", "at": "2026-12-17T10:00:00Z" }
+```
+
+- `update.held` is `true` when the file is there and `rolled_back_from` equals this helper's version. A **newer** helper is not held: installing another update is a new choice.
+- **Cleared** by a successful `upgrade-verify` (any setup run that finishes an upgrade), and by `--upgrade-only --release-hold` once its gates pass. `tadpole uninstall` removes it. Older versions never read it.
+- The rollback's JSON gains `"held": true` when the file was written.
+
+### 13.6 Going back from the app ("Go back to {old}")
+
+```text
+<bundle>/Contents/Helpers/tadpole --json setup --rollback --keep-app --yes
+```
+
+`--keep-app` now also applies to `--rollback`: the app is not asked to quit (it guards its own work). Everything else about the rollback is unchanged: the same refusals, the kept state copy, and the outcomes `rolled_back`, `refused`, `declined`, `stopped`, `failed`. After `rolled_back` the hold of 13.5 is in place, so the next launch shows S10 `held_after_rollback` instead of upgrading again.
+
+### 13.7 The old service is started again after an early failure
+
+This also applies to Terminal runs. When `upgrade-prep` has stopped the old service and then fails before any program is replaced (it cannot create or fill `~/.tadpole/previous`), it starts the old service again from the untouched old programs. The step's detail ends with "The old service was started again." or "The old service could not be started again: {why}." `finish` reports `failed_before_replace` with `service_restarted`.
+
+### 13.8 The Terminal line
+
+The guide behind **Details** (alpha.5 only, decision 5 of #909) and the only route for ad hoc builds: `'<app>/Contents/Helpers/tadpole' setup --keep-app`. It no longer asks the app to quit, so there is nothing to reopen.
 
 Related: [update plan](updates.md) · [install and setup](install-and-setup.md) · [launcher setup](launcher-setup.md) (section 10: an update never rewires) · [release guide](../release.md#the-update-key-made-once-kept-offline-loaded-once) · [trust page](../trust.md) · [install guide](../install.md#8-update) · [brief](../brief.md)
