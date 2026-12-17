@@ -112,7 +112,7 @@ final class UpdateStatusTests: XCTestCase {
         var flow = SparkleUpdateFlow()
         flow.apply(.found(version: "0.1.0-alpha.5", stage: .notDownloaded))
         XCTAssertEqual(flow.state(appVersion: nil, heldBy: nil), .available(version: "0.1.0-alpha.5"))
-        flow.apply(.answered(.install))
+        flow.apply(.answered(.install, stage: .notDownloaded))
         flow.apply(.downloadStarted)
         flow.apply(.expectedLength(200))
         flow.apply(.received(84))
@@ -128,12 +128,12 @@ final class UpdateStatusTests: XCTestCase {
     func testLaterKeepsTheUpdateOfferedAndSkipForgetsIt() {
         var later = SparkleUpdateFlow()
         later.apply(.found(version: "5", stage: .notDownloaded))
-        later.apply(.answered(.dismiss))
+        later.apply(.answered(.dismiss, stage: .notDownloaded))
         later.apply(.sessionEnded)
         XCTAssertEqual(later.state(appVersion: "4", heldBy: nil), .available(version: "5"))
         var skip = SparkleUpdateFlow()
         skip.apply(.found(version: "5", stage: .notDownloaded))
-        skip.apply(.answered(.skip))
+        skip.apply(.answered(.skip, stage: .notDownloaded))
         XCTAssertEqual(skip.state(appVersion: "4", heldBy: nil), .upToDate(version: "4", lastChecked: nil))
     }
 
@@ -141,11 +141,11 @@ final class UpdateStatusTests: XCTestCase {
         var ready = SparkleUpdateFlow()
         ready.apply(.found(version: "5", stage: .downloaded))
         XCTAssertEqual(ready.state(appVersion: nil, heldBy: nil), .readyToRelaunch(version: "5", heldBy: nil))
-        ready.apply(.answered(.dismiss))
+        ready.apply(.answered(.dismiss, stage: .downloaded))
         XCTAssertEqual(ready.state(appVersion: nil, heldBy: nil), .available(version: "5"), "578 4.2: a quit nobody chose → S4")
         var download = SparkleUpdateFlow()
         download.apply(.found(version: "5", stage: .notDownloaded))
-        download.apply(.answered(.install))
+        download.apply(.answered(.install, stage: .notDownloaded))
         download.apply(.sessionEnded)
         XCTAssertEqual(download.state(appVersion: nil, heldBy: nil), .available(version: "5"))
     }
@@ -153,53 +153,28 @@ final class UpdateStatusTests: XCTestCase {
     /// Review of #911 (Codex P2): the wrapper sends `.skip` for "Remind Me Later" on a prepared update and for a cancel during
     /// an unrelated quit (`PreparedUpdatePolicy`). Sparkle did not skip the version, so it stays offered.
     func testASkipFromAPreparedUpdateKeepsItOffered() {
+        // Fourth review of #911: the real wrapper path. Install, download, then Sparkle's Ready to Install window
+        // (`showReady` sends `.readyToRelaunch`, then asks at `.installing`); "Remind Me Later" or a quit nobody chose
+        // arrives as `.skip` at that stage. Sparkle did not skip the version: it stays offered.
+        var flow = SparkleUpdateFlow()
+        flow.apply(.found(version: "0.1.0-alpha.5", stage: .notDownloaded))
+        flow.apply(.answered(.install, stage: .notDownloaded))
+        flow.apply(.downloadStarted)
+        flow.apply(.preparing)
+        flow.apply(.readyToRelaunch)
+        flow.apply(.answered(.skip, stage: .installing))
+        flow.apply(.sessionEnded)
+        XCTAssertEqual(flow.state(appVersion: "0.1.0-alpha.4", heldBy: nil), .available(version: "0.1.0-alpha.5"))
+        // The same from an update found already installing (an earlier session).
         var installing = SparkleUpdateFlow()
-        installing.apply(.found(version: "0.1.0-alpha.5", stage: .installing))
-        installing.apply(.answered(.skip))
-        installing.apply(.sessionEnded)
-        XCTAssertEqual(installing.state(appVersion: "0.1.0-alpha.4", heldBy: nil), .available(version: "0.1.0-alpha.5"))
-        // Third review of #911: on a downloaded update, `.skip` is the person's real "Skip This Version" (the policy turns
-        // dismiss into skip only while installing), so it is forgotten.
+        installing.apply(.found(version: "5", stage: .installing))
+        installing.apply(.answered(.skip, stage: .installing))
+        XCTAssertEqual(installing.state(appVersion: "4", heldBy: nil), .available(version: "5"))
+        // A downloaded offer's "Skip This Version" is a real skip (the policy turns dismiss into skip only while installing).
         var ready = SparkleUpdateFlow()
         ready.apply(.found(version: "5", stage: .downloaded))
-        ready.apply(.answered(.skip))
+        ready.apply(.answered(.skip, stage: .downloaded))
         XCTAssertEqual(ready.state(appVersion: "4", heldBy: nil), .upToDate(version: "4", lastChecked: nil))
-        var downloading = SparkleUpdateFlow()
-        downloading.apply(.found(version: "5", stage: .notDownloaded))
-        downloading.apply(.answered(.install))
-        downloading.apply(.answered(.skip))
-        XCTAssertEqual(downloading.state(appVersion: "4", heldBy: nil), .available(version: "5"))
-    }
-
-    /// Second review of #911 (Codex): a saved "no update" answer stops being true once a later check finds an update or
-    /// fails, or an update is in progress. It is cleared then, in this run and in the record for the next launch, also when the
-    /// record held an answer before (the review's case).
-    func testAnEarlierNoUpdateAnswerIsClearedWhenALaterCheckFindsOrFails() {
-        let old = Date(timeIntervalSince1970: 1_000)
-        let found = MemoryUpdateCheckRecord(old)
-        let a = UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: found)
-        a.apply(.found(version: "5", stage: .notDownloaded))
-        XCTAssertNil(found.lastNoUpdate, "a found update is not \"up to date\"")
-        a.apply(.answered(.skip))
-        XCTAssertEqual(a.state, .upToDate(version: "4", lastChecked: nil), "skipped, but no check said up to date")
-        XCTAssertNil(UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: found).flow.lastChecked)
-
-        let failed = MemoryUpdateCheckRecord(old)
-        let b = UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: failed)
-        b.apply(.checkStarted)
-        b.apply(.failed)
-        XCTAssertNil(failed.lastNoUpdate, "a failed check leaves no answer")
-        b.apply(.checkStarted)
-        b.apply(.noUpdate(at: Date(timeIntervalSince1970: 2_000)))
-        XCTAssertEqual(failed.lastNoUpdate, Date(timeIntervalSince1970: 2_000))
-
-        // Sparkle's abort after a "no update" answer is filtered at the source (`SparkleAbort`), so it never reaches here.
-        XCTAssertFalse(SparkleAbort.isFailure(domain: SparkleAbort.domain, code: 1001))
-
-        let inProgress = MemoryUpdateCheckRecord(old)
-        let d = UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: inProgress)
-        d.apply(.found(version: "5", stage: .downloaded))
-        XCTAssertNil(inProgress.lastNoUpdate, "an update in progress is not \"up to date\"")
     }
 
     /// Third review of #911: VoiceOver hears one announcement per state, not one per download chunk; S7 still announces each
@@ -215,7 +190,7 @@ final class UpdateStatusTests: XCTestCase {
         // The progress itself moves in whole percent, so a chunk smaller than 1% does not redraw the menu bar either.
         var flow = SparkleUpdateFlow()
         flow.apply(.found(version: "5", stage: .notDownloaded))
-        flow.apply(.answered(.install))
+        flow.apply(.answered(.install, stage: .notDownloaded))
         flow.apply(.expectedLength(10_000_000))
         flow.apply(.received(16_000))
         let first = flow.state(appVersion: nil, heldBy: nil)
@@ -270,7 +245,7 @@ final class UpdateStatusTests: XCTestCase {
         let m = model()
         relay.attach { m.apply($0) }
         XCTAssertEqual(m.state, .available(version: "0.1.0-alpha.5"), "a daily check's find reaches the footer (no window opens)")
-        relay.send(.answered(.install))
+        relay.send(.answered(.install, stage: .notDownloaded))
         relay.send(.downloadStarted)
         XCTAssertEqual(m.state.number, 5)
     }

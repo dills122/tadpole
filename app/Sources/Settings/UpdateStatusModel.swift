@@ -13,8 +13,10 @@ public enum SparkleUpdateEvent: Equatable, Sendable {
     case failed
     /// An update was found. `stage` is how far an earlier session got (downloaded, installing).
     case found(version: String, stage: UpdateStage)
-    /// The person's answer in Sparkle's window.
-    case answered(UpdateAnswer)
+    /// The person's answer in Sparkle's window, with the stage of the question it answers: at `.installing` (the Ready to
+    /// Install window) the wrapper turns "Remind Me Later" and a quit nobody chose into `.skip` (`PreparedUpdatePolicy`),
+    /// which is a cancel, not "Skip This Version" (fourth review of #911).
+    case answered(UpdateAnswer, stage: UpdateStage)
     case downloadStarted
     case expectedLength(UInt64)
     case received(UInt64)
@@ -92,17 +94,15 @@ public struct SparkleUpdateFlow: Equatable, Sendable {
             case .downloaded: stage = .ready(v)
             case .installing: stage = .installing(v)
             }
-        case .answered(let answer):
+        case .answered(let answer, let asked):
             switch (answer, stage) {
             case (.install, .available(let v)): stage = .downloading(v, expected: nil, received: 0, preparing: false)
             case (.install, .ready(let v)): stage = .installing(v)
-            // From a download or an installing update, `.skip` is the wrapper's cancel ("Remind Me Later" while installing, or
-            // a quit nobody chose, `PreparedUpdatePolicy`): Sparkle did not skip the version, so it stays offered (#911).
-            // A downloaded update's "Skip This Version" is a real skip too (third review of #911): the policy turns a dismiss
-            // into a skip only while installing, and the quit guard cancels only then.
-            case (.skip, .available), (.skip, .ready): stage = .idle
-            case (.skip, .installing), (.skip, .downloading):
-                if let v = version { stage = .available(v) }
+            // At the installing stage (Sparkle's Ready to Install window) `.skip` is the wrapper's cancel: "Remind Me Later"
+            // or a quit nobody chose, after `PreparedUpdatePolicy`. Sparkle did not skip the version, so it stays offered
+            // (fourth review of #911). Any other skip is the person's "Skip This Version".
+            case (.skip, _):
+                if asked == .installing, let v = version { stage = .available(v) } else { stage = .idle }
             // Later, or a quit nobody chose while it waited (#546): the update stays offered (578 section 4.2).
             case (.dismiss, .ready(let v)): stage = v.map(Stage.available) ?? .idle
             default: break

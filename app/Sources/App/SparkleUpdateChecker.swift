@@ -117,7 +117,7 @@ final class GuardedUserDriver: NSObject, SPUUserDriver {
     /// The closure Sparkle's window answers with: through `WaitingUpdate`, then back in Sparkle's type.
     private func answered(stage: UpdateStage, reply: @escaping (SPUUserUpdateChoice) -> Void) -> (SPUUserUpdateChoice) -> Void {
         let answer = waiting.ask(stage: stage) { [events] choice in
-            events.send(.answered(choice))
+            events.send(.answered(choice, stage: stage))
             reply(Self.choice(choice))
         }
         return { answer(Self.answer($0)) }
