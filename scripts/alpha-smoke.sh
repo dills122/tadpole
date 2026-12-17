@@ -236,8 +236,9 @@ check "coverage shows a launcher that used the shim as managed" bash -c "'$BIN_D
 # standing in for "not measured".
 wt1_space_is_real() { inventory_row wt1 | grep -v 'not measured' | grep -Eq '[1-9][0-9.]* (KB|MB|GB|TB)'; }
 check "inventory shows wt1's space as a real measured size (shared bytes, unmeasurable column)" wt1_space_is_real
-# -q, --lock and --track are taken over (issue #199). Forms it does not take over, for
-# example --no-track, go to plain Git (and are reported as `missed`).
+# -q, --lock and --track are taken over (issue #199), and so are -B and --no-track (#896, #892,
+# PR #901). Forms it does not take over, for example --no-checkout (#898), go to plain Git (and
+# are reported as `missed`).
 quiet_form_is_taken_over() {
     local before
     before=$(done_count)
@@ -245,7 +246,7 @@ quiet_form_is_taken_over() {
     [ "$(done_count)" -gt "$before" ]
 }
 check "git worktree add -q is created through Tadpole" quiet_form_is_taken_over
-check "the explain switch says why (passed through to git)" bash -c "cd '$REPO' && TADPOLE_GIT_SHIM_EXPLAIN=1 PATH='$ROOT/shimbin:$PATH' git worktree add --no-track -b alpha-q2 ../wtq2 2>&1 | grep -q '^tadpole-shim: passed through to git'"
+check "the explain switch says why (passed through to git)" bash -c "cd '$REPO' && TADPOLE_GIT_SHIM_EXPLAIN=1 PATH='$ROOT/shimbin:$PATH' git worktree add --no-checkout -b alpha-q2 ../wtq2 2>&1 | grep -q '^tadpole-shim: passed through to git'"
 check "default output has no explain line (equals plain Git's)" bash -c "! (cd '$REPO' && PATH='$ROOT/shimbin:$PATH' git worktree add -b alpha-q3 ../wtq3 2>&1 | grep -q tadpole-shim)"
 
 step "8. Pause: the next create must pass through to plain Git"
