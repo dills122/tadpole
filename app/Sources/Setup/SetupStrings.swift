@@ -32,7 +32,7 @@ public enum SetupStrings: String, CaseIterable, Sendable {
     case finishGuideTitle = "Finish updating Tadpole"
     case finishGuideIntro = "This copy of the app is newer than the programs it set up on this Mac, so the background service and the Git helper are still the old version. Finishing the update replaces them and keeps one copy of the old version."
     case finishGuideStep = "Open Terminal, paste this line and press Return:"
-    case finishGuideAsks = "Setup shows every step first and asks before it changes anything. It will ask Tadpole to quit while it works; open Tadpole again afterwards."
+    case finishGuideAsks = "Setup shows every step first and asks before it changes anything. Tadpole stays open while it works."
     case finishGuideBack = "If something goes wrong, run the same line again with --rollback added at the end. It puts the previous version back."
     case buttonCopyCommand = "Copy Command"
     case a11yCommand = "The line to run in Terminal"

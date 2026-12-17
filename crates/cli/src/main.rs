@@ -125,7 +125,17 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
                     .filter(|h| !h.is_empty())
                     .map(PathBuf::from),
             };
+            // `--events` (#909): one JSON object per line on stderr, flushed as it happens.
+            let sink = |event: &serde_json::Value| {
+                use std::io::Write;
+                let mut err = std::io::stderr().lock();
+                let _ = writeln!(err, "{event}");
+                let _ = err.flush();
+            };
             let mut ctx = setup::Ctx::real(&host, &services, &enroller, &upgrader, flags.clone());
+            if flags.events {
+                ctx.events = Some(&sink);
+            }
             let opts = setup::Options {
                 dry_run: *dry_run,
                 yes: *yes,

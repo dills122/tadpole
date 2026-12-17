@@ -437,7 +437,7 @@ Only with `--upgrade-only`, next to the usual keys:
 | `failed_after_replace` | A program was replaced, or a later step failed. Running the same command again finishes the run (#494). | the app retries once, then S12 |
 
 - `needs_attention_kind`: `not_set_up`, `kept_version_blocks`, `changed_outside_tadpole`, `held_after_rollback`, `downgrade`, `pinned_git_missing`, or `other` (a step refused for any other reason, for example preflight); `null` unless `result` is `refused_needs_decision`. The app adds its own two kinds, `bundle_check_failed` and `repeated_failure`, which the command line never reports.
-- `retry_reason`: `worktree_being_created` (the freeze check), `another_setup_running` (the record lock, or `install.json` changed after the plan), `service_did_not_stop` (the stop or the wait for it failed); `null` unless `result` is `refused_retryable`.
+- `retry_reason`: `worktree_being_created` (the freeze check), `another_setup_running` (the record lock, or `install.json` changed after the plan), `service_did_not_stop` (the stop or the wait for it failed), and `app_did_not_quit` (only without `--keep-app`: the app refused the quit request); `null` unless `result` is `refused_retryable`.
 - `service_restarted`: `true` only for `failed_before_replace` when the old service answers again.
 - `reason`: the plain sentences (what happened, then how to fix it) for Details and Copy Report; `null` for `done` and `up_to_date`.
 - **Exit codes** are those of any setup run (0, 1 failure, 4 refused) and are not a second signal: the app reads `finish.result`.

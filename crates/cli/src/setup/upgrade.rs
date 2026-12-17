@@ -282,6 +282,254 @@ pub(super) fn upgrade_pending(ctx: &Ctx<'_>) -> bool {
     is_upgrade(ctx).is_some()
 }
 
+// ---- the automatic finish: version order, the `update` object, the hold, the gates (#909) -----
+
+/// Version order, as the app's `SetupNeed.swift` has it since #875: the numbers, then the
+/// pre-release by SemVer (a version with one sorts before the same numbers without), then a
+/// trailing `-rc<N>` rehearsal sorts before the same version without it, rc numbers numeric.
+/// Build metadata (`+...`) is ignored.
+pub(crate) fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn split(v: &str) -> (Vec<&str>, Option<Vec<&str>>, Option<u64>) {
+        let mut text = v.split('+').next().unwrap_or(v);
+        let mut rc = None;
+        if let Some(dash) = text.rfind('-').filter(|&d| d > 0) {
+            let tail = &text[dash + 1..];
+            if let Some(digits) = tail.strip_prefix("rc") {
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(n) = digits.parse::<u64>() {
+                        rc = Some(n);
+                        text = &text[..dash];
+                    }
+                }
+            }
+        }
+        let (core, pre) = match text.split_once('-') {
+            Some((core, pre)) => (core, Some(pre.split('.').collect())),
+            None => (text, None),
+        };
+        (core.split('.').collect(), pre, rc)
+    }
+    fn ident(x: &str, y: &str) -> Ordering {
+        match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(m), Ok(n)) => m.cmp(&n),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => x.cmp(y),
+        }
+    }
+    fn list(a: &[&str], b: &[&str]) -> Ordering {
+        for (x, y) in a.iter().zip(b) {
+            let o = ident(x, y);
+            if o != Ordering::Equal {
+                return o;
+            }
+        }
+        a.len().cmp(&b.len())
+    }
+    let (ac, ap, ar) = split(a);
+    let (bc, bp, br) = split(b);
+    let core = list(&ac, &bc);
+    if core != Ordering::Equal {
+        return core;
+    }
+    let pre = match (&ap, &bp) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(p), Some(q)) => list(p, q),
+    };
+    if pre != Ordering::Equal {
+        return pre;
+    }
+    match (ar, br) {
+        (Some(m), Some(n)) => m.cmp(&n),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+/// The file a rollback writes so that the next automatic finish does not undo it (#909).
+pub(crate) const HOLD_FILE: &str = "update-hold.json";
+
+fn hold_path(ctx: &Ctx<'_>) -> Option<PathBuf> {
+    ctx.install_dir().map(|d| d.join(HOLD_FILE))
+}
+
+/// Is the update to this helper's version held, because the person went back from it?
+/// A newer helper is not held: installing another update is a new choice.
+pub(super) fn held(ctx: &Ctx<'_>) -> bool {
+    hold_path(ctx)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|h| h["rolled_back_from"] == json!(ctx.version))
+}
+
+/// Write the hold after a finished rollback from `from` to `to`, through a temporary file and a
+/// rename, so a crash never leaves half a file.
+fn write_hold(ctx: &Ctx<'_>, from: &str, to: &str) -> Result<(), String> {
+    let path = hold_path(ctx).ok_or("HOME is not set")?;
+    let text = serde_json::to_string_pretty(&json!({
+        "schema": 1,
+        "rolled_back_from": from,
+        "rolled_back_to": to,
+        "at": super::manifest::rfc3339_utc(std::time::SystemTime::now()),
+    }))
+    .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{HOLD_FILE}.tmp-{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    crate::durable::write_synced(&tmp, format!("{text}\n").as_bytes(), 0o644)
+        .and_then(|()| crate::durable::rename_synced(&tmp, &path))
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("cannot write {}: {e}", ctx.tilde(&path))
+        })
+}
+
+/// Take the hold away: the person chose to update again, or an upgrade finished.
+pub(super) fn clear_hold(ctx: &Ctx<'_>) -> Result<(), Problem> {
+    let Some(path) = hold_path(ctx) else {
+        return Ok(());
+    };
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(problem(
+            format!("Cannot remove {}: {e}.", ctx.tilde(&path)),
+            "Check that your home folder is writable, then run setup again.",
+        )),
+    }
+}
+
+/// The `update` object of `tadpole --json setup` (finish-updating.md section 13.1). Read-only;
+/// `ctx.manifest` must already be the record on disk.
+pub(super) fn update_object(ctx: &Ctx<'_>) -> Value {
+    let recorded = ctx.manifest_on_disk;
+    let interrupted = recorded && interrupted_upgrade(ctx).is_some();
+    let pending = recorded && (is_upgrade(ctx).is_some() || interrupted);
+    let direction = pending.then(|| match version_order(&ctx.manifest.version, ctx.version) {
+        std::cmp::Ordering::Less => "upgrade",
+        std::cmp::Ordering::Greater => "downgrade",
+        std::cmp::Ordering::Equal => "same_version",
+    });
+    json!({
+        "pending": pending,
+        "from": recorded.then(|| ctx.manifest.version.clone()),
+        "to": ctx.version,
+        "direction": direction,
+        "interrupted": interrupted,
+        "held": held(ctx),
+    })
+}
+
+/// Why `setup --upgrade-only` stops before it changes anything (section 13.2).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Gate {
+    /// Nothing is pending: another run finished it.
+    UpToDate,
+    /// A person has to decide: the `needs_attention_kind`, and what to tell them.
+    Needs(&'static str, Problem),
+}
+
+/// The gates of `setup --upgrade-only`, in the order of section 13.2. Read-only; `ctx.manifest`
+/// must already be the record on disk. `None`: go ahead.
+pub(super) fn upgrade_only_gate(ctx: &Ctx<'_>) -> Option<Gate> {
+    if !ctx.manifest_on_disk {
+        return Some(Gate::Needs(
+            "not_set_up",
+            problem(
+                "Tadpole is not set up on this Mac, so there is nothing to update.",
+                "Run `tadpole setup` (or open the app) to set it up. Nothing was changed.",
+            ),
+        ));
+    }
+    let interrupted = interrupted_upgrade(ctx).is_some();
+    if let Some(p) = several_kept(ctx) {
+        return Some(Gate::Needs("kept_version_blocks", p));
+    }
+    if !interrupted {
+        if let Some(p) = kept_copy_at_risk(ctx) {
+            return Some(Gate::Needs("kept_version_blocks", p));
+        }
+    }
+    if !interrupted && is_upgrade(ctx).is_none() {
+        return Some(Gate::UpToDate);
+    }
+    if !interrupted {
+        if let Some(home) = ctx.install_dir() {
+            let changed: Vec<String> = ["bin/tadpole", "bin/tadpoled", "shimbin/git"]
+                .iter()
+                .map(|rel| home.join(rel))
+                .filter(|p| {
+                    p.is_file()
+                        && recorded_sha(ctx, p)
+                            .is_some_and(|want| sha_of(p).as_deref() != Some(want))
+                })
+                .map(|p| ctx.tilde(&p))
+                .collect();
+            if !changed.is_empty() {
+                return Some(Gate::Needs(
+                    "changed_outside_tadpole",
+                    problem(
+                        format!(
+                            "{} {} not the file Tadpole installed: something else changed {}.",
+                            changed.join(" and "),
+                            if changed.len() == 1 { "is" } else { "are" },
+                            if changed.len() == 1 { "it" } else { "them" },
+                        ),
+                        "Decide whether to replace it with this version's program (run `tadpole setup` in Terminal: it shows every step first), or find out what changed it. Nothing was changed.",
+                    ),
+                ));
+            }
+        }
+    }
+    if held(ctx) && !ctx.flags.release_hold {
+        return Some(Gate::Needs(
+            "held_after_rollback",
+            problem(
+                format!(
+                    "You went back from version {} with `tadpole setup --rollback`, so Tadpole does not update its programs to it again by itself.",
+                    ctx.version
+                ),
+                "Choose Update now in the app (or run `tadpole setup --upgrade-only --release-hold`) when you want this version again. Nothing was changed.",
+            ),
+        ));
+    }
+    if !interrupted
+        && version_order(&ctx.manifest.version, ctx.version) == std::cmp::Ordering::Greater
+    {
+        return Some(Gate::Needs(
+            "downgrade",
+            problem(
+                format!(
+                    "The installed programs are version {}, newer than this one ({}). Finishing would go backwards.",
+                    ctx.manifest.version, ctx.version
+                ),
+                "To go back a version on purpose, use `tadpole setup --rollback`. Or install the newer app again. Nothing was changed.",
+            ),
+        ));
+    }
+    if ctx.flags.git.is_none() {
+        let conf = ctx.install_dir().map(|d| d.join("shimbin/git-shim.conf"));
+        let pin = conf
+            .and_then(|c| fs::read_to_string(c).ok())
+            .and_then(|t| super::steps_files::conf_pin(&t));
+        if let Some(pin) = pin {
+            if !is_executable_file(Path::new(&pin)) {
+                return Some(Gate::Needs(
+                    "pinned_git_missing",
+                    problem(
+                        format!("The Git that Tadpole's Git helper uses ({pin}) is no longer there."),
+                        "Choose which Git to use (in the app, or run `tadpole setup --upgrade-only --git <path>`). Nothing was changed.",
+                    ),
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Is the installed pair of programs different from the ones setup would place? Only an
 /// install setup itself made (recorded) counts as one to upgrade.
 fn is_upgrade(ctx: &Ctx<'_>) -> Option<PathBuf> {
@@ -333,6 +581,94 @@ fn prepared_without_service(ctx: &Ctx<'_>) -> bool {
 const APP_STAYS_OPEN: &str = ". The app stays open (--keep-app); restart it when this is done";
 
 // ---- step: upgrade-prep -----------------------------------------------------------------------
+
+/// Keep the one previous version in `root`: the old programs, the shim and its config, and a
+/// copy of the service's state, then the record. The service is already stopped.
+fn keep_previous(ctx: &Ctx<'_>, root: &Path, before: Option<&Snapshot>) -> Result<String, Problem> {
+    // One previous version: the older copy goes first.
+    let home = ctx.install_dir().expect("checked");
+    let version = ctx.manifest.version.clone();
+    let _ = fs::remove_dir_all(root);
+    let dir = root.join(&version);
+    fs::create_dir_all(dir.join("state")).map_err(|e| {
+        problem(
+            format!("Cannot create {}: {e}.", dir.display()),
+            "Check that your home folder has room.",
+        )
+    })?;
+    for rel in KEPT {
+        let src = home.join(rel);
+        if src.is_file() {
+            copy_checked(&src, &dir.join(rel), 0o755).map_err(|e| {
+                problem(
+                    e,
+                    "Check that your home folder has room, then run setup again.",
+                )
+            })?;
+        }
+    }
+    if let Some(state) = state_dir(ctx) {
+        if let Ok(rd) = fs::read_dir(&state) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                // Files only, and never the socket or the pid of the service just stopped.
+                if e.path().is_file() && !name.ends_with(".sock") && !name.ends_with(".pid") {
+                    copy_checked(&e.path(), &dir.join("state").join(&name), 0o600)
+                        .map_err(|e| problem(e, "Check that your home folder has room."))?;
+                }
+            }
+        }
+    }
+    let prev = Previous {
+        dir: dir.clone(),
+        version: version.clone(),
+        record: Value::Null,
+    };
+    write_record(
+        &prev,
+        &json!({
+            "from_version": version,
+            "to_version": ctx.version,
+            "verified": false,
+            "prepared_without_service": ctx.flags.no_service,
+            "before": before.map(Snapshot::to_json),
+        }),
+    )?;
+    Ok(format!(
+        "stopped the service and kept version {version} in {}{}",
+        ctx.tilde(&dir),
+        if ctx.flags.keep_app {
+            APP_STAYS_OPEN
+        } else {
+            ""
+        }
+    ))
+}
+
+/// After `upgrade-prep` stopped the service and failed before any program was replaced: start
+/// the old service again from the untouched programs, and say so in `p`. `true` when it answers.
+fn restart_old(ctx: &Ctx<'_>, p: &mut Problem) -> bool {
+    let Some(daemon) = ctx.install_dir().map(|d| d.join("bin/tadpoled")) else {
+        return false;
+    };
+    let what = p.what.trim_end().trim_end_matches('.').to_string();
+    match ctx.services.start_plain(&daemon) {
+        Ok(()) if ctx.services.answers() => {
+            p.what = format!("{what}. Nothing was replaced; the old service was started again.");
+            true
+        }
+        Ok(()) => {
+            p.what = format!("{what}. Nothing was replaced; the old service was started again but does not answer.");
+            false
+        }
+        Err(e) => {
+            p.what = format!(
+                "{what}. Nothing was replaced; the old service could not be started again: {e}"
+            );
+            false
+        }
+    }
+}
 
 pub struct UpgradePrep;
 
@@ -396,28 +732,36 @@ impl Step for UpgradePrep {
             .clone()
             .filter(|_| !ctx.flags.keep_app);
         if let Some(app) = app_to_quit {
-            ctx.services.quit_app(Path::new(&app)).map_err(|e| {
-                problem(
+            if let Err(e) = ctx.services.quit_app(Path::new(&app)) {
+                ctx.prep_failure = Some(super::PrepFailure::AppDidNotQuit);
+                return Err(problem(
                     format!("Could not quit the app: {e}"),
                     "Quit Tadpole yourself, then run setup again.",
-                )
-            })?;
+                ));
+            }
         }
-        if ctx.services.answers() {
-            ctx.services.stop_service().map_err(|e| {
-                problem(
+        let was_running = ctx.services.answers();
+        if was_running {
+            if let Err(e) = ctx.services.stop_service() {
+                ctx.prep_failure = Some(super::PrepFailure::NotStopped);
+                return Err(problem(
                     format!("Could not stop the service: {e}"),
                     "Run `tadpole service stop`, then setup again.",
-                )
-            })?;
+                ));
+            }
         }
-        ctx.services.wait_stopped().map_err(|why| problem(
-            why,
-            "Run `tadpole service status`, stop the reported process, then run setup again. Nothing has been replaced.",
-        ))?;
+        ctx.emit(json!({"event": "waiting", "id": "upgrade-prep", "for": "service_stop"}));
+        if let Err(why) = ctx.services.wait_stopped() {
+            ctx.prep_failure = Some(super::PrepFailure::NotStopped);
+            return Err(problem(
+                why,
+                "Run `tadpole service status`, stop the reported process, then run setup again. Nothing has been replaced.",
+            ));
+        }
         // #494: an upgrade that was interrupted already kept the complete old set. The installed
         // programs may be a mix of old and new now, so they are NOT copied over it: it stays,
-        // and `--rollback` still goes back to it.
+        // and `--rollback` still goes back to it. Its programs may be mixed, so a failure here
+        // does not start them again.
         if let Some(prev) = interrupted_upgrade(ctx) {
             let mut record = prev.record.clone();
             record["to_version"] = json!(ctx.version);
@@ -429,7 +773,10 @@ impl Step for UpgradePrep {
                 .as_ref()
                 .map(Snapshot::to_json)
                 .unwrap_or(Value::Null);
-            write_record(&prev, &record)?;
+            if let Err(p) = write_record(&prev, &record) {
+                ctx.prep_failure = Some(super::PrepFailure::AfterStop { restarted: false });
+                return Err(p);
+            }
             return Ok(format!(
                 "stopped the service and kept the copy of version {} that the interrupted upgrade made in {}, as it was{}",
                 prev.version,
@@ -437,64 +784,16 @@ impl Step for UpgradePrep {
                 if ctx.flags.keep_app { APP_STAYS_OPEN } else { "" }
             ));
         }
-        // One previous version: the older copy goes first.
-        let home = ctx.install_dir().expect("checked");
-        let version = ctx.manifest.version.clone();
-        let _ = fs::remove_dir_all(&root);
-        let dir = root.join(&version);
-        fs::create_dir_all(dir.join("state")).map_err(|e| {
-            problem(
-                format!("Cannot create {}: {e}.", dir.display()),
-                "Check that your home folder has room.",
-            )
-        })?;
-        for rel in KEPT {
-            let src = home.join(rel);
-            if src.is_file() {
-                copy_checked(&src, &dir.join(rel), 0o755).map_err(|e| {
-                    problem(
-                        e,
-                        "Check that your home folder has room, then run setup again.",
-                    )
-                })?;
+        match keep_previous(ctx, &root, before.as_ref()) {
+            Ok(done) => Ok(done),
+            Err(mut p) => {
+                // #909: nothing was replaced yet, so the old programs are whole. Start the old
+                // service again rather than leave Git without it until the next run.
+                let restarted = was_running && !ctx.flags.no_service && restart_old(ctx, &mut p);
+                ctx.prep_failure = Some(super::PrepFailure::AfterStop { restarted });
+                Err(p)
             }
         }
-        if let Some(state) = state_dir(ctx) {
-            if let Ok(rd) = fs::read_dir(&state) {
-                for e in rd.flatten() {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    // Files only, and never the socket or the pid of the service just stopped.
-                    if e.path().is_file() && !name.ends_with(".sock") && !name.ends_with(".pid") {
-                        copy_checked(&e.path(), &dir.join("state").join(&name), 0o600)
-                            .map_err(|e| problem(e, "Check that your home folder has room."))?;
-                    }
-                }
-            }
-        }
-        let prev = Previous {
-            dir: dir.clone(),
-            version: version.clone(),
-            record: Value::Null,
-        };
-        write_record(
-            &prev,
-            &json!({
-                "from_version": version,
-                "to_version": ctx.version,
-                "verified": false,
-                "prepared_without_service": ctx.flags.no_service,
-                "before": before.as_ref().map(Snapshot::to_json),
-            }),
-        )?;
-        Ok(format!(
-            "stopped the service and kept version {version} in {}{}",
-            ctx.tilde(&dir),
-            if ctx.flags.keep_app {
-                APP_STAYS_OPEN
-            } else {
-                ""
-            }
-        ))
     }
     fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem> {
         match find_previous(ctx) {
@@ -571,6 +870,7 @@ impl Step for UpgradeVerify {
             record["verified"] = json!("skipped");
             move_version_forward(ctx)?;
             write_record(&prev, &record)?;
+            clear_hold(ctx)?;
             return Ok(format!(
                 "version {} is installed but not checked: that needs the service (--no-service). `tadpole setup --rollback` puts version {} back",
                 ctx.version, prev.version
@@ -614,6 +914,8 @@ impl Step for UpgradeVerify {
         let mut record = prev.record.clone();
         record["verified"] = json!(true);
         write_record(&prev, &record)?;
+        // #909: an upgrade that went through is the person's choice of this version again.
+        clear_hold(ctx)?;
         Ok(format!(
             "version {} runs, and what was there before is still there",
             ctx.version
@@ -1232,7 +1534,13 @@ pub fn rollback(
     };
     // #546: the app says no while a setup or a removal runs in it, or while a downloaded update waits for an answer (a
     // quit then would install it). Going on anyway would stop the service under that work, so stop here, unchanged.
-    if let Some(app) = ctx.manifest.app_path.clone() {
+    // #909: with --keep-app the app ran this itself ("Go back") and guards its own work.
+    if let Some(app) = ctx
+        .manifest
+        .app_path
+        .clone()
+        .filter(|_| !ctx.flags.keep_app)
+    {
         if let Err(e) = ctx.services.quit_app(Path::new(&app)) {
             return Ok(refused(format!(
                 "The app did not quit ({e}). It may be setting up or removing something, or it may have just cancelled a downloaded update so that quitting would not install it. Nothing was changed.\nLet that finish, quit Tadpole, then run `tadpole setup --rollback` again."
@@ -1353,6 +1661,7 @@ pub fn rollback(
         }
     }
     let restored_state = kept_state.is_some();
+    let rolled_back_from = ctx.manifest.version.clone();
     ctx.manifest.version = prev.version.clone();
     if let Some(path) = ctx.manifest_path() {
         if let Err(e) = ctx.manifest.save(&path) {
@@ -1376,6 +1685,9 @@ pub fn rollback(
             restored_state,
         ));
     }
+    // #909: hold the update to the version just left, so the app's automatic finish does not
+    // undo this choice at its next launch. A failure to write it does not undo the rollback.
+    let hold = write_hold(ctx, &rolled_back_from, &prev.version);
     let failing = ctx.upgrader.doctor_failures();
     let state_line = match &kept_state {
         Some(keep) => format!(
@@ -1404,8 +1716,17 @@ pub fn rollback(
             failing.join("; ")
         ));
     }
+    match &hold {
+        Ok(()) => text.push_str(&format!(
+            "\nTadpole will not update its programs to version {rolled_back_from} again by itself: choose Update now in the app, or run `tadpole setup`, when you want it."
+        )),
+        Err(why) => text.push_str(&format!(
+            "\nNote: the app may update to version {rolled_back_from} again at its next launch ({why})."
+        )),
+    }
     let mut json = json!({"outcome": "rolled_back", "version": prev.version, "state_restored": restored_state,
-               "state_kept": kept_state.map(|k| k.display().to_string()), "doctor_failures": failing});
+               "state_kept": kept_state.map(|k| k.display().to_string()), "doctor_failures": failing,
+               "held": hold.is_ok()});
     if let Some(h) = &handing {
         json["shell_records"] = h.json();
         if !h.carried.is_empty() {

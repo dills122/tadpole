@@ -76,6 +76,25 @@ pub struct Flags {
     pub retire_rollback: bool,
     /// Run only these steps, by id (`--only`, repeatable). Empty means every step.
     pub only: Vec<String>,
+    /// Finish an update and nothing else (`--upgrade-only`, #909): only the upgrade steps, after
+    /// gates that stop for anything a person must decide; the result in `finish`.
+    pub upgrade_only: bool,
+    /// Print progress as JSON Lines on stderr (`--events`, #909).
+    pub events: bool,
+    /// With `--upgrade-only`: the person chose to update again after a rollback (`--release-hold`).
+    pub release_hold: bool,
+}
+
+/// Where `upgrade-prep` stopped when it failed, for the `finish` object of `--upgrade-only`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrepFailure {
+    /// The app did not quit (only without `--keep-app`). Nothing was changed.
+    AppDidNotQuit,
+    /// The service could not be stopped, or still answered after the wait. Nothing was replaced.
+    NotStopped,
+    /// The service was stopped, then keeping the old version failed. Nothing was replaced;
+    /// `restarted` says whether the old service answers again.
+    AfterStop { restarted: bool },
 }
 
 /// What is wrong, and what to do about it, in plain words.
@@ -175,6 +194,10 @@ pub struct Ctx<'a> {
     pub manifest: Manifest,
     /// Whether `install.json` exists on disk yet.
     pub manifest_on_disk: bool,
+    /// Where progress events go (`--events`); `None` prints none.
+    pub events: Option<&'a dyn Fn(&Value)>,
+    /// Set by `upgrade-prep` when it fails, so `--upgrade-only` can say what is true afterwards.
+    pub prep_failure: Option<PrepFailure>,
 }
 
 impl<'a> Ctx<'a> {
@@ -205,6 +228,15 @@ impl<'a> Ctx<'a> {
             version: env!("CARGO_PKG_VERSION"),
             manifest: Manifest::new(env!("CARGO_PKG_VERSION"), now),
             manifest_on_disk: false,
+            events: None,
+            prep_failure: None,
+        }
+    }
+
+    /// Print one progress event, when `--events` asked for them.
+    pub fn emit(&self, event: Value) {
+        if let Some(sink) = self.events {
+            sink(&event);
         }
     }
 
@@ -477,8 +509,18 @@ fn run_steps(
             ids.join(", ")
         )));
     }
+    // The record on disk, so the `update` object is worked out before anything runs (#909).
+    load_record(ctx);
+    let update = upgrade::update_object(ctx);
+    if ctx.flags.upgrade_only {
+        let mut out = run_upgrade_only(steps, ctx, opts, interactive, ask)?;
+        out.json["update"] = update;
+        return Ok(out);
+    }
     let only_mode = !ctx.flags.only.is_empty();
-    let mut out = run_selected(steps, ctx, opts, interactive, ask, only_mode)?;
+    let mode = if only_mode { Mode::Only } else { Mode::All };
+    let mut out = run_selected(steps, ctx, opts, interactive, ask, mode)?;
+    out.json["update"] = update;
     if only_mode {
         let ids: Vec<&str> = steps
             .iter()
@@ -488,6 +530,176 @@ fn run_steps(
         out.json["only"] = json!(ids);
     }
     Ok(out)
+}
+
+/// Which steps a run applies: all of them, the ones `--only` names, or the upgrade steps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    All,
+    Only,
+    UpgradeOnly,
+}
+
+/// The steps `--upgrade-only` runs (finish-updating.md section 13.2). Never `path-line`,
+/// `enrol`, `selftest`, `app` or `app-login`.
+const UPGRADE_STEPS: [&str; 8] = [
+    "preflight",
+    "manifest",
+    "upgrade-prep",
+    "binaries",
+    "shim",
+    "service-login",
+    "service",
+    "upgrade-verify",
+];
+
+/// Start from the record already on disk, so later steps see what earlier runs did and add to
+/// it. A missing or unreadable file is left to the `manifest` step, which reports it.
+fn load_record(ctx: &mut Ctx<'_>) {
+    if let Some(path) = ctx.manifest_path() {
+        if let Ok(Some(existing)) = Manifest::load(&path) {
+            ctx.manifest = existing;
+            ctx.manifest_on_disk = true;
+        }
+    }
+}
+
+/// The `finish` object of `--upgrade-only` (section 13.3).
+fn finish_json(
+    ctx: &Ctx<'_>,
+    from: Option<&str>,
+    result: &str,
+    kind: Option<&str>,
+    retry: Option<&str>,
+    restarted: bool,
+    reason: Option<String>,
+) -> Value {
+    json!({
+        "result": result,
+        "needs_attention_kind": kind,
+        "retry_reason": retry,
+        "service_restarted": restarted,
+        "reason": reason,
+        "from": from,
+        "to": ctx.version,
+    })
+}
+
+/// `tadpole setup --upgrade-only` (#909): the gates, then only the upgrade steps, then what is
+/// true afterwards in `finish`. The app reads `finish.result`, not the exit code.
+fn run_upgrade_only(
+    steps: &[Box<dyn Step>],
+    ctx: &mut Ctx<'_>,
+    opts: Options,
+    interactive: bool,
+    ask: &mut dyn FnMut(&str) -> Result<bool, CliError>,
+) -> Result<Output, CliError> {
+    let from = ctx.manifest_on_disk.then(|| ctx.manifest.version.clone());
+    let heading = format!("Tadpole setup {} (finish an update)", ctx.version);
+    let stop = |ctx: &Ctx<'_>, kind: &str, p: Problem| Output {
+        json: json!({
+            "dry_run": false, "outcome": "refused", "changed": false, "steps": [],
+            "finish": finish_json(ctx, from.as_deref(), "refused_needs_decision", Some(kind), None, false,
+                Some(format!("{} {}", p.what, p.fix))),
+        }),
+        text: format!("{heading}\n{}\nHow to fix: {}", p.what, p.fix),
+        code: exit::REFUSED,
+    };
+    match upgrade::upgrade_only_gate(ctx) {
+        Some(upgrade::Gate::UpToDate) => {
+            return Ok(Output {
+                json: json!({
+                    "dry_run": false, "outcome": "nothing_to_do", "changed": false, "steps": [],
+                    "finish": finish_json(ctx, from.as_deref(), "up_to_date", None, None, false, None),
+                }),
+                text: format!(
+                    "{heading}\nNothing to finish: the programs in ~/.tadpole are already this version's."
+                ),
+                code: exit::OK,
+            });
+        }
+        Some(upgrade::Gate::Needs(kind, p)) => return Ok(stop(ctx, kind, p)),
+        None => {}
+    }
+    // The person chose to update again after a rollback: record it before anything else.
+    if ctx.flags.release_hold {
+        if let Err(p) = upgrade::clear_hold(ctx) {
+            return Ok(stop(ctx, "other", p));
+        }
+    }
+    let mut out = run_selected(steps, ctx, opts, interactive, ask, Mode::UpgradeOnly)?;
+    out.json["finish"] = classify_finish(ctx, &out, from.as_deref());
+    Ok(out)
+}
+
+/// What a finished `--upgrade-only` run means for the app (section 13.3), from the report and
+/// from where `upgrade-prep` stopped.
+fn classify_finish(ctx: &Ctx<'_>, out: &Output, from: Option<&str>) -> Value {
+    let lines: Vec<&Value> = out.json["steps"]
+        .as_array()
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
+    let with = |status: &str| lines.iter().copied().find(|l| l["status"] == status);
+    let reason = |l: &Value| {
+        let what = l["detail"].as_str().unwrap_or_default();
+        match l["fix"].as_str() {
+            Some(fix) => format!("{what} {fix}"),
+            None => what.to_string(),
+        }
+    };
+    let f = |result: &str,
+             kind: Option<&str>,
+             retry: Option<&str>,
+             restarted: bool,
+             why: Option<String>| {
+        finish_json(ctx, from, result, kind, retry, restarted, why)
+    };
+    match out.json["outcome"].as_str().unwrap_or_default() {
+        "done" => f("done", None, None, false, None),
+        "nothing_to_do" | "skipped" => f("up_to_date", None, None, false, None),
+        "refused" => match with("refused") {
+            Some(l) if l["id"] == "upgrade-prep" => f(
+                "refused_retryable",
+                None,
+                Some("worktree_being_created"),
+                false,
+                Some(reason(l)),
+            ),
+            Some(l) => f("refused_needs_decision", Some("other"), None, false, Some(reason(l))),
+            None => f("refused_needs_decision", Some("other"), None, false, None),
+        },
+        "stopped" => match with("failed") {
+            None => f(
+                "refused_retryable",
+                None,
+                Some("another_setup_running"),
+                false,
+                Some("Another Tadpole command was changing ~/.tadpole/install.json. Nothing was changed.".into()),
+            ),
+            Some(l) => {
+                let why = Some(reason(l));
+                match l["id"].as_str().unwrap_or_default() {
+                    "preflight" | "manifest" => {
+                        f("refused_needs_decision", Some("other"), None, false, why)
+                    }
+                    "upgrade-prep" => match ctx.prep_failure {
+                        Some(PrepFailure::AppDidNotQuit) => {
+                            f("refused_retryable", None, Some("app_did_not_quit"), false, why)
+                        }
+                        Some(PrepFailure::NotStopped) => {
+                            f("refused_retryable", None, Some("service_did_not_stop"), false, why)
+                        }
+                        Some(PrepFailure::AfterStop { restarted }) => {
+                            f("failed_before_replace", None, None, restarted, why)
+                        }
+                        None => f("failed_before_replace", None, None, false, why),
+                    },
+                    _ => f("failed_after_replace", None, None, false, why),
+                }
+            }
+        },
+        _ => f("refused_needs_decision", Some("other"), None, false, None),
+    }
 }
 
 /// An earlier step that was left out by `--only` still has to be in place for a later one.
@@ -505,14 +717,21 @@ fn run_selected(
     opts: Options,
     interactive: bool,
     ask: &mut dyn FnMut(&str) -> Result<bool, CliError>,
-    only_mode: bool,
+    mode: Mode,
 ) -> Result<Output, CliError> {
+    let only_mode = mode != Mode::All;
     let selected: Vec<bool> = steps
         .iter()
-        .map(|s| !only_mode || ctx.flags.only.iter().any(|o| o == s.id()))
+        .map(|s| match mode {
+            Mode::All => true,
+            Mode::Only => ctx.flags.only.iter().any(|o| o == s.id()),
+            Mode::UpgradeOnly => UPGRADE_STEPS.contains(&s.id()),
+        })
         .collect();
     // What to run again after a stop: the same chosen steps in `--only` mode (H8), else the whole run.
-    let again = if only_mode {
+    let again = if mode == Mode::UpgradeOnly {
+        "tadpole setup --upgrade-only".to_string()
+    } else if only_mode {
         let ids: Vec<String> = steps
             .iter()
             .zip(&selected)
@@ -523,14 +742,8 @@ fn run_selected(
     } else {
         "tadpole setup".to_string()
     };
-    // 0. Start from the record already on disk, so later steps see what earlier runs did and
-    //    add to it. A missing or unreadable file is left to the `manifest` step, which reports it.
-    if let Some(path) = ctx.manifest_path() {
-        if let Ok(Some(existing)) = Manifest::load(&path) {
-            ctx.manifest = existing;
-            ctx.manifest_on_disk = true;
-        }
-    }
+    // 0. Start from the record already on disk.
+    load_record(ctx);
     // 1. Look at every step first. Nothing is written until all of them have been looked at.
     //    With `--only` every step is still looked at (reading only), so a chosen step can say
     //    which earlier one it needs; only the chosen steps are reported and applied.
@@ -656,6 +869,8 @@ fn run_selected(
                     && !(steps[j].id() == "upgrade-prep"
                         && matches!(checks[j], Check::Todo(_))
                         && upgrade::prep_done(ctx))
+                    // The PATH line is never part of finishing an update, nor needed by it.
+                    && !(mode == Mode::UpgradeOnly && steps[j].id() == "path-line")
             });
             if let Some(j) = needed {
                 let id = steps[j].id();
@@ -688,7 +903,7 @@ fn run_selected(
         .count();
     // `--only`: a chosen step that was skipped (it needs its own flag or answer, or cannot run
     // here) is not "everything is already set up" (#609). Only chosen steps count.
-    let skipped: Vec<&str> = if only_mode {
+    let skipped: Vec<&str> = if mode == Mode::Only {
         lines
             .iter()
             .zip(&selected)
@@ -751,7 +966,7 @@ fn run_selected(
             ("skipped", skipped_tail(&skipped))
         };
         let out = report(&heading, &lines, outcome, opts, false, &tail, exit::OK);
-        return Ok(finish(ctx, out, only_mode));
+        return Ok(finish(ctx, out, mode == Mode::Only));
     }
 
     // 2. Consent. `--yes` answers the question; without a terminal and without it, nothing runs.
@@ -806,10 +1021,24 @@ fn run_selected(
         }
     };
     let mut changed = false;
+    // `--events` (#909): the steps that will run, then each one as it starts and ends.
+    let planned: Vec<&'static str> = steps
+        .iter()
+        .zip(&checks)
+        .zip(&selected)
+        .filter(|((_, c), &sel)| sel && matches!(c, Check::Todo(_)))
+        .map(|((s, _), _)| s.id())
+        .collect();
+    let of = planned.len();
+    ctx.emit(json!({"event": "plan", "of": of, "ids": planned}));
+    let mut seq = 0usize;
     for (n, (step, check)) in steps.iter().zip(&checks).enumerate() {
         if !selected[n] || !matches!(check, Check::Todo(_)) {
             continue;
         }
+        seq += 1;
+        let event = |state: &str| json!({"event": "step", "n": seq, "of": of, "id": step.id(), "state": state});
+        ctx.emit(event("started"));
         if asks[n] {
             if let Consent::Own { question, .. } = step.consent(ctx) {
                 // The lock is never held while a person thinks: let it go for the question, then
@@ -844,6 +1073,7 @@ fn run_selected(
                 if !answer {
                     lines[n].status = Status::Skipped;
                     lines[n].detail = "left out, as you answered".into();
+                    ctx.emit(event("skipped"));
                     continue;
                 }
             }
@@ -866,6 +1096,7 @@ fn run_selected(
             });
         match outcome {
             Ok(done) => {
+                ctx.emit(event("done"));
                 changed = true;
                 lines[n].status = Status::Done;
                 lines[n].detail = done;
@@ -874,6 +1105,7 @@ fn run_selected(
                 lines[n].data = step.data(ctx);
             }
             Err(p) => {
+                ctx.emit(event("failed"));
                 // The failed step is not recorded: put the record back as it was.
                 // A durable PATH intent is the recovery authority even on failure.
                 if !journaled {
@@ -918,7 +1150,7 @@ fn run_selected(
         "Setup finished.",
         exit::OK,
     );
-    Ok(finish(ctx, out, only_mode))
+    Ok(finish(ctx, out, mode == Mode::Only))
 }
 
 /// Take the shared record lock (`manifest::lock`, the one `tadpole launchers` and `tadpole

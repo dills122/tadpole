@@ -93,9 +93,9 @@ final class SetupUpdateTests: XCTestCase {
     // MARK: the guide
 
     func testTheCommandIsQuotedForTheShell() {
-        XCTAssertEqual(UpdateGuide.command(appPath: "/Applications/Tadpole.app"), "'/Applications/Tadpole.app/Contents/Helpers/tadpole' setup")
+        XCTAssertEqual(UpdateGuide.command(appPath: "/Applications/Tadpole.app"), "'/Applications/Tadpole.app/Contents/Helpers/tadpole' setup --keep-app")
         XCTAssertEqual(UpdateGuide.command(appPath: "/Users/example/My Apps/Tadpole's.app"),
-                       #"'/Users/example/My Apps/Tadpole'\''s.app/Contents/Helpers/tadpole' setup"#)
+                       #"'/Users/example/My Apps/Tadpole'\''s.app/Contents/Helpers/tadpole' setup --keep-app"#)
     }
 
     func testTheGuideOpensCopiesAndClosesAndRunsNothing() {
@@ -106,7 +106,7 @@ final class SetupUpdateTests: XCTestCase {
         XCTAssertTrue(m.finishGuideOpen)
         XCTAssertEqual(clip.written, [])
         m.copyUpdateCommand()
-        XCTAssertEqual(clip.written, ["'/Applications/Tadpole.app/Contents/Helpers/tadpole' setup"])
+        XCTAssertEqual(clip.written, ["'/Applications/Tadpole.app/Contents/Helpers/tadpole' setup --keep-app"])
         XCTAssertEqual(m.copyNotice, SetupStrings.copied.text)
         XCTAssertTrue(m.finishGuideSpec.followsTheRules)
         m.closeFinishGuide()
@@ -121,7 +121,9 @@ final class SetupUpdateTests: XCTestCase {
     }
 
     func testTheGuideWordsAreHonestAboutQuittingAndRollingBack() {
-        XCTAssertTrue(SetupStrings.finishGuideAsks.text.contains("ask Tadpole to quit"))
+        // #909: the line has --keep-app, so the app stays open and nothing has to be reopened.
+        XCTAssertTrue(SetupStrings.finishGuideAsks.text.contains("Tadpole stays open"))
+        XCTAssertFalse(SetupStrings.finishGuideAsks.text.contains("quit"))
         XCTAssertTrue(SetupStrings.finishGuideBack.text.contains("--rollback"))
     }
 

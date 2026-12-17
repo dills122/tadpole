@@ -484,6 +484,8 @@ fn ctx<'a>(s: &Scratch, host: &'a Fake) -> Ctx<'a> {
         version: "1.2.3",
         manifest: Manifest::new("1.2.3", now),
         manifest_on_disk: false,
+        events: None,
+        prep_failure: None,
     }
 }
 
@@ -5584,3 +5586,6 @@ fn retire_rollback_accepts_an_upgrade_settled_without_the_service_and_waits_for_
     assert_eq!(out.code, exit::OK, "{}", out.text);
     assert!(!tad.join("previous/1.2.3").exists());
 }
+
+// ---- the automatic update finish (#909): see tests/finish.rs ------------------------------------
+mod finish;
