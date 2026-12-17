@@ -12,6 +12,8 @@ public enum AboutLinks {
     /// The project's website (brief, 2026-12-09, appcast hosting: `https://tadpole.shrimpworks.dev`, the site that also serves the
     /// update list). About's second link (owner, 2026-12-11).
     public static let websiteURL = URL(string: "https://tadpole.shrimpworks.dev")!
+    /// The install guide's update section: where S10 `downgrade` sends a person (going backwards is not done from the app).
+    public static let installGuideURL = URL(string: repositoryURL.absoluteString + "/blob/main/docs/install.md#8-update")!
     /// The license file in the repository.
     public static let licenseURL = URL(string: repositoryURL.absoluteString + "/blob/main/LICENSE")!
 

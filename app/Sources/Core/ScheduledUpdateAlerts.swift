@@ -20,12 +20,15 @@ public final class ScheduledUpdateAlerts {
     /// Declared to Sparkle (`supportsGentleScheduledUpdateReminders`): without it Sparkle never calls the other two.
     public var supportsGentleReminders: Bool { true }
 
-    /// Sparkle asks whether it should show a scheduled update itself. Always: the alert is the one way the update is shown,
-    /// the app only comes forward first (`willShow`), so a person is never left with an update nothing tells them about.
-    public func sparkleShouldShowScheduledUpdate(inImmediateFocus: Bool) -> Bool { true }
+    /// Sparkle asks whether it should show a scheduled update itself. Never since the sidebar footer (owner decisions 9 and
+    /// 11, 2026-12-17, #909): a daily check opens nothing by itself. The update is still never one nothing tells the person
+    /// about: the footer turns into "Update available" and the menu bar icon gets its dot, both fed by the update found
+    /// (`GuardedUserDriver`). The footer's Install… asks Sparkle to check again, which brings this update's own window
+    /// forward (Sparkle's documented gentle-reminder pattern) [unverified on a real Mac].
+    public func sparkleShouldShowScheduledUpdate(inImmediateFocus: Bool) -> Bool { false }
 
-    /// Sparkle is about to show an update. `sparkleShows` is false when a delegate shows it instead, which this app never
-    /// asks for. A check the person started has the app in front already.
+    /// Sparkle is about to show an update. For a scheduled update `sparkleShows` is always false since the sidebar footer
+    /// (`sparkleShouldShowScheduledUpdate`): nothing comes forward. A check the person started has the app in front already.
     public func willShow(sparkleShows: Bool, userInitiated: Bool) {
         guard sparkleShows, !userInitiated else { return }
         bringForward()

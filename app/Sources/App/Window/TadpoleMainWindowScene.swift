@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TadpoleSettings
 
 /// The main window scene: one `Window`, never a `WindowGroup` (docs/design/app-ui.md 4.11 item 1).
 /// Declared after the menu bar scene. The executable owns `@main`.
@@ -58,6 +59,12 @@ struct TadpoleCommands: Commands {
             // One sheet at a time (#670, #676): every item that opens a sheet is off while any sheet is up.
             Button(AppShortcuts.aboutTitle) { model.openAbout() }
                 .disabled(!model.mayOpen(.about))
+        }
+        // Tadpole ▸ Check for Updates…, the standard place (owner decision 13, 2026-12-17, #909). Off while a check, a
+        // download or the finish runs, and in a copy that cannot update itself.
+        CommandGroup(after: .appInfo) {
+            Button(UpdatePresentation.Words.checkForUpdatesMenu) { model.updateStatus.perform(.check) }
+                .disabled(!model.updateStatus.canCheck)
         }
         // The View menu's sidebar item, with the title that says what it will do.
         CommandGroup(replacing: .sidebar) {

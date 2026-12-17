@@ -21,17 +21,17 @@ import TadpoleSettings
 enum SparkleUpdateChecker {
     /// Nil unless the bundle is a packaged app with an https update address and a real update key
     /// (`UpdateConfiguration.isUsable`): an unpackaged or placeholder-key build must not start the client.
-    static func make(bundle: Bundle = .main, workGuard: WorkGuard) -> UpdateChecking? {
+    static func make(bundle: Bundle = .main, workGuard: WorkGuard, events: UpdateEventRelay) -> UpdateChecking? {
         guard UpdateConfiguration.isUsable(info: bundle.infoDictionary, isPackagedApp: bundle.bundleURL.pathExtension == "app") else { return nil }
         // Sparkle's own windows, wrapped so a dismissed, downloaded update is cancelled and a quit is refused while one
         // waits for an answer (#546).
         // Its delegate brings the app forward before a scheduled alert, so the daily check's alert is not left behind other
         // apps (swift audit W2). Sparkle keeps it weakly, so the client owns it.
         let alerts = ScheduledUpdateAlertsDelegate(alerts: ScheduledUpdateAlerts(bringForward: { NSApplication.shared.activate() }))
-        let driver = GuardedUserDriver(inner: SPUStandardUserDriver(hostBundle: bundle, delegate: alerts), workGuard: workGuard)
+        let driver = GuardedUserDriver(inner: SPUStandardUserDriver(hostBundle: bundle, delegate: alerts), workGuard: workGuard, events: events)
         // Holds an update's relaunch back while a setup or a removal runs, or its outcome is on screen (audit F4, #547).
         let gate = RelaunchGate(workGuard: workGuard)
-        let delegate = RelaunchPostponer(gate: gate)
+        let delegate = RelaunchPostponer(gate: gate, events: events)
         // Sparkle asks to hold only once. If its quit then meets new work, the quit is refused, and the gate waits again and
         // asks Sparkle for the quit once more, so the update installs by itself (FIX-UPDATE-RELAUNCH).
         workGuard.onUpdateQuitRefused = { [weak gate] in gate?.resumeAfterRefusedQuit() }
@@ -80,10 +80,13 @@ extension SPUUpdater: UpdaterEngine {}
 final class GuardedUserDriver: NSObject, SPUUserDriver {
     private let inner: SPUUserDriver
     private let waiting: WaitingUpdate
+    /// Where each step goes for the sidebar footer (#909): it only observes, every call is still passed on unchanged.
+    private let events: UpdateEventRelay
 
-    init(inner: SPUUserDriver, workGuard: WorkGuard) {
+    init(inner: SPUUserDriver, workGuard: WorkGuard, events: UpdateEventRelay) {
         self.inner = inner
         self.waiting = WaitingUpdate(workGuard: workGuard)
+        self.events = events
         super.init()
     }
 
@@ -113,19 +116,25 @@ final class GuardedUserDriver: NSObject, SPUUserDriver {
 
     /// The closure Sparkle's window answers with: through `WaitingUpdate`, then back in Sparkle's type.
     private func answered(stage: UpdateStage, reply: @escaping (SPUUserUpdateChoice) -> Void) -> (SPUUserUpdateChoice) -> Void {
-        let answer = waiting.ask(stage: stage) { reply(Self.choice($0)) }
+        let answer = waiting.ask(stage: stage) { [events] choice in
+            events.send(.answered(choice, stage: stage))
+            reply(Self.choice(choice))
+        }
         return { answer(Self.answer($0)) }
     }
 
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        events.send(.readyToRelaunch)
         inner.showReady(toInstallAndRelaunch: answered(stage: .installing, reply: reply))
     }
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        events.send(.found(version: appcastItem.displayVersionString, stage: Self.stage(state.stage)))
         inner.showUpdateFound(with: appcastItem, state: state, reply: answered(stage: Self.stage(state.stage), reply: reply))
     }
 
     func dismissUpdateInstallation() {
+        events.send(.sessionEnded)
         waiting.cycleEnded()
         inner.dismissUpdateInstallation()
     }
@@ -134,23 +143,41 @@ final class GuardedUserDriver: NSObject, SPUUserDriver {
     func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
         inner.show(request, reply: reply)
     }
-    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) { inner.showUserInitiatedUpdateCheck(cancellation: cancellation) }
+    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
+        events.send(.checkStarted)
+        inner.showUserInitiatedUpdateCheck(cancellation: cancellation)
+    }
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) { inner.showUpdateReleaseNotes(with: downloadData) }
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: any Error) { inner.showUpdateReleaseNotesFailedToDownloadWithError(error) }
     func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        events.send(.noUpdate(at: Date()))
         inner.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement)
     }
-    func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) { inner.showUpdaterError(error, acknowledgement: acknowledgement) }
-    func showDownloadInitiated(cancellation: @escaping () -> Void) { inner.showDownloadInitiated(cancellation: cancellation) }
+    func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        events.send(.failed)
+        inner.showUpdaterError(error, acknowledgement: acknowledgement)
+    }
+    func showDownloadInitiated(cancellation: @escaping () -> Void) {
+        events.send(.downloadStarted)
+        inner.showDownloadInitiated(cancellation: cancellation)
+    }
     func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
+        events.send(.expectedLength(expectedContentLength))
         inner.showDownloadDidReceiveExpectedContentLength(expectedContentLength)
     }
-    func showDownloadDidReceiveData(ofLength length: UInt64) { inner.showDownloadDidReceiveData(ofLength: length) }
-    func showDownloadDidStartExtractingUpdate() { inner.showDownloadDidStartExtractingUpdate() }
+    func showDownloadDidReceiveData(ofLength length: UInt64) {
+        events.send(.received(length))
+        inner.showDownloadDidReceiveData(ofLength: length)
+    }
+    func showDownloadDidStartExtractingUpdate() {
+        events.send(.preparing)
+        inner.showDownloadDidStartExtractingUpdate()
+    }
     func showExtractionReceivedProgress(_ progress: Double) { inner.showExtractionReceivedProgress(progress) }
     /// Not terminated yet: the installer now waits for the app's quit, which Sparkle sends next. Its retry is kept so a quit
     /// refused because work started can be asked for again once the work is done (`RelaunchGate.resumeAfterRefusedQuit`).
     func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
+        events.send(.installing)
         if !applicationTerminated { waiting.installerWaitsForQuit(retry: retryTerminatingApplication) }
         inner.showInstallingUpdate(withApplicationTerminated: applicationTerminated, retryTerminatingApplication: retryTerminatingApplication)
     }
@@ -168,9 +195,11 @@ final class GuardedUserDriver: NSObject, SPUUserDriver {
 @MainActor
 private final class RelaunchPostponer: NSObject, SPUUpdaterDelegate {
     private let gate: RelaunchGate
+    private let events: UpdateEventRelay
 
-    init(gate: RelaunchGate) {
+    init(gate: RelaunchGate, events: UpdateEventRelay) {
         self.gate = gate
+        self.events = events
         super.init()
     }
 
@@ -178,6 +207,16 @@ private final class RelaunchPostponer: NSObject, SPUUpdaterDelegate {
         gate.postpone(until: installHandler)
     }
 
-    func updaterDidNotFindUpdate(_ updater: SPUUpdater) { gate.cancel() }
-    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) { gate.cancel() }
+    /// Also the daily check's quiet "nothing new": the footer can then say "Up to date" (owner decision 10).
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        events.send(.noUpdate(at: Date()))
+        gate.cancel()
+    }
+    /// Also a daily check's failure, which starts no window: the footer shows "Couldn't check for updates". Sparkle reports a
+    /// "no update" answer and a cancel as aborts too; `SparkleAbort` keeps those from reading as failures.
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        let e = error as NSError
+        if SparkleAbort.isFailure(domain: e.domain, code: e.code) { events.send(.failed) }
+        gate.cancel()
+    }
 }

@@ -29,11 +29,16 @@ final class ScheduledUpdateAlertsTests: XCTestCase {
         XCTAssertEqual(forward(), 0)
     }
 
-    func testGentleRemindersAreDeclaredAndSparkleAlwaysShowsTheAlert() {
-        let (alerts, _) = make()
-        XCTAssertTrue(alerts.supportsGentleReminders, "without it Sparkle never tells the app an alert is coming")
-        XCTAssertTrue(alerts.sparkleShouldShowScheduledUpdate(inImmediateFocus: true))
-        XCTAssertTrue(alerts.sparkleShouldShowScheduledUpdate(inImmediateFocus: false), "never an update nothing tells the person about")
+    /// Owner decisions 9 and 11 (2026-12-17, #909): a daily check opens nothing by itself; the sidebar footer and the menu bar
+    /// dot say an update is waiting (`UpdateStatusModelTests` checks that a found update reaches them). Deliberately changed
+    /// from "Sparkle always shows the alert".
+    func testGentleRemindersAreDeclaredAndAScheduledUpdateOpensNoWindow() {
+        let (alerts, forward) = make()
+        XCTAssertTrue(alerts.supportsGentleReminders, "without it Sparkle shows its own alert for a daily check")
+        XCTAssertFalse(alerts.sparkleShouldShowScheduledUpdate(inImmediateFocus: true))
+        XCTAssertFalse(alerts.sparkleShouldShowScheduledUpdate(inImmediateFocus: false), "the footer and the menu bar dot say so instead")
+        alerts.willShow(sparkleShows: false, userInitiated: false)
+        XCTAssertEqual(forward(), 0, "nothing comes forward for a daily check")
     }
 
     /// The Sparkle file builds the standard driver with the delegate, and keeps it alive (Sparkle holds it weakly).

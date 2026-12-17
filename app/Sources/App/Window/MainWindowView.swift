@@ -36,12 +36,19 @@ public struct MainWindowView: View {
             .background(SidebarCollapseBehavior())
             // A cleanup removal keeps its screen until the result is dismissed.
             .disabled(model.workspace.navigationLocked)
+            // Updates live at the bottom of the sidebar (owner decision 9, 2026-12-17, #909). Not disabled with the list:
+            // an update's state is readable while a removal holds the screen.
+            .safeAreaInset(edge: .bottom, spacing: 0) { UpdateFooterView(model: model.updateStatus) }
         } detail: {
             MainSectionContent(model: model)
         }
         .navigationTitle(model.section.title)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                // With the sidebar hidden, a state that waits for the person shows here (owner decision 12).
+                if UpdateToolbarPill.shows(sidebarVisible: model.sidebar.isVisible, model.updateStatus.presentation) {
+                    UpdateToolbarPill(model: model.updateStatus) { model.sidebar.toggle() }
+                }
                 Button { Task { await model.refreshAll() } } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
