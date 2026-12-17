@@ -8,25 +8,14 @@ use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use support::{listing, tadpole_with};
-
-struct Home {
-    dir: tempfile::TempDir,
-    stubs: tempfile::TempDir,
-}
+use support::{listing, tadpole_with, Home};
 
 impl Home {
     fn new() -> Home {
-        let home = Home {
-            dir: tempfile::tempdir().unwrap(),
-            stubs: tempfile::tempdir().unwrap(),
-        };
+        let home = Home::empty();
         std::fs::write(home.path().join(".zprofile"), "export A=1\n").unwrap();
         support::stand_in_programs(home.stubs.path());
         home
-    }
-    fn path(&self) -> &Path {
-        self.dir.path()
     }
     fn run(&self, args: &[&str]) -> support::Run {
         let from = self.stubs.path().display().to_string();

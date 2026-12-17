@@ -88,6 +88,20 @@ fn dry() -> WireOptions {
     }
 }
 
+fn claude_home() -> (tempfile::TempDir, Fake) {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    (home, fake)
+}
+
+// Both launchers are present, but only Claude owns the line so far.
+fn pair_with_claude_set_up() -> (tempfile::TempDir, Fake) {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    setup(&fake, "claude_desktop", app_yes());
+    (home, fake)
+}
+
 fn no_question(q: &str) -> Result<bool, CliError> {
     panic!("asked: {q}")
 }
@@ -124,8 +138,7 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 
 #[test]
 fn the_dry_run_names_the_file_and_the_exact_line_and_changes_nothing() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let before = install_bytes(home.path());
     let out = setup(&fake, "claude_desktop", dry());
     assert_eq!(out.code, exit::OK);
@@ -146,8 +159,7 @@ fn the_dry_run_names_the_file_and_the_exact_line_and_changes_nothing() {
 
 #[test]
 fn set_up_from_the_app_adds_the_line_and_records_who_relies_on_it() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let out = setup(&fake, "claude_desktop", app_yes());
     assert_eq!(out.code, exit::OK, "{}", out.text);
     assert_eq!(out.json["outcome"], "done");
@@ -196,8 +208,7 @@ fn the_record_is_written_durably_and_keeps_its_mode() {
 
 #[test]
 fn yes_alone_never_adds_the_line() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let before = install_bytes(home.path());
     let out = setup(
         &fake,
@@ -269,8 +280,7 @@ fn a_line_already_there_is_only_recorded_and_the_file_is_not_touched() {
 
 #[test]
 fn a_second_setup_is_nothing_to_do() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     setup(&fake, "claude_desktop", app_yes());
     let before = install_bytes(home.path());
     let out = setup(&fake, "claude_desktop", app_yes());
@@ -281,8 +291,7 @@ fn a_second_setup_is_nothing_to_do() {
 
 #[test]
 fn a_fish_user_gets_the_fish_line_in_the_fish_file() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let mut w = wire(&fake);
     w.shell = Some("fish".into());
     let out = wire::setup(&w, "claude_desktop", app_yes(), false, &mut no_question).unwrap();
@@ -359,8 +368,7 @@ fn after_setup_the_state_is_read_back_like_verify() {
 
 #[test]
 fn in_a_terminal_one_question_is_asked_and_no_changes_nothing() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let before = install_bytes(home.path());
     let mut asked = Vec::new();
     let out = wire::setup(
@@ -384,8 +392,7 @@ fn in_a_terminal_one_question_is_asked_and_no_changes_nothing() {
 
 #[test]
 fn a_yes_in_the_terminal_adds_the_line() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let out = wire::setup(
         &wire(&fake),
         "claude_desktop",
@@ -400,8 +407,7 @@ fn a_yes_in_the_terminal_adds_the_line() {
 
 #[test]
 fn without_a_terminal_and_without_yes_nothing_runs() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let before = install_bytes(home.path());
     let got = wire::setup(
         &wire(&fake),
@@ -434,8 +440,7 @@ fn assert_refused(out: &Output, home: &Path, words: &str) {
 
 #[test]
 fn an_unknown_name_is_a_usage_error() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (_home, fake) = claude_home();
     let got = wire::setup(&wire(&fake), "nope", app_yes(), false, &mut no_question);
     assert!(matches!(got, Err(CliError::Usage(_))));
     let got = wire::setup(&wire(&fake), "all", app_yes(), false, &mut no_question);
@@ -516,8 +521,7 @@ fn a_shim_that_is_not_the_one_setup_placed_blocks_the_line_515() {
 
 #[test]
 fn an_unknown_shell_is_refused_with_the_flag_to_use() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let mut w = wire(&fake);
     w.shell = Some("tcsh".into());
     let out = wire::setup(&w, "claude_desktop", app_yes(), false, &mut no_question).unwrap();
@@ -529,8 +533,7 @@ fn an_unknown_shell_is_refused_with_the_flag_to_use() {
 
 #[test]
 fn undo_removes_exactly_what_setup_added_and_the_file_it_made() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let before = record(home.path());
     setup(&fake, "claude_desktop", app_yes());
     let out = undo(&fake, "claude_desktop", app_yes());
@@ -549,8 +552,7 @@ fn undo_removes_exactly_what_setup_added_and_the_file_it_made() {
 
 #[test]
 fn published_line_sync_failure_keeps_the_launcher_record_and_reports_change() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     crate::setup::shell_inventory::write::FAIL_DIR_SYNC.with(|fail| fail.set(true));
     let out = setup(&fake, "claude_desktop", app_yes());
     assert_eq!(out.code, exit::FAILURE, "{}", out.text);
@@ -588,9 +590,7 @@ fn undo_puts_a_users_file_back_byte_for_byte_and_keeps_its_mode() {
 
 #[test]
 fn the_line_stays_while_another_program_relies_on_it() {
-    let home = set_up_home();
-    let fake = orchestrator(claude_desktop(home.path()));
-    setup(&fake, "claude_desktop", app_yes());
+    let (home, fake) = pair_with_claude_set_up();
     setup(&fake, "orchestrator", app_yes());
     let out = undo(&fake, "claude_desktop", app_yes());
     assert_eq!(
@@ -619,9 +619,7 @@ fn the_line_stays_while_another_program_relies_on_it() {
 
 #[test]
 fn undo_all_takes_every_record_and_the_line() {
-    let home = set_up_home();
-    let fake = orchestrator(claude_desktop(home.path()));
-    setup(&fake, "claude_desktop", app_yes());
+    let (home, fake) = pair_with_claude_set_up();
     setup(&fake, "orchestrator", app_yes());
     let out = undo(&fake, "all", app_yes());
     assert_eq!(out.json["launchers"].as_array().unwrap().len(), 2);
@@ -688,8 +686,7 @@ fn a_line_the_user_changed_is_left_alone() {
 
 #[test]
 fn undo_dry_run_changes_nothing() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     setup(&fake, "claude_desktop", app_yes());
     let before = install_bytes(home.path());
     let out = undo(&fake, "claude_desktop", dry());
@@ -705,8 +702,7 @@ fn undo_dry_run_changes_nothing() {
 
 #[test]
 fn undo_of_a_program_that_was_not_set_up_is_nothing_to_do() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let before = install_bytes(home.path());
     let out = undo(&fake, "claude_desktop", app_yes());
     assert_eq!(out.code, exit::OK);
@@ -722,8 +718,7 @@ fn undo_of_a_program_that_was_not_set_up_is_nothing_to_do() {
 
 #[test]
 fn undo_asks_in_a_terminal_and_no_keeps_everything() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     setup(&fake, "claude_desktop", app_yes());
     let before = install_bytes(home.path());
     let mut asked = 0;
@@ -753,8 +748,7 @@ fn undo_asks_in_a_terminal_and_no_keeps_everything() {
 
 #[test]
 fn the_json_carries_the_plain_words_the_app_shows() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (_home, fake) = claude_home();
     let out = setup(&fake, "claude_desktop", dry());
     for key in [
         "schema",
@@ -784,8 +778,7 @@ fn the_json_carries_the_plain_words_the_app_shows() {
 
 #[test]
 fn nothing_outside_the_temporary_home_is_named() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let out = setup(&fake, "claude_desktop", app_yes());
     let text = out.json.to_string();
     // Paths are shown under `~`.
@@ -794,8 +787,7 @@ fn nothing_outside_the_temporary_home_is_named() {
 
 #[test]
 fn list_and_verify_show_what_setup_recorded_and_lose_it_after_undo() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (_home, fake) = claude_home();
     let row = |out: &Output| {
         out.json["launchers"]
             .as_array()
@@ -959,9 +951,7 @@ fn a_setup_cut_off_after_its_record_is_settled_by_undo_or_finished_by_a_retry() 
 
 #[test]
 fn an_undo_confirmed_after_another_program_was_set_up_stops_and_keeps_the_line_and_its_record() {
-    let home = set_up_home();
-    let fake = orchestrator(claude_desktop(home.path()));
-    setup(&fake, "claude_desktop", app_yes());
+    let (home, fake) = pair_with_claude_set_up();
     // The terminal shows "the line goes" and asks; meanwhile Orchestrator is set up elsewhere.
     let out = wire::undo(
         &wire(&fake),
@@ -1124,9 +1114,7 @@ fn two_lines(home: &Path) {
 
 #[test]
 fn the_undo_preview_counts_only_programs_on_the_same_line() {
-    let home = set_up_home();
-    let fake = orchestrator(claude_desktop(home.path()));
-    setup(&fake, "claude_desktop", app_yes()); // the zsh line, added by launchers setup
+    let (home, fake) = pair_with_claude_set_up(); // the zsh line, added by launchers setup
     two_lines(home.path());
     let out = undo(&fake, "orchestrator", dry());
     assert_eq!(out.json["line"]["file"], "~/.config/fish/config.fish");
@@ -1139,9 +1127,7 @@ fn the_undo_preview_counts_only_programs_on_the_same_line() {
 
 #[test]
 fn undo_all_names_the_line_it_removes() {
-    let home = set_up_home();
-    let fake = orchestrator(claude_desktop(home.path()));
-    setup(&fake, "claude_desktop", app_yes());
+    let (home, fake) = pair_with_claude_set_up();
     two_lines(home.path());
     let out = undo(&fake, "all", dry());
     assert_eq!(out.json["line"]["file"], "~/.zprofile", "{}", out.text);
@@ -1150,9 +1136,7 @@ fn undo_all_names_the_line_it_removes() {
 
 #[test]
 fn an_undo_whose_plan_changed_while_asking_stops_and_changes_nothing() {
-    let home = set_up_home();
-    let fake = orchestrator(claude_desktop(home.path()));
-    setup(&fake, "claude_desktop", app_yes());
+    let (home, fake) = pair_with_claude_set_up();
     setup(&fake, "orchestrator", app_yes());
     // The preview says the line stays (Orchestrator uses it); meanwhile Orchestrator is undone.
     let out = wire::undo(
@@ -1184,8 +1168,7 @@ fn an_undo_whose_plan_changed_while_asking_stops_and_changes_nothing() {
 
 #[test]
 fn a_change_held_by_another_tadpole_command_waits_then_stops_without_writing() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let held = fs::File::open(home.path().join(".tadpole")).unwrap();
     held.lock().unwrap();
     let before = install_bytes(home.path());
@@ -1265,9 +1248,7 @@ fn a_record_that_cannot_be_saved_says_so_in_the_skipped_line_step() {
 /// #581 item 10: a shared line that is no longer in its file is not said to "stay" in the file.
 #[test]
 fn a_shared_line_that_is_gone_from_its_file_is_not_said_to_stay() {
-    let home = set_up_home();
-    let fake = orchestrator(claude_desktop(home.path()));
-    setup(&fake, "claude_desktop", app_yes());
+    let (home, fake) = pair_with_claude_set_up();
     setup(&fake, "orchestrator", app_yes());
     fs::remove_file(home.path().join(".zprofile")).unwrap();
     let out = undo(&fake, "claude_desktop", dry());
@@ -1302,9 +1283,7 @@ fn undo_expecting(fake: &Fake, name: &str, remove: bool) -> Output {
 
 #[test]
 fn an_undo_whose_line_plan_is_not_the_confirmed_preview_stops_and_changes_nothing() {
-    let home = set_up_home();
-    let fake = orchestrator(claude_desktop(home.path()));
-    setup(&fake, "claude_desktop", app_yes());
+    let (home, fake) = pair_with_claude_set_up();
     setup(&fake, "orchestrator", app_yes());
     // The app's preview (another process) says the line stays: Orchestrator uses it.
     let preview = undo(&fake, "claude_desktop", dry());
@@ -1334,8 +1313,7 @@ fn an_undo_whose_line_plan_is_not_the_confirmed_preview_stops_and_changes_nothin
 
 #[test]
 fn the_lock_is_held_when_setup_and_undo_write() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (_home, fake) = claude_home();
     let held = || super::wire::LOCK_HELD_AT_WRITE.with(|c| c.take());
     held();
     assert_eq!(
@@ -1352,8 +1330,7 @@ fn the_lock_is_held_when_setup_and_undo_write() {
 
 #[test]
 fn a_record_whose_line_never_reached_the_file_previews_as_record_only() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     setup(&fake, "claude_desktop", app_yes());
     // As an interrupted setup leaves it: the record, no line.
     fs::remove_file(home.path().join(".zprofile")).unwrap();
@@ -1441,8 +1418,7 @@ fn a_real_launchers_setup_while_uninstall_asks_is_never_left_as_a_line_no_record
     // Audit G2 (a): uninstall waits at "Remove these?" while the app's Set Up adds the line.
     // Before the lock, uninstall went on from its old plan (no path-line step), removed
     // install.json, and left the launchers line in ~/.zprofile with nothing recording it.
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let env = crate::uninstall::Env {
         home: home.path().to_path_buf(),
         services: &QuietMachine,
@@ -1550,8 +1526,7 @@ fn a_launcher_entry_from_a_newer_mechanism_stops_setup_and_undo_in_plain_words()
 fn a_shim_changed_while_setup_asks_stops_it_with_nothing_written_g4() {
     // Audit G4: the shim is checked again under the lock, after the question, before the
     // record and the line are written (#515).
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let before = install_bytes(home.path());
     let shim = home.path().join(".tadpole/shimbin/git");
     let opts = WireOptions {
@@ -1575,8 +1550,7 @@ fn a_shim_changed_while_setup_asks_stops_it_with_nothing_written_g4() {
 
 #[test]
 fn singleton_launcher_commands_cannot_overwrite_pending_shell_records() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let mut m = record(home.path());
     let mut records = m.shell_records();
     records.pending = Some(serde_json::json!({"unknown": "future operation"}));
@@ -1595,8 +1569,7 @@ fn singleton_launcher_commands_cannot_overwrite_pending_shell_records() {
 
 #[test]
 fn list_and_verify_keep_all_versioned_dependencies() {
-    let home = set_up_home();
-    let fake = claude_desktop(home.path());
+    let (home, fake) = claude_home();
     let mut m = record(home.path());
     let mut records = m.shell_records();
     let mut files = std::collections::BTreeSet::new();

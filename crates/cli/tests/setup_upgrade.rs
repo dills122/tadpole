@@ -4,16 +4,10 @@
 
 mod support;
 
-use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use support::tadpole_with;
-
-struct Home {
-    dir: tempfile::TempDir,
-    stubs: tempfile::TempDir,
-}
+use support::Home;
 
 fn stub(dir: &Path, tag: &str) {
     for name in ["tadpole", "tadpoled", "tadpole-git-shim"] {
@@ -25,24 +19,9 @@ fn stub(dir: &Path, tag: &str) {
 
 impl Home {
     fn new() -> Home {
-        let home = Home {
-            dir: tempfile::tempdir().unwrap(),
-            stubs: tempfile::tempdir().unwrap(),
-        };
+        let home = Home::empty();
         stub(home.stubs.path(), "v1");
         home
-    }
-    fn path(&self) -> &Path {
-        self.dir.path()
-    }
-    fn tadpole(&self, line: &[&str]) -> support::Run {
-        tadpole_with(
-            &self.path().join("none.sock"),
-            line,
-            Some(self.path()),
-            &[("HOME", self.path().as_os_str() as &OsStr)],
-            None,
-        )
     }
     fn setup(&self, extra: &[&str]) -> support::Run {
         let from = self.stubs.path().display().to_string();

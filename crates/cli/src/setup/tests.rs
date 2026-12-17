@@ -643,16 +643,7 @@ fn a_refused_preflight_stops_before_any_write() {
         ..Fake::good()
     };
     let mut c = ctx(&s, &host);
-    let out = run(
-        &mut c,
-        Options {
-            dry_run: false,
-            yes: true,
-        },
-        false,
-        &mut no_questions(),
-    )
-    .unwrap();
+    let out = setup_run(&mut c, yes());
     assert_eq!(out.code, exit::REFUSED);
     assert!(
         out.text.contains("REFUSED") && out.text.contains("How to fix"),
@@ -704,19 +695,8 @@ fn the_manifest_records_the_version_and_who_wrote_it() {
     let s = scratch();
     let host = Fake::good();
     let mut c = ctx(&s, &host);
-    run(
-        &mut c,
-        Options {
-            dry_run: false,
-            yes: true,
-        },
-        false,
-        &mut no_questions(),
-    )
-    .unwrap();
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    setup_run(&mut c, yes());
+    let m = installed_manifest(&s);
     assert_eq!(m.version, "1.2.3");
     assert_eq!(m.created_by, "tadpole setup 1.2.3");
     assert_eq!(m.created_at, "2027-01-15T08:00:00Z");
@@ -837,17 +817,10 @@ fn a_failed_step_stops_the_run_and_is_not_in_the_manifest() {
     assert_eq!(out.code, exit::FAILURE);
     assert!(out.text.contains("STOPPED at step 4"), "{}", out.text);
     assert_eq!(out.json["outcome"], "stopped");
-    let statuses: Vec<_> = out.json["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v["status"].as_str().unwrap())
-        .collect();
+    let statuses = step_statuses(&out);
     assert_eq!(statuses, ["ok", "done", "done", "failed", "not_checked"]);
     // The manifest on disk lists the step that worked, and not the one that failed.
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert_eq!(
         m.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
         ["one"]
@@ -859,19 +832,12 @@ fn a_failed_step_stops_the_run_and_is_not_in_the_manifest() {
     c.manifest_on_disk = true;
     let out = run_steps(&with_places(false), &mut c, yes, false, &mut no_questions()).unwrap();
     assert_eq!(out.code, exit::OK);
-    let statuses: Vec<_> = out.json["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v["status"].as_str().unwrap())
-        .collect();
+    let statuses = step_statuses(&out);
     assert_eq!(
         statuses,
         ["ok", "already_done", "already_done", "done", "done"]
     );
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert_eq!(m.files.len(), 3);
 }
 
@@ -907,16 +873,7 @@ fn undo_of_the_manifest_step_removes_the_file() {
     let s = scratch();
     let host = Fake::good();
     let mut c = ctx(&s, &host);
-    run(
-        &mut c,
-        Options {
-            dry_run: false,
-            yes: true,
-        },
-        false,
-        &mut no_questions(),
-    )
-    .unwrap();
+    setup_run(&mut c, yes());
     ManifestStep.undo(&mut c).unwrap();
     assert!(!s.home.path().join(".tadpole/install.json").exists());
 }
@@ -937,19 +894,12 @@ fn a_second_run_loads_the_manifest_so_later_steps_see_and_extend_it() {
     let mut c = ctx(&s, &host);
     let out = run_steps(&with_places(false), &mut c, yes, false, &mut no_questions()).unwrap();
     assert_eq!(out.code, exit::OK, "{}", out.text);
-    let statuses: Vec<_> = out.json["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v["status"].as_str().unwrap())
-        .collect();
+    let statuses = step_statuses(&out);
     assert_eq!(
         statuses,
         ["ok", "already_done", "already_done", "done", "done"]
     );
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert_eq!(
         m.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
         ["one", "two", "three"]
@@ -965,28 +915,70 @@ fn yes() -> Options {
     }
 }
 
-fn status_of(out: &Output, id: &str) -> String {
+fn dry_options() -> Options {
+    Options {
+        dry_run: true,
+        yes: false,
+    }
+}
+
+fn installed_manifest(s: &Scratch) -> Manifest {
+    Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap()
+}
+
+fn step_statuses(out: &Output) -> Vec<&str> {
+    out.json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["status"].as_str().unwrap())
+        .collect()
+}
+
+fn step<'a>(out: &'a Output, id: &str) -> &'a Value {
     out.json["steps"]
         .as_array()
         .unwrap()
         .iter()
         .find(|v| v["id"] == id)
-        .unwrap_or_else(|| panic!("no step {id}"))["status"]
-        .as_str()
-        .unwrap()
-        .to_string()
+        .unwrap_or_else(|| panic!("no step {id}"))
+}
+
+fn status_of(out: &Output, id: &str) -> String {
+    step(out, id)["status"].as_str().unwrap().to_string()
 }
 
 fn detail_of(out: &Output, id: &str) -> String {
-    out.json["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|v| v["id"] == id)
-        .unwrap()["detail"]
-        .as_str()
-        .unwrap()
-        .to_string()
+    step(out, id)["detail"].as_str().unwrap().to_string()
+}
+
+fn data_of<'a>(out: &'a Output, id: &str) -> &'a Value {
+    &step(out, id)["data"]
+}
+
+fn installed() -> (Scratch, Fake) {
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    (s, host)
+}
+
+fn installed_with_state() -> (Scratch, Fake) {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    (s, host)
+}
+
+fn staged_app_upgrade() -> (Scratch, Fake, Flags) {
+    let s = scratch();
+    let host = Fake::good();
+    let flags = installed_with_app(&s, &host);
+    new_build(&s, "v2");
+    (s, host, flags)
 }
 
 fn setup_run(c: &mut Ctx<'_>, opts: Options) -> Output {
@@ -1014,9 +1006,7 @@ fn binaries_are_copied_checked_recorded_and_skipped_when_already_there() {
         );
     }
     // Each file in the record carries the checksum it had when placed, and nothing is left over.
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     let rec = m
         .files
         .iter()
@@ -1041,16 +1031,7 @@ fn binaries_are_copied_checked_recorded_and_skipped_when_already_there() {
         "#!/bin/sh\n# a newer tadpoled\n",
     );
     let mut c = ctx(&s, &host);
-    let dry = run(
-        &mut c,
-        Options {
-            dry_run: true,
-            yes: false,
-        },
-        false,
-        &mut no_questions(),
-    )
-    .unwrap();
+    let dry = setup_run(&mut c, dry_options());
     assert_eq!(status_of(&dry, "binaries"), "would_do");
 }
 
@@ -1114,9 +1095,7 @@ fn the_shim_pins_the_real_git_and_never_the_shim() {
     );
     assert!(detail_of(&out, "shim").contains("pinning"), "{}", out.text);
     // Both files are in the record.
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert!(m.files.iter().any(|f| f.path.ends_with("shimbin/git")));
     assert!(m
         .files
@@ -1239,9 +1218,7 @@ fn the_path_line_goes_to_the_right_file_for_each_shell() {
             text.starts_with(starts) && text.trim_end().ends_with("# added by Tadpole"),
             "{shell}: {text}"
         );
-        let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-            .unwrap()
-            .unwrap();
+        let m = installed_manifest(&s);
         let rec = m.path_line.unwrap();
         assert_eq!(rec.line, text.trim_end());
         assert!(rec.file.ends_with(file));
@@ -1274,10 +1251,7 @@ fn no_flag_no_terminal_or_a_dry_run_never_edits_a_file_and_prints_the_line() {
     );
     // A dry run, even with the flag and `--yes`: nothing is written, the line is printed.
     for opts in [
-        Options {
-            dry_run: true,
-            yes: false,
-        },
+        dry_options(),
         Options {
             dry_run: true,
             yes: true,
@@ -1497,9 +1471,7 @@ fn the_login_agent_runs_the_installed_copy_and_stops_a_manual_service_first() {
             .any(|c| c.contains(".app") || c.contains("target")),
         "never a bundle or target path"
     );
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert_eq!(
         m.agents
             .iter()
@@ -1584,9 +1556,7 @@ fn the_app_path_comes_from_the_bundle_this_program_runs_in_and_is_recorded() {
         .calls
         .borrow()
         .contains(&format!("install_app_login {}", app.display())));
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert_eq!(m.app_path.as_deref(), Some(&*app.display().to_string()));
     assert!(m
         .agents
@@ -1731,16 +1701,7 @@ fn the_preview_is_read_only_works_with_the_service_down_and_says_what_it_found()
     host.repos.borrow_mut().push(f);
     let mut c = ctx(&s, &host);
     c.flags.repos = vec![root.display().to_string()];
-    let out = run(
-        &mut c,
-        Options {
-            dry_run: true,
-            yes: false,
-        },
-        false,
-        &mut no_questions(),
-    )
-    .unwrap();
+    let out = setup_run(&mut c, dry_options());
     assert_eq!(out.code, exit::OK, "{}", out.text);
     assert_eq!(status_of(&out, "enrol"), "would_do");
     let d = detail_of(&out, "enrol");
@@ -1810,9 +1771,7 @@ fn a_named_repository_is_enrolled_recorded_and_not_enrolled_twice() {
         *host.calls.borrow().last().unwrap(),
         format!("enroll {}", root.display())
     );
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert_eq!(m.repos, [root.display().to_string()]);
     let before = host.calls.borrow().len();
     let mut c = ctx(&s, &host);
@@ -1833,9 +1792,7 @@ fn a_repository_the_user_had_already_enrolled_is_not_claimed_by_setup() {
     c.flags.repos = vec![root.display().to_string()];
     let out = setup_run(&mut c, yes());
     assert_eq!(status_of(&out, "enrol"), "already_done");
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert!(
         m.repos.is_empty(),
         "uninstall must never purge what setup did not enrol"
@@ -1898,9 +1855,7 @@ fn enrolling_with_the_service_down_stops_with_how_to_start_it() {
     assert_eq!(out.code, exit::FAILURE, "{}", out.text);
     assert_eq!(status_of(&out, "enrol"), "failed");
     assert!(out.text.contains("tadpole service start"), "{}", out.text);
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert!(m.repos.is_empty(), "a failed step is not recorded");
 }
 
@@ -1977,16 +1932,7 @@ fn doctor_is_shown_whatever_it_says_and_what_now_fits_one_screen() {
     assert!(out.text.contains("What now:"));
     // A dry run runs no doctor.
     let mut c = ctx(&s, &host);
-    let dry = run(
-        &mut c,
-        Options {
-            dry_run: true,
-            yes: false,
-        },
-        false,
-        &mut no_questions(),
-    )
-    .unwrap();
+    let dry = setup_run(&mut c, dry_options());
     assert!(!dry.text.contains("Doctor:"));
 
     for added in [true, false] {
@@ -2289,9 +2235,7 @@ fn an_upgrade_stops_the_service_keeps_one_previous_version_replaces_and_verifies
 
 #[test]
 fn a_later_upgrade_keeps_only_one_previous_version() {
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     new_build(&s, "v2");
     run_as(&s, &host, "1.3.0", Flags::default(), yes());
     new_build(&s, "v3");
@@ -2385,9 +2329,7 @@ fn the_record_moves_forward_before_the_upgrade_is_marked_checked() {
     // Audit C F13: `verified=true` was written before install.json moved to the new
     // version; a stop between the two left the old version in install.json for good, and
     // the next upgrade kept the new programs under the old version's name.
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     let tad = s.home.path().join(".tadpole");
     new_build(&s, "v2");
     // install.json cannot be written once the check has started.
@@ -2421,9 +2363,7 @@ fn the_record_moves_forward_before_the_upgrade_is_marked_checked() {
 #[test]
 fn two_kept_versions_make_rollback_and_the_next_upgrade_refuse_rather_than_guess() {
     // Audit C F13: `find_previous` took whichever folder `read_dir` gave first.
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     new_build(&s, "v2");
     run_as(&s, &host, "1.3.0", Flags::default(), yes());
     let prev = s.home.path().join(".tadpole/previous");
@@ -2452,9 +2392,7 @@ fn two_kept_versions_make_rollback_and_the_next_upgrade_refuse_rather_than_guess
 
 #[test]
 fn programs_that_are_the_same_are_not_an_upgrade() {
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     let again = run_as(&s, &host, "1.2.3", Flags::default(), yes());
     assert_eq!(status_of(&again, "upgrade-prep"), "ok");
     assert_eq!(status_of(&again, "upgrade-verify"), "ok");
@@ -2464,9 +2402,7 @@ fn programs_that_are_the_same_are_not_an_upgrade() {
 
 #[test]
 fn an_upgrade_is_refused_before_anything_is_stopped_while_a_creation_is_unfinished() {
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     host.calls.borrow_mut().clear();
     new_build(&s, "v2");
     *host.freeze.borrow_mut() = vec!["a worktree creation in acme did not finish".into()];
@@ -2549,9 +2485,7 @@ fn a_failed_check_stops_with_the_rollback_command_and_rollback_puts_the_old_vers
 
 #[test]
 fn a_doctor_failure_after_the_upgrade_stops_it_too() {
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     new_build(&s, "v2");
     *host.doctor_failing.borrow_mut() = vec!["registry: cannot be read".into()];
     let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
@@ -2565,10 +2499,7 @@ fn a_doctor_failure_after_the_upgrade_stops_it_too() {
 
 #[test]
 fn rollback_puts_the_saved_state_back_only_when_the_old_version_cannot_start_without_it() {
-    let s = scratch();
-    let host = Fake::good();
-    put_state(&s);
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed_with_state();
     new_build(&s, "v2");
     run_as(&s, &host, "1.3.0", Flags::default(), yes());
     // The new service migrated the registry; the old programs refuse it.
@@ -2590,10 +2521,7 @@ fn rollback_puts_the_saved_state_back_only_when_the_old_version_cannot_start_wit
     assert_eq!(bytes(&state_dir_of(&s).join("registry.db")), b"registry v1");
 
     // When the old programs start fine, the state is left as it is.
-    let s = scratch();
-    let host = Fake::good();
-    put_state(&s);
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed_with_state();
     new_build(&s, "v2");
     run_as(&s, &host, "1.3.0", Flags::default(), yes());
     std::fs::write(
@@ -2617,9 +2545,7 @@ fn rollback_puts_the_saved_state_back_only_when_the_old_version_cannot_start_wit
 
 #[test]
 fn rollback_without_a_previous_version_or_without_consent_changes_nothing() {
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     let mut c = ctx(&s, &host);
     c.flags.rollback = true;
     let out = setup_run(&mut c, yes());
@@ -2634,16 +2560,7 @@ fn rollback_without_a_previous_version_or_without_consent_changes_nothing() {
     // A dry run, or no terminal and no --yes: nothing happens.
     let mut c = ctx(&s, &host);
     c.flags.rollback = true;
-    let dry = run(
-        &mut c,
-        Options {
-            dry_run: true,
-            yes: false,
-        },
-        false,
-        &mut no_questions(),
-    )
-    .unwrap();
+    let dry = setup_run(&mut c, dry_options());
     assert!(
         dry.text.contains("Roll back to version 1.2.3") && dry.text.contains("Nothing was changed"),
         "{}",
@@ -2781,9 +2698,7 @@ fn rollback_leaves_the_state_alone_when_the_old_service_fails_for_another_reason
         bytes(&kept_at_rollback(&s).join("registry.db")),
         b"registry v2 (migrated)"
     );
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert_eq!(m.version, "1.2.3");
 }
 
@@ -2920,10 +2835,7 @@ fn assert_previous_holds(s: &Scratch, old: &OldInstall) {
 #[test]
 fn a_rerun_after_a_crash_between_the_two_programs_keeps_the_complete_old_pair_and_rollback_restores_it(
 ) {
-    let s = scratch();
-    let host = Fake::good();
-    put_state(&s);
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed_with_state();
     let old = old_install(&s);
     new_build(&s, "v2");
     crash_between_the_two_programs(&s, &host, "1.3.0");
@@ -3007,22 +2919,11 @@ fn rollback_after_a_crash_and_a_rerun_that_failed_its_check_restores_the_old_pai
 
 #[test]
 fn the_plan_for_a_rerun_after_a_crash_says_the_kept_copy_is_left_alone_and_changes_nothing() {
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     let old = old_install(&s);
     new_build(&s, "v2");
     crash_between_the_two_programs(&s, &host, "1.3.0");
-    let dry = run_as(
-        &s,
-        &host,
-        "1.3.0",
-        Flags::default(),
-        Options {
-            dry_run: true,
-            yes: false,
-        },
-    );
+    let dry = run_as(&s, &host, "1.3.0", Flags::default(), dry_options());
     assert_eq!(status_of(&dry, "upgrade-prep"), "would_do", "{}", dry.text);
     let plan = detail_of(&dry, "upgrade-prep");
     assert!(
@@ -3054,9 +2955,7 @@ fn work_done_between_the_crash_and_the_rerun_does_not_fail_the_rerun_check() {
 
 #[test]
 fn rollback_straight_after_the_crash_restores_the_old_pair() {
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     let old = old_install(&s);
     new_build(&s, "v2");
     crash_between_the_two_programs(&s, &host, "1.3.0");
@@ -3106,9 +3005,7 @@ fn an_upgrade_after_a_rollback_takes_a_fresh_copy_of_the_state() {
 #[test]
 fn a_verified_upgrade_is_followed_by_a_normal_new_copy() {
     // The normal path, unchanged: after a verified upgrade the kept copy is replaced.
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     new_build(&s, "v2");
     run_as(&s, &host, "1.3.0", Flags::default(), yes());
     let second_old = old_install(&s);
@@ -3206,16 +3103,7 @@ fn a_rollback_stopped_between_two_copies_makes_setup_wait_and_running_it_again_f
     );
     std::fs::remove_dir_all(&blocker).unwrap();
 
-    let dry = run_as(
-        &s,
-        &host,
-        "1.3.0",
-        Flags::default(),
-        Options {
-            dry_run: true,
-            yes: false,
-        },
-    );
+    let dry = run_as(&s, &host, "1.3.0", Flags::default(), dry_options());
     assert_eq!(status_of(&dry, "upgrade-prep"), "refused", "{}", dry.text);
     let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
     assert_eq!(out.code, exit::REFUSED, "{}", out.text);
@@ -3310,21 +3198,9 @@ fn installed_with_app(s: &Scratch, host: &Fake) -> Flags {
 
 #[test]
 fn an_upgrade_asks_the_recorded_app_to_quit_before_the_service_is_stopped() {
-    let s = scratch();
-    let host = Fake::good();
-    let flags = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, flags) = staged_app_upgrade();
     // The plan says so, and a dry run does nothing.
-    let dry = run_as(
-        &s,
-        &host,
-        "1.3.0",
-        flags.clone(),
-        Options {
-            dry_run: true,
-            yes: false,
-        },
-    );
+    let dry = run_as(&s, &host, "1.3.0", flags.clone(), dry_options());
     assert_eq!(status_of(&dry, "upgrade-prep"), "would_do", "{}", dry.text);
     assert!(
         detail_of(&dry, "upgrade-prep")
@@ -3383,10 +3259,7 @@ fn an_app_that_refuses_to_quit_stops_an_upgrade_before_anything_changes() {
 /// changed: the service is not stopped, no program is put back and the kept record is not marked.
 #[test]
 fn an_app_that_refuses_to_quit_stops_a_rollback_before_anything_changes() {
-    let s = scratch();
-    let host = Fake::good();
-    let flags = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, flags) = staged_app_upgrade();
     assert_eq!(run_as(&s, &host, "1.3.0", flags, yes()).code, exit::OK);
     let tad = s.home.path().join(".tadpole");
     let now = bytes(&tad.join("bin/tadpole"));
@@ -3429,16 +3302,7 @@ fn keep_app_leaves_the_app_open_through_an_upgrade_and_changes_nothing_else() {
         ..flags
     };
     // The plan says the app stays open.
-    let dry = run_as(
-        &s,
-        &host,
-        "1.3.0",
-        keep.clone(),
-        Options {
-            dry_run: true,
-            yes: false,
-        },
-    );
+    let dry = run_as(&s, &host, "1.3.0", keep.clone(), dry_options());
     assert_eq!(status_of(&dry, "upgrade-prep"), "would_do", "{}", dry.text);
     let plan = detail_of(&dry, "upgrade-prep");
     assert!(
@@ -3573,9 +3437,7 @@ fn the_path_line_is_not_added_while_the_placed_shim_is_not_what_setup_recorded()
             std::fs::remove_file(&shim).unwrap();
         }
         let mut c = with_shell(&s, &host, "zsh");
-        c.manifest = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-            .unwrap()
-            .unwrap();
+        c.manifest = installed_manifest(&s);
         c.flags.add_path_line = true;
         let p = path_line::PathLine
             .apply(&mut c)
@@ -3625,11 +3487,7 @@ fn for_bash_the_line_goes_into_the_startup_file_bash_already_reads() {
             text.starts_with("export A=1\n") && text.contains("# added by Tadpole"),
             "{present:?}: {text}"
         );
-        let rec = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-            .unwrap()
-            .unwrap()
-            .path_line
-            .unwrap();
+        let rec = installed_manifest(&s).path_line.unwrap();
         assert!(rec.file.ends_with(&format!("/{expected}")), "{}", rec.file);
     }
 }
@@ -3663,15 +3521,11 @@ fn a_shell_file_that_is_not_utf8_gets_the_line_once_recorded_and_removed_again()
             1,
             "run {run_no}: the line is in the file once"
         );
-        let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-            .unwrap()
-            .unwrap();
+        let m = installed_manifest(&s);
         assert!(m.path_line.is_some(), "run {run_no}: the line is recorded");
     }
     let mut c = with_shell(&s, &host, "zsh");
-    c.manifest = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    c.manifest = installed_manifest(&s);
     let msg = path_line::PathLine.undo(&mut c).unwrap();
     assert!(msg.contains("removed"), "{msg}");
     assert_eq!(std::fs::read(&file).unwrap(), original);
@@ -3791,9 +3645,7 @@ fn a_service_agent_whose_load_failed_is_still_removed_by_uninstall() {
         plist.exists(),
         "the agent file was written before the load failed"
     );
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert!(m.agents.is_empty(), "the failed step is not recorded");
 
     let uenv = crate::uninstall::Env {
@@ -3836,9 +3688,7 @@ fn a_shell_file_setup_created_goes_with_the_line_only_while_nothing_else_is_in_i
         assert_eq!(status_of(&setup_run(&mut c, yes()), "path-line"), "done");
         let rec = c.manifest.path_line.clone().unwrap();
         assert_eq!(rec.created, before.is_none(), "{before:?}");
-        let on_disk = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-            .unwrap()
-            .unwrap();
+        let on_disk = installed_manifest(&s);
         assert_eq!(on_disk.path_line, Some(rec), "the flag is in the record");
         if !user_adds.is_empty() {
             let mut f = std::fs::OpenOptions::new()
@@ -3882,15 +3732,6 @@ fn ids_of(out: &Output) -> Vec<String> {
         .iter()
         .map(|v| v["id"].as_str().unwrap().to_string())
         .collect()
-}
-
-fn data_of<'a>(out: &'a Output, id: &str) -> &'a Value {
-    &out.json["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|v| v["id"] == id)
-        .unwrap_or_else(|| panic!("no step {id}"))["data"]
 }
 
 #[test]
@@ -4021,9 +3862,7 @@ fn only_is_repeatable_and_applies_in_step_order_whatever_the_order_given() {
         .iter()
         .all(|v| v["status"] == "done"));
     // The record lists the programs, so the later steps found it on disk.
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert!(m.files.iter().any(|f| f.path.ends_with("bin/tadpoled")));
 }
 
@@ -4099,16 +3938,13 @@ fn only_with_a_dry_run_changes_nothing_and_an_unknown_step_is_a_usage_error() {
     let host = Fake::good();
     let mut c = ctx(&s, &host);
     c.flags.only = only(&["manifest"]);
-    let out = run(
+    let out = setup_run(
         &mut c,
         Options {
             dry_run: true,
             yes: true,
         },
-        false,
-        &mut no_questions(),
-    )
-    .unwrap();
+    );
     assert_eq!(ids_of(&out), ["manifest"]);
     assert_eq!(out.json["steps"][0]["status"], "would_do");
     assert_eq!(out.json["outcome"], "would_change");
@@ -4148,10 +3984,7 @@ fn the_path_line_step_reports_its_file_line_shell_and_link_as_data() {
     let s = scratch();
     let host = Fake::good();
     let mut c = with_shell(&s, &host, "zsh");
-    let dry = Options {
-        dry_run: true,
-        yes: false,
-    };
+    let dry = dry_options();
     let out = run(&mut c, dry, false, &mut no_questions()).unwrap();
     let d = data_of(&out, "path-line");
     assert_eq!(
@@ -4254,16 +4087,7 @@ fn the_enrol_step_reports_what_the_look_at_each_repository_found_as_data() {
     host.repos.borrow_mut().push(f);
     let mut c = ctx(&s, &host);
     c.flags.repos = vec![root.display().to_string()];
-    let out = run(
-        &mut c,
-        Options {
-            dry_run: true,
-            yes: false,
-        },
-        false,
-        &mut no_questions(),
-    )
-    .unwrap();
+    let out = setup_run(&mut c, dry_options());
     let repos = data_of(&out, "enrol")["repos"].as_array().unwrap();
     assert_eq!(repos.len(), 1);
     assert_eq!(
@@ -4352,10 +4176,7 @@ fn an_upgrade_can_be_run_one_step_at_a_time_with_only() {
 
 #[test]
 fn a_preparation_is_not_taken_as_done_while_the_service_still_answers() {
-    let s = scratch();
-    let host = Fake::good();
-    put_state(&s);
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed_with_state();
     new_build(&s, "v2");
     let flags = |ids: &[&str]| Flags {
         only: only(ids),
@@ -4396,10 +4217,7 @@ fn data_describes_the_state_after_a_step_was_applied_not_before() {
 
 #[test]
 fn a_preparation_made_for_another_version_is_not_taken_as_done() {
-    let s = scratch();
-    let host = Fake::good();
-    put_state(&s);
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed_with_state();
     new_build(&s, "v2");
     let flags = |ids: &[&str]| Flags {
         only: only(ids),
@@ -4479,10 +4297,7 @@ fn an_upgrade_prepared_with_the_service_is_not_settled_by_a_no_service_verify() 
 fn a_freeze_after_the_preparation_still_stops_the_programs_being_replaced() {
     // A whole run refuses at `upgrade-prep` while something is unfinished; asking for the
     // programs alone must not get past that just because the preparation was done earlier.
-    let s = scratch();
-    let host = Fake::good();
-    put_state(&s);
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed_with_state();
     new_build(&s, "v2");
     let only_flags = |ids: &[&str]| Flags {
         only: only(ids),
@@ -4679,9 +4494,7 @@ fn launchers_setup_by_hand(home: &Path) {
 }
 
 fn launchers_record_kept(s: &Scratch) {
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(s);
     assert!(m.launchers.contains_key("claude_desktop"), "{m:?}");
     assert!(
         m.path_line.as_ref().is_some_and(|p| p.by_launchers),
@@ -4794,9 +4607,7 @@ fn setup_holds_the_record_lock_while_it_applies_and_a_second_setup_waits_then_st
 #[test]
 fn a_launchers_setup_while_rollback_asks_stops_the_rollback_and_loses_no_record() {
     // Audit G2 (c).
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     new_build(&s, "v2");
     run_as(&s, &host, "1.3.0", Flags::default(), yes());
     let tad = s.home.path().join(".tadpole");
@@ -4891,13 +4702,7 @@ fn setup_add_path_line_takes_over_a_line_launchers_added_g8() {
     launchers_setup_by_hand(s.home.path());
     let rc = s.home.path().join(".zprofile");
     let before = bytes(&rc);
-    let record = || {
-        Manifest::load(&s.home.path().join(".tadpole/install.json"))
-            .unwrap()
-            .unwrap()
-            .path_line
-            .unwrap()
-    };
+    let record = || installed_manifest(&s).path_line.unwrap();
 
     // Plain `tadpole setup`: the line is in place, and stays the launchers' line.
     let out = setup_run(&mut with_shell(&s, &host, "zsh"), yes());
@@ -4908,16 +4713,7 @@ fn setup_add_path_line_takes_over_a_line_launchers_added_g8() {
     // `created` (the launchers made the file for it) is kept, so uninstall still tidies it.
     let mut c = with_shell(&s, &host, "zsh");
     c.flags.add_path_line = true;
-    let preview = run(
-        &mut c,
-        Options {
-            dry_run: true,
-            yes: false,
-        },
-        false,
-        &mut no_questions(),
-    )
-    .unwrap();
+    let preview = setup_run(&mut c, dry_options());
     assert_eq!(
         status_of(&preview, "path-line"),
         "would_do",
@@ -4944,10 +4740,7 @@ fn setup_add_path_line_takes_over_a_line_launchers_added_g8() {
 fn rollback_to_a_version_that_does_not_know_the_launcher_records_says_so_first_g10() {
     // Audit G10: alpha.1's setup rewrites install.json without `launchers`, `by_launchers` and
     // `created`. Whether the kept version knows them is read from its own `tadpole` program.
-    let dry = Options {
-        dry_run: true,
-        yes: false,
-    };
+    let dry = dry_options();
     let roll = |s: &Scratch, host: &Fake| {
         let mut c = ctx(s, host);
         c.version = "1.3.0";
@@ -4955,9 +4748,7 @@ fn rollback_to_a_version_that_does_not_know_the_launcher_records_says_so_first_g
         run(&mut c, dry, false, &mut no_questions()).unwrap()
     };
     // The kept 1.2.3 is a program without the field names: the plan warns, before any question.
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     new_build(&s, "v2 knows by_launchers");
     run_as(&s, &host, "1.3.0", Flags::default(), yes());
     launchers_setup_by_hand(s.home.path());
@@ -4984,9 +4775,7 @@ fn rollback_to_a_version_that_does_not_know_the_launcher_records_says_so_first_g
     );
 
     // No launcher record, nothing created: nothing to lose, no warning.
-    let s = scratch();
-    let host = Fake::good();
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed();
     new_build(&s, "v2");
     run_as(&s, &host, "1.3.0", Flags::default(), yes());
     let out = roll(&s, &host);
@@ -5031,10 +4820,7 @@ fn upgrade_waits_for_slow_shutdown_before_keeping_and_replacing_programs() {
 // #627: rollback must also wait before replacing any installed program.
 #[test]
 fn rollback_waits_for_slow_shutdown_before_restoring_programs() {
-    let s = scratch();
-    let host = Fake::good();
-    put_state(&s);
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed_with_state();
     let installed = s.home.path().join(".tadpole/bin/tadpole");
     let old = bytes(&installed);
     new_build(&s, "v2");
@@ -5047,10 +4833,7 @@ fn rollback_waits_for_slow_shutdown_before_restoring_programs() {
 
 #[test]
 fn upgrade_timeout_keeps_programs_and_state_then_a_half_stopped_rerun_continues() {
-    let s = scratch();
-    let host = Fake::good();
-    put_state(&s);
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed_with_state();
     let tad = s.home.path().join(".tadpole");
     let old = bytes(&tad.join("bin/tadpole"));
     let state = bytes(
@@ -5082,10 +4865,7 @@ fn upgrade_timeout_keeps_programs_and_state_then_a_half_stopped_rerun_continues(
 
 #[test]
 fn rollback_timeout_keeps_the_new_programs_and_live_state() {
-    let s = scratch();
-    let host = Fake::good();
-    put_state(&s);
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed_with_state();
     new_build(&s, "v2");
     run_as(&s, &host, "1.3.0", Flags::default(), yes());
     let tad = s.home.path().join(".tadpole");
@@ -5100,10 +4880,7 @@ fn rollback_timeout_keeps_the_new_programs_and_live_state() {
 
 #[test]
 fn rollback_stop_error_refuses_without_replacing_anything() {
-    let s = scratch();
-    let host = Fake::good();
-    put_state(&s);
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed_with_state();
     new_build(&s, "v2");
     run_as(&s, &host, "1.3.0", Flags::default(), yes());
     let installed = s.home.path().join(".tadpole/bin/tadpole");
@@ -5215,13 +4992,7 @@ fn split_upgrade_rejects_a_stale_snapshot_after_the_service_runs_again() {
     let record = before_record(&s, "1.2.3");
     assert_eq!(record["verified"], false);
     assert_eq!(record["before"]["worktrees"], 7);
-    assert_eq!(
-        Manifest::load(&s.home.path().join(".tadpole/install.json"))
-            .unwrap()
-            .unwrap()
-            .version,
-        "1.2.3"
-    );
+    assert_eq!(installed_manifest(&s).version, "1.2.3");
 }
 
 #[test]
@@ -5295,12 +5066,7 @@ fn published_line_sync_failure_reports_change_in_only_mode() {
         &s.home.path().join(".zprofile"),
         path_line::Shell::Zsh.line()
     ));
-    assert!(
-        Manifest::load(&s.home.path().join(".tadpole/install.json"))
-            .unwrap()
-            .unwrap()
-            .appended
-    );
+    assert!(installed_manifest(&s).appended);
     assert_eq!(out.json["changed"], true, "{}", out.text);
 }
 
@@ -5553,10 +5319,7 @@ fn retire_rollback_waits_for_an_unfinished_rollback() {
 
 #[test]
 fn retire_rollback_accepts_an_upgrade_settled_without_the_service_and_waits_for_an_unchecked_one() {
-    let s = scratch();
-    let host = Fake::good();
-    put_state(&s);
-    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let (s, host) = installed_with_state();
     new_build(&s, "v2");
     let quiet = Flags {
         no_service: true,
