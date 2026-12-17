@@ -8,34 +8,14 @@ mod support;
 use std::ffi::OsStr;
 use std::path::Path;
 
-use support::{listing, tadpole_with};
-
-struct Home {
-    dir: tempfile::TempDir,
-    stubs: tempfile::TempDir,
-}
+use support::{listing, tadpole_with, Home};
 
 impl Home {
     fn new() -> Home {
-        let home = Home {
-            dir: tempfile::tempdir().unwrap(),
-            stubs: tempfile::tempdir().unwrap(),
-        };
+        let home = Home::empty();
         std::fs::write(home.path().join(".zprofile"), "# mine\nexport A=1\n").unwrap();
         support::stand_in_programs(home.stubs.path());
         home
-    }
-    fn path(&self) -> &Path {
-        self.dir.path()
-    }
-    fn tadpole(&self, line: &[&str]) -> support::Run {
-        tadpole_with(
-            &self.path().join("none.sock"),
-            line,
-            Some(self.path()),
-            &[("HOME", self.path().as_os_str() as &OsStr)],
-            None,
-        )
     }
     fn setup(&self) -> support::Run {
         let from = self.stubs.path().display().to_string();

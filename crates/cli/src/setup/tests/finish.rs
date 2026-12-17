@@ -33,16 +33,7 @@ fn finish_flags(app: &Flags) -> Flags {
 }
 
 fn dry(s: &Scratch, host: &Fake, v: &'static str) -> Output {
-    run_as(
-        s,
-        host,
-        v,
-        Flags::default(),
-        Options {
-            dry_run: true,
-            yes: false,
-        },
-    )
+    run_as(s, host, v, Flags::default(), dry_options())
 }
 
 fn result_of(out: &Output) -> (&str, Option<&str>, Option<&str>) {
@@ -220,9 +211,7 @@ fn upgrade_only_finishes_the_update_with_only_the_upgrade_steps_and_reports_prog
         names, home_names,
         "nothing new in the home folder (no shell file)"
     );
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert_eq!(m.version, "1.3.0");
 
     // The events: a plan first, then each planned step started and ended in order, and the wait.
@@ -277,10 +266,7 @@ fn upgrade_only_finishes_the_update_with_only_the_upgrade_steps_and_reports_prog
 
 #[test]
 fn upgrade_only_never_touches_the_path_line_even_when_it_would_ask() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     // A shell the person uses, with no Tadpole line yet: a full setup would offer the line.
     let zprofile = s.home.path().join(".zprofile");
     std::fs::write(&zprofile, "# mine\n").unwrap();
@@ -305,10 +291,7 @@ fn upgrade_only_never_touches_the_path_line_even_when_it_would_ask() {
 fn a_hand_added_tadpole_line_does_not_block_the_finish_and_is_not_adopted() {
     // The owner's case (#869, #902): the Tadpole line is in .zprofile but not in the record. A
     // full setup would want to note it in the record first; finishing an update must not.
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     let zprofile = s.home.path().join(".zprofile");
     let text = format!("# mine\n{}\n", super::path_line::Shell::Zsh.line());
     std::fs::write(&zprofile, &text).unwrap();
@@ -378,10 +361,7 @@ fn upgrade_only_without_an_install_is_not_set_up() {
 
 #[test]
 fn upgrade_only_refuses_programs_changed_outside_tadpole() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     executable(
         &s.home.path().join(".tadpole/bin/tadpoled"),
         "#!/bin/sh\n# someone else\n",
@@ -407,10 +387,7 @@ fn upgrade_only_refuses_a_downgrade() {
 
 #[test]
 fn upgrade_only_refuses_a_missing_pinned_git_unless_the_person_picks_one() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     let conf = s.home.path().join(".tadpole/shimbin/git-shim.conf");
     let pinned = super::steps_files::conf_pin(&std::fs::read_to_string(&conf).unwrap()).unwrap();
     std::fs::remove_file(&pinned).unwrap();
@@ -433,10 +410,7 @@ fn upgrade_only_refuses_a_missing_pinned_git_unless_the_person_picks_one() {
 
 #[test]
 fn upgrade_only_refuses_when_more_than_one_version_is_kept() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     assert_eq!(
         run_as(&s, &host, "1.3.0", app.clone(), yes()).code,
         exit::OK
@@ -460,10 +434,7 @@ fn upgrade_only_refuses_when_more_than_one_version_is_kept() {
 
 #[test]
 fn a_worktree_being_created_is_retryable_with_nothing_changed() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     let before = programs(&s);
     *host.freeze.borrow_mut() = vec!["a worktree is being created in /r".into()];
     let (out, events) = run_events(&s, &host, "1.3.0", finish_flags(&app));
@@ -479,10 +450,7 @@ fn a_worktree_being_created_is_retryable_with_nothing_changed() {
 
 #[test]
 fn a_service_that_will_not_stop_is_retryable_with_nothing_replaced() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     let before = programs(&s);
     host.stop_fails.set(true);
     let (out, events) = run_events(&s, &host, "1.3.0", finish_flags(&app));
@@ -501,10 +469,7 @@ fn a_service_that_will_not_stop_is_retryable_with_nothing_replaced() {
 
 #[test]
 fn another_setup_holding_the_record_is_retryable() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     let before = programs(&s);
     let held = super::manifest::lock(s.home.path()).unwrap();
     let (out, events) = run_events(&s, &host, "1.3.0", finish_flags(&app));
@@ -526,10 +491,7 @@ fn another_setup_holding_the_record_is_retryable() {
 
 #[test]
 fn a_failure_before_any_program_is_replaced_starts_the_old_service_again() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     let before = programs(&s);
     assert!(host.answers.get(), "the old service runs");
     // `previous` cannot be made: a file stands where the folder goes.
@@ -566,10 +528,7 @@ fn a_failure_before_any_program_is_replaced_starts_the_old_service_again() {
 
 #[test]
 fn the_old_service_is_started_again_for_a_terminal_upgrade_too() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     std::fs::write(s.home.path().join(".tadpole/previous"), "in the way").unwrap();
     let out = run_as(&s, &host, "1.3.0", app, yes());
     assert_eq!(out.code, exit::FAILURE, "{}", out.text);
@@ -583,10 +542,7 @@ fn the_old_service_is_started_again_for_a_terminal_upgrade_too() {
 
 #[test]
 fn a_restart_that_fails_is_reported_as_not_restarted() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     std::fs::write(s.home.path().join(".tadpole/previous"), "in the way").unwrap();
     host.fail_next_start.set(true);
     let (out, _) = run_events(&s, &host, "1.3.0", finish_flags(&app));
@@ -601,10 +557,7 @@ fn a_restart_that_fails_is_reported_as_not_restarted() {
 
 #[test]
 fn a_failed_check_after_the_programs_were_replaced_is_failed_after_replace() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     *host.doctor_failing.borrow_mut() = vec!["the service is not happy".into()];
     let (out, events) = run_events(&s, &host, "1.3.0", finish_flags(&app));
     assert_eq!(out.code, exit::FAILURE, "{}", out.text);
@@ -711,10 +664,7 @@ fn a_rollback_from_the_app_keeps_it_open_and_holds_the_update_until_the_person_c
 
 #[test]
 fn a_rollback_without_keep_app_still_asks_the_app_to_quit_and_a_terminal_setup_clears_the_hold() {
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     assert_eq!(
         run_as(&s, &host, "1.3.0", app.clone(), yes()).code,
         exit::OK
@@ -755,9 +705,7 @@ fn going_back_after_a_finish_that_failed_after_replacing_still_holds_the_version
     *host.doctor_failing.borrow_mut() = vec!["the service is not happy".into()];
     let (out, _) = run_events(&s, &host, "1.3.0", finish_flags(&app));
     assert_eq!(result_of(&out).0, "failed_after_replace", "{}", out.text);
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert_eq!(m.version, "1.2.3", "the case this test is for");
 
     // "Go back to 1.2.3" from the failure state.
@@ -884,9 +832,7 @@ fn upgrade_only_never_offers_a_new_login_agent_even_in_a_terminal() {
         "{:?}",
         host.calls.borrow()
     );
-    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
-        .unwrap()
-        .unwrap();
+    let m = installed_manifest(&s);
     assert!(
         m.agents.is_empty(),
         "no login agent recorded: {:?}",
@@ -898,10 +844,7 @@ fn upgrade_only_never_offers_a_new_login_agent_even_in_a_terminal() {
 fn a_hold_that_cannot_be_removed_leaves_the_upgrade_unverified_and_a_rerun_finishes_it() {
     // Review of #910: the hold is removed BEFORE the version moves forward and before the kept
     // record says "verified", so a failure there leaves a state the next run finishes.
-    let s = scratch();
-    let host = Fake::good();
-    let app = installed_with_app(&s, &host);
-    new_build(&s, "v2");
+    let (s, host, app) = staged_app_upgrade();
     // A folder where the hold file goes: it cannot be removed as a file (and is not read as a hold).
     let hold = hold_file(&s);
     std::fs::create_dir_all(hold.join("x")).unwrap();

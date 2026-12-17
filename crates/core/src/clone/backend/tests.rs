@@ -190,6 +190,12 @@ fn assert_same_as_plain_git(fx: &Fx, dir: &Path) -> PathBuf {
     let plain = fx
         .root
         .join(format!("plain-{}", N.fetch_add(1, Ordering::Relaxed)));
+    compare_plain_git(fx, dir, &plain);
+    plain
+}
+
+/// Each suite chooses the comparison path and how long to keep it registered.
+pub(crate) fn compare_plain_git(fx: &Fx, dir: &Path, plain: &Path) {
     let commit = fx.commit.as_str();
     fx.g(
         &fx.main,
@@ -204,20 +210,19 @@ fn assert_same_as_plain_git(fx: &Fx, dir: &Path) -> PathBuf {
     );
     assert_eq!(
         snapshot(dir),
-        snapshot(&plain),
+        snapshot(plain),
         "tree differs from plain Git"
     );
     assert_eq!(
         fx.g(dir, &["ls-files", "-s"]),
-        fx.g(&plain, &["ls-files", "-s"]),
+        fx.g(plain, &["ls-files", "-s"]),
         "index differs from plain Git"
     );
     assert_eq!(
         fx.g(dir, &["status", "--porcelain=v1"]),
-        fx.g(&plain, &["status", "--porcelain=v1"]),
+        fx.g(plain, &["status", "--porcelain=v1"]),
         "status differs from plain Git"
     );
-    plain
 }
 
 pub(crate) fn created(out: CreateOutcome) -> ViewHandle {
@@ -265,23 +270,19 @@ pub(crate) fn volume_or_skip(test: &str, size_mib: u64) -> Option<IsolatedVolume
 #[test]
 fn passes_backend_contract_with_real_backend_options() {
     for mode in MODES {
-        passes_backend_contract_with_real_backend_options_in(mode);
+        let fx = Fx::new("contract");
+        let fixture = ContractFixture {
+            volume: fx.root.clone(),
+            repo: fx.repo_id(),
+            commit: fx.commit.clone(),
+            worktrees: fx.root.join("wts"),
+        };
+        backend_contract::run_all(
+            &fx.backend_with(mode),
+            &fixture,
+            &ContractOptions::real_backend(),
+        );
     }
-}
-
-fn passes_backend_contract_with_real_backend_options_in(mode: Publication) {
-    let fx = Fx::new("contract");
-    let fixture = ContractFixture {
-        volume: fx.root.clone(),
-        repo: fx.repo_id(),
-        commit: fx.commit.clone(),
-        worktrees: fx.root.join("wts"),
-    };
-    backend_contract::run_all(
-        &fx.backend_with(mode),
-        &fixture,
-        &ContractOptions::real_backend(),
-    );
 }
 
 #[test]
@@ -295,31 +296,27 @@ fn probe_reports_the_volume() {
 #[test]
 fn created_worktree_equals_plain_git_and_leaves_no_scaffolding() {
     for mode in MODES {
-        created_worktree_equals_plain_git_and_leaves_no_scaffolding_in(mode);
+        let fx = Fx::new("plain");
+        let b = fx.backend_with(mode);
+        let req = fx.branch("wt-one", "feat/one");
+        let view = created(b.create(&req, &CreateOptions::default()).unwrap());
+        assert_eq!(view.path, req.worktree_path);
+        assert_eq!(view.backend, BackendId::new("clone"));
+        assert!(fx.listed().contains(&req.worktree_path));
+        assert_eq!(fx.g(&view.path, &["rev-parse", "HEAD"]), fx.commit.as_str());
+        assert_eq!(
+            fx.g(&view.path, &["symbolic-ref", "--short", "HEAD"]),
+            "feat/one"
+        );
+        assert_eq!(fx.g(&view.path, &["status", "--porcelain=v1"]), "");
+        assert_same_as_plain_git(&fx, &view.path);
+        assert_no_leftovers(&fx);
+        assert_eq!(b.inspect(&view).unwrap().coverage, Coverage::Managed);
+        // Mode bits and the empty file survived.
+        let snap = snapshot(&view.path);
+        assert_eq!(snap[&b"bin/run.sh"[..]].1, 0o755);
+        assert!(snap[&b"empty.txt"[..]].0.is_empty());
     }
-}
-
-fn created_worktree_equals_plain_git_and_leaves_no_scaffolding_in(mode: Publication) {
-    let fx = Fx::new("plain");
-    let b = fx.backend_with(mode);
-    let req = fx.branch("wt-one", "feat/one");
-    let view = created(b.create(&req, &CreateOptions::default()).unwrap());
-    assert_eq!(view.path, req.worktree_path);
-    assert_eq!(view.backend, BackendId::new("clone"));
-    assert!(fx.listed().contains(&req.worktree_path));
-    assert_eq!(fx.g(&view.path, &["rev-parse", "HEAD"]), fx.commit.as_str());
-    assert_eq!(
-        fx.g(&view.path, &["symbolic-ref", "--short", "HEAD"]),
-        "feat/one"
-    );
-    assert_eq!(fx.g(&view.path, &["status", "--porcelain=v1"]), "");
-    assert_same_as_plain_git(&fx, &view.path);
-    assert_no_leftovers(&fx);
-    assert_eq!(b.inspect(&view).unwrap().coverage, Coverage::Managed);
-    // Mode bits and the empty file survived.
-    let snap = snapshot(&view.path);
-    assert_eq!(snap[&b"bin/run.sh"[..]].1, 0o755);
-    assert!(snap[&b"empty.txt"[..]].0.is_empty());
 }
 
 #[test]
@@ -860,21 +857,7 @@ fn a_start_point_that_moves_during_registration_is_taken_back_and_delegated() {
         let fx = Fx::new("moved-late");
         let req = fx.branch("late", "late-branch");
         let b = fx.backend_with(mode);
-        let main = fx.main.clone();
-        let home = fx.home.clone();
-        b.set_step_hook(Box::new(move |step| {
-            if step == "register" {
-                raw(
-                    &home,
-                    &main,
-                    &["commit", "-q", "--allow-empty", "-m", "moved"],
-                );
-            }
-        }));
-        let opts = CreateOptions {
-            start_point: Some("main".into()),
-            ..CreateOptions::default()
-        };
+        let opts = moving_start_point(&fx, &b);
         assert_eq!(
             b.create(&req, &opts).unwrap(),
             CreateOutcome::Delegate(DelegateReason::StartPointMoved),
@@ -1387,103 +1370,91 @@ fn registration_gives_up_on_a_ref_lock_that_stays_and_leaves_nothing_behind() {
 #[test]
 fn concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors() {
     for mode in MODES {
-        concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors_in(mode);
+        let fx = Fx::new("race");
+        let b = Arc::new(fx.backend_with(mode));
+        let results: Vec<Result<CreateOutcome, BackendError>> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..8)
+                .map(|i| {
+                    let b = Arc::clone(&b);
+                    let req = fx.branch(&format!("race-{i}"), "contested");
+                    s.spawn(move || b.create_view(&req))
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let wins = results.iter().filter(|r| r.is_ok()).count();
+        assert_eq!(wins, 1, "exactly one winner: {results:?}");
+        for r in results.iter().filter_map(|r| r.as_ref().err()) {
+            assert_eq!(
+                r,
+                &BackendError::BranchInUse {
+                    name: "contested".into()
+                }
+            );
+        }
+        let winner = match results.iter().find_map(|r| r.as_ref().ok()).unwrap() {
+            CreateOutcome::Created(v) => v,
+            other => panic!("the winner must be Created: {other:?}"),
+        };
+        assert_eq!(b.inspect(winner).unwrap().coverage, Coverage::Managed);
+        // One registered worktree beyond main; the losers left nothing behind.
+        assert_eq!(fx.listed().len(), 2);
+        let on_disk = fs::read_dir(fx.root.join("wts")).unwrap().count();
+        assert_eq!(on_disk, 1);
+        assert_no_leftovers(&fx);
     }
-}
-
-fn concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors_in(mode: Publication) {
-    let fx = Fx::new("race");
-    let b = Arc::new(fx.backend_with(mode));
-    let results: Vec<Result<CreateOutcome, BackendError>> = std::thread::scope(|s| {
-        let hs: Vec<_> = (0..8)
-            .map(|i| {
-                let b = Arc::clone(&b);
-                let req = fx.branch(&format!("race-{i}"), "contested");
-                s.spawn(move || b.create_view(&req))
-            })
-            .collect();
-        hs.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    let wins = results.iter().filter(|r| r.is_ok()).count();
-    assert_eq!(wins, 1, "exactly one winner: {results:?}");
-    for r in results.iter().filter_map(|r| r.as_ref().err()) {
-        assert_eq!(
-            r,
-            &BackendError::BranchInUse {
-                name: "contested".into()
-            }
-        );
-    }
-    let winner = match results.iter().find_map(|r| r.as_ref().ok()).unwrap() {
-        CreateOutcome::Created(v) => v,
-        other => panic!("the winner must be Created: {other:?}"),
-    };
-    assert_eq!(b.inspect(winner).unwrap().coverage, Coverage::Managed);
-    // One registered worktree beyond main; the losers left nothing behind.
-    assert_eq!(fx.listed().len(), 2);
-    let on_disk = fs::read_dir(fx.root.join("wts")).unwrap().count();
-    assert_eq!(on_disk, 1);
-    assert_no_leftovers(&fx);
 }
 
 #[test]
 fn concurrent_requests_for_one_path_have_one_winner() {
     for mode in MODES {
-        concurrent_requests_for_one_path_have_one_winner_in(mode);
-    }
-}
-
-fn concurrent_requests_for_one_path_have_one_winner_in(mode: Publication) {
-    let fx = Fx::new("race-path");
-    let b = Arc::new(fx.backend_with(mode));
-    let results: Vec<Result<CreateOutcome, BackendError>> = std::thread::scope(|s| {
-        let hs: Vec<_> = (0..6)
-            .map(|i| {
-                let b = Arc::clone(&b);
-                let req = fx.branch("same-path", &format!("branch-{i}"));
-                s.spawn(move || b.create_view(&req))
-            })
-            .collect();
-        hs.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    assert_eq!(
-        results.iter().filter(|r| r.is_ok()).count(),
-        1,
-        "{results:?}"
-    );
-    for r in results.iter().filter_map(|r| r.as_ref().err()) {
-        assert!(
-            matches!(r, BackendError::PathExists { .. }),
-            "clear error expected: {r:?}"
+        let fx = Fx::new("race-path");
+        let b = Arc::new(fx.backend_with(mode));
+        let results: Vec<Result<CreateOutcome, BackendError>> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..6)
+                .map(|i| {
+                    let b = Arc::clone(&b);
+                    let req = fx.branch("same-path", &format!("branch-{i}"));
+                    s.spawn(move || b.create_view(&req))
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "{results:?}"
         );
+        for r in results.iter().filter_map(|r| r.as_ref().err()) {
+            assert!(
+                matches!(r, BackendError::PathExists { .. }),
+                "clear error expected: {r:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn a_burst_of_distinct_requests_all_succeed_and_equal_plain_git() {
     for mode in MODES {
-        a_burst_of_distinct_requests_all_succeed_and_equal_plain_git_in(mode);
+        let fx = Fx::new("burst");
+        let b = Arc::new(fx.backend_with(mode));
+        let views: Vec<ViewHandle> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..6)
+                .map(|i| {
+                    let b = Arc::clone(&b);
+                    let req = fx.branch(&format!("burst-{i}"), &format!("burst/{i}"));
+                    s.spawn(move || created(b.create_view(&req).unwrap()))
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for v in &views {
+            assert_eq!(fx.g(&v.path, &["status", "--porcelain=v1"]), "");
+            assert_same_as_plain_git(&fx, &v.path);
+        }
+        assert_no_leftovers(&fx);
     }
-}
-
-fn a_burst_of_distinct_requests_all_succeed_and_equal_plain_git_in(mode: Publication) {
-    let fx = Fx::new("burst");
-    let b = Arc::new(fx.backend_with(mode));
-    let views: Vec<ViewHandle> = std::thread::scope(|s| {
-        let hs: Vec<_> = (0..6)
-            .map(|i| {
-                let b = Arc::clone(&b);
-                let req = fx.branch(&format!("burst-{i}"), &format!("burst/{i}"));
-                s.spawn(move || created(b.create_view(&req).unwrap()))
-            })
-            .collect();
-        hs.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    for v in &views {
-        assert_eq!(fx.g(&v.path, &["status", "--porcelain=v1"]), "");
-        assert_same_as_plain_git(&fx, &v.path);
-    }
-    assert_no_leftovers(&fx);
 }
 
 #[test]
@@ -1637,25 +1608,21 @@ fn spaces_unicode_and_collisions_in_names_equal_plain_git_in(mode: Publication) 
 #[test]
 fn a_sibling_created_from_a_worktree_with_collisions_still_equals_plain_git() {
     for mode in MODES {
-        a_sibling_created_from_a_worktree_with_collisions_still_equals_plain_git_in(mode);
+        // Second-generation worktrees pick the first view as a source.
+        let fx = Fx::new("names2");
+        let b = fx.backend_with(mode);
+        let first = created(
+            b.create(&fx.detached("g1"), &CreateOptions::default())
+                .unwrap(),
+        );
+        fs::write(first.path.join("README"), b"edited in the first view\n").unwrap();
+        let second = created(
+            b.create(&fx.detached("g2"), &CreateOptions::default())
+                .unwrap(),
+        );
+        assert_eq!(fs::read(second.path.join("README")).unwrap(), b"readme\n");
+        assert_eq!(fx.g(&second.path, &["status", "--porcelain=v1"]), "");
     }
-}
-
-fn a_sibling_created_from_a_worktree_with_collisions_still_equals_plain_git_in(mode: Publication) {
-    // Second-generation worktrees pick the first view as a source.
-    let fx = Fx::new("names2");
-    let b = fx.backend_with(mode);
-    let first = created(
-        b.create(&fx.detached("g1"), &CreateOptions::default())
-            .unwrap(),
-    );
-    fs::write(first.path.join("README"), b"edited in the first view\n").unwrap();
-    let second = created(
-        b.create(&fx.detached("g2"), &CreateOptions::default())
-            .unwrap(),
-    );
-    assert_eq!(fs::read(second.path.join("README")).unwrap(), b"readme\n");
-    assert_eq!(fx.g(&second.path, &["status", "--porcelain=v1"]), "");
 }
 
 // ---------------------------------------------------------------------------
@@ -1727,18 +1694,9 @@ fn a_cancel_before_any_file_was_published_takes_the_worktree_back_like_plain_git
             let tag = format!("{mode:?} {stop_before}");
             let fx = Fx::new("cancel-back");
             let token: CancelToken = Arc::new(AtomicBool::new(false));
-            let t = Arc::clone(&token);
             let b = backend_cancelled_by(&fx, &token).with_publication(mode);
-            b.set_step_hook(Box::new(move |step| {
-                if step == stop_before {
-                    t.store(true, Ordering::SeqCst);
-                }
-            }));
+            let opts = cancel_at(&b, token, stop_before);
             let req = fx.branch("back", "back-branch");
-            let opts = CreateOptions {
-                cancel: Some(token),
-                ..CreateOptions::default()
-            };
             let err = b.create(&req, &opts).unwrap_err();
             assert!(matches!(err, BackendError::Busy), "{tag}: {err:?}");
             assert!(!fx.listed().contains(&req.worktree_path), "{tag}");
@@ -1798,18 +1756,9 @@ fn interruption_keeps_user_data_and_leaves_a_recoverable_visible_state() {
             let tag = format!("{mode:?} {stop_before}");
             let fx = Fx::new("cancel");
             let token: CancelToken = Arc::new(AtomicBool::new(false));
-            let t = Arc::clone(&token);
             let b = fx.backend_with(mode);
-            b.set_step_hook(Box::new(move |step| {
-                if step == stop_before {
-                    t.store(true, Ordering::SeqCst);
-                }
-            }));
+            let opts = cancel_at(&b, token, stop_before);
             let req = fx.branch("cancelled", "cancelled-branch");
-            let opts = CreateOptions {
-                cancel: Some(token),
-                ..CreateOptions::default()
-            };
             let err = b.create(&req, &opts).unwrap_err();
             let BackendError::NeedsRecovery { op_id } = err else {
                 panic!("{tag}: expected NeedsRecovery, got {err:?}");
@@ -1898,6 +1847,19 @@ fn backend_cancelled_by(fx: &Fx, token: &CancelToken) -> CloneBackend {
     CloneBackend::new(Arc::new(PathRepoResolver::with_git(fx.git()))).with_git(git)
 }
 
+fn cancel_at(b: &CloneBackend, token: CancelToken, stop_before: &'static str) -> CreateOptions {
+    let t = Arc::clone(&token);
+    b.set_step_hook(Box::new(move |step| {
+        if step == stop_before {
+            t.store(true, Ordering::SeqCst);
+        }
+    }));
+    CreateOptions {
+        cancel: Some(token),
+        ..CreateOptions::default()
+    }
+}
+
 #[test]
 fn a_cancel_in_register_that_left_nothing_is_abandoned_at_once() {
     // #565, stress-style: every cancel lands in `register` before Git is asked to
@@ -1907,17 +1869,8 @@ fn a_cancel_in_register_that_left_nothing_is_abandoned_at_once() {
     for i in 0..5 {
         let token: CancelToken = Arc::new(AtomicBool::new(false));
         let b = backend_cancelled_by(&fx, &token);
-        let t = Arc::clone(&token);
-        b.set_step_hook(Box::new(move |step| {
-            if step == "register" {
-                t.store(true, Ordering::SeqCst);
-            }
-        }));
+        let opts = cancel_at(&b, token, "register");
         let req = fx.branch(&format!("c{i}"), &format!("cancelled-{i}"));
-        let opts = CreateOptions {
-            cancel: Some(token),
-            ..CreateOptions::default()
-        };
         let err = b.create(&req, &opts).unwrap_err();
         assert!(matches!(err, BackendError::Busy), "run {i}: {err:?}");
         // Undone on the spot: nothing listed, nothing on disk, no record, and the
@@ -1957,17 +1910,8 @@ fn a_cancel_after_git_registered_the_worktree_takes_it_back() {
     let fx = Fx::new("cancel-register-left");
     let token: CancelToken = Arc::new(AtomicBool::new(false));
     let b = backend_cancelled_by(&fx, &token);
-    let t = Arc::clone(&token);
-    b.set_step_hook(Box::new(move |step| {
-        if step == "registered" {
-            t.store(true, Ordering::SeqCst);
-        }
-    }));
+    let opts = cancel_at(&b, token, "registered");
     let req = fx.branch("left", "left-branch");
-    let opts = CreateOptions {
-        cancel: Some(token),
-        ..CreateOptions::default()
-    };
     let err = b.create(&req, &opts).unwrap_err();
     assert!(matches!(err, BackendError::Busy), "{err:?}");
     assert!(!fx.listed().contains(&req.worktree_path));
@@ -2600,7 +2544,7 @@ const STEPS: [&str; 6] = ["register", "stage", "publish", "fill", "refresh", "fi
 
 impl Fx {
     /// The fixture `Fx::new` built, seen from another process.
-    fn reopen(root: &Path) -> Fx {
+    pub(crate) fn reopen(root: &Path) -> Fx {
         let root = root.canonicalize().unwrap();
         let (home, main) = (root.join("home"), root.join("main"));
         let commit = CommitId::new(raw(&home, &main, &["rev-parse", "HEAD"]));
@@ -2613,7 +2557,7 @@ impl Fx {
         }
     }
 
-    fn view(&self, name: &str) -> ViewHandle {
+    pub(crate) fn view(&self, name: &str) -> ViewHandle {
         ViewHandle {
             backend: self.backend().id(),
             repo: self.repo_id(),
@@ -2712,6 +2656,52 @@ fn killed_in(fx: &Fx, name: &str, step: &str, when: &str, mode: Publication) {
     );
 }
 
+fn check_interrupted_creation(
+    b: &CloneBackend,
+    j: &FileJournal,
+    step: &str,
+    when: &str,
+    tag: &str,
+) -> (OpId, bool, RecoveryReport) {
+    let entries = j.entries().unwrap();
+    let last = entries.last().unwrap();
+    assert_eq!(last.step, step, "{tag}");
+    let want = if when == "inside" {
+        JournalState::Intent
+    } else {
+        JournalState::Done
+    };
+    assert_eq!(last.state, want, "{tag}");
+    let op = last.op_id.clone();
+
+    let finished = step == "finish" && when == "between";
+    let report = b.recover(j).unwrap();
+    if finished {
+        assert_eq!(report.completed, vec![op.clone()], "{tag}");
+    } else {
+        assert_eq!(
+            report.needs_attention,
+            vec![op.clone()],
+            "{tag}: {report:?}"
+        );
+        assert!(report.completed.is_empty(), "{tag}: {report:?}");
+    }
+    (op, finished, report)
+}
+
+// A retry never re-runs add. Only a creation that never registered may proceed.
+fn check_retry(fx: &Fx, b: &CloneBackend, step: &str, when: &str, tag: &str) {
+    let retry = b.create(&fx.detached("killed"), &CreateOptions::default());
+    if (step, when) == ("register", "inside") {
+        created(retry.unwrap());
+    } else {
+        assert!(
+            matches!(retry, Err(BackendError::PathExists { .. })),
+            "{tag}: {retry:?}"
+        );
+    }
+}
+
 #[test]
 fn a_process_killed_between_or_inside_any_step_is_never_reported_complete() {
     for step in STEPS {
@@ -2723,29 +2713,9 @@ fn a_process_killed_between_or_inside_any_step_is_never_reported_complete() {
             // A restarted process reads what the dead one left.
             let b = fx.backend();
             let j = b.journal(&fx.repo_id()).unwrap();
-            let entries = j.entries().unwrap();
-            let last = entries.last().unwrap();
-            assert_eq!(last.step, step, "{tag}");
-            let want = if when == "inside" {
-                JournalState::Intent
-            } else {
-                JournalState::Done
-            };
-            assert_eq!(last.state, want, "{tag}");
-            let op = last.op_id.clone();
-
-            let finished = step == "finish" && when == "between";
-            let report = b.recover(&j).unwrap();
+            let (op, finished, report) = check_interrupted_creation(&b, &j, step, when, &tag);
             if finished {
-                assert_eq!(report.completed, vec![op.clone()], "{tag}");
                 assert!(report.needs_attention.is_empty(), "{tag}");
-            } else {
-                assert_eq!(
-                    report.needs_attention,
-                    vec![op.clone()],
-                    "{tag}: {report:?}"
-                );
-                assert!(report.completed.is_empty(), "{tag}: {report:?}");
             }
             assert_eq!(report, b.recover(&j).unwrap(), "{tag}: idempotent");
 
@@ -2796,17 +2766,7 @@ fn a_process_killed_between_or_inside_any_step_is_never_reported_complete() {
                 }
             }
 
-            // A retry never re-runs `add`; only a creation that never registered
-            // may proceed.
-            let retry = b.create(&fx.detached("killed"), &CreateOptions::default());
-            if (step, when) == ("register", "inside") {
-                created(retry.unwrap());
-            } else {
-                assert!(
-                    matches!(retry, Err(BackendError::PathExists { .. })),
-                    "{tag}: {retry:?}"
-                );
-            }
+            check_retry(&fx, &b, step, when, &tag);
         }
     }
 }
@@ -3258,7 +3218,7 @@ const MODES: [Publication; 2] = [Publication::InPlace, Publication::Hidden];
 const EARLY: &str = "EARLY WRITER\n";
 
 impl Fx {
-    fn backend_with(&self, mode: Publication) -> CloneBackend {
+    pub(crate) fn backend_with(&self, mode: Publication) -> CloneBackend {
         self.backend().with_publication(mode)
     }
 
@@ -3574,27 +3534,7 @@ fn a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state(
             killed_in(&fx, "killed", step, when, Publication::Hidden);
             let b = fx.backend_with(Publication::Hidden);
             let j = b.journal(&fx.repo_id()).unwrap();
-            let entries = j.entries().unwrap();
-            let last = entries.last().unwrap();
-            let want = if when == "inside" {
-                JournalState::Intent
-            } else {
-                JournalState::Done
-            };
-            assert_eq!((last.step.as_str(), last.state), (step, want), "{tag}");
-            let op = last.op_id.clone();
-            let finished = step == "finish" && when == "between";
-            let report = b.recover(&j).unwrap();
-            if finished {
-                assert_eq!(report.completed, vec![op.clone()], "{tag}");
-            } else {
-                assert_eq!(
-                    report.needs_attention,
-                    vec![op.clone()],
-                    "{tag}: {report:?}"
-                );
-                assert!(report.completed.is_empty(), "{tag}");
-            }
+            let (op, finished, _) = check_interrupted_creation(&b, &j, step, when, &tag);
 
             // Where the caller's name stands. It is taken only by a worktree that
             // is complete and registered under that very name.
@@ -3661,15 +3601,7 @@ fn a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state(
                 assert_eq!(canon(&r.worktree), canon(&final_path), "{tag}");
                 assert!(r.files.contains(&PathBuf::from("README")), "{tag}");
             }
-            let retry = b.create(&fx.detached("killed"), &CreateOptions::default());
-            if (step, when) == ("register", "inside") {
-                created(retry.unwrap());
-            } else {
-                assert!(
-                    matches!(retry, Err(BackendError::PathExists { .. })),
-                    "{tag}: {retry:?}"
-                );
-            }
+            check_retry(&fx, &b, step, when, &tag);
             let next = created(
                 b.create(&fx.detached("after"), &CreateOptions::default())
                     .unwrap(),

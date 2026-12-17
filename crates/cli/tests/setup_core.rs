@@ -4,45 +4,18 @@
 
 mod support;
 
-use std::ffi::OsStr;
-use std::path::Path;
-
-use support::{listing, tadpole_with};
-
-/// Every path under `root` with its size and, for files, its bytes: "before equals after".
-/// A scratch HOME, and a folder of stand-in programs for setup to copy (`--from`).
-struct Home {
-    dir: tempfile::TempDir,
-    stubs: tempfile::TempDir,
-}
-
-impl Home {
-    fn path(&self) -> &Path {
-        self.dir.path()
-    }
-}
+use support::{listing, tadpole_with, Home};
 
 fn setup(home: &Home, args: &[&str]) -> support::Run {
-    let socket = home.path().join("none.sock");
     let from = home.stubs.path().display().to_string();
     // Never start a service from a test: `--no-service`. The programs come from the stand-ins.
     let mut line = vec!["setup", "--from", &from, "--no-service"];
     line.extend_from_slice(args);
-    tadpole_with(
-        &socket,
-        &line,
-        // Not in a repository: setup asks about the one you stand in, and tests have none.
-        Some(home.path()),
-        &[("HOME", home.path().as_os_str() as &OsStr)],
-        None,
-    )
+    home.tadpole(&line)
 }
 
 fn scratch_home() -> Home {
-    let home = Home {
-        dir: tempfile::tempdir().unwrap(),
-        stubs: tempfile::tempdir().unwrap(),
-    };
+    let home = Home::empty();
     // A few unrelated files that setup must leave alone.
     std::fs::write(home.path().join(".zprofile"), "export A=1\n").unwrap();
     std::fs::create_dir_all(home.path().join("Library/LaunchAgents")).unwrap();

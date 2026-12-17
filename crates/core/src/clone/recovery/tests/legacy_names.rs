@@ -10,6 +10,7 @@
 //! point and left as this build wrote it. Recovery must treat both the same way.
 
 use super::*;
+use crate::clone::backend::tests::snapshot;
 
 const OLD_STAGE: &str = ".treepool-stage-";
 const NEW_STAGE: &str = ".tadpole-stage-";
@@ -30,16 +31,16 @@ fn names_starting(dir: &Path, prefix: &str) -> Vec<PathBuf> {
     v
 }
 
-fn admin_dirs(ctx: &Ctx) -> Vec<PathBuf> {
-    fs::read_dir(ctx.common().join("worktrees"))
+fn admin_dirs(ctx: &Fx) -> Vec<PathBuf> {
+    fs::read_dir(ctx.common_dir().join("worktrees"))
         .map(|rd| rd.flatten().map(|e| e.path()).collect())
         .unwrap_or_default()
 }
 
 /// Rewrite what a build of this version wrote into what the build before the rename wrote,
 /// then do what the daemon's migration does: one rename of the state directory.
-fn as_the_old_build_left_it_after_the_daemon_moved_the_state(ctx: &Ctx) {
-    let state = state_dir(&ctx.common());
+fn as_the_old_build_left_it_after_the_daemon_moved_the_state(ctx: &Fx) {
+    let state = state_dir(&ctx.common_dir());
     // The staging path inside every operation record.
     for e in fs::read_dir(state.join("ops")).unwrap().flatten() {
         let text = fs::read(e.path()).unwrap();
@@ -66,7 +67,7 @@ fn as_the_old_build_left_it_after_the_daemon_moved_the_state(ctx: &Ctx) {
     }
     // The daemon's migration, as far as recovery can see it: the directory has its new name,
     // and its contents are exactly what the old build wrote.
-    let old = ctx.common().join(OLD_STATE_DIR);
+    let old = ctx.common_dir().join(OLD_STATE_DIR);
     if old != state {
         fs::rename(&old, &state).ok();
         // This build wrote `state` itself; there is nothing to move back.
@@ -80,7 +81,7 @@ fn handled_actions(r: &Recovered) -> Vec<String> {
         .collect()
 }
 
-fn leftovers(ctx: &Ctx) -> Vec<PathBuf> {
+fn leftovers(ctx: &Fx) -> Vec<PathBuf> {
     let mut v = Vec::new();
     for prefix in [OLD_STAGE, NEW_STAGE] {
         v.extend(names_starting(&ctx.root.join("wts"), prefix));
@@ -96,14 +97,14 @@ fn leftovers(ctx: &Ctx) -> Vec<PathBuf> {
 #[test]
 fn a_new_operation_writes_the_new_temporary_names_and_the_new_state_directory_only() {
     let fx = Fx::new("r1-new-names");
-    let ctx = Ctx::of(&fx);
+    let ctx = Fx::reopen(&fx.root);
     kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
     assert!(
-        ctx.common().join("tadpole/journal.log").is_file(),
+        ctx.common_dir().join("tadpole/journal.log").is_file(),
         "journal under the new state directory"
     );
     assert!(
-        !ctx.common().join(OLD_STATE_DIR).exists(),
+        !ctx.common_dir().join(OLD_STATE_DIR).exists(),
         "no old-name directory"
     );
     assert!(
@@ -121,17 +122,17 @@ fn an_operation_an_old_build_left_is_settled_like_the_same_operation_of_this_bui
         ("fill", "between"),
     ] {
         let (old_fx, new_fx) = (Fx::new("r1-old"), Fx::new("r1-new"));
-        let (old, new) = (Ctx::of(&old_fx), Ctx::of(&new_fx));
+        let (old, new) = (Fx::reopen(&old_fx.root), Fx::reopen(&new_fx.root));
         kill_create(&old, "killed", step, when, Publication::InPlace);
         kill_create(&new, "killed", step, when, Publication::InPlace);
         as_the_old_build_left_it_after_the_daemon_moved_the_state(&old);
 
         let (old_b, new_b) = (
-            old.backend(Publication::InPlace),
-            new.backend(Publication::InPlace),
+            old.backend_with(Publication::InPlace),
+            new.backend_with(Publication::InPlace),
         );
-        let a = old_b.recover_repo(&old.repo()).unwrap();
-        let b = new_b.recover_repo(&new.repo()).unwrap();
+        let a = old_b.recover_repo(&old.repo_id()).unwrap();
+        let b = new_b.recover_repo(&new.repo_id()).unwrap();
         assert_eq!(
             handled_actions(&a),
             handled_actions(&b),
@@ -173,7 +174,7 @@ fn an_operation_an_old_build_left_is_settled_like_the_same_operation_of_this_bui
 const NEW_MANAGED: &str = "tadpole-managed";
 const OLD_MANAGED: &str = "treepool-managed";
 
-fn only_admin_dir(ctx: &Ctx) -> PathBuf {
+fn only_admin_dir(ctx: &Fx) -> PathBuf {
     let dirs = admin_dirs(ctx);
     assert_eq!(dirs.len(), 1, "{dirs:?}");
     dirs.into_iter().next().unwrap()
@@ -182,9 +183,12 @@ fn only_admin_dir(ctx: &Ctx) -> PathBuf {
 #[test]
 fn a_new_worktree_is_marked_with_the_new_name_and_an_old_mark_still_counts_as_managed() {
     let fx = Fx::new("r1-managed");
-    let ctx = Ctx::of(&fx);
-    let b = ctx.backend(Publication::InPlace);
-    let view = created(b.create(&ctx.req("w1"), &CreateOptions::default()).unwrap());
+    let ctx = Fx::reopen(&fx.root);
+    let b = ctx.backend_with(Publication::InPlace);
+    let view = created(
+        b.create(&ctx.detached("w1"), &CreateOptions::default())
+            .unwrap(),
+    );
     let admin = only_admin_dir(&ctx);
     assert!(
         admin.join(NEW_MANAGED).is_file(),
@@ -205,9 +209,12 @@ fn a_new_worktree_is_marked_with_the_new_name_and_an_old_mark_still_counts_as_ma
 #[test]
 fn release_removes_the_new_mark_too() {
     let fx = Fx::new("r1-managed-new");
-    let ctx = Ctx::of(&fx);
-    let b = ctx.backend(Publication::InPlace);
-    let view = created(b.create(&ctx.req("w1"), &CreateOptions::default()).unwrap());
+    let ctx = Fx::reopen(&fx.root);
+    let b = ctx.backend_with(Publication::InPlace);
+    let view = created(
+        b.create(&ctx.detached("w1"), &CreateOptions::default())
+            .unwrap(),
+    );
     let admin = only_admin_dir(&ctx);
     b.release(&view).unwrap();
     assert!(!admin.join(OLD_MANAGED).exists() && !admin.join(NEW_MANAGED).exists());

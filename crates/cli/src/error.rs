@@ -156,6 +156,25 @@ fn hint(kind: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
+pub(crate) fn assert_timeout_message(human: &str) {
+    assert!(
+        human.contains("The Tadpole service is not answering (no reply within 5 seconds)."),
+        "{human}"
+    );
+    assert!(
+        human.contains("It may be busy with a large repository."),
+        "{human}"
+    );
+    assert!(human.contains("`tadpole doctor`"), "{human}");
+    assert!(
+            human.contains(
+                "If this keeps happening, restart the service with `tadpole service stop && tadpole service start`."
+            ),
+            "{human}"
+        );
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -195,21 +214,7 @@ mod tests {
         assert_eq!(e.exit_code(), exit::FAILURE);
         assert_eq!(e.kind(), "protocol");
         let human = e.human();
-        assert!(
-            human.contains("The Tadpole service is not answering (no reply within 5 seconds)."),
-            "{human}"
-        );
-        assert!(
-            human.contains("It may be busy with a large repository."),
-            "{human}"
-        );
-        assert!(human.contains("`tadpole doctor`"), "{human}");
-        assert!(
-            human.contains(
-                "If this keeps happening, restart the service with `tadpole service stop && tadpole service start`."
-            ),
-            "{human}"
-        );
+        assert_timeout_message(&human);
         let doc = e.json();
         assert_eq!(doc["error"]["kind"], "protocol");
         assert_eq!(doc["error"]["exit_code"], exit::FAILURE);

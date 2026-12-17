@@ -1051,6 +1051,10 @@ mod tests {
         run(&env, opts, interactive, ask).unwrap()
     }
 
+    fn uninstall_yes(home: &Path, fake: &Fake) -> Output {
+        go(home, fake, yes(), false, &mut |q| panic!("asked: {q}"))
+    }
+
     fn yes() -> Options {
         Options {
             yes: true,
@@ -1154,9 +1158,7 @@ mod tests {
         m.save(&home.path().join(".tadpole/install.json")).unwrap();
         let fake = Fake::default();
         fake.answering.set(true);
-        let out = go(home.path(), &fake, yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &fake);
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert_eq!(
             *fake.calls.borrow(),
@@ -1175,9 +1177,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         placed(home.path()); // no agents recorded
         let fake = Fake::default();
-        let out = go(home.path(), &fake, yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &fake);
         assert_eq!(out.code, exit::OK);
         assert!(fake.calls.borrow().is_empty(), "{:?}", fake.calls.borrow());
     }
@@ -1193,9 +1193,7 @@ mod tests {
         m.save(&home.path().join(".tadpole/install.json")).unwrap();
         let fake = Fake::default();
         fake.fail_agent.set(true);
-        let out = go(home.path(), &fake, yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &fake);
         assert_eq!(out.code, exit::FAILURE, "{}", out.text);
         assert!(
             out.text.contains("STOPPED at step 1") && out.text.contains("launchd said no"),
@@ -1207,9 +1205,7 @@ mod tests {
         assert!(home.path().join(".tadpole/install.json").exists());
         // Next time it works.
         fake.fail_agent.set(false);
-        let out = go(home.path(), &fake, yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &fake);
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert!(!home.path().join(".tadpole").exists());
     }
@@ -1227,9 +1223,7 @@ mod tests {
         }
         m.files.retain(|f| !f.path.contains("shimbin"));
         m.save(&home.path().join(".tadpole/install.json")).unwrap();
-        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &Fake::default());
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert!(
             !out.text.contains("shim "),
@@ -1275,9 +1269,7 @@ mod tests {
         m.repos = vec!["/r/one".into()];
         m.save(&home.path().join(".tadpole/install.json")).unwrap();
         let fake = Fake::default();
-        go(home.path(), &fake, yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        uninstall_yes(home.path(), &fake);
         assert!(fake.calls.borrow().is_empty());
     }
 
@@ -1332,9 +1324,7 @@ mod tests {
             added_newline: None,
         });
         m.save(&home.path().join(".tadpole/install.json")).unwrap();
-        go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        uninstall_yes(home.path(), &Fake::default());
         assert_eq!(fs::read_to_string(&rc).unwrap(), "# mine\nalias g=git\n");
     }
 
@@ -1388,9 +1378,7 @@ mod tests {
             "{}",
             out.text
         );
-        go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        uninstall_yes(home.path(), &Fake::default());
         assert_eq!(fs::read_to_string(&rc).unwrap(), "");
     }
 
@@ -1425,9 +1413,7 @@ mod tests {
         let daemon = home.path().join(".tadpole/bin/tadpoled");
         agent_file(home.path(), &daemon, true);
         let fake = Fake::default();
-        let out = go(home.path(), &fake, yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &fake);
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert_eq!(*fake.calls.borrow(), ["uninstall_agent"], "{}", out.text);
 
@@ -1451,9 +1437,7 @@ mod tests {
                 }
             }
             let fake = Fake::default();
-            let out = go(home.path(), &fake, yes(), false, &mut |q| {
-                panic!("asked: {q}")
-            });
+            let out = uninstall_yes(home.path(), &fake);
             assert_eq!(out.code, exit::OK, "{case}: {}", out.text);
             assert!(
                 fake.calls.borrow().is_empty(),
@@ -1471,9 +1455,7 @@ mod tests {
         m.app_path = Some("/Applications/Tadpole.app".into());
         m.save(&home.path().join(".tadpole/install.json")).unwrap();
         let fake = Fake::default();
-        let out = go(home.path(), &fake, yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &fake);
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert_eq!(
             *fake.calls.borrow(),
@@ -1552,9 +1534,7 @@ mod tests {
         let prev = home.path().join(".tadpole/previous/0.9.0/bin");
         fs::create_dir_all(&prev).unwrap();
         fs::write(prev.join("tadpole"), "old").unwrap();
-        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &Fake::default());
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert!(!home.path().join(".tadpole").exists(), "{}", out.text);
     }
@@ -1570,9 +1550,7 @@ mod tests {
             "{\"schema\": 1}\n",
         )
         .unwrap();
-        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &Fake::default());
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert!(!home.path().join(".tadpole").exists(), "{}", out.text);
     }
@@ -1583,9 +1561,7 @@ mod tests {
         // then fails with 127 until `hash -r`.
         let home = tempfile::tempdir().unwrap();
         placed(home.path());
-        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &Fake::default());
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert!(out.text.contains("hash -r"), "{}", out.text);
         assert!(out.text.contains("open a new terminal"), "{}", out.text);
@@ -1596,9 +1572,7 @@ mod tests {
         let mut m = placed(home.path());
         m.files.retain(|f| !f.path.contains("shimbin"));
         m.save(&home.path().join(".tadpole/install.json")).unwrap();
-        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &Fake::default());
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert!(!out.text.contains("hash -r"), "{}", out.text);
         assert!(out.json.get("note").is_none(), "{}", out.json);
@@ -1614,9 +1588,7 @@ mod tests {
         if fs::write(bin.join("probe"), "").is_ok() {
             return; // root writes into a read-only folder
         }
-        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &Fake::default());
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(out.code, exit::FAILURE, "{}", out.text);
         assert!(out.text.contains("STOPPED"), "{}", out.text);
@@ -1758,9 +1730,7 @@ mod tests {
         let fake = Fake::default();
         fake.answering.set(true);
         *fake.lock_probe.borrow_mut() = Some(home.path().to_path_buf());
-        let out = go(home.path(), &fake, yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &fake);
         assert_eq!(out.code, exit::OK, "{}", out.text);
         let seen = fake.locked_at.borrow().clone();
         assert_eq!(
@@ -1866,9 +1836,7 @@ mod tests {
         );
         assert!(preview.json.get("reopen").is_none(), "nothing removed yet");
 
-        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &Fake::default());
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert_eq!(out.json["reopen"], json!(["Cursor", "VS Code"]));
         let note = out.json["reopen_note"].as_str().unwrap();
@@ -1890,9 +1858,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         placed(home.path());
         wired(home.path(), &["claude_cli"]);
-        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &Fake::default());
         assert!(out.json.get("reopen").is_none(), "{}", out.json);
 
         // The shim was not removed (it changed since setup placed it): no such note either.
@@ -1900,9 +1866,7 @@ mod tests {
         placed(home.path());
         wired(home.path(), &["vscode"]);
         fs::write(home.path().join(".tadpole/shimbin/git"), "changed").unwrap();
-        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &Fake::default());
         assert!(home.path().join(".tadpole/shimbin/git").exists());
         assert!(out.json.get("reopen").is_none(), "{}", out.json);
     }
@@ -1925,9 +1889,7 @@ mod tests {
             }
             let fake = Fake::default();
             fake.fail_agent.set(true);
-            let out = go(home.path(), &fake, yes(), false, &mut |q| {
-                panic!("asked: {q}")
-            });
+            let out = uninstall_yes(home.path(), &fake);
             assert_eq!(out.code, exit::FAILURE, "{}", out.text);
             let m = Manifest::load(&home.path().join(".tadpole/install.json"))
                 .unwrap()
@@ -2016,9 +1978,7 @@ mod tests {
                 added_newline: None,
             });
             m.save(&home.path().join(".tadpole/install.json")).unwrap();
-            let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-                panic!("asked: {q}")
-            });
+            let out = uninstall_yes(home.path(), &Fake::default());
             assert_eq!(out.code, exit::OK, "{}", out.text);
             assert_eq!(fs::read(&rc).unwrap(), b"", "kept, never deleted");
             let said = out.text.contains("~/.bash_profile is empty now")
@@ -2041,9 +2001,7 @@ mod tests {
         let rc = home.path().join(".zprofile");
         fs::write(&rc, format!("# mine\n{ZLINE}\n")).unwrap();
         path_line::REWRITE_KEEPS_LINE.with(|c| c.set(true));
-        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &Fake::default());
         path_line::REWRITE_KEEPS_LINE.with(|c| c.set(false));
         assert_eq!(out.code, exit::FAILURE, "{}", out.text);
         assert!(out.text.contains("still in"), "{}", out.text);
@@ -2217,9 +2175,7 @@ mod tests {
         fs::write(&rc, &body).unwrap();
         let occupied = rc.with_extension(format!("tadpole-tmp-{}", std::process::id()));
         fs::write(&occupied, "keep").unwrap();
-        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
-            panic!("asked: {q}")
-        });
+        let out = uninstall_yes(home.path(), &Fake::default());
         assert_eq!(out.code, exit::FAILURE, "{}", out.text);
         assert!(
             !out.text.contains("os error") && !out.json.to_string().contains("os error"),

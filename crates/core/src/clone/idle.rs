@@ -1037,31 +1037,28 @@ mod tests {
 
     // ---- recent change ------------------------------------------------------------
 
-    #[test]
-    fn old_enough_change_is_not_recent() {
-        let (_tmp, wt, _file) = worktree();
-        let later = SystemTime::now() + Duration::from_secs(120);
-        let r = is_idle_with(
-            &wt,
+    fn strict_idle_after(wt: &Path, seconds: u64) -> Idle {
+        let later = SystemTime::now() + Duration::from_secs(seconds);
+        is_idle_with(
+            wt,
             Duration::from_secs(60),
             &Fake::default(),
             later,
             IdlePolicy::Strict,
-        );
+        )
+    }
+
+    #[test]
+    fn old_enough_change_is_not_recent() {
+        let (_tmp, wt, _file) = worktree();
+        let r = strict_idle_after(&wt, 120);
         assert_eq!(r, Idle::Yes);
     }
 
     #[test]
     fn change_inside_settle_window_is_recent() {
         let (_tmp, wt, _file) = worktree();
-        let later = SystemTime::now() + Duration::from_secs(30);
-        let r = is_idle_with(
-            &wt,
-            Duration::from_secs(60),
-            &Fake::default(),
-            later,
-            IdlePolicy::Strict,
-        );
+        let r = strict_idle_after(&wt, 30);
         assert_eq!(r, Idle::No(Busy::RecentChange));
     }
 
@@ -1079,14 +1076,7 @@ mod tests {
         let sub = wt.join("a").join("b");
         fs::create_dir_all(&sub).unwrap();
         fs::write(sub.join("f"), b"1").unwrap();
-        let later = SystemTime::now() + Duration::from_secs(30);
-        let r = is_idle_with(
-            &wt,
-            Duration::from_secs(60),
-            &Fake::default(),
-            later,
-            IdlePolicy::Strict,
-        );
+        let r = strict_idle_after(&wt, 30);
         assert_eq!(r, Idle::No(Busy::RecentChange));
     }
 

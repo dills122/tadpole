@@ -4,27 +4,10 @@
 mod support;
 
 use std::ffi::OsStr;
-use std::path::Path;
 
-use support::tadpole_with;
-
-struct Home {
-    dir: tempfile::TempDir,
-    stubs: tempfile::TempDir,
-}
+use support::{tadpole_with, Home};
 
 impl Home {
-    fn new() -> Home {
-        let home = Home {
-            dir: tempfile::tempdir().unwrap(),
-            stubs: tempfile::tempdir().unwrap(),
-        };
-        support::stand_in_programs(home.stubs.path());
-        home
-    }
-    fn path(&self) -> &Path {
-        self.dir.path()
-    }
     fn run(&self, args: &[&str]) -> support::Run {
         let from = self.stubs.path().display().to_string();
         let mut line = vec!["setup", "--from", &from, "--no-service"];
@@ -52,7 +35,7 @@ const SHELLS: [(&str, &str); 3] = [
 #[test]
 fn the_line_is_added_once_to_the_right_file_for_each_shell() {
     for (shell, file) in SHELLS {
-        let home = Home::new();
+        let home = Home::with_programs();
         let rc = home.path().join(file);
         std::fs::create_dir_all(rc.parent().unwrap()).unwrap();
         std::fs::write(&rc, "# mine").unwrap(); // no final newline
@@ -91,7 +74,7 @@ fn the_line_is_added_once_to_the_right_file_for_each_shell() {
 #[test]
 fn without_the_flag_or_in_a_dry_run_no_file_is_edited_and_the_line_is_printed() {
     for (shell, file) in SHELLS {
-        let home = Home::new();
+        let home = Home::with_programs();
         let rc = home.path().join(file);
         std::fs::create_dir_all(rc.parent().unwrap()).unwrap();
         std::fs::write(&rc, "# mine\n").unwrap();
@@ -105,7 +88,7 @@ fn without_the_flag_or_in_a_dry_run_no_file_is_edited_and_the_line_is_printed() 
             run.stdout
         );
         // A dry run with the flag: still nothing.
-        let home = Home::new();
+        let home = Home::with_programs();
         let rc = home.path().join(file);
         let run = home.run(&["--dry-run", "--add-path-line", "--shell", shell]);
         assert_eq!(run.code, 0, "{shell}: {}{}", run.stdout, run.stderr);
@@ -120,7 +103,7 @@ fn without_the_flag_or_in_a_dry_run_no_file_is_edited_and_the_line_is_printed() 
 
 #[test]
 fn another_shell_is_not_edited() {
-    let home = Home::new();
+    let home = Home::with_programs();
     let run = tadpole_with(
         &home.path().join("none.sock"),
         &[
@@ -147,7 +130,7 @@ fn another_shell_is_not_edited() {
 
 #[test]
 fn shell_inventory_is_a_passive_plan_even_with_yes() {
-    let home = Home::new();
+    let home = Home::with_programs();
     let bin = home.path().join("bin");
     for name in ["zsh", "fish", "nu"] {
         support::executable(&bin.join(name), "#!/bin/sh\n: > \"$HOME/executed\"\n");
@@ -227,7 +210,7 @@ fn shell_inventory_is_a_passive_plan_even_with_yes() {
 
 #[test]
 fn full_dry_run_includes_inventory_with_existing_steps() {
-    let home = Home::new();
+    let home = Home::with_programs();
     let out = home.run(&["--dry-run", "--json"]);
     let plan: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
     assert!(plan["steps"]
@@ -241,7 +224,7 @@ fn full_dry_run_includes_inventory_with_existing_steps() {
 
 #[test]
 fn an_explicit_plan_rechecks_both_files_before_writing_and_preserves_legacy_ownership() {
-    let home = Home::new();
+    let home = Home::with_programs();
     let h = home.path();
     support::executable(
         &home.stubs.path().join("tadpole"),
@@ -310,7 +293,7 @@ fn an_explicit_plan_rechecks_both_files_before_writing_and_preserves_legacy_owne
 
 #[test]
 fn single_setup_never_follows_a_redirect_even_with_a_grant() {
-    let home = Home::new();
+    let home = Home::with_programs();
     let redirect = tempfile::tempdir().unwrap();
     let out = tadpole_with(
         &home.path().join("none.sock"),
@@ -345,7 +328,7 @@ fn single_setup_never_follows_a_redirect_even_with_a_grant() {
 #[test]
 fn yes_undo_is_limited_to_one_unambiguous_regular_file() {
     use serde_json::{json, Value};
-    let home = Home::new();
+    let home = Home::with_programs();
     let h = home.path();
     support::executable(
         &home.stubs.path().join("tadpole"),
