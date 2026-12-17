@@ -907,3 +907,20 @@ The owner authorized the [#890](https://github.com/dills122/tadpole/issues/890) 
 ## 2026-12-16 Owner decision on explicitly disabled Git hooks [S136]
 
 The owner authorized managing otherwise eligible Codex Desktop adds with exactly `core.hooksPath=/dev/null` if the shim runs no Git hooks, matching plain Git. All other hooks paths keep their existing behavior ([S136](sources.md), [#891](https://github.com/dills122/tadpole/issues/891)). The [resolver checks](architecture/02-shim.md#explicitly-disabled-file-hooks) are implementation choices.
+
+## 2026-12-17 Owner decisions: zero-touch update finish and the update footer (#909) [S137]
+
+After updating from 0.1.0-alpha.4-rc3 to alpha.4, the owner had to finish the update in Terminal and called it "a terrible experience" (2026-12-16). Two read-only designs followed: the update finish (worker session treepool-578, `update-finish-design.md`) and the sidebar footer (worker session treepool-554, `update-footer-design.md`), both kept outside Git. On 2026-12-17 the owner **approved every recommendation of both** ([S137](sources.md)). Tracker: [#909](https://github.com/dills122/tadpole/issues/909), which lists all fifteen. The ones that change earlier decisions or the install path:
+
+1. **Zero-touch finish.** Pressing Sparkle's Install, or dragging a new app in, counts as consent to refresh Tadpole's programs in `~/.tadpole`. The app finishes the update by itself after relaunch, and asks only when a decision is needed: a downgrade, a failed bundle check, programs changed outside Tadpole, a missing Git pin, a kept version that blocks, a chosen rollback, or repeated failures. A disclosure sentence in Settings > Updates and in first-run Set Up says so. **Supersedes decision 1 of 2026-12-11** (one press of Finish Update per update) ([2026-12-11 entry](#2026-12-11-owner-decision-a-no-terminal-finish-updating-design-first)).
+2. **The offer page no longer opens by itself.** The footer and the popover show "Finishing update… n of m", then "Updated to {v}" until dismissed or the next launch. **Supersedes decision 2 of 2026-12-11.**
+3. **No off switch** for the automatic finish in the alpha.
+4. **"Go back to {old}"** is one click on the failure state and in Details, never automatic. A hold written by the rollback stops the next launch from updating again until the person chooses. **Supersedes decision 3 of 2026-12-11** (no in-app undo).
+5. **The Terminal line stays one more release**, behind Details, now with `--keep-app`. It is the only route for ad hoc builds.
+6. **Repinning Git from the app** is offered only when the pinned Git is missing, after the person picks one.
+7. A change to the service's launch agent file (same label, Tadpole-owned) is covered by the install consent.
+8. **The programs stay out of the app bundle** (copies in `~/.tadpole`, as decided 2026-12-09). Running them from the bundle was considered and not chosen.
+9. to 14. The sidebar footer is the single home for updates (states S0 to S12), Check now moves there and to the app menu, a menu bar dot and a toolbar pill mark the states that need the person, and release notes use Sparkle's own window first. Details on #909.
+15. **Gate:** the update rehearsal, plus the owner's real-Mac update from alpha.4 to alpha.5-rc1.
+
+Unchanged: Sparkle stays opt-in and off by default, nothing runs as root, and no shell file or login item is changed by an update. The decisions of 2026-12-09 still apply: Sparkle for the bundle, programs copied to `~/.tadpole`, and U9 (no automatic choice of a version; the person chooses it). The command-line contract is [section 13 of the finish design](design/finish-updating.md#13-the-command-line-contract-for-the-automatic-finish-2026-12-17). The work is three pull requests: command line, footer, then the app's finish policy. This entry changes no frozen contract.

@@ -437,6 +437,8 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
             // as does a copy `setup --retire-rollback` moved aside (#871).
             let _ = fs::remove_dir_all(dir.join("previous"));
             let _ = fs::remove_dir_all(dir.join("retired"));
+            // The hold a rollback wrote (#909) is setup's own too.
+            let _ = fs::remove_file(dir.join(crate::setup::upgrade::HOLD_FILE));
             // Empty folders left by an interrupted run (never one with something in it).
             for sub in ["bin", "shimbin"] {
                 let _ = fs::remove_dir(dir.join(sub));
@@ -1550,6 +1552,24 @@ mod tests {
         let prev = home.path().join(".tadpole/previous/0.9.0/bin");
         fs::create_dir_all(&prev).unwrap();
         fs::write(prev.join("tadpole"), "old").unwrap();
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert!(!home.path().join(".tadpole").exists(), "{}", out.text);
+    }
+
+    #[test]
+    fn the_hold_a_rollback_wrote_goes_with_the_install() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        fs::write(
+            home.path()
+                .join(".tadpole")
+                .join(crate::setup::upgrade::HOLD_FILE),
+            "{\"schema\": 1}\n",
+        )
+        .unwrap();
         let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
             panic!("asked: {q}")
         });

@@ -837,3 +837,36 @@ fn doctor_shells_labels_the_zsh_row_with_the_zdotdir_profile() {
     assert!(row.contains(&want), "{}", text.stdout);
     assert!(!row.contains(&home_profile), "{}", text.stdout);
 }
+
+// #909: the app's finish command, end to end through the binary, in an empty disposable HOME.
+// With no install record it stops at its first gate, before any step, service or launchd call.
+#[test]
+fn setup_upgrade_only_without_an_install_reports_not_set_up_and_prints_no_events() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let socket = tmp.path().join("none.sock");
+    let env = [("HOME", home.as_os_str())];
+    let run = tadpole_with(
+        &socket,
+        &[
+            "--json",
+            "setup",
+            "--yes",
+            "--keep-app",
+            "--upgrade-only",
+            "--events",
+        ],
+        None,
+        &env,
+        None,
+    );
+    assert_eq!(run.code, 4, "{}{}", run.stdout, run.stderr);
+    let doc = run.json();
+    assert_eq!(doc["finish"]["result"], "refused_needs_decision", "{doc}");
+    assert_eq!(doc["finish"]["needs_attention_kind"], "not_set_up", "{doc}");
+    assert_eq!(doc["update"]["pending"], false, "{doc}");
+    assert_eq!(doc["update"]["from"], Value::Null, "{doc}");
+    assert!(run.stderr.trim().is_empty(), "no events: {}", run.stderr);
+    assert!(!home.join(".tadpole").exists(), "nothing was written");
+}

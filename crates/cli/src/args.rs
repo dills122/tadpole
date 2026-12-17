@@ -190,7 +190,7 @@ or is a link (it is never overwritten).
   --rollback         Put the one previous version back (kept in ~/.tadpole/previous by the last upgrade) and start
                      it. The service's state is put back from the copy taken before the upgrade only when the old
                      service says the state is too new for it; a copy of the current state is kept first.
-                     Combine only with --yes, --dry-run or --restore-state.
+                     Combine only with --yes, --dry-run, --restore-state or --keep-app.
   --restore-state    With --rollback: put the saved state back even when the old service gave no such sign (it
                      did not start for another reason). A copy of the current state is kept first.
   --remove-added-shell-lines
@@ -201,8 +201,16 @@ or is a link (it is never overwritten).
   --retire-rollback  Stop keeping the previous version for --rollback: move ~/.tadpole/previous/<version> to
                      ~/.tadpole/retired/. Needed before adding shell lines when that version cannot keep them.
                      Combine only with --yes or --dry-run.
-  --keep-app         When setup upgrades the programs, leave the Tadpole app that is running open instead of
-                     asking it to quit. Restart the app yourself afterwards. (--rollback still asks it to quit.)
+  --keep-app         When setup upgrades the programs, or with --rollback, leave the Tadpole app that is running
+                     open instead of asking it to quit. Restart the app yourself afterwards if you want.
+  --upgrade-only     Finish an update and nothing else: replace the programs in ~/.tadpole with this version's,
+                     keep the previous ones and restart the service. Never touches shell files, login items or
+                     repositories. Stops with nothing changed when a decision is needed (not set up, a kept version
+                     in the way, programs changed outside Tadpole, a rollback you chose, a downgrade, a missing
+                     pinned Git). Goes only with --yes, --keep-app, --app, --events, --git and --release-hold.
+                     Output gains `finish` (what is true afterwards).
+  --release-hold     With --upgrade-only: you went back with --rollback and now want this version again.
+  --events           Print progress on stderr, one JSON object per line (plan, step started/done/failed, waiting).
   --only <step>      Run, and report, only this step; repeat for more. The steps, in order: preflight, manifest,
                      upgrade-prep, binaries, shim, path-line, service-login, service, upgrade-verify, enrol,
                      selftest, app, app-login. Every step is still looked at (nothing is written for the ones left
@@ -530,7 +538,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             | "--restore-state"
             | "--keep-app"
             | "--remove-added-shell-lines"
-            | "--retire-rollback" => {
+            | "--retire-rollback"
+            | "--upgrade-only"
+            | "--events"
+            | "--release-hold" => {
                 let (name, slot): (&'static str, &mut bool) = match arg.as_str() {
                     "--add-path-line" => ("--add-path-line", &mut setup.add_path_line),
                     "--login-service" => ("--login-service", &mut setup.login_service),
@@ -544,6 +555,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                         &mut setup.remove_added_shell_lines,
                     ),
                     "--retire-rollback" => ("--retire-rollback", &mut setup.retire_rollback),
+                    "--upgrade-only" => ("--upgrade-only", &mut setup.upgrade_only),
+                    "--events" => ("--events", &mut setup.events),
+                    "--release-hold" => ("--release-hold", &mut setup.release_hold),
                     _ => ("--no-service", &mut setup.no_service),
                 };
                 *slot = true;
@@ -705,6 +719,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 || setup.keep_app
                 || setup.remove_added_shell_lines
                 || setup.retire_rollback
+                || setup.upgrade_only
+                || setup.events
+                || setup.release_hold
                 || setup.from.is_some()
                 || setup.app.is_some()
                 || setup.git.is_some());
@@ -909,6 +926,40 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             if setup.remove_added_shell_lines && !setup.rollback {
                 return Err(CliError::Usage(
                     "`--remove-added-shell-lines` goes only with `--rollback`.".into(),
+                ));
+            }
+            if setup.release_hold && !setup.upgrade_only {
+                return Err(CliError::Usage(
+                    "`--release-hold` goes only with `--upgrade-only`.".into(),
+                ));
+            }
+            if setup.upgrade_only {
+                // #909: finishing an update changes nothing else, so nothing else is accepted.
+                let other = [
+                    ("--dry-run", dry_run),
+                    ("--rollback", setup.rollback),
+                    ("--restore-state", setup.restore_state),
+                    ("--retire-rollback", setup.retire_rollback),
+                    ("--remove-added-shell-lines", setup.remove_added_shell_lines),
+                    ("--add-path-line", setup.add_path_line),
+                    ("--shell", setup.shell.is_some()),
+                    ("--login-service", setup.login_service),
+                    ("--login-app", setup.login_app),
+                    ("--no-service", setup.no_service),
+                    ("--repo", !repos_all.is_empty()),
+                    ("--self-test", setup.self_test),
+                    ("--only", !setup.only.is_empty()),
+                    ("--from", setup.from.is_some()),
+                ];
+                if let Some((flag, _)) = other.iter().find(|(_, set)| *set) {
+                    return Err(CliError::Usage(format!(
+                        "`{flag}` does not go with `--upgrade-only`: finishing an update changes only Tadpole's programs in ~/.tadpole."
+                    )));
+                }
+            }
+            if setup.events && (dry_run || setup.rollback || setup.retire_rollback) {
+                return Err(CliError::Usage(
+                    "`--events` reports the steps of a setup run that changes something; it does not go with `--dry-run`, `--rollback` or `--retire-rollback`.".into(),
                 ));
             }
             if setup.retire_rollback {
@@ -1772,6 +1823,99 @@ mod tests {
             .human()
             .contains("`--only` does not apply to `status`"));
         assert!(p(&["launchers", "setup", "x", "--only", "shim"]).is_err());
+    }
+
+    #[test]
+    fn the_909_finish_flags_take_only_what_finishing_an_update_needs() {
+        // What the app runs.
+        let Command::Setup {
+            flags,
+            yes,
+            dry_run,
+        } = p(&[
+            "setup",
+            "--yes",
+            "--keep-app",
+            "--upgrade-only",
+            "--events",
+            "--app",
+            "/A.app",
+            "--json",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("not `setup`");
+        };
+        assert!(flags.upgrade_only && flags.events && flags.keep_app && yes && !dry_run);
+        assert!(!flags.release_hold);
+        // Update now, and a Git the person picked.
+        let Command::Setup { flags, .. } = p(&[
+            "setup",
+            "--yes",
+            "--upgrade-only",
+            "--release-hold",
+            "--git",
+            "/usr/bin/git",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("not `setup`");
+        };
+        assert!(flags.release_hold && flags.git.is_some());
+        // Nothing else goes with --upgrade-only.
+        for extra in [
+            &["--dry-run"][..],
+            &["--rollback"],
+            &["--restore-state"],
+            &["--retire-rollback"],
+            &["--add-path-line"],
+            &["--shell", "zsh"],
+            &["--login-service"],
+            &["--login-app"],
+            &["--no-service"],
+            &["--repo", "/r"],
+            &["--self-test"],
+            &["--only", "shim"],
+            &["--from", "/x"],
+        ] {
+            let mut args = vec!["setup", "--yes", "--upgrade-only"];
+            args.extend_from_slice(extra);
+            let err = p(&args).unwrap_err().human();
+            assert!(
+                err.contains("does not go with `--upgrade-only`") || err.contains("only with"),
+                "{extra:?}: {err}"
+            );
+        }
+        assert!(p(&["setup", "--yes", "--release-hold"])
+            .unwrap_err()
+            .human()
+            .contains("`--release-hold` goes only with `--upgrade-only`"));
+        for args in [
+            &["setup", "--events", "--dry-run"][..],
+            &["setup", "--events", "--rollback", "--yes"],
+            &["setup", "--events", "--retire-rollback", "--yes"],
+        ] {
+            assert!(
+                p(args).unwrap_err().human().contains("`--events`"),
+                "{args:?}"
+            );
+        }
+        // Go back from the app: --rollback --keep-app.
+        let Command::Setup { flags, .. } = p(&["setup", "--rollback", "--keep-app", "--yes"])
+            .unwrap()
+            .command
+        else {
+            panic!("not `setup`");
+        };
+        assert!(flags.rollback && flags.keep_app);
+        for flag in ["--upgrade-only", "--events", "--release-hold"] {
+            assert!(p(&["status", flag])
+                .unwrap_err()
+                .human()
+                .contains(&format!("`{flag}` does not apply to `status`")));
+        }
     }
 
     #[test]
