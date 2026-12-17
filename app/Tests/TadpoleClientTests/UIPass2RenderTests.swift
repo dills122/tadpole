@@ -9,6 +9,7 @@ import TadpoleClient
 @testable import TadpoleRepos
 @testable import TadpoleSettings
 @testable import TadpoleSetup
+import TadpoleTestSupport
 import TadpoleUI
 @testable import TadpoleWorktrees
 
@@ -20,20 +21,12 @@ import TadpoleUI
 /// children (SwiftUI builds that tree only for a live accessibility client), so labels are checked from the sources
 /// (`AccessibilitySourceTests`), not here. [unverified] on a real Mac.
 @MainActor
-final class UIPass2RenderTests: XCTestCase {
-    static let sizes = [CGSize(width: 1100, height: 680), CGSize(width: 860, height: 540)]
-
-    final class NoLaunchd: LaunchAgentRegistrar, @unchecked Sendable {
-        func status() -> LaunchAgentStatus { .notFound }
-        func register() throws {}
-        func unregister() throws {}
-    }
-
-    @MainActor final class NoActivation: ActivationControlling {
-        func setRegular() {}
-        func setAccessory() {}
-        func activate() {}
-    }
+final class UIPass2RenderTests: RenderHarness {
+    override class var outputVariable: String { "TADPOLE_UI_PASS2_DIR" }
+    // A short folder under /tmp, so the Settings picture shows no per-user temporary path (checklist 7.2).
+    override class var scratchParent: URL { URL(fileURLWithPath: "/tmp", isDirectory: true) }
+    override class var scratchPrefix: String { "tp-pass2-" }
+    override class var scratchUnique: String { UUID().uuidString.prefix(6).lowercased() }
 
     /// Answers the `tadpole launchers` and `tadpole setup` calls from the Setup target's fixture files, in order.
     final class FixtureRunner: SetupRunner, @unchecked Sendable {
@@ -48,121 +41,15 @@ final class UIPass2RenderTests: XCTestCase {
             lock.withLock { answers.isEmpty ? "launchers-list" : answers.removeFirst() }
         }
 
-        static func fixture(_ name: String) -> String {
-            let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("TadpoleSetupTests/Fixtures/\(name).json")
-            return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        }
+        static func fixture(_ name: String) -> String { (try? setupFixture(name)) ?? "" }
     }
 
     struct NoPicker: FolderPicking { func chooseFolders() -> [String] { [] } }
     struct NoClipboard: ClipboardWriting { func write(_ text: String) {} }
 
-    let lifecycle = WindowLifecycle(activation: NoActivation())
-    private var savedPath: String?
-    private var tempRoot: URL?
-    /// Kept until the test ends: an AppKit table released after its window is gone crashed (see UIPolishRenderTests).
-    private var windows: [NSWindow] = []
-
-    override func setUp() async throws {
-        UserDefaults.standard.removeObject(forKey: "tadpole.worktrees.sort")
-        // A short folder under /tmp, so the Settings picture shows no per-user temporary path (checklist 7.2).
-        let root = URL(fileURLWithPath: "/tmp", isDirectory: true)
-            .appendingPathComponent("tp-pass2-\(UUID().uuidString.prefix(6).lowercased())", isDirectory: true)
-        let shim = root.appendingPathComponent("shimbin", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        try FileManager.default.createDirectory(at: shim, withIntermediateDirectories: false)
-        FileManager.default.createFile(atPath: shim.appendingPathComponent("git").path, contents: Data("#!/bin/sh\n".utf8),
-                                       attributes: [.posixPermissions: 0o755])
-        FileManager.default.createFile(atPath: shim.appendingPathComponent("git-shim.conf").path, contents: Data())
-        tempRoot = root
-        savedPath = ProcessInfo.processInfo.environment["PATH"]
-        setenv("PATH", shim.path + ":/usr/bin:/bin", 1)
-    }
-
-    override func tearDown() async throws {
-        UserDefaults.standard.removeObject(forKey: "tadpole.worktrees.sort")
-        for w in windows { w.contentView = nil; w.orderOut(nil) }
-        windows = []
-        if let savedPath { setenv("PATH", savedPath, 1) }
-        // Only the folder this test made: directly under /tmp and with its own prefix.
-        if let tempRoot, tempRoot.deletingLastPathComponent().path == "/tmp", tempRoot.lastPathComponent.hasPrefix("tp-pass2-") {
-            try? FileManager.default.removeItem(at: tempRoot)
-        }
-        tempRoot = nil
-    }
-
-    static var outDir: URL? {
-        ProcessInfo.processInfo.environment["TADPOLE_UI_PASS2_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-    }
-
-    // MARK: Models
-
-    func started(_ handler: TestDaemon.Handler? = nil, setup: SetupModel = .unavailable,
-                 launchers: LaunchersModel = .unavailable) async throws -> (AppModel, TestDaemon) {
-        let daemon = try TestDaemon(handler: handler ?? PolishFixtures.handler())
-        try daemon.start()
-        let client = DaemonClient(socketPath: daemon.path,
-                                  policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
-        let model = AppModel(client: client, registrar: NoLaunchd(), setup: setup, launchers: launchers)
-        model.start()
-        try await waitFor { model.repos.hasLoaded && model.status != nil }
-        return (model, daemon)
-    }
-
-    /// Wakes on each change the observable models make; no clock (checklist 3.4).
-    func waitFor(_ condition: @escaping @MainActor () -> Bool) async throws {
-        while !condition() {
-            await withCheckedContinuation { (changed: CheckedContinuation<Void, Never>) in
-                withObservationTracking { _ = condition() } onChange: { changed.resume() }
-            }
-        }
-    }
-
-    // MARK: Drawing
-
-    /// Draws `view` at `size` (or at its fitting height for `width`) and writes the picture when the output folder is
-    /// set. Returns the size drawn.
-    @discardableResult
-    func shoot<V: View>(_ view: V, _ name: String, dark: Bool, size: CGSize? = nil, width: CGFloat? = nil) -> CGSize {
-        let backdrop = dark ? Color(white: 0.12) : Color.white
-        let host = NSHostingView(rootView: AnyView(view.environment(\.colorScheme, dark ? .dark : .light).background(backdrop)))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width ?? size?.width ?? 520, height: size?.height ?? 800),
-                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        windows.append(window)
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        window.contentView = host
-        let finalSize = size ?? CGSize(width: width ?? host.fittingSize.width, height: host.fittingSize.height)
-        window.setContentSize(finalSize)
-        host.frame = CGRect(origin: .zero, size: finalSize)
-        host.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
-        host.layoutSubtreeIfNeeded()
-        window.displayIfNeeded()
-        if let dir = Self.outDir {
-            let scale: CGFloat = size == nil ? 2 : 1
-            let rep = NSBitmapImageRep(
-                bitmapDataPlanes: nil, pixelsWide: Int(finalSize.width * scale), pixelsHigh: Int(finalSize.height * scale),
-                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-            rep.size = finalSize
-            host.cacheDisplay(in: host.bounds, to: rep)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let file = "\(name)-\(dark ? "dark" : "light")"
-            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(file).png"))
-        }
-        return finalSize
-    }
-
     /// Both window sizes, both appearances.
     func window(_ model: AppModel, _ name: String) {
-        for size in Self.sizes {
-            for dark in [false, true] {
-                shoot(MainWindowView(model: model).environment(\.windowLifecycle, lifecycle),
-                      "window-\(name)-\(Int(size.width))", dark: dark, size: size)
-            }
-        }
+        windows(model) { "window-\(name)-\($0)" }
     }
 
     /// A sheet at its own width and fitting height, both appearances, never over the design's 600 pt cap
@@ -236,15 +123,7 @@ final class UIPass2RenderTests: XCTestCase {
         await empty.stop()
         d1.stop()
 
-        let dead = AppModel(
-            client: DaemonClient(socketPath: NSTemporaryDirectory() + "tp-none-\(UInt32.random(in: 0..<999_999))/s.sock",
-                                 policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))),
-            registrar: NoLaunchd())
-        dead.start()
-        try await waitFor {
-            if case .daemonDown = dead.connection { return true }
-            return false
-        }
+        let dead = try await serviceDown()
         _ = await dead.open(section: .overview)
         window(dead, "service-down")
         _ = await dead.open(section: .attention)

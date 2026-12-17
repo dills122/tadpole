@@ -11,8 +11,7 @@ import TadpoleTestSupport
 final class SettingsReconnectWiringTests: XCTestCase {
     func testThePageOpenedWhileTheServiceIsDownRecoversWhenItComesUp() async throws {
         let daemon = try TestDaemon()  // not listening yet
-        let client = DaemonClient(
-            socketPath: daemon.path, policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let client = fastClient(daemon.path)
         let model = AppModel(client: client, registrar: NoLaunchd())
         model.start()
         await model.open(section: .attention)

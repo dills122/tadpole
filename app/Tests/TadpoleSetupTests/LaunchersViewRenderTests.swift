@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 import TadpoleUI
 @testable import TadpoleSetup
+import TadpoleTestSupport
 
 /// Draws the Launchers section and its sheet offscreen, light and dark. Set `TADPOLE_SETUP_RENDER_DIR` to write the
 /// pictures out. Offscreen drawing proves the layout in a controlled case only: nothing here has been seen on a real
@@ -27,12 +28,7 @@ final class LaunchersViewRenderTests: XCTestCase {
                 return XCTFail("no bitmap", file: file, line: line)
             }
             host.cacheDisplay(in: host.bounds, to: rep)
-            if let dir = ProcessInfo.processInfo.environment["TADPOLE_SETUP_RENDER_DIR"] {
-                let url = URL(fileURLWithPath: dir, isDirectory: true)
-                try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-                try? rep.representation(using: .png, properties: [:])?
-                    .write(to: url.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
-            }
+            try? EvidencePNG.write(rep, "\(name)-\(dark ? "dark" : "light")", to: "TADPOLE_SETUP_RENDER_DIR")
         }
     }
 

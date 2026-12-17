@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import TadpoleUI
+import TadpoleTestSupport
 
 /// UI-POLISH-1 layout regressions: icon links share one label column, sentences wrap instead of
 /// being cut, chips and plain words share a middle line, and no view in the app goes back to the
@@ -99,9 +100,7 @@ final class PolishLayoutTests: XCTestCase {
     // MARK: Source rules
 
     private func swiftSources() throws -> [(name: String, lines: [Substring])] {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources")
+        let root = appSourceURL()
         let walker = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
         var out: [(String, [Substring])] = []
         for case let url as URL in walker where url.pathExtension == "swift" {

@@ -84,9 +84,7 @@ func makeWindowTestModel(
     store: FirstLaunchStore = MemoryFirstLaunchStore(), emptyRepos: Bool? = nil, cleanup: CleanupPerformer? = nil,
     space: WorktreesSource? = nil
 ) -> AppModel {
-    let client = DaemonClient(
-        socketPath: NSTemporaryDirectory() + "tp-ui1-\(UInt32.random(in: 0..<999_999))/s.sock",
-        policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+    let client = absentClient("tp-ui1")
     return AppModel(
         client: client, registrar: NoLaunchd(), firstLaunch: store,
         reposSource: emptyRepos.map { FakeReposSource(empty: $0) },

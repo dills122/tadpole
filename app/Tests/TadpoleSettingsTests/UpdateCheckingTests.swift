@@ -222,9 +222,7 @@ final class UpdateCheckingTests: XCTestCase {
     /// The Updates section draws the switch, Check now, the note and Finish Updating from this model. An offscreen view has
     /// no accessibility tree, so the controls are read from the source; the render test draws every state.
     func testTheUpdatesSectionWiresEachControlToTheModel() throws {
-        var dir = URL(fileURLWithPath: #filePath)
-        for _ in 0..<3 { dir.deleteLastPathComponent() }
-        let text = try String(contentsOf: dir.appendingPathComponent("Sources/Settings/SettingsInfoSections.swift"), encoding: .utf8)
+        let text = try appSource("Settings/SettingsInfoSections.swift")
         for needed in ["AboutStrings.updateTitle.text", "Text(p.updateNote)", "AboutStrings.dailyCheck.text",
                        "set: { model.setDailyCheck($0) }", "UpdatePresentation.Words.settingsLine", "UpdatePresentation.Words.consent",
                        "Button(AboutStrings.finishUpdating.text) { model.finishUpdating() }",
@@ -235,7 +233,7 @@ final class UpdateCheckingTests: XCTestCase {
         // Owner decision 13 (2026-12-17, #909): Check now moved to the sidebar footer and Tadpole ▸ Check for Updates….
         // Deliberately changed from "Settings has a Check now button".
         XCTAssertFalse(text.contains("Button(AboutStrings.checkNow.text)"), "Settings no longer has Check now")
-        let settings = try String(contentsOf: dir.appendingPathComponent("Sources/Settings/SettingsScreen.swift"), encoding: .utf8)
+        let settings = try appSource("Settings/SettingsScreen.swift")
         XCTAssertTrue(settings.contains("UpdatesSectionView(model: updates)"), "Settings shows the Updates section")
         XCTAssertTrue(settings.contains("HelpInfoSectionView("), "Settings shows Help and information")
     }

@@ -48,10 +48,7 @@ final class PolishHostTests: XCTestCase {
     }
 
     private func save(_ bitmap: NSBitmapImageRep, name: String) throws {
-        guard let dir = ProcessInfo.processInfo.environment["TADPOLE_POLISH_SNAPSHOTS"] else { return }
-        let url = URL(fileURLWithPath: dir, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        try bitmap.representation(using: .png, properties: [:])?.write(to: url.appendingPathComponent(name + ".png"))
+        try EvidencePNG.write(bitmap, name, to: "TADPOLE_POLISH_SNAPSHOTS")
     }
 }
 

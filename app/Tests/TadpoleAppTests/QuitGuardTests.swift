@@ -57,15 +57,10 @@ final class QuitGuardTests: XCTestCase {
     }
 
     func testNoTestBuildsTheRealQuitAlert() throws {
-        var dir = URL(fileURLWithPath: #filePath)
-        dir.deleteLastPathComponent()
-        dir.deleteLastPathComponent()
-        let me = URL(fileURLWithPath: #filePath).lastPathComponent
         // The real notice is an NSAlert that would put a window on the screen.
         let name = "AlertQuit" + "Notice" + "("
-        for case let url as URL in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
-            if url.lastPathComponent == me { continue }
-            XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains(name), "\(url.lastPathComponent) builds the real quit alert")
+        for (file, text) in try appTestSources() {
+            XCTAssertFalse(text.contains(name), "\(file) builds the real quit alert")
         }
     }
 }

@@ -274,8 +274,6 @@ private struct FixtureRunner: SetupRunner {
     let fixture: String
 
     func run(arguments: [String]) async throws -> SetupRunOutput {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("TadpoleSetupTests/Fixtures/\(fixture).json")
-        return SetupRunOutput(exitCode: 0, stdout: try String(contentsOf: url, encoding: .utf8), stderr: "")
+        SetupRunOutput(exitCode: 0, stdout: try setupFixture(fixture), stderr: "")
     }
 }

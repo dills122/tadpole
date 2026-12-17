@@ -1,17 +1,12 @@
 import Foundation
 import XCTest
+import TadpoleTestSupport
 
 /// Rule 1 of `UILongList.swift`: the rows of every long list are lean. A `Toggle`, `Button`, `Menu`, `Link` or pointer
 /// modifier in a row is what made Cleanup, Overview and Space choppy (issue #697). The scroll harness catches most of
 /// them by counting AppKit views, but not all: inside a list row a bordered `Button` measured no AppKit view at all
 /// (#700), so this reads the row types' sources too.
 final class LeanRowSourceTests: XCTestCase {
-    static var sources: URL {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<3 { url.deleteLastPathComponent() }
-        return url.appendingPathComponent("Sources")
-    }
-
     /// The row types drawn by a `UILongList`, by file. Details shown only when a row is opened (Space's folders and
     /// their "Read the evidence" links, in `SpaceSectionView`) are not row types.
     static let rows: [(file: String, type: String)] = [
@@ -27,7 +22,7 @@ final class LeanRowSourceTests: XCTestCase {
 
     /// The source of `struct <type>` up to the closing brace at the start of a line.
     func body(of type: String, in file: String) throws -> String {
-        let text = try String(contentsOf: Self.sources.appendingPathComponent(file), encoding: .utf8)
+        let text = try appSource(file)
         let start = try XCTUnwrap(text.range(of: "struct \(type)"), "\(type) is in \(file)")
         let rest = text[start.lowerBound...]
         let end = rest.range(of: "\n}\n")?.upperBound ?? rest.endIndex

@@ -23,9 +23,7 @@ private final class OfflineUpdater: UpdateChecking {
 final class UpdateFooterWiringTests: XCTestCase {
     private func model(updater: OfflineUpdater = OfflineUpdater(), finishing: UpdateFinishing = NoUpdateFinishing(),
                        events: UpdateEventRelay = UpdateEventRelay()) -> AppModel {
-        let client = DaemonClient(
-            socketPath: NSTemporaryDirectory() + "tp-upd-\(UInt32.random(in: 0..<999_999))/s.sock",
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let client = absentClient("tp-upd")
         let about = AboutSource(appVersion: "0.1.0-alpha.4", installedVersion: { nil }, opener: NoLinkOpener(), updater: updater,
                                 events: events, finishing: finishing)
         return AppModel(client: client, registrar: NoLaunchd(), aboutSource: about)
@@ -44,9 +42,7 @@ final class UpdateFooterWiringTests: XCTestCase {
     func testAHeldRelaunchIsNamedFromTheQuitGuard() async {
         let guardian = WorkGuard()
         let events = UpdateEventRelay()
-        let client = DaemonClient(
-            socketPath: NSTemporaryDirectory() + "tp-upd-\(UInt32.random(in: 0..<999_999))/s.sock",
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let client = absentClient("tp-upd")
         let about = AboutSource(appVersion: "4", installedVersion: { nil }, opener: NoLinkOpener(), updater: OfflineUpdater(), events: events)
         let m = AppModel(client: client, registrar: NoLaunchd(), aboutSource: about, workGuard: guardian)
         events.send(.found(version: "5", stage: .downloaded))

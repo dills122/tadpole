@@ -29,12 +29,7 @@ final class StatusReadCountTests: XCTestCase {
             guard method == "diagnostics.status", attentionHappened.isOn else { return handler(method) }
             return .result(PolishFixtures.status(attention: 1))
         }
-        try daemon.start()
-        let client = DaemonClient(
-            socketPath: daemon.path, policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
-        let model = AppModel(client: client, registrar: NoLaunchd())
-        model.start()
-        await Wait.until("the connection is up and the list is read") { model.repos.hasLoaded && model.status != nil }
+        let model = try await connectedAppModel(daemon, waitForStatus: true)
         await model.open(section: .attention)
         let settings = try XCTUnwrap(model.workspace.settings)
         await Wait.until("the page is read") { settings.lastUpdated != nil }
@@ -74,12 +69,7 @@ final class StatusReadCountTests: XCTestCase {
     /// not the repositories list, not the Attention page.
     func testAFreshConnectionReadsTheStatusOnceForEveryScreen() async throws {
         let daemon = try TestDaemon(handler: PolishFixtures.handler(attention: 4))
-        try daemon.start()
-        let client = DaemonClient(
-            socketPath: daemon.path, policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
-        let model = AppModel(client: client, registrar: NoLaunchd())
-        model.start()
-        await Wait.until("the connection is up and the list is read") { model.repos.hasLoaded && model.status != nil }
+        let model = try await connectedAppModel(daemon, waitForStatus: true)
         await model.open(section: .attention)
         let settings = try XCTUnwrap(model.workspace.settings)
         await Wait.until("the page is read") { settings.lastUpdated != nil }
@@ -95,12 +85,7 @@ final class StatusReadCountTests: XCTestCase {
     /// The window's Refresh reads every open list once, and the status once.
     func testTheWindowsRefreshReadsTheStatusOnce() async throws {
         let daemon = try TestDaemon(handler: PolishFixtures.handler(attention: 4))
-        try daemon.start()
-        let client = DaemonClient(
-            socketPath: daemon.path, policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
-        let model = AppModel(client: client, registrar: NoLaunchd())
-        model.start()
-        await Wait.until("the connection is up and the list is read") { model.repos.hasLoaded && model.status != nil }
+        let model = try await connectedAppModel(daemon, waitForStatus: true)
         await model.open(section: .attention)
         let settings = try XCTUnwrap(model.workspace.settings)
         await Wait.until("the page is read") { settings.lastUpdated != nil }

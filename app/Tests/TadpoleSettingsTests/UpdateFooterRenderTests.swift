@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 import TadpoleUI
 @testable import TadpoleSettings
+import TadpoleTestSupport
 
 /// Draws the sidebar footer in every state, and its popovers, offscreen, light and dark, at the sidebar's widths (owner
 /// decision 9, 2026-12-17, #909). Set `TADPOLE_UPDATE_RENDER_DIR` to write the pictures out. Offscreen drawing proves the
@@ -30,12 +31,7 @@ final class UpdateFooterRenderTests: XCTestCase {
             guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return XCTFail("no bitmap") }
             host.cacheDisplay(in: host.bounds, to: rep)
             XCTAssertGreaterThan(size.height, 10, name)
-            if let dir = ProcessInfo.processInfo.environment["TADPOLE_UPDATE_RENDER_DIR"] {
-                let url = URL(fileURLWithPath: dir, isDirectory: true)
-                try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-                try? rep.representation(using: .png, properties: [:])?
-                    .write(to: url.appendingPathComponent("\(name)-\(Int(width))-\(dark ? "dark" : "light").png"))
-            }
+            try? EvidencePNG.write(rep, "\(name)-\(Int(width))-\(dark ? "dark" : "light")", to: "TADPOLE_UPDATE_RENDER_DIR")
         }
     }
 

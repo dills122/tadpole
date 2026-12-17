@@ -55,13 +55,7 @@ final class SheetRootHostTests: XCTestCase {
 
     private func started(_ handler: @escaping TestDaemon.Handler) async throws -> (AppModel, TestDaemon) {
         let daemon = try TestDaemon(handler: handler)
-        try daemon.start()
-        let client = DaemonClient(socketPath: daemon.path,
-                                  policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
-        let model = AppModel(client: client, registrar: Pass2.NoLaunchd())
-        model.start()
-        await Wait.until("fixture connected") { model.repos.hasLoaded && model.status != nil }
-        return (model, daemon)
+        return (try await connectedAppModel(daemon, waitForStatus: true, registrar: Pass2.NoLaunchd()), daemon)
     }
 
     private static let held = WorkGuard.updateHeldNotice

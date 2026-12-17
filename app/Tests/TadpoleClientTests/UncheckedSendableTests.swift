@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import TadpoleTestSupport
 
 /// #380 and checklist 6.2: every `@unchecked Sendable` and `nonisolated(unsafe)` in the app names, in one line
 /// directly above it, what protects the state. The count may go down; a new site needs an owner-visible reason.
@@ -8,9 +9,7 @@ final class UncheckedSendableTests: XCTestCase {
     static let allowedSites = 5
 
     func sites() throws -> [(file: String, line: Int, above: String)] {
-        var sources = URL(fileURLWithPath: #filePath)
-        for _ in 0..<3 { sources.deleteLastPathComponent() }
-        sources.appendPathComponent("Sources")
+        let sources = appSourceURL()
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         var found: [(String, Int, String)] = []
         for case let url as URL in files where url.pathExtension == "swift" {

@@ -98,12 +98,7 @@ final class StopWaitingHostTests: XCTestCase {
         XCTAssertGreaterThan(colours.count, 8, "\(state) painted a blank sheet")
         XCTAssertFalse(panel.isVisible)
         print("SETUP-WAIT-HOST \(state) dark=\(dark) scroller=\(style.rawValue) min=\(panel.contentMinSize) nil=\(ideal)")
-        if let dir = ProcessInfo.processInfo.environment["TADPOLE_SETUP_SNAPSHOTS"] {
-            let url = URL(fileURLWithPath: dir, isDirectory: true)
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            try bitmap.representation(using: .png, properties: [:])?.write(to:
-                url.appendingPathComponent("\(state)-\(dark ? "dark" : "light")-\(style.rawValue).png"))
-        }
+        try EvidencePNG.write(bitmap, "\(state)-\(dark ? "dark" : "light")-\(style.rawValue)", to: "TADPOLE_SETUP_SNAPSHOTS")
     }
 }
 

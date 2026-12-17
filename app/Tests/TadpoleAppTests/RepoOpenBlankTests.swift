@@ -91,9 +91,7 @@ final class RepoOpenBlankTests: XCTestCase {
     }
 
     private func makeModel(_ shape: Shape) async -> AppModel {
-        let client = DaemonClient(
-            socketPath: NSTemporaryDirectory() + "tp-blank-\(UInt32.random(in: 0..<999_999))/s.sock",
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let client = absentClient("tp-blank")
         let model = AppModel(
             client: client, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(),
             reposSource: SoloRepos(), worktreesSource: ShapedSource(shape: shape))

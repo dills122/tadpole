@@ -1,5 +1,6 @@
 import XCTest
 import TadpoleCore
+import TadpoleTestSupport
 
 /// Swift audit C5 (W2): a daily update check's alert is not left behind other apps. Sparkle is never constructed here (it
 /// would talk to the real update address); the decisions are `ScheduledUpdateAlerts`, and a source check keeps the Sparkle
@@ -43,9 +44,7 @@ final class ScheduledUpdateAlertsTests: XCTestCase {
 
     /// The Sparkle file builds the standard driver with the delegate, and keeps it alive (Sparkle holds it weakly).
     func testTheSparkleFileGivesTheStandardDriverItsDelegate() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/App/SparkleUpdateChecker.swift")
-        let text = try String(contentsOf: url, encoding: .utf8)
+        let text = try appSource("App/SparkleUpdateChecker.swift")
         XCTAssertFalse(text.contains("SPUStandardUserDriver(hostBundle: bundle, delegate: nil)"), "no delegate: alerts open behind other apps")
         XCTAssertTrue(text.contains("SPUStandardUserDriver(hostBundle: bundle, delegate: alerts)"))
         XCTAssertTrue(text.contains("keepAlive: [driver, delegate, alerts]"))

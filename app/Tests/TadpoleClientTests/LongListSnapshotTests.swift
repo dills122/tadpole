@@ -16,9 +16,6 @@ import TadpoleUI
 /// one, Increase Contrast, focus rings in a key window, hover, momentum) is the owner's eye check.
 @MainActor
 final class LongListSnapshotTests: XCTestCase {
-    static var outDir: URL? {
-        ProcessInfo.processInfo.environment["TADPOLE_LONG_LIST_PNG_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-    }
 
     func cleanupCandidates(_ n: Int) throws -> CandidatesResult {
         try golden("cleanup.candidates") { r in
@@ -105,7 +102,6 @@ final class LongListSnapshotTests: XCTestCase {
     }
 
     func testEveryLongListDrawsInLightAndDarkWithBothScrollerStyles() async throws {
-        if let dir = Self.outDir { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         for shot in try await shots() {
             for scroller in [NSScroller.Style.overlay, .legacy] {
                 for appearance in [NSAppearance.Name.aqua, .darkAqua] {
@@ -125,9 +121,7 @@ final class LongListSnapshotTests: XCTestCase {
                     let share = ScrollCostProbe.contentShare(rep)
                     XCTAssertGreaterThan(share.whole, 0.003, "\(name) is blank (\(share))")
                     XCTAssertGreaterThan(share.lowerHalf, 0.002, "\(name): nothing in its lower half (\(share))")
-                    if let dir = Self.outDir {
-                        try rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name).png"))
-                    }
+                    try EvidencePNG.write(rep, name, to: "TADPOLE_LONG_LIST_PNG_DIR")
                 }
             }
         }

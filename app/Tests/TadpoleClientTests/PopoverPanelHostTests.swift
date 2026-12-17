@@ -189,8 +189,7 @@ final class PopoverPanelHostTests: XCTestCase {
 
     func testServiceDownShowsTheNote() async throws {
         let model = AppModel(
-            client: DaemonClient(socketPath: NSTemporaryDirectory() + "tp-none-\(UInt32.random(in: 0..<999_999))/s.sock",
-                                 policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))),
+            client: absentClient("tp-none"),
             registrar: FailingRegistrar(), firstLaunch: Decided())
         model.start()
         await Wait.until("the service is down") { if case .daemonDown = model.connection { return true } else { return false } }

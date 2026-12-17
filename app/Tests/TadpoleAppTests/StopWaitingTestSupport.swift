@@ -4,16 +4,14 @@ import TadpoleClient
 import TadpoleSettings
 import TadpoleSetup
 @testable import TadpoleApp
+import TadpoleTestSupport
 
 @MainActor
 final class GuardWaitingRunner: SetupRunner {
     var entered = false
     var runs = 0
     private var reply: CheckedContinuation<SetupRunOutput, Never>?
-    private func fixture(_ name: String) throws -> String {
-        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        return try String(contentsOf: dir.appendingPathComponent("TadpoleSetupTests/Fixtures/\(name).json"), encoding: .utf8)
-    }
+    private func fixture(_ name: String) throws -> String { try setupFixture(name) }
     func run(arguments: [String]) async throws -> SetupRunOutput {
         if arguments.contains("--dry-run") { return SetupRunOutput(exitCode: 0, stdout: try fixture("dryrun-default"), stderr: "") }
         runs += 1

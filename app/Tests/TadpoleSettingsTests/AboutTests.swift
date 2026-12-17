@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import TadpoleSettings
+import TadpoleTestSupport
 
 final class RecordingOpener: LinkOpening, @unchecked Sendable {
     // Guarded by `lock`: tests read `opened` after the model call returns.
@@ -204,7 +205,7 @@ final class AboutTests: XCTestCase {
     }
 
     func testNoAppSourceUsesTheNetwork() throws {
-        let sources = root().appendingPathComponent("Sources")
+        let sources = appSourceURL()
         let banned = ["URLSession", "URLRequest", "NWConnection", "NSURLConnection", "CFNetwork"]
         for case let url as URL in FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
             let text = try String(contentsOf: url, encoding: .utf8)
@@ -246,13 +247,7 @@ final class AboutTests: XCTestCase {
 
     // MARK: helpers
 
-    func root() -> URL {
-        var dir = URL(fileURLWithPath: #filePath)
-        for _ in 0..<3 { dir.deleteLastPathComponent() }
-        return dir
-    }
-
     func source(_ path: String) throws -> String {
-        try String(contentsOf: root().appendingPathComponent(path), encoding: .utf8)
+        try String(contentsOf: appDirectory().appendingPathComponent(path), encoding: .utf8)
     }
 }

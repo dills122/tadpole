@@ -4,6 +4,7 @@ import TadpoleCore
 import TadpoleSettings
 import XCTest
 @testable import TadpoleApp
+import TadpoleTestSupport
 
 /// FIX-UPDATE-RELAUNCH: AppKit drops `NSApp.terminate` without asking the delegate while a sheet is attached to a window
 /// [measured on a scratch build and a plain AppKit probe, 2026-12-10]. The About sheet is open whenever the person presses
@@ -140,9 +141,7 @@ final class QuitRequestTests: XCTestCase {
 
     /// Every place a person can quit uses the one path: a plain `terminate(nil)` would be dropped while a sheet is open.
     func testNoViewOrMenuCallsTerminateDirectly() throws {
-        var dir = URL(fileURLWithPath: #filePath)
-        for _ in 0..<3 { dir.deleteLastPathComponent() }
-        dir.appendPathComponent("Sources")
+        let dir = appSourceURL()
         let allowed: Set<String> = ["QuitRequest.swift"]
         let call = "NSApplication.shared.terminate" + "("
         let call2 = "NSApp.terminate" + "("

@@ -53,9 +53,7 @@ final class MutedTextContrastTests: XCTestCase {
 
     /// No view fades words with opacity to mean "unavailable": the Worktrees table uses the muted token.
     func testTheWorktreesTableDoesNotFadeRowsWithOpacity() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Worktrees/WorktreesTableView.swift")
-        let text = try String(contentsOf: url, encoding: .utf8)
+        let text = try appSource("Worktrees/WorktreesTableView.swift")
         XCTAssertFalse(text.contains("opacity(row.isDimmed"), "a missing or offline row is muted with UITextColor.muted, not faded")
         XCTAssertTrue(text.contains("environment(\\.uiRowUnavailable, row.isDimmed)"))
     }

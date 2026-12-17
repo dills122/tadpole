@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import TadpoleTestSupport
 
 /// The module graph is a rule, not a habit (ADR-6, swift-arch WP4). It is read from `Package.swift` and from the
 /// `import` lines of every target, so it needs no build:
@@ -27,10 +28,6 @@ final class PackageGraphTests: XCTestCase {
         let path: String
         let dependencies: [String]
         let excluded: [String]
-    }
-
-    private static var packageDirectory: URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 
     // MARK: Reading the manifest
@@ -113,7 +110,7 @@ final class PackageGraphTests: XCTestCase {
     // MARK: The rules
 
     private func loadPackage() throws -> (targets: [Target], root: URL) {
-        let root = Self.packageDirectory
+        let root = appDirectory()
         let manifest = try String(contentsOf: root.appendingPathComponent("Package.swift"), encoding: .utf8)
         let targets = Self.targets(manifest: manifest)
         XCTAssertGreaterThan(targets.count, 10, "the manifest was not read")

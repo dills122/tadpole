@@ -12,9 +12,7 @@ final class LauncherCoverageViewTests: XCTestCase {
     func testCoverageScreenIsBuiltFromTheDaemonsStatusAndOnlyManagedIsCovered() async throws {
         let daemon = try TestDaemon()
         try daemon.start()
-        let client = DaemonClient(
-            socketPath: daemon.path,
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let client = fastClient(daemon.path)
         let model = AppModel(client: client, registrar: NoLaunchd())
         XCTAssertNil(model.coverage, "nothing is claimed before the daemon has answered")
         model.start()

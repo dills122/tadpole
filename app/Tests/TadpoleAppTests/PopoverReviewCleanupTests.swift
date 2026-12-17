@@ -24,9 +24,7 @@ private struct OneRepoSource: ReposSource {
 final class PopoverReviewCleanupTests: XCTestCase {
     private func makeModel(oneRepository: Bool = false, cleanup: CleanupPerformer = GatedCleanupPerformer()) async
         -> AppModel {
-        let client = DaemonClient(
-            socketPath: NSTemporaryDirectory() + "tp-rc-\(UInt32.random(in: 0..<999_999))/s.sock",
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let client = absentClient("tp-rc")
         let source: ReposSource = oneRepository ? OneRepoSource() : FakeReposSource(empty: false)
         let model = AppModel(
             client: client, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), reposSource: source,

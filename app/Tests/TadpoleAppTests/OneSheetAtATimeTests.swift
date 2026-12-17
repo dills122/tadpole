@@ -32,11 +32,7 @@ private struct FailingForce: ForceRemovalPerformer {
 }
 
 /// The real `tadpole setup --json` answers the setup tests use (TadpoleSetupTests/Fixtures).
-private func setupFixture(_ name: String, file: StaticString = #filePath) -> String {
-    let url = URL(fileURLWithPath: "\(file)").deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("TadpoleSetupTests/Fixtures/\(name).json")
-    return String(decoding: (try? Data(contentsOf: url)) ?? Data(), as: UTF8.self)
-}
+private func fixtureText(_ name: String) -> String { (try? setupFixture(name)) ?? "" }
 
 /// Dry runs answer at once from the fixtures; the real run waits until `release()`. `@unchecked Sendable`: every field
 /// is read and written under `lock`.
@@ -49,7 +45,7 @@ private final class HeldSetupRunner: SetupRunner, @unchecked Sendable {
     func run(arguments: [String]) async throws -> SetupRunOutput {
         if arguments.contains("--dry-run") {
             let name = lock.withLock { dryRuns.count > 1 ? dryRuns.removeFirst() : dryRuns[0] }
-            return SetupRunOutput(exitCode: 0, stdout: setupFixture(name), stderr: "")
+            return SetupRunOutput(exitCode: 0, stdout: fixtureText(name), stderr: "")
         }
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             let now = lock.withLock { () -> Bool in
@@ -59,7 +55,7 @@ private final class HeldSetupRunner: SetupRunner, @unchecked Sendable {
             }
             if now { c.resume() }
         }
-        return SetupRunOutput(exitCode: 0, stdout: setupFixture("run-done"), stderr: "")
+        return SetupRunOutput(exitCode: 0, stdout: fixtureText("run-done"), stderr: "")
     }
 
     func release() {
@@ -81,9 +77,7 @@ final class OneSheetAtATimeTests: XCTestCase {
     private func makeModel(
         need: SetupNeed = .finishUpdating, setupRunner: SetupRunner = Refuses(), cleanup: CleanupPerformer? = nil
     ) async throws -> AppModel {
-        let client = DaemonClient(
-            socketPath: NSTemporaryDirectory() + "tp-one-\(UInt32.random(in: 0..<999_999))/s.sock",
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
+        let client = absentClient("tp-one")
         let setup = SetupModel(
             runner: setupRunner, picker: NoFolders(), clipboard: NoClipboard(), appPath: "/Applications/Tadpole.app", need: need)
         let performer = try cleanup ?? ScriptedCleanupPerformer(lists: [goldenResult("cleanup.candidates")])

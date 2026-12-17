@@ -22,14 +22,7 @@ final class PopoverSummaryLayoutTests: XCTestCase {
                  names: [String] = PolishFixtures.repoNames) async throws -> (AppModel, TestDaemon) {
         let daemon = try TestDaemon(handler: PolishFixtures.handler(
             repos: repos, attention: attention, paused: paused, kinds: kinds, names: names))
-        try daemon.start()
-        let client = DaemonClient(
-            socketPath: daemon.path,
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
-        let model = AppModel(client: client, registrar: UIPolishRenderTests.NoLaunchd())
-        model.start()
-        await Wait.until("the popover's data loads") { model.repos.hasLoaded && model.status != nil }
-        return (model, daemon)
+        return (try await connectedAppModel(daemon, waitForStatus: true, registrar: UIPolishRenderTests.NoLaunchd()), daemon)
     }
 
     func lay(_ model: AppModel, usableScreenHeight: CGFloat? = nil) -> Laid {
@@ -155,11 +148,7 @@ final class PopoverSummaryLayoutTests: XCTestCase {
     // MARK: Service down and empty
 
     func testServiceDownShowsTheBannerAndNothingElseUntilItAnswers() async throws {
-        let model = AppModel(
-            client: DaemonClient(
-                socketPath: NSTemporaryDirectory() + "tp-none-\(UInt32.random(in: 0..<999_999))/s.sock",
-                policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))),
-            registrar: UIPolishRenderTests.NoLaunchd())
+        let model = AppModel(client: absentClient("tp-none"), registrar: UIPolishRenderTests.NoLaunchd())
         model.start()
         // The socket is not there: the screen is the service-down one once the model says so.
         await Wait.until("the service is down") { if case .daemonDown = model.connection { return true } else { return false } }
