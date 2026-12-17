@@ -65,8 +65,8 @@ public final class NoUpdateFinishing: UpdateFinishing {
     public func perform(_ action: UpdateFinishAction) {}
 }
 
-/// A stand-in finish for tests and previews, driven by the finish run's JSON contract (`UpdateFinishContract`). It runs
-/// nothing; it records the choices it was given.
+/// A stand-in finish for tests and previews, driven by the preview-only reader `UpdateFinishContract`. It runs nothing; it
+/// records the choices it was given. Never used by the app itself.
 @MainActor
 @Observable
 public final class ScriptedUpdateFinishing: UpdateFinishing {
@@ -86,8 +86,10 @@ public final class ScriptedUpdateFinishing: UpdateFinishing {
     }
 }
 
-/// The finish run's JSON, as treepool-578 drafted it (`update-finish-design.md` section 4.3). [PROPOSED] until its CLI PR
-/// fixes the contract; this is the one place to change when it does.
+/// PREVIEW-ONLY: a reader for tests and previews (`ScriptedUpdateFinishing`), written from treepool-578's early draft
+/// (`update-finish-design.md` section 4.3). It does NOT match the agreed contract (`docs/design/finish-updating.md`
+/// section 13). The real parser belongs to the finish controller in #909 PR 3, which replaces this type; the app never uses
+/// it (coordination with treepool-578, 2026-12-17).
 ///
 /// - Progress, one per line on stderr: `{"event":"step","n":3,"of":6,"id":"binaries","state":"started|done|failed|skipped"}`
 ///   and `{"event":"waiting","for":"service_stop","seconds":4}`.
