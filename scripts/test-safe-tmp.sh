@@ -186,14 +186,18 @@ check_untouched "alpha-up --down"
 
 # --- a script that is not run: no raw mktemp, no fixed /tmp deletion ---------------------
 
-raw="$(grep -nE '\bmktemp\b' "$ROOT"/scripts/*.sh "$ROOT"/scripts/census/*.sh 2>/dev/null |
+# Include subdirectory scripts when present, including a restored E0 runner.
+shopt -s nullglob
+scripts=("$ROOT"/scripts/*.sh "$ROOT"/scripts/*/*.sh)
+shopt -u nullglob
+raw="$(grep -nE '\bmktemp\b' "${scripts[@]}" 2>/dev/null |
     grep -vE '^[^:]*/(lib-safe-tmp|test-safe-tmp)\.sh:' | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' || true)"
 if [ -z "$raw" ]; then
     ok "no script calls mktemp except through lib-safe-tmp.sh"
 else
     bad "scripts call mktemp directly: $raw"
 fi
-fixed="$(grep -nE 'rm[[:space:]]+-[a-zA-Z]*[[:space:]]+(/tmp|/private/tmp|/var)\b' "$ROOT"/scripts/*.sh "$ROOT"/scripts/census/*.sh 2>/dev/null |
+fixed="$(grep -nE 'rm[[:space:]]+-[a-zA-Z]*[[:space:]]+(/tmp|/private/tmp|/var)\b' "${scripts[@]}" 2>/dev/null |
     grep -vE '^[^:]*/test-safe-tmp\.sh:' || true)"
 if [ -z "$fixed" ]; then
     ok "no script deletes a fixed /tmp path"

@@ -1,5 +1,7 @@
 # Passthrough parity harness (throwaway)
 
+> **Archived harness · 2026-12-17.** [Restore the spike scripts](../../archived/research-2026-12-17.md) in a disposable checkout before using the historical commands below.
+
 Written for [passthrough check 1](../../usability/passthrough-1.md). Runs one long list of Git commands twice, in twin repositories, once with plain Git (`/usr/bin/git` through a `PATH` without the shim) and once through the Tadpole shim first on `PATH`, and compares stdout bytes, stderr bytes, exit status, hook logs and repository state.
 
 Run only on a disposable directory. It starts a `treepoold` in that directory, enrols disposable copies, starts and kills processes and sends signals. It never touches `PATH`, a profile, global Git config, launchd, the keychain or the network (the only remote is a local bare repository). Needs release binaries of `treepool`, `treepoold` and the shim (`cargo build --release -p treepool-cli -p treepool-daemon -p treepool-git-shim`), Python 3, macOS.

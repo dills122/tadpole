@@ -1,5 +1,7 @@
 # SPIKE-RUST: sharing Cargo `target/` bytes between worktrees
 
+> **Archived harness · 2026-12-17.** [Restore the spike scripts](../../archived/research-2026-12-17.md) in a disposable checkout before using the historical commands below.
+
 2026-12-08 · worker for the owner-authorized spike of 2026-12-08 (brief relayed by the orchestrator, session treepool-1; not yet in [sources.md](../../sources.md), which is not an owned path of this item, so the orchestrator should record it) · **research plus a throwaway harness; no product code** · harness: [`docs/spikes/rust-target/`](../../spikes/rust-target/) · raw data: [`docs/gates/data/rust-target/`](../data/rust-target/) · siblings: [node-pnpm-engine.md](../../design/node-pnpm-engine.md), [tier-b-dependency-sharing.md](../../design/tier-b-dependency-sharing.md), [gate-1c.md](../gate-1c.md); method and 64 MiB floor: [gate-1b.md](../gate-1b.md).
 
 Label key (the [charter](../../swarm-charter.md) section 7): **[measured]** a run recorded in this PR's raw data, **[modeled]** arithmetic on stated inputs, **[inferred]**, **[unverified]** not run or not confirmed here, **[documented]** read in a tool's documentation, not run.
@@ -97,7 +99,7 @@ Pair 1 of the main run showed [measured, `pair1.json`]: after a seed clone **0 o
 
 ## Results
 
-Raw data: [`pair1.json`](../data/README.md), [`pair2.json`](../data/README.md), [`m1b.json`](../data/README.md), unit lists [`units-*.json`](../data/rust-target/), the build-script audit [`fetch-audit.json`](../data/README.md), and the mechanical verdict [`summary.md`](../data/rust-target/summary.md) written by [`summarize.py`](../../spikes/rust-target/summarize.py) from the section 0.6 thresholds. Setup: Apple M1 Max (10 CPUs, 64 GiB), macOS 26.6.2 arm64, rustc and cargo 1.97.1 (the version this repository pins), `aarch64-apple-darwin`, subject commit `28eef5d`, 797 tracked files, `cargo build --workspace` then `cargo test --workspace --no-run`, `--locked --offline`, debug profile only, `CARGO_BUILD_JOBS=4`, `nice -n 15`, one fresh 40 GiB APFS sparse image per pair, 2 pairs plus the exploratory M1b image, one run each.
+Raw data: [`pair1.json`](../data/README.md), [`pair2.json`](../data/README.md), [`m1b.json`](../data/README.md), unit lists [`units-*.json`](../data/rust-target/), the build-script audit [`fetch-audit.json`](../data/README.md), and the mechanical verdict [`summary.md`](../data/rust-target/summary.md) written by [`summarize.py`](https://github.com/dills122/tadpole/blob/f414ac1ca1399147b863aea31dc963a4bfc77a1c/docs/spikes/rust-target/summarize.py) from the section 0.6 thresholds. Setup: Apple M1 Max (10 CPUs, 64 GiB), macOS 26.6.2 arm64, rustc and cargo 1.97.1 (the version this repository pins), `aarch64-apple-darwin`, subject commit `28eef5d`, 797 tracked files, `cargo build --workspace` then `cargo test --workspace --no-run`, `--locked --offline`, debug profile only, `CARGO_BUILD_JOBS=4`, `nice -n 15`, one fresh 40 GiB APFS sparse image per pair, 2 pairs plus the exploratory M1b image, one run each.
 
 **Load.** The one-minute load average was **75.8 at the start of pair 1, 33.6 at pair 2 and 17 to 144 during the runs** (other sessions). The 10-minute wait did not bring it under 8, so, as pre-registered, the run went ahead and **only CPU seconds are judged; wall seconds are in the data and are not claimed.** Space is not affected by load.
 
@@ -242,7 +244,7 @@ A **build-output adapter** is the part of Tadpole that, when a worktree is creat
 | `clonefile` primitive and its volume rule (same volume or no seed) | spike M1 and this spike: a 1.88 GiB `target/` cloned for 4.6 MiB in 5 s [measured] |
 | Invisibility contract C1 to C5 as acceptance tests: nothing new in the repository (`git status` byte-equal; the target directory must be Git-ignored: `git check-ignore -q`), the user's caches and configuration never opened, **any doubt does nothing**, the shim's output and exit status never change | Tier B section 3. This spike's M1 and M1b satisfied C1 (status shows only `!! target/`) and C5 on the paths measured |
 | Seed key, marker with shape and content hashes, a verification verdict recorded at capture, the fault table | Tier B 4.1 and 4.2 |
-| Space reporting: the seed's bytes shown, never hidden; the image-and-free-space-delta harness | gate-1b; this spike's [`lib.py`](../../spikes/rust-target/lib.py) is a copy of the Node spike's helpers |
+| Space reporting: the seed's bytes shown, never hidden; the image-and-free-space-delta harness | gate-1b; this spike's [`lib.py`](https://github.com/dills122/tadpole/blob/f414ac1ca1399147b863aea31dc963a4bfc77a1c/docs/spikes/rust-target/lib.py) is a copy of the Node spike's helpers |
 | Sandbox profile for any process Tadpole runs (deny the owner's home, deny writes outside, deny network) | this spike's harness; `selftest.py` proves all three [measured] |
 
 ### Specific to an ecosystem (the adapter's methods)

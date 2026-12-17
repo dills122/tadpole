@@ -1,5 +1,7 @@
 # SPIKE-RUST harness (throwaway)
 
+> **Archived harness · 2026-12-17.** [Restore the spike scripts](../../archived/research-2026-12-17.md) in a disposable checkout before using the historical commands below.
+
 Stdlib-only Python 3 for [`docs/gates/evidence/rust-target.md`](../../gates/evidence/rust-target.md). Run only in disposable images, never against live worktrees. Read the evidence file's section 0 (the pre-registered tests) first.
 
 | File | What |

@@ -1,5 +1,7 @@
 # SPIKE-RUST-2: does the seed clone plus a guarded time carry (M1b) hold up on more repositories, profiles and edits?
 
+> **Archived harness · 2026-12-17.** [Restore the spike scripts](../../archived/research-2026-12-17.md) in a disposable checkout before using the historical commands below.
+
 2026-12-08 · worker for the owner order of 2026-12-08 (relayed by the orchestrator, session treepool-1; the order's words: "for rust and other languages we only save the file space, not deps or build output, it would be nice to try to do this"; not yet in [sources.md](../../sources.md), which is not an owned path of this item, so the orchestrator should record it) · **research plus a throwaway harness; no product code** · harness: [`docs/spikes/rust-target-2/`](../../spikes/rust-target-2/) (extends [`rust-target/`](../../spikes/rust-target/)) · raw data: [`docs/gates/data/rust-target-2/` (archived in tag `archive/docs-run-data-2026-12-09`)](../data/README.md) · parent: [rust-target.md](rust-target.md) (SPIKE-RUST, merged #146) · siblings: [tier-b-dependency-sharing.md](../../design/tier-b-dependency-sharing.md), [gate-1d.md](../gate-1d.md); method, sandbox, free-space delta and the 64 MiB floor: [gate-1b.md](../gate-1b.md).
 
 Label key (the [charter](../../swarm-charter.md) section 7): **[measured]** a run recorded in this PR's raw data, **[modeled]** arithmetic on stated inputs, **[inferred]**, **[unverified]** not run or not confirmed here, **[documented]** read in a tool's documentation, not run.
@@ -212,7 +214,9 @@ The S3b readings (daemon and cli tests, outside the cost): cold 0.1 and 201.9 Mi
 * **Process handling:** a first attempt to stop an early run used a broad `pkill` that the permission system refused; no process was killed by it. Both stops (the first run, killed under a minute in with no stage finished, and this owner stop) used the exact process ids of this work only.
 * **Cleanup at the stop:** this work's processes were killed by pid; its one attached image was detached (`hdiutil info` shows no image of this work) and its directory removed; the private directory (the R8 map outside Git, the fetched cargo homes, the ripgrep clone, the metadata files, the logs and the fixture) was deleted. No original repository was modified. R8's name, path and commit appear nowhere in this PR [scanned before the PR].
 
-### How to resume (the committed harness is enough; nothing here is retained)
+<a id="how-to-resume-the-committed-harness-is-enough-nothing-here-is-retained"></a>
+
+### How to resume with the restored harness
 
 Everything private was deleted, so a resume starts from the fetch. From the repository root, with a private directory outside Git (`TPRT2_PRIVATE`, default `/private/tmp/tprt2-private`, chmod 700):
 

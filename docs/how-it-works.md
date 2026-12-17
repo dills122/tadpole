@@ -119,7 +119,7 @@ Every step is written to a journal as started, then done. Between registration a
 
 ## Current status
 
-**Checked 2026-12-08 against `main` at `9bae9a1`. Alpha, no installer.** Testers start with the [alpha tester guide](alpha.md), which also lists the known gaps. Numbers carry a label: **[measured]** committed raw data, **[modeled]** arithmetic on stated inputs, **[inferred]** reasoning from code, **[unverified]** nobody has checked. The running record of what merged is the "Status update 2026-12-08" in [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md); details are in the [tech design](design/tech-design.md) and the [evidence files](gates/evidence/). <!-- legacy-name: the link target is a historical file whose name is kept -->
+**Checked 2026-12-08 against `main` at `9bae9a1`. Alpha, no installer.** Testers start with the [alpha tester guide](alpha.md), which also lists the known gaps. Numbers carry a label: **[measured]** committed raw data, **[modeled]** arithmetic on stated inputs, **[inferred]** reasoning from code, **[unverified]** nobody has checked. The running record of what merged is the "Status update 2026-12-08" in [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md); details are in the [architecture](architecture/README.md) and the [evidence files](gates/evidence/). <!-- legacy-name: the link target is a historical file whose name is kept -->
 
 | Part | State |
 |---|---|
@@ -199,7 +199,7 @@ The service is optional for creating a worktree: the shim runs the engine in its
 
 There is no installer and no supported way to use Tadpole inside your own projects yet. The [alpha tester guide](alpha.md) shows the closest thing: enroll a repository, run the real service and CLI, and create worktrees through the shim. What works today:
 
-- **Read how it was designed and tested.** Start with the [tech design](design/tech-design.md) and the [evidence files](gates/evidence/).
+- **Read how it was designed and tested.** Start with the [architecture](architecture/README.md) and the [evidence files](gates/evidence/).
 - **Run the checks** (see [Build and test](#build-and-test)). The conformance tests create small disposable APFS disk images and compare the clone path with plain Git.
 - **The savings demo.** `tadpole-demo` makes a disposable copy of a Git repository, creates worktrees both ways (plain Git, then Tadpole's clone engine) on fresh isolated disk images by default, and prints the time and disk each cost, plus a check that every worktree matches plain Git. It only reads your repository, installs nothing and cleans up after itself. From a checkout of this repository:
 
@@ -240,7 +240,7 @@ That is the single check command. It runs, in order, and stops at the first fail
 
 | To understand | Read |
 |---|---|
-| The whole technical design, with every diagram and number labelled | [Tech design](design/tech-design.md) |
+| The original design sketch and its models | [Archived design](design/tech-design.md) |
 | What the first release includes and the screens | [First release](first-release.md), [developer walkthrough](developer-walkthrough.md), [overview](overview.md) |
 | Try it, and the name | [Alpha tester guide](alpha.md), [savings demo](demo.md), [naming](naming.md), [brand](brand.md) |
 | What we judge it against | [Use cases and scenarios](use-cases.md) |

@@ -228,11 +228,11 @@ The fast gate also builds every target (`cargo test --workspace --no-run`, so th
 
 ### Per-test profile
 
-> **Removed 2026-12-09.** The re-share tests (`clone::reshare::tests::*`, the re-share recovery tests), the conformance `s2_idle_disk` and `mmap` suites, the ignored benchmarks and the npm `verify_tree` tests named below no longer exist; the code is kept at annotated tags ([what and how to restore](archived/core-retirements-2026-12-09.md)). The numbers are a dated measurement and are unchanged.
+> **Removed 2026-12-09.** The re-share tests (`clone::reshare::tests::*`, the re-share recovery tests), the conformance `s2_idle_disk` and `mmap` suites, the ignored benchmarks and the npm `verify_tree` tests in the archived profile no longer exist; the code is kept at annotated tags ([what and how to restore](archived/core-retirements-2026-12-09.md)). The numbers are a dated measurement and are unchanged.
 
 Measured on 2026-12-07, one test per process, one at a time, `nice -n 10`, `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` as in CI, on the worker's Apple Silicon Mac at commit `54ae7fe` ([measured]). Seconds are wall time of that process (start-up and image setup included), so they sum to more than a parallel run. The machine was shared with other swarm workers, so absolute seconds carry noise, but test-to-test ratios held across repeat runs. Two signal tests failed in the profile harness only because a background process starts with SIGINT ignored; they passed through `cargo test` (0.9 s and 1.8 s) and those timings are used.
 
-**Every one of the 1,137 tests (seconds, what it needs, what it protects, its tier) is in [ci-test-profile.md](ci-test-profile.md).** Per test binary:
+The [archived profile](ci-test-profile.md) lists all 1,137 tests with timings, requirements, coverage and tiers. Per test binary:
 
 | Test binary | Tests | Serial s | CI s (brief) | Tiers: tests, serial s |
 | --- | ---: | ---: | ---: | --- |

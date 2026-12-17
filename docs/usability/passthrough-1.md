@@ -1,6 +1,6 @@
 # Passthrough check 1: is the Tadpole git shim indistinguishable from plain Git?
 
-2026-12-08 · owner-ordered check before the shim goes first on the owner's login-shell `PATH` (so every `git` call in every repository goes through it) · worker `treepool-125` · built from `origin/main` at `eeb3795` · raw data: [`data/passthrough/`](data/README.md) · harness: [`../spikes/passthrough/`](../spikes/passthrough/) · earlier pass: [usability pass 1](pass-1.md) · what the shim does: [shim README](../../crates/git-shim/README.md), [alpha guide](../alpha.md)
+2026-12-08 · owner-ordered check before the shim goes first on the owner's login-shell `PATH` (so every `git` call in every repository goes through it) · worker `treepool-125` · built from `origin/main` at `eeb3795` · raw data: [`data/passthrough/`](data/README.md) · archived harness: [restore notes](../spikes/passthrough/) · earlier pass: [usability pass 1](pass-1.md) · what the shim does: [shim README](../../crates/git-shim/README.md), [alpha guide](../alpha.md)
 
 Labels follow the [swarm charter](../swarm-charter.md): **[measured]** run on this host, output in `data/passthrough/`; **[inferred]** reasoned from code or from other evidence, not run; **[unverified]** not checked. No product code was changed.
 

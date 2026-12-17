@@ -46,7 +46,7 @@ Dependabot has no repository-wide limit, only one `open-pull-requests-limit` per
 
 Not covered, on purpose (updated by hand):
 
-- **`/vfs` and `/scripts/census`.** Separate Cargo workspaces that are not part of the product (the parked VFS experiment and the census tool). They were covered by the first version of the file and caused 4 of the first 7 PRs [measured: #440 to #443, closed]. Bump them by hand when you need to.
+- **`/vfs`.** Update the parked VFS workspace by hand. It and the [archived E0 tool](../scripts/census/README.md) caused 4 of the first 7 PRs under the original policy [measured: #440 to #443, closed].
 - **`app/` (Swift).** It has no third-party packages, and [`scripts/audit-no-network.sh`](../scripts/audit-no-network.sh) rule 5 fails if one appears. Add a `swift` block to the config in the same PR that first approves a package. I could not check offline that Dependabot's Swift support is harmless on a package with no dependencies, so it is left out until it has something to do [unverified].
 - **`vfs/vendor/nfsserve`.** A patched copy kept by hand ([`vfs/DIAGNOSIS.md`](../vfs/DIAGNOSIS.md)). `vfs/Cargo.toml` asks for `nfsserve =0.11.0` from crates.io and redirects it to the copy with `[patch.crates-io]`, so a bump of that requirement would make the patch stop applying and silently lose the fix. That is one more reason `/vfs` is not covered: when you bump `/vfs` by hand, leave `nfsserve` alone.
 - **`docs/gates/data/t1c/fixture`.** A measurement fixture; updating it would change old evidence.
@@ -62,7 +62,7 @@ Work through this list and put the results in the PR comments. Anything you did 
 1. **Read the diff.** Only `Cargo.toml`/`Cargo.lock` (or a workflow file) should change. A Cargo PR that touches source code is not a Dependabot PR any more: stop and ask.
 2. **Read the changelog.** The PR body links release notes. Look for: a removed or renamed API, a new default feature, a new build script or `unsafe`, a change of owner, a change of licence.
 3. **List the new transitive crates.** In `Cargo.lock`, every added `[[package]]` block is a new dependency we now ship or build. Name each one in the review. An unexpected one (especially anything that does networking, spawns processes or has a `build.rs`) is a reason to refuse.
-4. **Licence fits Apache-2.0.** Run `scripts/check-deps.sh` if `cargo-deny` is installed (`cargo install --locked cargo-deny`; the script never installs it). It checks licences, bans and sources against [`deny.toml`](../deny.toml), offline. Exit code 2 means cargo-deny is missing and **nothing was checked**; do not read that as a pass. For a hand bump in `vfs` or `scripts/census`, pass the directory: `scripts/check-deps.sh vfs`.
+4. **Licence fits Apache-2.0.** Run `scripts/check-deps.sh` if `cargo-deny` is installed (`cargo install --locked cargo-deny`; the script never installs it). It checks licences, bans and sources against [`deny.toml`](../deny.toml), offline. Exit code 2 means cargo-deny is missing and **nothing was checked**; do not read that as a pass. For a hand bump in `vfs`, pass the directory: `scripts/check-deps.sh vfs`.
 5. **The no-network audit still passes**: `scripts/audit-no-network.sh`. It fails if a network crate enters the tree of the shipped programs (tenet 10).
 6. **Build and tests are green.** The PR's `check` is the cheap Linux tier only (see section 5). For a Cargo change to the root workspace, run `scripts/check.sh fast` locally, or add the `run-mac` label so the macOS jobs run on this PR before merging (see [ci.md](ci.md)).
 7. **For an Actions PR**: the new SHA belongs to the tag in the comment (open the action's release page and compare), and `scripts/check-actions-pinned.sh` prints no finding. First-party actions only, per the release workflow's rule.
@@ -98,7 +98,7 @@ At most 3 open version-update PRs in total, weekly, grouped: that is on purpose 
 ## 6. What to do about a security alert
 
 1. **Open the alert** (repository Security tab, Dependabot alerts) and read the advisory: which crate, which versions are affected, which fixed.
-2. **Is the crate in what we ship?** `cargo tree -e normal --offline -i <crate>` from the repository root shows what pulls it in. A crate used only in `vfs/`, `scripts/census` or a dev-dependency does not ship, but still deserves the update (by hand: those folders are not covered by version updates; a security alert still names them).
+2. **Is the crate in what we ship?** `cargo tree -e normal --offline -i <crate>` from the repository root shows what pulls it in. A crate used only in `vfs/` or a dev-dependency does not ship, but still deserves the update. Update VFS by hand.
 3. **If Dependabot opened a security PR**, review it with section 3 and merge it by hand. Security PRs are the one kind to review promptly, not skip.
 4. **If it did not** (no fix exists yet, or the update does not fit the version range), do not suppress the alert. Open an issue with the advisory link, the affected path, and the plan (wait, pin, or replace the crate). Do not use an `ignore` rule to make an alert quiet.
 5. **If the vulnerable code is reachable from the shipped programs,** tell the owner the same day. Whether to cut a fixed release is the owner's decision.
