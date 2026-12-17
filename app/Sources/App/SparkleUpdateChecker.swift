@@ -212,8 +212,11 @@ private final class RelaunchPostponer: NSObject, SPUUpdaterDelegate {
         events.send(.noUpdate(at: Date()))
         gate.cancel()
     }
+    /// Also a daily check's failure, which starts no window: the footer shows "Couldn't check for updates". Sparkle reports a
+    /// "no update" answer and a cancel as aborts too; `SparkleAbort` keeps those from reading as failures.
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
-        events.send(.failed)
+        let e = error as NSError
+        if SparkleAbort.isFailure(domain: e.domain, code: e.code) { events.send(.failed) }
         gate.cancel()
     }
 }

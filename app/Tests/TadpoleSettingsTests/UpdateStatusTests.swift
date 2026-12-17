@@ -70,9 +70,33 @@ final class UpdateStatusTests: XCTestCase {
         let at = Date(timeIntervalSince1970: 1_000)
         flow.apply(.noUpdate(at: at))
         XCTAssertEqual(flow.state(appVersion: "v", heldBy: nil), .upToDate(version: "v", lastChecked: at))
-        // Sparkle may also report the "no update" as an abort: it does not turn into a failure.
-        flow.apply(.failed)
-        XCTAssertEqual(flow.state(appVersion: "v", heldBy: nil), .upToDate(version: "v", lastChecked: at))
+    }
+
+    /// Sparkle reports a "no update" answer, a cancel and "authorize later" as aborts too; those are not failures and the
+    /// wrapper sends nothing for them. Every other abort is a failure, from any domain (second review of #911).
+    func testOnlyRealAbortsAreFailures() {
+        let domain = SparkleAbort.domain
+        XCTAssertFalse(SparkleAbort.isFailure(domain: domain, code: 1001), "no update")
+        XCTAssertFalse(SparkleAbort.isFailure(domain: domain, code: 4007), "installation cancelled")
+        XCTAssertFalse(SparkleAbort.isFailure(domain: domain, code: 4008), "authorize later")
+        for code in [1000, 1002, 2001, 3001, 4005] { XCTAssertTrue(SparkleAbort.isFailure(domain: domain, code: code), "\(code)") }
+        XCTAssertTrue(SparkleAbort.isFailure(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet), "offline")
+    }
+
+    /// Second review of #911 (Codex): a daily check starts without `.checkStarted` (only a person's check shows Sparkle's
+    /// window), so its failure arrives while idle. It shows S3 and clears an earlier "no update" answer. An update already
+    /// offered stays offered.
+    func testAScheduledCheckThatFailsWhileIdleIsS3() {
+        let record = MemoryUpdateCheckRecord(Date(timeIntervalSince1970: 1_000))
+        let m = UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: record)
+        XCTAssertEqual(m.state.number, 1)
+        m.apply(.failed)
+        XCTAssertEqual(m.state, .checkFailed)
+        XCTAssertNil(record.lastNoUpdate)
+        var offered = SparkleUpdateFlow()
+        offered.apply(.found(version: "5", stage: .notDownloaded))
+        offered.apply(.failed)
+        XCTAssertEqual(offered.state(appVersion: "4", heldBy: nil), .available(version: "5"), "a later failed check keeps the offer")
     }
 
     func testAFailedCheckIsS3AndTheNextCheckClearsIt() {
@@ -141,6 +165,37 @@ final class UpdateStatusTests: XCTestCase {
         downloading.apply(.answered(.install))
         downloading.apply(.answered(.skip))
         XCTAssertEqual(downloading.state(appVersion: "4", heldBy: nil), .available(version: "5"))
+    }
+
+    /// Second review of #911 (Codex): a saved "no update" answer stops being true once a later check finds an update or
+    /// fails, or an update is in progress. It is cleared then, in this run and in the record for the next launch, also when the
+    /// record held an answer before (the review's case).
+    func testAnEarlierNoUpdateAnswerIsClearedWhenALaterCheckFindsOrFails() {
+        let old = Date(timeIntervalSince1970: 1_000)
+        let found = MemoryUpdateCheckRecord(old)
+        let a = UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: found)
+        a.apply(.found(version: "5", stage: .notDownloaded))
+        XCTAssertNil(found.lastNoUpdate, "a found update is not \"up to date\"")
+        a.apply(.answered(.skip))
+        XCTAssertEqual(a.state, .upToDate(version: "4", lastChecked: nil), "skipped, but no check said up to date")
+        XCTAssertNil(UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: found).flow.lastChecked)
+
+        let failed = MemoryUpdateCheckRecord(old)
+        let b = UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: failed)
+        b.apply(.checkStarted)
+        b.apply(.failed)
+        XCTAssertNil(failed.lastNoUpdate, "a failed check leaves no answer")
+        b.apply(.checkStarted)
+        b.apply(.noUpdate(at: Date(timeIntervalSince1970: 2_000)))
+        XCTAssertEqual(failed.lastNoUpdate, Date(timeIntervalSince1970: 2_000))
+
+        // Sparkle's abort after a "no update" answer is filtered at the source (`SparkleAbort`), so it never reaches here.
+        XCTAssertFalse(SparkleAbort.isFailure(domain: SparkleAbort.domain, code: 1001))
+
+        let inProgress = MemoryUpdateCheckRecord(old)
+        let d = UpdateStatusModel(updater: FakeUpdateChecking(), appVersion: "4", record: inProgress)
+        d.apply(.found(version: "5", stage: .downloaded))
+        XCTAssertNil(inProgress.lastNoUpdate, "an update in progress is not \"up to date\"")
     }
 
     // MARK: The model

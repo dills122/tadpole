@@ -25,6 +25,19 @@ public enum SparkleUpdateEvent: Equatable, Sendable {
     case sessionEnded
 }
 
+/// Which of Sparkle's aborts are failures (second review of #911). Sparkle also aborts its session for a "no update" answer
+/// (`SUNoUpdateError`, 1001), a cancelled installation (4007) and "authorize later" (4008): those are not failures. Every
+/// other abort is, from any domain (offline, a feed or signature that did not verify, a download error). Codes from Sparkle
+/// 2.10.1 `SUErrors.h`; pure, so the rule is tested without Sparkle.
+public enum SparkleAbort {
+    public static let domain = "SUSparkleErrorDomain"
+    static let notFailures: Set<Int> = [1001, 4007, 4008]
+
+    public static func isFailure(domain: String, code: Int) -> Bool {
+        !(domain == Self.domain && notFailures.contains(code))
+    }
+}
+
 /// Sparkle's side of the update, S1 to S6, as a pure reducer of `SparkleUpdateEvent`s (tested without Sparkle).
 public struct SparkleUpdateFlow: Equatable, Sendable {
     public enum Stage: Equatable, Sendable {
@@ -61,11 +74,19 @@ public struct SparkleUpdateFlow: Equatable, Sendable {
             lastChecked = at
             if case .checking = stage { stage = .idle } else if case .failed = stage { stage = .idle }
         case .failed:
+            // Only real failures arrive (`SparkleAbort` filters "no update" and cancels at the source). A daily check starts
+            // without `.checkStarted`, so its failure can arrive while idle (second review of #911).
             switch stage {
-            case .checking, .downloading: stage = .failed
-            default: break
+            case .checking, .downloading, .idle, .failed:
+                // A real failure leaves no answer: an earlier "no update" is no longer known to hold.
+                stage = .failed
+                lastChecked = nil
+            // An update already offered, prepared or installing stays as it is.
+            case .available, .ready, .installing: break
             }
         case .found(let v, let found):
+            // A found update, or one in progress, means it is not "up to date" any more.
+            lastChecked = nil
             switch found {
             case .notDownloaded: stage = .available(v)
             case .downloaded: stage = .ready(v)
@@ -230,8 +251,9 @@ public final class UpdateStatusModel {
 
     public func apply(_ event: SparkleUpdateEvent) {
         flow.apply(event)
-        // Only a confirmed "no update" answer is kept for the next launch.
-        if case .noUpdate(let at) = event { record.lastNoUpdate = at }
+        // The record follows the flow: set by a confirmed "no update" answer, cleared when a later check finds an update or
+        // fails (second review of #911), so the next launch never says "Up to date" from a stale answer.
+        if record.lastNoUpdate != flow.lastChecked { record.lastNoUpdate = flow.lastChecked }
     }
 
     public func perform(_ action: UpdateAction) {
