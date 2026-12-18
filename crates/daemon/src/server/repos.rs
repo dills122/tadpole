@@ -817,23 +817,7 @@ impl Server {
         siblings: &[WorktreeRecord],
         w: &WorktreeRecord,
     ) -> Value {
-        let hub = Arc::clone(&self.hub);
-        let repo_id = repo.id.clone();
-        let notify: crate::space_report::Notify = Box::new(move |ids| {
-            let mut hub = lock(&hub);
-            for id in ids {
-                hub.publish(
-                    Topic::Worktrees,
-                    "events.worktreeChanged",
-                    &json!({
-                        "change": "updated",
-                        "repo_id": repo_id.as_str(),
-                        "worktree_id": id,
-                        "fields": ["space"],
-                    }),
-                );
-            }
-        });
+        let notify = space_notify(&self.hub, repo);
         crate::space_report::space_value_nowait(self.space, repo, siblings, w, notify)
     }
 
@@ -1269,4 +1253,29 @@ pub(super) fn refresh_attention(
             &json!({ "attention": items }),
         );
     }
+}
+
+/// What a background space scan of `repo` calls when it is done: each worktree whose
+/// numbers changed is announced as `events.worktreeChanged` with `fields: ["space"]`.
+pub(super) fn space_notify(
+    hub: &Arc<Mutex<super::Hub>>,
+    repo: &RepoRecord,
+) -> crate::space_report::Notify {
+    let hub = Arc::clone(hub);
+    let repo_id = repo.id.clone();
+    Box::new(move |ids| {
+        let mut hub = lock(&hub);
+        for id in ids {
+            hub.publish(
+                Topic::Worktrees,
+                "events.worktreeChanged",
+                &json!({
+                    "change": "updated",
+                    "repo_id": repo_id.as_str(),
+                    "worktree_id": id,
+                    "fields": ["space"],
+                }),
+            );
+        }
+    })
 }

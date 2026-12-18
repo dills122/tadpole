@@ -285,6 +285,13 @@ struct Hub {
 }
 
 impl Hub {
+    /// Whether an active subscription listens to `topic`.
+    fn listens(&self, topic: Topic) -> bool {
+        self.subs
+            .iter()
+            .any(|s| s.held.is_none() && s.topics.contains(&topic))
+    }
+
     fn new(queue: usize) -> Self {
         Self {
             subs: Vec::new(),
@@ -812,6 +819,15 @@ impl Server {
     #[cfg(test)]
     pub fn with_own_look_wait(mut self, wait: std::time::Duration) -> Self {
         self.removal = std::mem::take(&mut self.removal).with_own_look_wait(wait);
+        self
+    }
+
+    /// How old a look shown to a client may get before the live loop looks again
+    /// (default five minutes, issue #929). Tests that model the refresh ask for none.
+    #[must_use]
+    #[cfg(test)]
+    pub fn with_look_refresh(mut self, refresh: std::time::Duration) -> Self {
+        self.removal = std::mem::take(&mut self.removal).with_look_refresh(refresh);
         self
     }
 

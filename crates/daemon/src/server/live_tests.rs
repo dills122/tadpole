@@ -658,6 +658,285 @@ fn removing_a_worktree_publishes_repo_changed() {
     assert_eq!(changed["params"]["change"], "updated");
 }
 
+/// Issue #929: every pass used to count every row as updated, so every repository was
+/// announced as changed every 30 s, and the app re-listed and re-checked every worktree.
+#[test]
+fn two_identical_reconcile_passes_publish_no_repo_changed() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/quiet", "quiet");
+    let server = live_server(&sb, manual());
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let (_conn, rx) = subscribe(&server, json!(["repos"]));
+
+    server.reconcile_now();
+    server.reconcile_now();
+    let repo_events: Vec<Value> = sent_so_far(&rx)
+        .into_iter()
+        .filter(|n| n["method"] == "events.repoChanged")
+        .collect();
+    assert!(
+        repo_events.is_empty(),
+        "unchanged passes announced repository changes: {repo_events:?}"
+    );
+
+    // A real change still does: a commit moves the worktree's HEAD.
+    std::fs::write(wt.join("n.txt"), "x\n").unwrap();
+    sb.git(&wt, &["add", "-A"]);
+    sb.git(&wt, &["commit", "-q", "-m", "n"]);
+    server.reconcile_now();
+    find_event(
+        &sent_so_far(&rx),
+        "events.repoChanged after a commit",
+        |n| n["method"] == "events.repoChanged" && n["params"]["repo_id"] == id,
+    );
+}
+
+// ---- refreshing old looks a client was shown (issue #929 review) --------------------
+
+/// A live server whose shown looks are refreshed after every pass (`refresh` old).
+fn refreshing_server(sb: &Sandbox, refresh: Duration) -> Server {
+    let server = sb.server().with_look_refresh(refresh);
+    server.start_live(manual(), sb.scrubbed_git());
+    server
+}
+
+/// The first `events.worktreeChanged` from a look of `wid` that names `field`, waiting on
+/// the channel (the worker publishes after it counts the look finished).
+fn next_look_change(rx: &std::sync::mpsc::Receiver<String>, wid: &str, field: &str) -> Value {
+    loop {
+        let line = rx
+            .recv_timeout(super::waits::HANG_GUARD)
+            .unwrap_or_else(|e| panic!("no look change of {wid} naming {field}: {e}"));
+        let n: Value = serde_json::from_str(&line).unwrap();
+        if n["method"] == "events.worktreeChanged"
+            && n["params"]["worktree_id"] == wid
+            && n["params"]["fields"]
+                .as_array()
+                .is_some_and(|f| f.iter().any(|x| x == field))
+        {
+            return n;
+        }
+    }
+}
+
+/// An uncommitted edit changes no path, HEAD or presence, so no pass announces it. Once
+/// the shown look is old enough, the pass after it looks again and the open screen hears.
+#[test]
+fn a_settled_list_hears_of_an_uncommitted_edit_once_its_look_is_old() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/edited", "edited");
+    sb.commit_file(&wt, "notes.txt", "first\n");
+    let server = refreshing_server(&sb, Duration::ZERO);
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let row = row_for(&server, &id, &wt).unwrap();
+    assert_eq!(row["local_changes"]["state"], "clean", "{row}");
+    let wid = row["id"].as_str().unwrap().to_owned();
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+
+    std::fs::write(wt.join("notes.txt"), "edited, not committed\n").unwrap();
+    let queued = server.looks_queued();
+    server.reconcile_now();
+    assert!(server.looks_queued() > queued, "the pass queued no look");
+    next_look_change(&rx, &wid, "local_changes");
+    // More ticks with nothing new: the edit was announced exactly once.
+    refresh_ticks(&server, 2, 2);
+    let again: Vec<Value> = sent_so_far(&rx)
+        .into_iter()
+        .filter(|n| n["params"]["worktree_id"] == wid)
+        .collect();
+    assert!(again.is_empty(), "announced more than once: {again:?}");
+    let row = row_for(&server, &id, &wt).unwrap();
+    assert_eq!(row["local_changes"]["state"], "changes", "{row}");
+}
+
+/// Runs `ticks` passes and waits after each for the refresh looks of the `shown`
+/// worktrees to finish. One worker per repository publishes a look's event before it
+/// makes the next look, so after a tick every event of the ticks before it has been sent.
+fn refresh_ticks(server: &Server, ticks: usize, shown: u64) {
+    for _ in 0..ticks {
+        let done = server.looks_finished();
+        server.reconcile_now();
+        server.wait_for_looks_finished(done + shown);
+    }
+}
+
+/// Nothing changes: the refresh keeps looking (the looks are old at once here) and never
+/// announces anything, over several ticks.
+#[test]
+fn nothing_changing_announces_nothing_over_several_refresh_ticks() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/still", "still");
+    let space: &'static crate::space_report::SpaceReporter = Box::leak(Box::new(
+        crate::space_report::SpaceReporter::new(Duration::from_secs(3600), Default::default()),
+    ));
+    let server = sb
+        .server()
+        .with_space(space)
+        .with_look_refresh(Duration::ZERO);
+    server.start_live(manual(), sb.scrubbed_git());
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let (_conn, rx) = subscribe(&server, json!(["repos", "worktrees"]));
+    let wid = row_for(&server, &id, &wt).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    next_look_change(&rx, &wid, "space"); // the list's first measurement
+    let _ = sent_so_far(&rx);
+
+    let queued = server.looks_queued();
+    refresh_ticks(&server, 4, 2);
+    assert!(
+        server.looks_queued() >= queued + 8,
+        "the ticks looked at nothing"
+    );
+    let events = sent_so_far(&rx);
+    assert!(events.is_empty(), "nothing changed, yet: {events:?}");
+}
+
+/// The shim's spool moves a worktree's recorded activity, which no pass announces. The
+/// next pass looks at it again, however young its look.
+#[test]
+fn a_shown_worktree_whose_activity_moved_is_looked_at_on_the_next_pass() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/busy", "busy");
+    let server = refreshing_server(&sb, Duration::from_secs(3600));
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let wid = row_for(&server, &id, &wt).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_conn, _rx) = subscribe(&server, json!(["worktrees"]));
+    server.reconcile_now();
+    let queued = server.looks_queued();
+    server
+        .registry()
+        .set_last_activity(&crate::registry::WorktreeId::new(wid), Some(1_700_000_000))
+        .unwrap();
+    server.reconcile_now();
+    assert_eq!(server.looks_queued(), queued + 1);
+}
+
+#[test]
+fn a_shown_look_younger_than_the_refresh_time_is_not_looked_at_again() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/fresh", "fresh");
+    let server = refreshing_server(&sb, Duration::from_secs(3600));
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    row_for(&server, &id, &wt).unwrap();
+    let (_conn, _rx) = subscribe(&server, json!(["worktrees", "repos"]));
+    let queued = server.looks_queued();
+    server.reconcile_now();
+    server.reconcile_now();
+    assert_eq!(server.looks_queued(), queued);
+}
+
+/// A failed look drops the shown look, so only the refresh tries again: once the failed-look
+/// retry time has passed, the next pass looks again and the open screen hears of it,
+/// without any client request in between.
+#[test]
+fn a_shown_worktree_whose_look_failed_is_looked_at_again_by_the_next_pass() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/flaky", "flaky");
+    let server = sb
+        .server()
+        .with_look_refresh(Duration::from_secs(3600))
+        .with_failed_look_retry(Duration::ZERO);
+    server.start_live(manual(), sb.scrubbed_git());
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let row = row_for(&server, &id, &wt).unwrap();
+    assert_eq!(row["local_changes"]["state"], "clean", "{row}");
+    let wid = row["id"].as_str().unwrap().to_owned();
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+
+    // The worker's look fails once (what it gets when Git cannot answer).
+    let job = {
+        let reg = server.registry();
+        let w = reg
+            .worktrees(&tadpole_core::types::RepoId::new(id.clone()))
+            .unwrap()
+            .into_iter()
+            .find(|w| w.path == wt)
+            .unwrap();
+        let repo = reg.repo(&w.repo).unwrap().unwrap();
+        let settings = Server::removal_settings(&reg, &repo).unwrap();
+        super::removal::LookJob { repo, w, settings }
+    };
+    server.look_worker(&job.repo.id).finish(&job, None);
+    next_look_change(&rx, &wid, "local_changes"); // the failure itself
+
+    let queued = server.looks_queued();
+    server.reconcile_now();
+    assert_eq!(
+        server.looks_queued(),
+        queued + 1,
+        "the failed path was not retried"
+    );
+    next_look_change(&rx, &wid, "local_changes"); // the recovery
+}
+
+/// Build output grows: no path, HEAD, presence or classification changes, so no look
+/// announces anything. The pass still starts the expired space scan of a repository whose
+/// space a client was shown, and the screen hears of the new numbers.
+#[test]
+fn shown_space_numbers_are_measured_again_once_they_expire() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/build", "build");
+    std::fs::write(wt.join("out.bin"), vec![1u8; 4096]).unwrap();
+    // Numbers expire at once, so every pass may rescan.
+    let space: &'static crate::space_report::SpaceReporter = Box::leak(Box::new(
+        crate::space_report::SpaceReporter::new(Duration::ZERO, Default::default()),
+    ));
+    let server = sb
+        .server()
+        .with_space(space)
+        .with_look_refresh(Duration::from_secs(3600));
+    server.start_live(manual(), sb.scrubbed_git());
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+    let wid = row_for(&server, &id, &wt).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The list's own scan reports its first numbers; only then is no scan running.
+    next_look_change(&rx, &wid, "space");
+
+    std::fs::write(wt.join("out.bin"), vec![1u8; 1 << 20]).unwrap();
+    server.reconcile_now();
+    next_look_change(&rx, &wid, "space");
+}
+
+#[test]
+fn with_nobody_listening_no_look_is_refreshed() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/alone", "alone");
+    let server = refreshing_server(&sb, Duration::ZERO);
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    row_for(&server, &id, &wt).unwrap();
+    let queued = server.looks_queued();
+    server.reconcile_now();
+    assert_eq!(
+        server.looks_queued(),
+        queued,
+        "no subscriber, yet looks were queued"
+    );
+}
+
 #[test]
 fn a_paused_repository_spool_is_not_read() {
     let sb = Sandbox::new();

@@ -972,11 +972,19 @@ impl Registry {
             let prior = existing.as_ref().map(|r| (r.volume, r.volume_uuid));
             let repo = match existing {
                 Some(mut repo) => {
-                    repo.primary_path = rf.primary_path.clone();
-                    repo.volume = rf.volume;
-                    repo.volume_uuid = rf.volume_uuid;
-                    repo.availability = rf.availability;
-                    report.repos_updated += 1;
+                    // Counted only when something differs (issue #929): an unchanged
+                    // repository must not be announced as changed on every pass.
+                    if repo.primary_path != rf.primary_path
+                        || repo.volume != rf.volume
+                        || repo.volume_uuid != rf.volume_uuid
+                        || repo.availability != rf.availability
+                    {
+                        repo.primary_path = rf.primary_path.clone();
+                        repo.volume = rf.volume;
+                        repo.volume_uuid = rf.volume_uuid;
+                        repo.availability = rf.availability;
+                        report.repos_updated += 1;
+                    }
                     repo
                 }
                 None => {
@@ -1014,10 +1022,12 @@ impl Registry {
                     .transpose()?;
                 let record = match existing {
                     Some(mut w) => {
-                        w.path = wf.path.clone();
-                        w.head = wf.head.clone();
-                        w.presence = wf.presence;
-                        report.worktrees_updated += 1;
+                        if w.path != wf.path || w.head != wf.head || w.presence != wf.presence {
+                            w.path = wf.path.clone();
+                            w.head = wf.head.clone();
+                            w.presence = wf.presence;
+                            report.worktrees_updated += 1;
+                        }
                         w
                     }
                     None => {
