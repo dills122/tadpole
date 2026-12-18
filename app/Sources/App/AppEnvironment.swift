@@ -42,6 +42,9 @@ public struct AppEnvironment {
     /// Where the Settings page looks for the Git shim. The real one reads this process's PATH; a test passes its own
     /// instead of changing the PATH of the whole test process (#465 F3).
     public var shimProbe: ShimProbe = PathShimProbe()
+    /// When the service's events make a list read again (issue #929): every subscriber gets its events through it.
+    /// A test replaces it to hold its waits.
+    public var refreshPolicy: RefreshPolicy
 
     /// Every adapter reads and writes through `client`. `loginItem`, `setup`, `aboutSource` and `launchers` default to the
     /// stand-ins that say they are not available (tests, previews); `main` passes the real ones.
@@ -59,6 +62,6 @@ public struct AppEnvironment {
             coverage: DaemonCoverageSource(client: client, status: status), worktreeRemoval: DaemonWorktreeRemoval(client: client),
             forceRemoval: DaemonForceRemoval(client: client), worktreesSource: DaemonWorktreesSource(client: client),
             spaceSource: DaemonWorktreesSource(client: client), cleanup: DaemonCleanupPerformer(client: client),
-            settings: DaemonSettingsPerformer(client: client))
+            settings: DaemonSettingsPerformer(client: client), refreshPolicy: RefreshPolicy())
     }
 }

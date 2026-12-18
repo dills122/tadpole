@@ -82,6 +82,8 @@ public struct TadpoleMenuBarScene: Scene {
     public var body: some Scene {
         MenuBarExtra {
             MenuBarContentView(model: model).environment(\.windowLifecycle, lifecycle)
+                // Opening the popover reads its lists once; closed, the service's events read nothing (issue #929).
+                .background(PopoverVisibilityReader { [model] in model.popoverVisibilityChanged($0) })
         } label: {
             FirstLaunchWindowHook(model: model, lifecycle: lifecycle, requests: requests) { iconLabel }
                 .accessibilityElement(children: .ignore)

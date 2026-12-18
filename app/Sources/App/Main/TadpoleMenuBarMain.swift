@@ -64,7 +64,7 @@ struct TadpoleMenuBarMain: App {
         // window closes: a window AppKit reopens without telling the lifecycle never shows a list that never loads
         // (FIX-WINDOW-REOPEN).
         _lifecycle = State(initialValue: WindowLifecycle(
-            activation: NSAppActivation(), visibilityChanged: { model.workspace.setVisible($0) }))
+            activation: NSAppActivation(), visibilityChanged: { model.windowVisibilityChanged($0) }))
     }
 
     // Menu bar scene first, then the one main window (docs/design/app-ui.md 4.11 item 1).
