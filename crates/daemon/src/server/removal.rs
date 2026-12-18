@@ -916,6 +916,8 @@ pub(super) struct Looker {
     settled: Arc<(Mutex<u64>, Condvar)>,
     hub: Arc<Mutex<Hub>>,
     refresh: Duration,
+    retry_failed: Duration,
+    space: &'static crate::space_report::SpaceReporter,
 }
 
 impl Looker {
@@ -966,11 +968,18 @@ impl Looker {
         }
     }
 
-    /// After a reconcile pass: look again at every worktree a client was shown whose look
-    /// is older than [`LOOK_REFRESH`], while a client listens for repository or worktree
-    /// events. Changes Git and the registry do not see (an uncommitted edit, a process that
-    /// left) then reach an open screen within that time; a look that changes nothing sends
-    /// nothing. Nobody listening: nothing is looked at. Holds no lock while it queues.
+    /// After a reconcile pass, while a client listens for repository or worktree events:
+    /// - look again at every worktree a client was shown whose look is older than
+    ///   [`LOOK_REFRESH`], or whose last look failed longer ago than the failed-look retry
+    ///   time (a failure drops the look, so nothing else would ever try again);
+    /// - and start the space scan of every repository whose space a client was shown, if
+    ///   its numbers are no longer fresh (the scan's own rules apply: the cache time, and
+    ///   the back-off of a repository over the file budget).
+    ///
+    /// Changes Git and the registry do not see (an uncommitted edit, a process that left,
+    /// a build output that grew) then reach an open screen; a look or scan that changes
+    /// nothing sends nothing. Nobody listening: nothing is done. Holds no lock while it
+    /// queues or scans.
     pub(super) fn refresh_shown(&self, registry: &Mutex<Registry>) {
         let listening = {
             let hub = lock(&self.hub);
@@ -979,45 +988,66 @@ impl Looker {
         if !listening {
             return;
         }
-        let stale: HashSet<PathBuf> = {
+        let (shown, stale): (HashSet<PathBuf>, HashSet<PathBuf>) = {
             let served = lock(&self.served);
             let glances = lock(&self.glances);
-            served
+            let failed = lock(&self.failed);
+            let stale = served
                 .keys()
-                .filter(|p| {
-                    glances
+                .filter(|p| match glances.get(*p) {
+                    Some(g) => g.at.elapsed() >= self.refresh,
+                    None => failed
                         .get(*p)
-                        .is_some_and(|g| g.at.elapsed() >= self.refresh)
+                        .is_some_and(|at| at.elapsed() >= self.retry_failed),
                 })
                 .cloned()
-                .collect()
+                .collect();
+            (served.keys().cloned().collect(), stale)
         };
-        if stale.is_empty() {
+        if shown.is_empty() {
             return;
         }
-        let work: Vec<_> = {
+        let mut looks = Vec::new();
+        let mut spaces = Vec::new();
+        {
             let reg = lock(registry);
             let Ok(repos) = reg.repos() else { return };
-            repos
+            for r in repos
                 .into_iter()
                 .filter(|r| Server::untouchable(r).is_none())
-                .filter_map(|r| {
-                    let rows: Vec<WorktreeRecord> = reg
-                        .worktrees(&r.id)
-                        .ok()?
-                        .into_iter()
-                        .filter(|w| stale.contains(&w.path))
-                        .collect();
-                    if rows.is_empty() {
-                        return None;
+            {
+                let Ok(rows) = reg.worktrees(&r.id) else {
+                    continue;
+                };
+                if !rows.iter().any(|w| shown.contains(&w.path)) {
+                    continue;
+                }
+                let old: Vec<WorktreeRecord> = rows
+                    .iter()
+                    .filter(|w| stale.contains(&w.path))
+                    .cloned()
+                    .collect();
+                if !old.is_empty() {
+                    if let Ok(settings) = Server::removal_settings(&reg, &r) {
+                        looks.push((r.clone(), settings, old));
                     }
-                    let settings = Server::removal_settings(&reg, &r).ok()?;
-                    Some((r, settings, rows))
-                })
-                .collect()
-        };
-        for (repo, settings, rows) in &work {
+                }
+                if self.space.was_measured(&r.common_dir) {
+                    spaces.push((r, rows));
+                }
+            }
+        }
+        for (repo, settings, rows) in &looks {
             self.queue(repo, rows, settings);
+        }
+        for (repo, rows) in &spaces {
+            // Starts a scan only when the numbers are not fresh; the answer is not needed.
+            let _ = self.space.peek(
+                repo,
+                rows,
+                &rows[0],
+                super::repos::space_notify(&self.hub, repo),
+            );
         }
     }
 }
@@ -1072,10 +1102,15 @@ impl LookWorker {
             "linked"
         };
         let changed = {
-            let served = lock(&self.served);
-            let changed = served
-                .get(&job.w.path)
-                .is_some_and(|was| *was != shown(kind, after.as_ref()));
+            let mut served = lock(&self.served);
+            let now = shown(kind, after.as_ref());
+            let changed = served.get(&job.w.path).is_some_and(|was| *was != now);
+            if changed {
+                // What is announced is what the client will see when it reads again, so
+                // the next look compares with that. Otherwise a failure followed by a
+                // recovery to the first answer would announce the failure only (#929).
+                served.insert(job.w.path.clone(), now);
+            }
             match after {
                 Some(g) => {
                     lock(&self.failed).remove(&job.w.path);
@@ -1504,6 +1539,8 @@ impl Server {
             settled: Arc::clone(&self.removal.settled),
             hub: Arc::clone(&self.hub),
             refresh: self.removal.refresh,
+            retry_failed: self.removal.retry_failed,
+            space: self.space,
         }
     }
 

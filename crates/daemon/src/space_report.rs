@@ -284,6 +284,15 @@ impl SpaceReporter {
     }
 }
 
+impl SpaceReporter {
+    /// Whether a client has asked for this repository's space (a list or inspect peeked
+    /// it): only those are kept measured by the live loop's refresh.
+    pub(crate) fn was_measured(&self, common_dir: &std::path::Path) -> bool {
+        let st = lock(&self.inner.state);
+        st.cache.contains_key(common_dir) || st.inflight.contains(common_dir)
+    }
+}
+
 impl Inner {
     fn is_fresh(&self, e: &Entry, set: &SetKey) -> bool {
         let ttl = if e.too_large {

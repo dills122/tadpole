@@ -762,6 +762,85 @@ fn a_shown_look_younger_than_the_refresh_time_is_not_looked_at_again() {
     assert_eq!(server.looks_queued(), queued);
 }
 
+/// A failed look drops the shown look, so only the refresh tries again: once the failed-look
+/// retry time has passed, the next pass looks again and the open screen hears of it,
+/// without any client request in between.
+#[test]
+fn a_shown_worktree_whose_look_failed_is_looked_at_again_by_the_next_pass() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/flaky", "flaky");
+    let server = sb
+        .server()
+        .with_look_refresh(Duration::from_secs(3600))
+        .with_failed_look_retry(Duration::ZERO);
+    server.start_live(manual(), sb.scrubbed_git());
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let row = row_for(&server, &id, &wt).unwrap();
+    assert_eq!(row["local_changes"]["state"], "clean", "{row}");
+    let wid = row["id"].as_str().unwrap().to_owned();
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+
+    // The worker's look fails once (what it gets when Git cannot answer).
+    let job = {
+        let reg = server.registry();
+        let w = reg
+            .worktrees(&tadpole_core::types::RepoId::new(id.clone()))
+            .unwrap()
+            .into_iter()
+            .find(|w| w.path == wt)
+            .unwrap();
+        let repo = reg.repo(&w.repo).unwrap().unwrap();
+        let settings = Server::removal_settings(&reg, &repo).unwrap();
+        super::removal::LookJob { repo, w, settings }
+    };
+    server.look_worker(&job.repo.id).finish(&job, None);
+    next_look_change(&rx, &wid, "local_changes"); // the failure itself
+
+    let queued = server.looks_queued();
+    server.reconcile_now();
+    assert_eq!(
+        server.looks_queued(),
+        queued + 1,
+        "the failed path was not retried"
+    );
+    next_look_change(&rx, &wid, "local_changes"); // the recovery
+}
+
+/// Build output grows: no path, HEAD, presence or classification changes, so no look
+/// announces anything. The pass still starts the expired space scan of a repository whose
+/// space a client was shown, and the screen hears of the new numbers.
+#[test]
+fn shown_space_numbers_are_measured_again_once_they_expire() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/build", "build");
+    std::fs::write(wt.join("out.bin"), vec![1u8; 4096]).unwrap();
+    // Numbers expire at once, so every pass may rescan.
+    let space: &'static crate::space_report::SpaceReporter = Box::leak(Box::new(
+        crate::space_report::SpaceReporter::new(Duration::ZERO, Default::default()),
+    ));
+    let server = sb
+        .server()
+        .with_space(space)
+        .with_look_refresh(Duration::from_secs(3600));
+    server.start_live(manual(), sb.scrubbed_git());
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+    let wid = row_for(&server, &id, &wt).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The list's own scan reports its first numbers; only then is no scan running.
+    next_look_change(&rx, &wid, "space");
+
+    std::fs::write(wt.join("out.bin"), vec![1u8; 1 << 20]).unwrap();
+    server.reconcile_now();
+    next_look_change(&rx, &wid, "space");
+}
+
 #[test]
 fn with_nobody_listening_no_look_is_refreshed() {
     let sb = Sandbox::new();
