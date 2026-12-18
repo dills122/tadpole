@@ -16,12 +16,14 @@
 #[path = "../../test_child.rs"]
 mod test_child;
 
+pub mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use tadpole_core::clone::idle::{Busy, Idle};
@@ -32,8 +34,7 @@ use tadpole_git_shim::deps_hook::{
 use tadpole_git_shim::handler::CloneHandler;
 use tempfile::TempDir;
 
-const REAL_GIT: &str = "/usr/bin/git";
-const SHIM: &str = env!("CARGO_BIN_EXE_git");
+use common::{alive as pid_alive, REAL_GIT, SHIM};
 const CHILD_ENV: &str = "TREEPOOL_T2A_CHILD";
 
 // ---------------------------------------------------------------------------
@@ -263,28 +264,8 @@ fn script(path: &Path, body: &str) {
 }
 
 fn base(program: &str, cwd: &Path, home: &Path, path: &str) -> Command {
-    let mut cmd = Command::new(program);
-    cmd.current_dir(cwd)
-        .env_clear()
-        .env("PATH", path)
-        .env("HOME", home)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", "true")
-        .env("GIT_AUTHOR_NAME", "Shim Test")
-        .env("GIT_AUTHOR_EMAIL", "shim@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Shim Test")
-        .env("GIT_COMMITTER_EMAIL", "shim@example.invalid")
-        .env("GIT_AUTHOR_DATE", "1767225600 +0000")
-        .env("GIT_COMMITTER_DATE", "1767225600 +0000")
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .env("GIT_PROGRESS_DELAY", "3600")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut cmd = common::command(program, cwd, home, path);
+    cmd.env("GIT_PROGRESS_DELAY", "3600");
     cmd
 }
 
@@ -1052,11 +1033,6 @@ fn without_the_marker_or_with_a_wrong_one_nothing_runs() {
 // ---------------------------------------------------------------------------
 // SIGINT during the hook, a panic, a spent budget
 // ---------------------------------------------------------------------------
-
-fn pid_alive(pid: i32) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid, 0) == 0 }
-}
 
 fn wait_for(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
     let end = Instant::now() + limit;

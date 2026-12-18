@@ -8,24 +8,20 @@
 //! one release. Black box: the built `git` shim, a disposable repository, a scrubbed
 //! environment and a private `HOME`.
 
+pub mod common;
+
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const REAL_GIT: &str = "/usr/bin/git";
-const SHIM: &str = env!("CARGO_BIN_EXE_git");
+use common::{collect, Out, REAL_GIT, SHIM};
+use tadpole_conformance::fixtures::pinned_git;
 
 struct Fixture {
     _tmp: tempfile::TempDir,
     root: PathBuf,
-}
-
-struct Out {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
 }
 
 impl Fixture {
@@ -56,19 +52,15 @@ impl Fixture {
     }
 
     fn command(&self, program: &str) -> Command {
-        let mut cmd = Command::new(program);
-        cmd.current_dir(self.repo())
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", self.root.join("home"))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+        let mut cmd = pinned_git(
+            program,
+            &self.repo(),
+            &self.root.join("home"),
+            "/usr/bin:/bin",
+            common::IDENTITY,
+        );
+        cmd.env("GIT_CONFIG_SYSTEM", "/dev/null")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_AUTHOR_NAME", "Shim Test")
-            .env("GIT_AUTHOR_EMAIL", "shim@example.invalid")
-            .env("GIT_COMMITTER_NAME", "Shim Test")
-            .env("GIT_COMMITTER_EMAIL", "shim@example.invalid")
             .env("LC_ALL", "C")
             .stdin(Stdio::null());
         cmd
@@ -90,12 +82,7 @@ impl Fixture {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let out = cmd.output().unwrap();
-        Out {
-            code: out.status.code(),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        }
+        collect(cmd.output().unwrap())
     }
 
     fn enable_new(&self) {

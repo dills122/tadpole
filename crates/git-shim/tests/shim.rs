@@ -5,6 +5,8 @@
 //! same ids) so the shim's result can be compared with plain Git's, field by
 //! field, without touching anything outside the temp directory.
 
+pub mod common;
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write as _;
@@ -14,15 +16,7 @@ use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
 
-const REAL_GIT: &str = "/usr/bin/git";
-const SHIM: &str = env!("CARGO_BIN_EXE_git");
-
-#[derive(Debug, PartialEq, Eq)]
-struct Out {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-}
+use common::{collect, Out, REAL_GIT, SHIM};
 
 /// Runs `program` in `cwd` with a clean, deterministic environment plus
 /// `extra`. `path` is the PATH given to the process.
@@ -38,28 +32,9 @@ fn run_with(
         .ancestors()
         .find(|p| p.join("home").is_dir())
         .map_or_else(|| cwd.to_path_buf(), |p| p.join("home"));
-    let mut cmd = Command::new(program);
-    cmd.current_dir(cwd)
-        .args(args)
-        .env_clear()
-        .env("PATH", path)
-        .env("HOME", home)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", "true")
+    let mut cmd = common::command(program, cwd, &home, path);
+    cmd.args(args)
         .env("GIT_PAGER", "cat")
-        .env("GIT_AUTHOR_NAME", "Shim Test")
-        .env("GIT_AUTHOR_EMAIL", "shim@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Shim Test")
-        .env("GIT_COMMITTER_EMAIL", "shim@example.invalid")
-        .env("GIT_AUTHOR_DATE", "1767225600 +0000")
-        .env("GIT_COMMITTER_DATE", "1767225600 +0000")
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -78,12 +53,7 @@ fn run_with(
     if let Some(bytes) = stdin {
         child.stdin.take().unwrap().write_all(bytes).unwrap();
     }
-    let out = child.wait_with_output().unwrap();
-    Out {
-        code: out.status.code(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    }
+    collect(child.wait_with_output().unwrap())
 }
 
 /// One half of a twin: a root directory with `home/` and `repo/`.
@@ -111,24 +81,7 @@ impl Side {
             head: String::new(),
         };
         let repo = side.repo();
-        fs::create_dir_all(&repo).unwrap();
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["config", "commit.gpgsign", "false"],
-        ] {
-            side.git(&repo, args);
-        }
-        fs::write(repo.join("a.txt"), "one\n").unwrap();
-        fs::create_dir_all(repo.join("sub")).unwrap();
-        fs::write(repo.join("sub/b.txt"), "two\n").unwrap();
-        side.git(&repo, &["add", "."]);
-        side.git(&repo, &["commit", "-q", "-m", "first"]);
-        side.git(&repo, &["branch", "existing"]);
-        side.head = side
-            .git(&repo, &["rev-parse", "HEAD"])
-            .stdout
-            .trim()
-            .to_string();
+        side.head = common::seed_repo(&repo, "first", |args| side.git(&repo, args), || {});
         side
     }
 
@@ -485,16 +438,7 @@ fn git_progress_meter_timing_cannot_make_a_comparison_differ() {
 #[test]
 fn orchestrator_shape_matches() {
     let (real, shim, out) = assert_same(
-        &[
-            "-C",
-            "{root}/repo",
-            "worktree",
-            "add",
-            "-b",
-            "ao/session-1",
-            "{root}/wt",
-            "{head}",
-        ],
+        &common::orchestrator_add("{root}/repo", "ao/session-1", "{root}/wt", "{head}"),
         "",
     );
     assert_eq!(out.code, Some(0));
@@ -517,22 +461,7 @@ fn orchestrator_shape_matches() {
 
 #[test]
 fn codex_creation_shape_with_overrides_matches() {
-    let (real, shim, out) = assert_same(
-        &[
-            "-c",
-            "safe.bareRepository=explicit",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            "worktree",
-            "add",
-            "--detach",
-            "{root}/wt",
-            "{head}",
-        ],
-        "",
-    );
+    let (real, shim, out) = assert_same(&common::codex_disabled_hooks("{root}/wt"), "");
     assert_eq!(out.code, Some(0));
     assert_same_state(&real, &shim, "wt");
 }
@@ -558,22 +487,7 @@ fn codex_restore_shape_matches() {
 
 #[test]
 fn claude_shape_matches() {
-    let (real, shim, out) = assert_same(
-        &[
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "checkout.workers=10",
-            "worktree",
-            "add",
-            "--no-track",
-            "-B",
-            "worktree-probe",
-            "{root}/wt",
-            "HEAD^{commit}",
-        ],
-        "",
-    );
+    let (real, shim, out) = assert_same(&common::claude_shape("worktree-probe", "{root}/wt"), "");
     assert_eq!(out.code, Some(0));
     assert_same_state(&real, &shim, "wt");
 }

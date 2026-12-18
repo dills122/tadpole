@@ -41,6 +41,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use tadpole_conformance::fixtures::pinned_git;
 use tadpole_conformance::physical::IsolatedVolume;
 use tadpole_core::clone::idle::{Busy, Idle, UnknownReason};
 use tadpole_core::deps::events;
@@ -176,24 +177,18 @@ fn is_deps_path(rel: &str) -> bool {
 // git
 // ---------------------------------------------------------------------------
 
-fn git_env(c: &mut Command, home: &Path) {
-    c.env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", home)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@example.invalid");
-}
-
 fn git(home: &Path, cwd: &Path, args: &[&str]) -> String {
-    let mut c = Command::new("git");
-    c.args(args).current_dir(cwd).stdin(Stdio::null());
-    git_env(&mut c, home);
-    let o = c.output().expect("git starts");
+    let o = pinned_git(
+        "git",
+        cwd,
+        home,
+        std::env::var("PATH").unwrap_or_default(),
+        ("t", "t@example.invalid"),
+    )
+    .args(args)
+    .stdin(Stdio::null())
+    .output()
+    .expect("git starts");
     assert!(
         o.status.success(),
         "git {args:?} failed: {}",

@@ -29,11 +29,10 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
-use tadpole_conformance::fixtures::ScratchDir;
+use tadpole_conformance::fixtures::{pinned_git, ScratchDir};
 use tadpole_conformance::physical::REQUIRE_VOLUME_ENV;
 
 const OUT_ENV: &str = "TREEPOOL_E13_OUT";
@@ -82,21 +81,17 @@ fn git_program() -> &'static str {
 }
 
 fn run_git(root: &Path, dir: &Path, args: &[&str]) -> (Out, Value) {
-    let out = Command::new(git_program())
-        .current_dir(dir)
-        .args(args)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", root.join("home"))
-        .env("LC_ALL", "C")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-        .output()
-        .expect("run git");
+    let out = pinned_git(
+        git_program(),
+        dir,
+        &root.join("home"),
+        "/usr/bin:/bin",
+        ("t", "t@example.invalid"),
+    )
+    .args(args)
+    .env("LC_ALL", "C")
+    .output()
+    .expect("run git");
     let result = Out {
         rc: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
