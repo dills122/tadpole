@@ -67,11 +67,7 @@ public struct ForceRemoveView: View {
             case .closed:
                 EmptyView()
             case .previewing:
-                HStack(spacing: UISpacing.betweenRows) {
-                    ProgressView().controlSize(.small)
-                    Text("Checking what is in this worktree. Nothing is deleted.").font(UIType.font(.body))
-                        .foregroundStyle(UITextColor.content).uiWrapping()
-                }
+                LoadingRow("Checking what is in this worktree. Nothing is deleted.", wraps: true)
             case .reviewing(let review):
                 let w = ForceWarning.make(review)
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
@@ -86,10 +82,7 @@ public struct ForceRemoveView: View {
                     }
                 }
             case .removing:
-                HStack(spacing: UISpacing.betweenRows) {
-                    ProgressView().controlSize(.small)
-                    Text("Removing").font(UIType.font(.body)).foregroundStyle(UITextColor.content)
-                }
+                LoadingRow("Removing")
             case .finished(let outcome):
                 RemoveOutcomeLabel(outcome: outcome)
             }

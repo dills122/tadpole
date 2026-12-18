@@ -129,7 +129,7 @@ public final class AppModel {
         self.firstLaunch = firstLaunch
         self.firstLaunchDecided = firstLaunch.hasDecided
         self.workspace = WindowWorkspace(environment: environment)
-        self.repos = ReposModel(source: environment.reposSource, actions: environment.repoActions, status: environment.status)
+        self.repos = ReposModel(source: environment.reposSource, status: environment.status)
         self.repoDialog = RepoDialogModel(actions: environment.repoActions, coverage: environment.coverage)
         self.removeFlow = RemoveFlowModel(
             normal: RemoveWorktreeModel(performer: environment.worktreeRemoval),

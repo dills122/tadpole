@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 import TadpoleCore
 import TadpoleUI
+import TadpoleTestSupport
 @testable import TadpoleSettings
 
 /// A stand-in update client: no Sparkle, no network. Records the checks asked of it.

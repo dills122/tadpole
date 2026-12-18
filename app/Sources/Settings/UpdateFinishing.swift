@@ -65,30 +65,9 @@ public final class NoUpdateFinishing: UpdateFinishing {
     public func perform(_ action: UpdateFinishAction) {}
 }
 
-/// A stand-in finish for tests and previews, driven by `UpdateFinishContract` (the real contract). It runs nothing; it
-/// records the choices it was given. Never used by the app itself.
-@MainActor
-@Observable
-public final class ScriptedUpdateFinishing: UpdateFinishing {
-    public var phase: UpdateFinishPhase?
-    public private(set) var performed: [UpdateFinishAction] = []
-
-    public init(phase: UpdateFinishPhase? = nil) { self.phase = phase }
-
-    /// Applies one line of the finish run's output (an event or the final report). A line it cannot read changes nothing.
-    public func apply(line: String) {
-        if let next = UpdateFinishContract.phase(after: phase, line: line) { phase = next }
-    }
-
-    public func perform(_ action: UpdateFinishAction) {
-        performed.append(action)
-        if action == .dismissDone, case .done = phase { phase = nil }
-    }
-}
-
 /// How the finish run's output becomes a phase: the command-line contract of `docs/design/finish-updating.md` section 13,
 /// read with `FinishEvent` and `SetupReplyDocument` (`UpdateFinishRun.swift`). `UpdateFinishController` uses the same
-/// mapping for the results it does not retry itself, and `ScriptedUpdateFinishing` replays lines with it.
+/// mapping for the results it does not retry itself, and the tests' `ScriptedUpdateFinishing` replays lines with it.
 public enum UpdateFinishContract {
     /// The phase after one line of output: a progress event (stderr) or the final report (stdout). Nil when the line
     /// changes nothing (unreadable, an event that moves nothing, or a result with nothing to show).

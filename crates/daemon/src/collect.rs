@@ -64,8 +64,8 @@
 // The reading half is served (`server/live.rs`). The removable-volume lock half (`guard`,
 // `unlock_own`, `Guarded`, `Released`, `Lock`, `LOCK_REASON`, `is_own_lock_reason` and the
 // lock argument helpers) has no caller outside tests: no RPC method or reconcile pass takes
-// a lock. Kept for the lock design (E13 section 5), not deleted.
-#![allow(dead_code)]
+// a lock. Kept for the lock design (E13 section 5), not deleted. Each of those items
+// carries its own `allow(dead_code)`, so the compiler still watches the rest of the module.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -80,18 +80,22 @@ use crate::registry::{Registry, RegistryError};
 
 /// The reason on every lock Tadpole takes. Only a lock whose reason starts with this is
 /// ever removed by Tadpole.
+#[allow(dead_code)] // Lock half: tests only (see the note above).
 pub const LOCK_REASON: &str = "tadpole: removable volume";
 
 /// The reason an old build wrote into Git's own lock file. Such a lock is still ours to
 /// recognise and remove; nothing writes this reason any more (R1 change request 1.7).
+#[allow(dead_code)] // Lock half: tests only (see the note above).
 const LEGACY_LOCK_REASON: &str = "treepool: removable volume"; // legacy-name: locks taken before the rename
 
 /// Whether a lock reason is one Tadpole wrote (now or before the rename).
+#[allow(dead_code)] // Lock half: tests only (see the note above).
 pub(crate) fn is_own_lock_reason(reason: &str) -> bool {
     reason.starts_with(LOCK_REASON) || reason.starts_with(LEGACY_LOCK_REASON)
 }
 
 /// Most characters of Git's stderr kept in a failure.
+#[allow(dead_code)] // Lock half: tests only (see the note above).
 const DETAIL_MAX: usize = 300;
 
 /// What kind of volume a worktree is on.
@@ -161,6 +165,7 @@ pub enum Collected {
 
 /// The result of [`Collector::guard`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // Lock half: tests only (see the note above).
 pub enum Guarded {
     /// Internal volume, or the primary checkout: no lock is wanted.
     NotNeeded,
@@ -178,6 +183,7 @@ pub enum Guarded {
 
 /// The result of [`Collector::unlock_own`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // Lock half: tests only (see the note above).
 pub enum Released {
     Unlocked,
     NotLocked,
@@ -189,6 +195,7 @@ pub enum Released {
 
 /// Whose lock a worktree carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // Lock half: tests only (see the note above).
 enum Lock {
     None,
     Tadpole,
@@ -199,6 +206,7 @@ enum Lock {
 pub struct Collector {
     git: Git,
     /// `Some` when Git runs with a scrubbed environment and this `HOME`.
+    #[allow(dead_code)] // Lock half: tests only (see the note above).
     git_home: Option<PathBuf>,
 }
 
@@ -212,6 +220,7 @@ impl Collector {
     }
 
     /// Git with a scrubbed environment: no global or system config, `HOME=home`.
+    #[allow(dead_code)] // Lock half: tests only (see the note above).
     pub fn scrubbed(home: impl Into<PathBuf>) -> Self {
         let home = home.into();
         Self {
@@ -270,6 +279,7 @@ impl Collector {
 
     /// Locks a worktree on a removable volume so Git's prune cannot drop it. See the
     /// module docs. Works whether the directory is present or missing.
+    #[allow(dead_code)] // Lock half: tests only (see the note above).
     pub fn guard(&self, req: &Request<'_>) -> Guarded {
         if req.volume.kind == VolumeKind::Internal {
             return Guarded::NotNeeded;
@@ -305,6 +315,7 @@ impl Collector {
 
     /// Removes Tadpole's own lock, before a removal that needs the worktree unlocked.
     /// A lock Tadpole did not take is never removed.
+    #[allow(dead_code)] // Lock half: tests only (see the note above).
     pub fn unlock_own(&self, req: &Request<'_>) -> Released {
         let list = match self.git.worktree_list(req.repo_dir) {
             Ok(list) => list,
@@ -330,12 +341,14 @@ impl Collector {
         }
     }
 
+    #[allow(dead_code)] // Lock half: tests only (see the note above).
     fn current_lock(&self, req: &Request<'_>) -> Option<Lock> {
         let list = self.git.worktree_list(req.repo_dir).ok()?;
         find(&list, req.worktree).map(|i| lock_of(&list[i]))
     }
 
     /// One of the two Git writes in this file. Plain Git, no force.
+    #[allow(dead_code)] // Lock half: tests only (see the note above).
     fn git_write(&self, repo_dir: &Path, args: &[OsString]) -> Result<(), String> {
         let out = self
             .git_command(repo_dir)
@@ -351,6 +364,7 @@ impl Collector {
         }
     }
 
+    #[allow(dead_code)] // Lock half: tests only (see the note above).
     fn git_command(&self, cwd: &Path) -> Command {
         let mut cmd = Command::new(self.git.program_path());
         cmd.current_dir(cwd).env_clear();
@@ -377,6 +391,7 @@ impl Collector {
 }
 
 /// `git worktree lock --reason <LOCK_REASON> -- <path>`.
+#[allow(dead_code)] // Lock half: tests only (see the note above).
 fn lock_args(path: &Path) -> Vec<OsString> {
     vec![
         "worktree".into(),
@@ -389,6 +404,7 @@ fn lock_args(path: &Path) -> Vec<OsString> {
 }
 
 /// `git worktree unlock -- <path>`.
+#[allow(dead_code)] // Lock half: tests only (see the note above).
 fn unlock_args(path: &Path) -> Vec<OsString> {
     vec![
         "worktree".into(),
@@ -398,6 +414,7 @@ fn unlock_args(path: &Path) -> Vec<OsString> {
     ]
 }
 
+#[allow(dead_code)] // Lock half: tests only (see the note above).
 fn lock_of(w: &Worktree) -> Lock {
     match &w.locked {
         None => Lock::None,

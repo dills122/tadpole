@@ -1048,11 +1048,7 @@ pub fn doctor(
                 _ => crate::restart::ServiceState::Stopped,
             };
             // The shim checks need no service, so they still run.
-            let mut checks = vec![Check {
-                name: "service",
-                status: "fail",
-                detail: e.human(),
-            }];
+            let mut checks = vec![Check::fail("service", e.human())];
             // Also without the service: a start refused because the old data folder was not
             // moved (R1 change request 3, rule 6; 7.5) is explained here, in one line.
             checks.extend(unmoved_service_dir_check(client.socket()));
@@ -1064,47 +1060,36 @@ pub fn doctor(
     };
     let mut checks = Vec::new();
     let daemon = status.get("daemon").cloned().unwrap_or(Value::Null);
-    checks.push(Check {
-        name: "service",
-        status: "pass",
-        detail: format!(
+    checks.push(Check::pass(
+        "service",
+        format!(
             "running, version {}, process {}",
             str_of(&daemon, "version"),
             daemon.get("pid").and_then(Value::as_u64).unwrap_or(0)
         ),
-    });
+    ));
     let api = str_of(&status, "api_version");
     checks.push(if api == API_VERSION {
-        Check {
-            name: "protocol",
-            status: "pass",
-            detail: format!("{api}, same as this command"),
-        }
+        Check::pass("protocol", format!("{api}, same as this command"))
     } else {
-        Check {
-            name: "protocol",
-            status: "fail",
-            detail: format!(
+        Check::fail(
+            "protocol",
+            format!(
                 "service speaks `{api}`, this command speaks `{API_VERSION}`; update the older one"
             ),
-        }
+        )
     });
     let registry_state = status
         .get("registry")
         .map(|r| str_of(r, "state"))
         .unwrap_or("");
     checks.push(if registry_state == "ok" {
-        Check {
-            name: "registry",
-            status: "pass",
-            detail: "readable".into(),
-        }
+        Check::pass("registry", "readable".into())
     } else {
-        Check {
-            name: "registry",
-            status: "fail",
-            detail: format!("state is `{registry_state}`; the service cannot rely on its records"),
-        }
+        Check::fail(
+            "registry",
+            format!("state is `{registry_state}`; the service cannot rely on its records"),
+        )
     });
     let volumes = status
         .get("volumes")
@@ -1125,17 +1110,9 @@ pub fn doctor(
         })
         .collect();
     checks.push(if problems.is_empty() {
-        Check {
-            name: "volumes",
-            status: "pass",
-            detail: format!("{} online and usable", volumes.len()),
-        }
+        Check::pass("volumes", format!("{} online and usable", volumes.len()))
     } else {
-        Check {
-            name: "volumes",
-            status: "warn",
-            detail: problems.join("; "),
-        }
+        Check::warn("volumes", problems.join("; "))
     });
     match client.call("repos.list", json!({})) {
         Ok(list) => {
@@ -1152,27 +1129,21 @@ pub fn doctor(
                 })
                 .collect();
             checks.push(if odd.is_empty() {
-                Check {
-                    name: "repositories",
-                    status: "pass",
-                    detail: format!("{} enrolled, all available", repos.len()),
-                }
+                Check::pass(
+                    "repositories",
+                    format!("{} enrolled, all available", repos.len()),
+                )
             } else {
-                Check {
-                    name: "repositories",
-                    status: "warn",
-                    detail: odd.join("; "),
-                }
+                Check::warn("repositories", odd.join("; "))
             });
             checks.push(marker_check(&repos));
             checks.push(unfinished_check(&repos));
             checks.push(removals_check(&repos, &git_worktree_paths));
         }
-        Err(e) => checks.push(Check {
-            name: "repositories",
-            status: "warn",
-            detail: format!("could not list them: {}", e.human().replace('\n', " ")),
-        }),
+        Err(e) => checks.push(Check::warn(
+            "repositories",
+            format!("could not list them: {}", e.human().replace('\n', " ")),
+        )),
     }
     let attention = status
         .get("attention")
@@ -1180,11 +1151,7 @@ pub fn doctor(
         .cloned()
         .unwrap_or_default();
     checks.push(if attention.is_empty() {
-        Check {
-            name: "attention",
-            status: "pass",
-            detail: "nothing waiting".into(),
-        }
+        Check::pass("attention", "nothing waiting".into())
     } else {
         // One line per item, with the branch and path of the worktree instead of its id.
         // Names are looked up only when something needs them; a failed lookup falls back
@@ -1215,11 +1182,7 @@ pub fn doctor(
                 }
             }
         }
-        Check {
-            name: "attention",
-            status: "warn",
-            detail: lines.join("\n        "),
-        }
+        Check::warn("attention", lines.join("\n        "))
     });
     // R1: the daemon could not move a repository's state from the older name (3, rule 2; 7.4).
     // It is reported as `daemon_trouble` for that repository; this line says what it means.
@@ -1243,14 +1206,10 @@ pub fn doctor(
                     .map_or_else(|| id.clone(), |r| str_of(r, "display_name").to_owned())
             })
             .collect();
-        checks.push(Check {
-            name: "state",
-            status: "warn",
-            detail: format!(
+        checks.push(Check::warn("state", format!(
                 "{}: state from an older Tadpole was not moved to its new name (both exist, or the old one is not a plain directory). Nothing was changed and plain Git is used there; the service log says which folder.",
                 named.join(", ")
-            ),
-        });
+            )));
     }
     // Read-only information, never a warning: when each date was set.
     if let Some(e) = service_epochs(client) {

@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use super::steps_files::{
     copy_checked, is_executable_file, record, recorded_sha, sha_of, source_dir,
 };
-use super::{Check, Ctx, Problem, Step};
+use super::{problem, Check, Ctx, Problem, Step};
 use crate::commands::Output;
 use crate::error::{exit, CliError};
 
@@ -92,13 +92,6 @@ pub trait Upgrader {
     fn snapshot(&self) -> Option<Snapshot>;
     /// `tadpole doctor` lines that are failing (not the ones that only ask for a look).
     fn doctor_failures(&self) -> Vec<String>;
-}
-
-fn problem(what: impl Into<String>, fix: impl Into<String>) -> Problem {
-    Problem {
-        what: what.into(),
-        fix: fix.into(),
-    }
 }
 
 fn previous_dir(ctx: &Ctx<'_>) -> Option<PathBuf> {

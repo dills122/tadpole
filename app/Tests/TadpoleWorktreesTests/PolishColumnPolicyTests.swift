@@ -1,4 +1,5 @@
 import XCTest
+import TadpoleTestSupport
 @testable import TadpoleWorktrees
 
 @MainActor

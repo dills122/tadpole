@@ -22,6 +22,9 @@ use super::RegistryError;
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
     pub up: &'static str,
+    /// Read only by the test-only `migrate_down`. The scripts stay: migrations are
+    /// expand-then-contract (brief U7) and the owner has not retired the down path.
+    #[allow(dead_code)]
     pub down: &'static str,
 }
 
@@ -185,7 +188,8 @@ pub fn migrate_up(
 }
 
 /// Apply `down` scripts until the database is at `target`. Destroys the data of every
-/// table a rolled-back step created.
+/// table a rolled-back step created. Tests and manual repair only.
+#[cfg(test)]
 pub fn migrate_down(
     conn: &Connection,
     migrations: &[Migration],

@@ -87,9 +87,9 @@ final class MenuBarScreensWiringTests: XCTestCase {
         try await openRepo(model, section: .cleanup)
         let full = try XCTUnwrap(model.workspace.cleanup?.presentation)
         XCTAssertTrue(full.groups.contains { $0.group != .readyToRemove }, "fixture has a group that is not ready")
-        let ready = full.readyOnly
-        XCTAssertFalse(ready.groups.isEmpty)
-        XCTAssertEqual(ready.groups.map(\.group), [.readyToRemove])
+        let ready = full.groups.filter { $0.group == .readyToRemove }
+        XCTAssertFalse(ready.isEmpty)
+        XCTAssertEqual(ready.map(\.group), [.readyToRemove])
         await model.stop()
         daemon.stop()
     }
@@ -159,7 +159,8 @@ final class MenuBarScreensWiringTests: XCTestCase {
         let model = try await started(daemon)
         let repoId = try await openRepo(model, section: .cleanup)
         let cleanup = try XCTUnwrap(model.workspace.cleanup)
-        let ready = try XCTUnwrap(cleanup.presentation.readyOnly.groups.first?.rows.first { $0.selectable })
+        let readyGroup = cleanup.presentation.groups.first { $0.group == .readyToRemove }
+        let ready = try XCTUnwrap(readyGroup?.rows.first { $0.selectable })
         cleanup.toggle(ready.id)
         await cleanup.review()
         await cleanup.confirm()
@@ -203,7 +204,8 @@ final class MenuBarScreensWiringTests: XCTestCase {
         let model = try await started(daemon)
         try await openRepo(model, section: .cleanup)
         let cleanup = try XCTUnwrap(model.workspace.cleanup)
-        let ready = try XCTUnwrap(cleanup.presentation.readyOnly.groups.first?.rows.first { $0.selectable })
+        let readyGroup = cleanup.presentation.groups.first { $0.group == .readyToRemove }
+        let ready = try XCTUnwrap(readyGroup?.rows.first { $0.selectable })
         cleanup.toggle(ready.id)
         await cleanup.review()
         guard case .finished(let outcome) = cleanup.phase else { return XCTFail("\(cleanup.phase)") }

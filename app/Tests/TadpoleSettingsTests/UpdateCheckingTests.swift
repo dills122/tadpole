@@ -61,16 +61,6 @@ final class UpdateCheckingTests: XCTestCase {
         XCTAssertTrue(model.presentation.dailyCheckOn)
     }
 
-    // MARK: Check now
-
-    func testCheckNowAsksTheUpdateClientOnceAndOpensNoBrowser() {
-        let fake = FakeUpdater()
-        let (model, opener) = make(fake)
-        model.checkNow()
-        XCTAssertEqual(fake.checks, 1)
-        XCTAssertEqual(opener.opened, [], "with the update client the Releases page is not opened")
-    }
-
     func testTheSwitchPassesTheChoiceOnAndRedraws() {
         let fake = FakeUpdater()
         let (model, _) = make(fake)
@@ -92,7 +82,7 @@ final class UpdateCheckingTests: XCTestCase {
         XCTAssertFalse(p.updatesInApp)
         XCTAssertEqual(p.updateNote, AboutStrings.updateUnavailableNote.text)
         XCTAssertTrue(p.updateNote.contains("never checks"))
-        model.checkNow()
+        model.openReleases()
         XCTAssertEqual(opener.opened, [AboutLinks.releasesURL])
         XCTAssertEqual(AboutLinks.releasesURL.absoluteString, AboutLinks.repositoryURL.absoluteString + "/releases")
     }
@@ -110,7 +100,7 @@ final class UpdateCheckingTests: XCTestCase {
         let fake = FakeUpdater(isAvailable: false)
         let (model, opener) = make(fake)
         model.setDailyCheck(true)
-        model.checkNow()
+        model.openReleases()
         XCTAssertEqual(fake.dailyCalls, [])
         XCTAssertEqual(fake.checks, 0)
         XCTAssertFalse(model.dailyCheckOn)
@@ -203,7 +193,6 @@ final class UpdateCheckingTests: XCTestCase {
         let host = try XCTUnwrap(URL(string: url)?.host)
         XCTAssertEqual(host, "github.com")
         XCTAssertTrue(AboutStrings.updateNote.text.contains(host), "the update note does not name \(host)")
-        XCTAssertTrue(AboutStrings.checkNowHelp.text.contains(host), "Check now's help does not name \(host)")
     }
 
     func testTheNamedAddressIsTheOneTheReleaseScriptsBake() throws {
@@ -212,7 +201,7 @@ final class UpdateCheckingTests: XCTestCase {
         let line = try XCTUnwrap(text.split(separator: "\n").first { $0.hasPrefix("SPARKLE_FEED_URL=") })
         let url = line.dropFirst("SPARKLE_FEED_URL=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
         let host = try XCTUnwrap(URL(string: url)?.host)
-        for s in [AboutStrings.updateNote, .dailyCheckHelp, .checkNowHelp, .a11yCheckNow] {
+        for s in [AboutStrings.updateNote, .dailyCheckHelp] {
             XCTAssertTrue(s.text.contains(host), "\(s) does not name \(host)")
         }
     }

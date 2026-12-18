@@ -144,8 +144,8 @@ public enum StatusMapping {
     private static let diskOffline = StatusDescriptor(
         "Disk offline", symbol: "externaldrive.badge.xmark", tone: .caution, style: .chip)
 
-    /// The sentences CoverageExplanation already uses for a pending worktree.
-    private static func pendingText(_ reason: PendingReason?) -> String {
+    /// Why a worktree is still pending, in one sentence. One copy: `CoverageExplanation` uses it too.
+    package static func pendingText(_ reason: PendingReason?) -> String {
         switch reason {
         case .busyProcess?: return "A program is still using it, so Tadpole is waiting. Not covered yet."
         case .recentChange?: return "It changed a moment ago, so Tadpole is waiting. Not covered yet."

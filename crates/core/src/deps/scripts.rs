@@ -109,15 +109,19 @@ pub fn scan_installed(node_modules: &Path) -> ScriptScan {
     out
 }
 
-fn modules(nm: &Path, prefix: &str, out: &mut ScriptScan) {
-    let Ok(rd) = fs::read_dir(nm) else { return };
+fn visible_names(rd: fs::ReadDir) -> Vec<String> {
     let mut names: Vec<String> = rd
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| !n.starts_with('.'))
         .collect();
     names.sort();
-    for name in names {
+    names
+}
+
+fn modules(nm: &Path, prefix: &str, out: &mut ScriptScan) {
+    let Ok(rd) = fs::read_dir(nm) else { return };
+    for name in visible_names(rd) {
         let p = nm.join(&name);
         let Ok(m) = fs::symlink_metadata(&p) else {
             continue;
@@ -129,13 +133,7 @@ fn modules(nm: &Path, prefix: &str, out: &mut ScriptScan) {
             let Ok(inner) = fs::read_dir(&p) else {
                 continue;
             };
-            let mut subs: Vec<String> = inner
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| !n.starts_with('.'))
-                .collect();
-            subs.sort();
-            for s in subs {
+            for s in visible_names(inner) {
                 package(
                     &p.join(&s),
                     &format!("{prefix}/{name}/{s}"),

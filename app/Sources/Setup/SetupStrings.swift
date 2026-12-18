@@ -5,7 +5,6 @@ import Foundation
 /// Plain words: what happens, what it means, what to do (docs/standards/review-checklist.md 5.1).
 public enum SetupStrings: String, CaseIterable, Sendable {
     // MARK: Frame
-    case sheetTitle = "Set up Tadpole"
     case stepCount = "Step {n} of {total}"
     case buttonContinue = "Continue"
     case buttonBack = "Back"

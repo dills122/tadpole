@@ -85,9 +85,9 @@ final class LongListSnapshotTests: XCTestCase {
             headline: "Nothing has been deleted yet. Removing 200 worktrees:",
             estimateText: "About 9.6 GB could be freed for this selection (an estimate).")
         return [
-            Shot(name: "cleanup-top", view: AnyView(ProbePage { CleanupView(model: cleanup, hostsSheet: true) }),
+            Shot(name: "cleanup-top", view: AnyView(ProbePage { CleanupView(model: cleanup) }),
                  keys: [.move(1), .expand]),
-            Shot(name: "cleanup-scrolled", view: AnyView(ProbePage { CleanupView(model: cleanup, hostsSheet: true) }),
+            Shot(name: "cleanup-scrolled", view: AnyView(ProbePage { CleanupView(model: cleanup) }),
                  scrollTo: 2_400),
             Shot(name: "overview", view: AnyView(ProbePage {
                 ReposListView(presentation: .make(list: repos, attention: []), onSelect: { _ in }, onRowAction: { _, _ in })

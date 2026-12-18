@@ -21,7 +21,7 @@ final class CleanupScrollCostTests: XCTestCase {
     }
 
     func probe(_ m: CleanupModel, _ listProbe: UIListProbe? = nil) -> ScrollCostProbe {
-        ScrollCostProbe(ProbePage { CleanupView(model: m, hostsSheet: true) }.environment(\.uiListProbe, listProbe))
+        ScrollCostProbe(ProbePage { CleanupView(model: m) }.environment(\.uiListProbe, listProbe))
     }
 
     /// A Cleanup list of `n` rows scrolled 120 frames of 40 pt and dragged to the end.

@@ -184,10 +184,7 @@ public struct MenuBarContentView: View {
             case .serviceDown:
                 Text(PopoverSummary.serviceDownNote).popoverSentence()
             case .loading:
-                HStack(spacing: UISpacing.betweenRows) {
-                    ProgressView().controlSize(.small)
-                    Text("Reading repositories…").font(UIType.font(.body)).foregroundStyle(UITextColor.content)
-                }
+                LoadingRow("Reading repositories…")
             case .failed(let error):
                 RefreshFailedBanner(error)
             case .empty:

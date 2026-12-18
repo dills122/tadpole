@@ -9,6 +9,22 @@ final class PlainWordsTests: XCTestCase {
 
     func ago(_ seconds: Double) -> String { PlainWords.relativeAge(from: now.addingTimeInterval(-seconds), now: now) }
 
+    /// Audit P4: the Cleanup and Worktrees screens had one copy each of these labels. One copy now; the words must not drift.
+    func testEveryCleanupReasonKeepsItsLabel() {
+        let expected: [(CleanupReason, String)] = [
+            (.recentlyActive, "recently active"), (.idleBeyondThreshold, "idle beyond threshold"),
+            (.integrationConfirmed, "integration confirmed"), (.integrationUnconfirmed, "integration not confirmed"),
+            (.integrationUnknown, "integration unknown"), (.localData, "local data"), (.commitsAtRisk, "commits at risk"),
+            (.activityUnknown, "activity unknown"), (.busy, "busy"), (.unavailable, "unavailable"),
+            (.newBranchAtOldCommit, "new branch at an old commit"), (.protected, "protected"),
+        ]
+        for (reason, text) in expected { XCTAssertEqual(PlainWords.cleanupReason(reason), text) }
+        XCTAssertEqual(
+            PlainWords.cleanupReason(.integrationUnconfirmed, mergeTarget: "origin/main"),
+            "integration not confirmed against origin/main")
+        XCTAssertEqual(PlainWords.cleanupReason(.busy, mergeTarget: "origin/main"), "busy", "only the integration label names a target")
+    }
+
     func testFolderNameIsTheLastPathComponent() {
         XCTAssertEqual(PlainWords.folderName("/Users/a/code/feature-login"), "feature-login")
         XCTAssertEqual(PlainWords.folderName("/Users/a/code/feature-login/"), "feature-login")

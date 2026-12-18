@@ -2,30 +2,26 @@ import SwiftUI
 import TadpoleClient
 import TadpoleCore
 import TadpoleUI
-#if canImport(AppKit)
-import AppKit
-#endif
 
 /// All repositories: grouped by volume, enabled or paused, free space, counts, coverage
 /// and cleanup chips and an attention indicator. Rows have a menu with pause, resume and
-/// remove, and the screen can enroll a repository. Every action is confirmed first, in
-/// words that say what it does and does not do (see `ActionConfirmation`).
+/// remove, and the screen can enroll a repository. The caller confirms every action in its
+/// dialog (`TadpoleEnroll`), in words that say what it does and does not do (see `ActionConfirmation`).
 public struct ReposView: View {
     let model: ReposModel
     let onSelect: ((String) -> Void)?
-    let onEnroll: (() -> Void)?
-    let onRowRequest: ((RepoActionKind, String) -> Void)?
+    let onEnroll: () -> Void
+    let onRowRequest: (RepoActionKind, String) -> Void
     /// False where the window's toolbar already has the Enroll button (the Overview).
     let showsEnrollRow: Bool
 
     /// `onSelect` receives a repository id when its row is clicked. Nil leaves rows inert.
     ///
     /// `onEnroll` and `onRowRequest` hand the enroll button and the row menu to the caller,
-    /// which is how the menu bar window uses the full dialogs (`TadpoleEnroll`, which this
-    /// target cannot import). Left nil, the view keeps its own inline confirmations.
+    /// which opens the full dialogs (`TadpoleEnroll`, which this target cannot import).
     public init(
         model: ReposModel, onSelect: ((String) -> Void)? = nil,
-        onEnroll: (() -> Void)? = nil, onRowRequest: ((RepoActionKind, String) -> Void)? = nil,
+        onEnroll: @escaping () -> Void, onRowRequest: @escaping (RepoActionKind, String) -> Void,
         showsEnrollRow: Bool = true
     ) {
         self.model = model
@@ -35,30 +31,13 @@ public struct ReposView: View {
         self.showsEnrollRow = showsEnrollRow
     }
 
-    @State private var enrolling = false
-    @State private var enrollPath = EnrollPath.typed("")
-
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-            if let outcome = model.outcome {
-                ActionOutcomeView(outcome: outcome, onDismiss: { model.dismissOutcome() })
-            }
-            if let confirmation = model.confirmation {
-                ActionConfirmationView(
-                    confirmation: confirmation,
-                    onConfirm: { Task { await model.confirmPending() } },
-                    onCancel: { model.cancelPending() })
-            } else {
-                if model.isPerforming {
-                    Label("Working…", systemImage: "hourglass").font(UIType.font(.callout)).foregroundStyle(UITextColor.content)
-                }
-                enrollControls
-            }
+            enrollControls
             ReposListView(
                 presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
-                loadErrorDetails: model.loadErrorDetails, onSelect: onSelect, onEnroll: model.canAct ? onEnroll : nil,
-                onRowAction: model.canAct
-                    ? (onRowRequest ?? { kind, id in model.request(kind, repoId: id) }) : nil,
+                loadErrorDetails: model.loadErrorDetails, onSelect: onSelect, onEnroll: onEnroll,
+                onRowAction: onRowRequest,
                 onRetry: { Task { await model.refresh() } })
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -68,46 +47,9 @@ public struct ReposView: View {
     @ViewBuilder private var enrollControls: some View {
         if !showsEnrollRow {
             EmptyView()
-        } else if model.canAct, let onEnroll {
+        } else {
             UIActionRow("Enroll a repository…", symbol: "plus", action: onEnroll)
-        } else if model.canAct {
-            if enrolling {
-                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    Text("Path of a Git repository").font(UIType.font(.callout)).foregroundStyle(UITextColor.hint)
-                    TextField("/Users/you/code/project", text: $enrollPath.text)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit(submitEnroll)
-                    HStack(spacing: UISpacing.betweenRows) {
-                        Button("Choose folder…", action: chooseFolder)
-                        Spacer()
-                        Button("Cancel") { enrolling = false; enrollPath = EnrollPath.typed("") }
-                        Button("Continue", action: submitEnroll)
-                            .disabled(!enrollPath.canSubmit)
-                    }
-                }
-            } else {
-                UIActionRow("Enroll a repository…", symbol: "plus") { enrolling = true }
-            }
         }
-    }
-
-    private func submitEnroll() {
-        guard let action = enrollPath.action else { return }
-        model.request(action)
-        enrolling = false
-        enrollPath = EnrollPath.typed("")
-    }
-
-    private func chooseFolder() {
-        #if canImport(AppKit)
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Choose"
-        panel.message = "Choose a folder inside a Git repository."
-        if panel.runModal() == .OK, let url = panel.url { enrollPath = .picked(url.path) }
-        #endif
     }
 }
 
@@ -378,71 +320,5 @@ struct NeedsAttentionLabel: View {
     var body: some View {
         UIToneLabel("Needs attention", symbol: "exclamationmark.triangle", tone: .caution)
             .fixedSize()
-    }
-}
-
-/// The confirmation, inline in the list so it cannot be lost when the menu bar window
-/// closes. Shows what the action does and, separately, what it does not do.
-public struct ActionConfirmationView: View {
-    let confirmation: ActionConfirmation
-    let onConfirm: () -> Void
-    let onCancel: () -> Void
-
-    public init(confirmation: ActionConfirmation, onConfirm: @escaping () -> Void, onCancel: @escaping () -> Void) {
-        self.confirmation = confirmation
-        self.onConfirm = onConfirm
-        self.onCancel = onCancel
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-            Text(confirmation.title).font(UIType.font(.headline)).uiWrapping()
-            ForEach(confirmation.does, id: \.self) { Text($0).font(UIType.font(.callout)).uiWrapping() }
-            ForEach(confirmation.doesNot, id: \.self) {
-                Label($0, systemImage: "checkmark.shield").font(UIType.font(.callout)).foregroundStyle(UITextColor.content).uiWrapping()
-            }
-            HStack(spacing: UISpacing.betweenRows) {
-                Spacer()
-                Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
-                // Return confirms Start managing, Pause and Resume; it never confirms a removal.
-                if confirmation.isDestructive {
-                    Button(confirmation.confirmLabel, action: onConfirm)
-                } else {
-                    Button(confirmation.confirmLabel, action: onConfirm).keyboardShortcut(.defaultAction)
-                }
-            }
-        }
-        .padding(UISpacing.scale[2])
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.accentColor.opacity(UIShape.tintOpacity), in: RoundedRectangle(cornerRadius: UIShape.cardRadius))
-        .accessibilityElement(children: .contain)
-    }
-}
-
-public struct ActionOutcomeView: View {
-    let outcome: RepoActionOutcome
-    let onDismiss: () -> Void
-
-    public init(outcome: RepoActionOutcome, onDismiss: @escaping () -> Void) {
-        self.outcome = outcome
-        self.onDismiss = onDismiss
-    }
-
-    public var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-            Image(systemName: outcome.isFailure ? "xmark.octagon" : "checkmark.circle")
-                .foregroundStyle(outcome.isFailure ? Color.red : Color.green)
-                .frame(width: UIShape.iconColumn)
-                .accessibilityHidden(true)
-            Text(outcome.message).font(UIType.font(.callout)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)
-            Button { onDismiss() } label: {
-                Image(systemName: "xmark").frame(width: UIShape.iconColumn, height: UIShape.iconColumn).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).uiPointer().help("Dismiss").accessibilityLabel("Dismiss")
-        }
-        .padding(UISpacing.betweenRows)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background((outcome.isFailure ? Color.red : Color.green).opacity(UIShape.tintOpacity),
-                    in: RoundedRectangle(cornerRadius: UIShape.cardRadius))
     }
 }

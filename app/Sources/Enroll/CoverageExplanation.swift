@@ -1,5 +1,6 @@
 import Foundation
 import TadpoleClient
+import TadpoleUI
 
 /// What the dialogs say about launcher coverage. A pure function of `diagnostics.status`
 /// (and, for one repository, its `Repo.counts`). It decides nothing: the daemon reports
@@ -152,7 +153,7 @@ public struct CoverageExplanation: Equatable, Sendable {
                 "Tadpole has not seen it create a worktree through the Git shim in the last 7 days. "
                 + "Until it does, assume it bypasses Tadpole.")
         case .pending:
-            (label, detail) = ("Being checked", pendingText(l.coverage.reason))
+            (label, detail) = ("Being checked", StatusMapping.pendingText(l.coverage.reason))
         case .unmanaged:
             (label, detail) = ("Bypasses Tadpole", "It creates worktrees without Tadpole. Those worktrees are not covered.")
         case .unknown, .unrecognized:
@@ -160,16 +161,6 @@ public struct CoverageExplanation: Equatable, Sendable {
             (label, detail) = ("Not known", "Tadpole could not tell. Treat it as not covered.")
         }
         return LauncherLine(launcher: l.launcher, state: l.coverage.state, label: label, detail: detail)
-    }
-
-    static func pendingText(_ reason: PendingReason?) -> String {
-        switch reason {
-        case .busyProcess?: return "A program is still using it, so Tadpole is waiting. Not covered yet."
-        case .recentChange?: return "It changed a moment ago, so Tadpole is waiting. Not covered yet."
-        case .awaitingSettle?: return "Tadpole is waiting for it to settle. Not covered yet."
-        case .permissionUnknown?: return "Tadpole is not sure it may look at it. Not covered yet."
-        case nil, .unrecognized?: return "Tadpole is still checking. Not covered yet."
-        }
     }
 
     // MARK: Missed

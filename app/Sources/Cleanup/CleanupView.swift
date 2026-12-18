@@ -2,20 +2,14 @@ import SwiftUI
 import TadpoleClient
 import TadpoleUI
 
-/// The cleanup screen. Selecting and previewing delete nothing; only the confirm button
-/// in the review step does, and it says so.
+/// The cleanup screen. Selecting deletes nothing; the preview, the review, the removal and the result are
+/// a sheet (`CleanupSheetView`), and only its confirm button deletes, and says so. The page keeps showing the
+/// list under it.
 public struct CleanupView: View {
     let model: CleanupModel
-    let readyOnly: Bool
-    /// True where the preview, the review, the removal and the result are a sheet (the window): the
-    /// page then keeps showing the list under it.
-    let hostsSheet: Bool
 
-    /// `readyOnly` shows just the "Ready to remove" group.
-    public init(model: CleanupModel, readyOnly: Bool = false, hostsSheet: Bool = false) {
+    public init(model: CleanupModel) {
         self.model = model
-        self.readyOnly = readyOnly
-        self.hostsSheet = hostsSheet
     }
 
     public var body: some View {
@@ -32,45 +26,24 @@ public struct CleanupView: View {
                         ? CleanupPresentation.fromLastTimeText : CleanupPresentation.fromLastTimeFailedText)
                 .presenceMark("cleanup.fromLastTime")
             }
-            switch hostsSheet ? CleanupModel.Phase.list : model.phase {
-            case .list:
-                if model.hasLoaded {
-                    CleanupListView(
-                        presentation: readyOnly ? model.presentation.readyOnly : model.presentation,
-                        selection: model.selection,
-                        showCurrent: model.showCurrent, idleDays: model.idleDays, idleError: model.idleError, sort: model.sort,
-                        onSort: { model.sortBy($0) },
-                        onToggle: { model.toggle($0) }, onSelectGroup: { model.selectGroup($0) },
-                        onShowCurrent: { model.setShowCurrent($0) },
-                        onIdleDays: { days in Task { await model.setIdleDays(days) } },
-                        now: model.clock.now)
-                } else if model.loadError == nil {
-                    CenteredLoading("Loading cleanup candidates")
-                }
-            case .previewing:
-                progress("Checking what would be removed. Nothing is deleted.")
-            case .reviewing(let review):
-                CleanupReviewView(
-                    review: review, onConfirm: { Task { await model.confirm() } }, onCancel: { model.cancel() })
-            case .removing:
-                progress("Removing")
-            case .finished(let outcome):
-                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    Text(outcome.message).font(UIType.font(.body)).uiWrapping().textSelection(.enabled)
-                    Button("Done") { Task { await model.dismissOutcome() } }
-                }
+            if model.hasLoaded {
+                CleanupListView(
+                    presentation: model.presentation,
+                    selection: model.selection,
+                    showCurrent: model.showCurrent, idleDays: model.idleDays, idleError: model.idleError,
+                    sort: model.sort,
+                    onSort: { model.sortBy($0) },
+                    onToggle: { model.toggle($0) }, onSelectGroup: { model.selectGroup($0) },
+                    onShowCurrent: { model.setShowCurrent($0) },
+                    onIdleDays: { days in Task { await model.setIdleDays(days) } },
+                    now: model.clock.now)
+            } else if model.loadError == nil {
+                CenteredLoading("Loading cleanup candidates")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .presenceMark("cleanup")
         .updatedAt(model.lastUpdated)
-    }
-
-    private func progress(_ words: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-            ProgressView().controlSize(.small)
-            Text(words).font(UIType.font(.body)).foregroundStyle(UITextColor.content).uiWrapping()
-        }
     }
 }
 
@@ -414,42 +387,6 @@ struct CleanupRowView: View, Equatable {
     }
 }
 
-/// The preview. The confirm button is the only control that deletes files, and says so.
-public struct CleanupReviewView: View {
-    let review: CleanupReview
-    let onConfirm: () -> Void
-    let onCancel: () -> Void
-
-    public init(review: CleanupReview, onConfirm: @escaping () -> Void = {}, onCancel: @escaping () -> Void = {}) {
-        self.review = review
-        self.onConfirm = onConfirm
-        self.onCancel = onCancel
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-            UISectionHeading(review.headline)
-            ForEach(review.willRemove) { Text($0.text).font(UIType.font(.callout)).uiWrapping().textSelection(.enabled) }
-            if let e = review.estimateText { Text(e).font(UIType.font(.callout)).uiWrapping() }
-            if !review.wontRemove.isEmpty {
-                Text("Would not be removed:").font(UIType.font(.callout).weight(.medium))
-                ForEach(review.wontRemove) { UIToneLabel($0.text, symbol: "hand.raised", tone: .caution).uiWrapping() }
-            }
-            Text("Branches are kept. Removing a worktree deletes its folder and the files in it.").uiExplanation()
-            HStack(spacing: UISpacing.betweenRows) {
-                Spacer(minLength: 0)
-                Button("Cancel") { onCancel() }.keyboardShortcut(.cancelAction)
-                Button("Remove \(review.willRemove.count) worktree\(review.willRemove.count == 1 ? "" : "s")", role: .destructive) {
-                    onConfirm()
-                }
-                .disabled(!review.canConfirm)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-
 /// The lines of the review: what would be removed, what would not, and that branches are kept.
 struct CleanupReviewBody: View {
     let review: CleanupReview
@@ -581,18 +518,11 @@ public struct CleanupSheetView: View {
         case .list:
             EmptyView()
         case .previewing:
-            HStack(spacing: UISpacing.betweenRows) {
-                ProgressView().controlSize(.small)
-                Text("Checking what would be removed. Nothing is deleted.").font(UIType.font(.body))
-                    .foregroundStyle(UITextColor.content).uiWrapping()
-            }
+            LoadingRow("Checking what would be removed. Nothing is deleted.", wraps: true)
         case .reviewing(let review):
             CleanupReviewBody(review: review)
         case .removing:
-            HStack(spacing: UISpacing.betweenRows) {
-                ProgressView().controlSize(.small)
-                Text("Removing").font(UIType.font(.body)).foregroundStyle(UITextColor.content)
-            }
+            LoadingRow("Removing")
         case .finished(let outcome):
             if let lists = model.resultLists {
                 CleanupResultView(lists: lists)

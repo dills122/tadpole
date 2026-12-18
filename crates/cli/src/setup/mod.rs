@@ -104,6 +104,13 @@ pub struct Problem {
     pub fix: String,
 }
 
+fn problem(what: impl Into<String>, fix: impl Into<String>) -> Problem {
+    Problem {
+        what: what.into(),
+        fix: fix.into(),
+    }
+}
+
 /// What a step finds when it looks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
@@ -435,28 +442,16 @@ enum Status {
 }
 
 impl Status {
-    fn key(self) -> &'static str {
+    fn labels(self) -> (&'static str, &'static str) {
         match self {
-            Status::Ok => "ok",
-            Status::AlreadyDone => "already_done",
-            Status::WouldDo => "would_do",
-            Status::Done => "done",
-            Status::Refused => "refused",
-            Status::Failed => "failed",
-            Status::NotChecked => "not_checked",
-            Status::Skipped => "skipped",
-        }
-    }
-    fn word(self) -> &'static str {
-        match self {
-            Status::Ok => "ok",
-            Status::AlreadyDone => "already done",
-            Status::WouldDo => "would do",
-            Status::Done => "done",
-            Status::Refused => "REFUSED",
-            Status::Failed => "FAILED",
-            Status::NotChecked => "not checked",
-            Status::Skipped => "skipped",
+            Status::Ok => ("ok", "ok"),
+            Status::AlreadyDone => ("already_done", "already done"),
+            Status::WouldDo => ("would_do", "would do"),
+            Status::Done => ("done", "done"),
+            Status::Refused => ("refused", "REFUSED"),
+            Status::Failed => ("failed", "FAILED"),
+            Status::NotChecked => ("not_checked", "not checked"),
+            Status::Skipped => ("skipped", "skipped"),
         }
     }
 }
@@ -1239,12 +1234,10 @@ fn report(
     text.push_str(heading);
     text.push('\n');
     for l in lines.iter().filter(|l| l.shown) {
+        let (_, word) = l.status.labels();
         text.push_str(&format!(
             "  {} {:<13} {:<13} {}\n",
-            l.n,
-            l.id,
-            l.status.word(),
-            l.detail
+            l.n, l.id, word, l.detail
         ));
         if let Some(fix) = &l.fix {
             text.push_str(&format!("{:>35}How to fix: {fix}\n", ""));
@@ -1257,7 +1250,8 @@ fn report(
         .iter()
         .filter(|l| l.shown)
         .map(|l| {
-            let mut v = json!({"n": l.n, "id": l.id, "status": l.status.key(), "detail": l.detail});
+            let (key, _) = l.status.labels();
+            let mut v = json!({"n": l.n, "id": l.id, "status": key, "detail": l.detail});
             if let Some(fix) = &l.fix {
                 v["fix"] = json!(fix);
             }

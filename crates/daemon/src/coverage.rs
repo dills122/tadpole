@@ -302,7 +302,7 @@ pub struct LauncherBook {
 }
 
 impl LauncherBook {
-    #[allow(dead_code)] // Tests; the daemon builds it with `Default`.
+    #[cfg(test)] // The daemon builds it with `Default`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -399,23 +399,13 @@ pub struct DelegationCount {
     pub count: u64,
 }
 
-/// A repository's requests over the window.
+/// A repository's requests over the window. The per-repository rate is not on the wire;
+/// tests read it to see what reached the ledger.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[allow(dead_code)] // The per-repository rate is not on the wire yet.
 pub struct Rate {
     pub created: u64,
     pub delegated: u64,
-}
-
-#[allow(dead_code)] // See `Rate`.
-impl Rate {
-    /// `delegated / (created + delegated)`, `None` when there were no requests.
-    pub fn delegate_fraction(self) -> Option<f64> {
-        let total = self.created + self.delegated;
-        // Counts are small; the conversion is exact below 2^53.
-        #[allow(clippy::cast_precision_loss)]
-        (total > 0).then(|| self.delegated as f64 / total as f64)
-    }
 }
 
 /// What the shim did with each request it took, over the counting window. See the module
@@ -426,7 +416,7 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    #[allow(dead_code)] // Tests; the daemon builds it with `Default`.
+    #[cfg(test)] // The daemon builds it with `Default`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -488,7 +478,7 @@ impl Ledger {
     }
 
     /// Created and delegated requests of one repository inside the window at `now`.
-    #[allow(dead_code)] // The per-repository rate is not on the wire yet.
+    #[cfg(test)]
     pub fn rate(&self, repo: &RepoId, now: i64) -> Rate {
         let mut rate = Rate::default();
         for e in self.live(now).filter(|e| &e.repo == repo) {

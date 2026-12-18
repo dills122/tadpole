@@ -536,8 +536,6 @@ fn delegations_are_counted_per_repository_and_reason_inside_the_window() {
             delegated: 3
         }
     );
-    assert_eq!(rate.delegate_fraction(), Some(0.5));
-    assert_eq!(Rate::default().delegate_fraction(), None);
     assert_eq!(l.rate(&repo_id("unknown"), now), Rate::default());
 }
 

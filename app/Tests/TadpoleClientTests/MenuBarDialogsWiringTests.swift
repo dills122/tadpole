@@ -37,7 +37,6 @@ final class MenuBarDialogsWiringTests: XCTestCase {
         XCTAssertEqual(model.repoDialog.phase, .reviewing)
         XCTAssertNotNil(model.repoDialog.coverage, "review shows launcher coverage")
         XCTAssertTrue(try requests(daemon, "repos.pause").isEmpty, "review is not pause")
-        XCTAssertNil(model.repos.pending, "the old inline confirmation is not used")
         await model.repoDialog.confirm()
         XCTAssertEqual(try requests(daemon, "repos.pause").map { $0["repo_id"] as? String }, [id])
         await model.stop()

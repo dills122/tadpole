@@ -4,7 +4,6 @@ mod cleanup;
 mod collect;
 mod coverage;
 mod deps_report;
-#[allow(dead_code)] // confirm_move and allows_new_work are not exposed over RPC yet.
 mod enroll;
 mod force;
 mod install_epoch;
@@ -14,12 +13,10 @@ mod marker;
 mod migrate;
 mod reconcile;
 mod recovery;
-#[allow(dead_code)] // In use by the server and reconcile; some of the API is only used by tests.
 mod registry;
 mod removal_journal;
 mod remove;
 mod server;
-#[allow(dead_code)] // The admission call site lands with the create path; tests use it.
 mod space_policy;
 mod space_report;
 mod spool;

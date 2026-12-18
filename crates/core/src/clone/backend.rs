@@ -1049,11 +1049,7 @@ pub(crate) fn refresh_held(
     let run = run_git(
         &git.clone().env("GIT_INDEX_FILE", &private),
         wt,
-        &[
-            OsStr::new("update-index"),
-            OsStr::new("-q"),
-            OsStr::new("--refresh"),
-        ],
+        &["update-index", "-q", "--refresh"].map(OsStr::new),
         None,
         cancel,
     );
@@ -1422,12 +1418,7 @@ impl Cx<'_> {
         loop {
             let reset = self.git(
                 wt,
-                &[
-                    OsStr::new("reset"),
-                    OsStr::new("--soft"),
-                    OsStr::new("--quiet"),
-                    OsStr::new("HEAD"),
-                ],
+                &["reset", "--soft", "--quiet", "HEAD"].map(OsStr::new),
                 None,
             );
             match (reset, retries.next()) {
@@ -2089,11 +2080,7 @@ impl Cx<'_> {
         let out = match run_git(
             self.git,
             wt,
-            &[
-                OsStr::new("checkout-index"),
-                OsStr::new("-z"),
-                OsStr::new("--stdin"),
-            ],
+            &["checkout-index", "-z", "--stdin"].map(OsStr::new),
             Some(&nul_list(&wanted)),
             self.cancel.as_deref(),
         ) {
@@ -2111,12 +2098,7 @@ impl Cx<'_> {
         if !sorted.collisions.is_empty() {
             self.git(
                 wt,
-                &[
-                    OsStr::new("checkout-index"),
-                    OsStr::new("-f"),
-                    OsStr::new("-z"),
-                    OsStr::new("--stdin"),
-                ],
+                &["checkout-index", "-f", "-z", "--stdin"].map(OsStr::new),
                 Some(&nul_list(&sorted.collisions)),
             )?;
         }
@@ -2232,7 +2214,7 @@ enum LocatedState {
 }
 
 /// `path NUL path NUL ...` for `-z --stdin`.
-fn nul_list(paths: &[PathBuf]) -> Vec<u8> {
+pub(super) fn nul_list(paths: &[PathBuf]) -> Vec<u8> {
     let mut out = Vec::new();
     for p in paths {
         out.extend_from_slice(p.as_os_str().as_bytes());
@@ -2448,11 +2430,7 @@ fn check_branch_name(
     let out = run_git(
         git,
         common,
-        &[
-            OsStr::new("check-ref-format"),
-            OsStr::new("--branch"),
-            OsStr::new(name),
-        ],
+        &["check-ref-format", "--branch", name].map(OsStr::new),
         None,
         cancel,
     )
@@ -2480,12 +2458,7 @@ fn branch_exists(
     let out = run_git(
         git,
         cwd,
-        &[
-            OsStr::new("rev-parse"),
-            OsStr::new("--verify"),
-            OsStr::new("--quiet"),
-            OsStr::new(&full),
-        ],
+        &["rev-parse", "--verify", "--quiet", full.as_str()].map(OsStr::new),
         None,
         cancel,
     )
