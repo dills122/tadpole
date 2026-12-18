@@ -5,8 +5,9 @@
 //! [`Policy`]. `repos.list` uses it to mark a volume as low on space.
 //!
 //! The admission engine that answered allow, warn or decline for one new request was
-//! never called. The owner had it archived by tag and deleted on 2026-12-14 (brief item
-//! 13); the frozen schema setting and the `low_space` error kind stay.
+//! never called. The owner decided on 2026-12-14 (brief item 13) to archive it by tag and
+//! delete it; it was removed on 2026-12-17 (tag `archive/low-space-admission-2026-12-17`).
+//! The frozen schema setting and the `low_space` error kind stay.
 
 use std::collections::BTreeMap;
 
