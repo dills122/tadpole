@@ -90,7 +90,7 @@ These are **decisions** (the owner's words are in the linked entries); design no
 | Decision | Effect in the code | Entry |
 |---|---|---|
 | Git stays the source of truth; plain Git is the oracle; hand to Git when unsure | the whole fail-open shape | [brief, 2026-12-05 decision](../brief.md#the-decision) |
-| Enrollment per repository; existing worktrees join automatically once safe (but re-share is off) | `enabled` marker; `adopt.rs` reports only | [enrollment](../brief.md#2026-12-05-enrollment-decision), [existing worktrees](../brief.md#2026-12-05-existing-worktree-decision) |
+| Enrollment per repository; existing worktrees join automatically once safe (but re-share is off) | `enabled` marker; no adoption path (the report-only scan was retired 2026-12-17) | [enrollment](../brief.md#2026-12-05-enrollment-decision), [existing worktrees](../brief.md#2026-12-05-existing-worktree-decision) |
 | Low-space policy: warn by default, optional decline per volume | `space_policy.rs` (no create-path call site yet) | [low space](../brief.md#2026-12-05-low-space-decision) |
 | Cleanup rules and the inactivity setting; default now 14 days | `classify/*`, `DEFAULT_INACTIVITY_DAYS` | [cleanup](../brief.md#2026-12-05-cleanup-decision), [inactivity](../brief.md#2026-12-05-inactivity-setting), [2026-12-08 decisions](../brief.md#2026-12-08-owner-decisions-2026-12-08-cleanup-default-t2c-rust-vfs-ci-old-branches-design-record-e7-brand-signing-ui-wording) |
 | In-process shim, daemon-optional (D2) | `CloneHandler` links `CloneBackend` | [approvals D2](../brief.md#2026-12-06-owner-approvals-d2-v1-floor-noise-floor-census-copies) |

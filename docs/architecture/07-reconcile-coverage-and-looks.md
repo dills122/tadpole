@@ -16,7 +16,6 @@ Keep the registry true (reconcile), say honestly how far Tadpole manages each wo
 | Spool reader | `crates/daemon/src/spool.rs` (`SpoolReader`, `Poll`, cursor, launcher mapping) |
 | Install date | `crates/daemon/src/install_epoch.rs` (piece 05) |
 | Collection of vanished worktrees; E13 lock | `crates/daemon/src/collect.rs` (`Collector`, `Verdict`, `Keep`, `Volume`, `VolumeKind`) |
-| Adoption report | `crates/daemon/src/adopt.rs` (`Adopter`, `Finding`, `Reason`) |
 | Looks cache and workers | `crates/daemon/src/server/removal.rs` (`Looks`, `LookQueue`, `LookWorker`, `Glance`, `Look`, `GLANCE_TTL`, `FIRST_LOOK_WAIT`, `FAILED_LOOK_RETRY`) |
 | Attention list | `crates/daemon/src/server/repos.rs` (`attention_items`, `Attention`, `refresh_attention`, `TROUBLE_AFTER`) |
 | Classification of a worktree (pure) | `crates/core/src/classify/` (`merge.rs`, `activity.rs`, `groups.rs`, `observed.rs`) |
@@ -118,7 +117,7 @@ How it is served (`server/removal.rs`):
 ## Scans
 
 - **Space scans** (`space_report.rs`, piece 08): one background scan at a time in the whole daemon, per repository, bounded to `MAX_FILES` = 200,000 files (plus the Tier B seed allowance capped at `deps_report::DEP_FILES_CAP`), results cached `CACHE_TTL` = 30 s; a repository over the budget is "not measured" (all-zero) for every worktree and is rescanned on the next peek after the cache expires (no back-off; open issues #719 and #638); a scan that changes numbers announces `events.worktreeChanged` with `fields: ["space"]`.
-- **Adoption scan** (`adopt.rs`): after each pass it recomputes, from the registry and two `stat` facts, which existing worktrees could be shared if re-share were on. It writes nothing and calls no re-share. No RPC returns it (the frozen schema has no field); `Server::adoption_report` exists for tests and a future wire change.
+- **Adoption scan**: retired on the owner's 2026-12-17 decision. It only logged a count line while re-share was off, and no RPC returned it. The code is kept by archive tag (`archive/adoption-report-2026-12-17`). The registry's `pending_adoption` table stays; collection uses it.
 - **Ignored-file scan** for the Space screen runs in the app (`IgnoredScanner.swift`, piece 10), not in the daemon.
 
 ## Reconcile and coverage as a sequence
@@ -160,8 +159,8 @@ sequenceDiagram
 
 ## Not built yet
 
-- Re-share and therefore adoption: detect and report only.
-- A wire field for the adoption report, Tier B counts and the install dates.
+- Re-share and therefore adoption. The detect-and-report scan was retired on 2026-12-17.
+- A wire field for Tier B counts and the install dates.
 - A real volume-kind probe for the E13 lock (the daemon uses the `/Volumes` path prefix as a stand-in).
 - Writing the registry's recorded `last_activity`.
 - Delegation counts that do not depend on the spool files: after a restart they are rebuilt only from what the rotated spool (256 KiB current plus one old file per repository) still holds.
