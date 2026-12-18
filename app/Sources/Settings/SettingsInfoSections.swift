@@ -29,7 +29,7 @@ public struct UpdatesSectionView: View {
                 Text(UpdatePresentation.Words.settingsLine).uiExplanation()
             } else {
                 HStack(spacing: UISpacing.betweenRows) {
-                    Button(AboutStrings.openReleases.text) { model.checkNow() }
+                    Button(AboutStrings.openReleases.text) { model.openReleases() }
                         .help(AboutStrings.openReleasesHelp.text)
                         .accessibilityLabel(AboutStrings.a11yOpensBrowser.filled(["title": AboutStrings.openReleases.text]))
                     Spacer(minLength: 0)

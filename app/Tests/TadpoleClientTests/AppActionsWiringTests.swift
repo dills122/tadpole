@@ -1,11 +1,12 @@
 import Foundation
 import XCTest
 import TadpoleClient
+import TadpoleCore
 import TadpoleApp
-@testable import TadpoleRepos
+import TadpoleEnroll
 
 /// The action path end to end against the golden-serving test daemon (a temp socket):
-/// `AppModel` -> `ReposModel` -> `DaemonClient` -> socket. Nothing is sent before the
+/// `AppModel` -> `RepoDialogModel` -> `DaemonClient` -> socket. Nothing is sent before the
 /// user confirms, and the request on the wire carries the right method and id.
 @MainActor
 final class AppActionsWiringTests: XCTestCase {
@@ -21,14 +22,20 @@ final class AppActionsWiringTests: XCTestCase {
         return nil
     }
 
+    /// The result the dialog shows once it has finished.
+    func outcome(_ model: AppModel) -> RepoActionOutcome? {
+        guard case .finished(let outcome, _) = model.repoDialog.phase else { return nil }
+        return outcome
+    }
+
     func testPauseIsSentOnlyAfterConfirmationAndNamesTheRepository() async throws {
         let daemon = try TestDaemon()
         let model = try await connectedModel(daemon)
-        model.repos.request(.pause, repoId: "repo_a1b2c3")
+        await model.requestRepoAction(.pause, repoId: "repo_a1b2c3")
         XCTAssertFalse(daemon.receivedMethods.contains("repos.pause"), "asking is not doing")
-        await model.repos.confirmPending()
+        await model.repoDialog.confirm()
         XCTAssertEqual(try params(daemon, method: "repos.pause")?["repo_id"] as? String, "repo_a1b2c3")
-        XCTAssertEqual(model.repos.outcome, .done("acme-web is paused. New worktrees use plain Git."))
+        XCTAssertEqual(outcome(model), .done("acme-web is paused. New worktrees use plain Git."))
         await model.stop()
         daemon.stop()
     }
@@ -36,13 +43,15 @@ final class AppActionsWiringTests: XCTestCase {
     func testRemoveWordsTheResultAndEnrollSendsTheAbsolutePath() async throws {
         let daemon = try TestDaemon()
         let model = try await connectedModel(daemon)
-        model.repos.request(.remove, repoId: "repo_a1b2c3")
-        await model.repos.confirmPending()
-        XCTAssertEqual(model.repos.outcome?.message,
+        await model.requestRepoAction(.remove, repoId: "repo_a1b2c3")
+        await model.repoDialog.confirm()
+        XCTAssertEqual(outcome(model)?.message,
                        "acme-web was removed from Tadpole. 3 worktrees are no longer tracked. No file was deleted.")
+        model.repoDialog.close()
 
-        model.repos.request(.enroll(path: "/tmp/not-a-real-repo"))
-        await model.repos.confirmPending()
+        model.startEnroll()
+        await model.repoDialog.submitPath("/tmp/not-a-real-repo")
+        await model.repoDialog.confirm()
         XCTAssertEqual(try params(daemon, method: "repos.enroll")?["path"] as? String, "/tmp/not-a-real-repo")
         await model.stop()
         daemon.stop()
@@ -53,9 +62,10 @@ final class AppActionsWiringTests: XCTestCase {
             method == "repos.enroll" ? .golden("repos.enroll.error.not_a_repository.json") : .golden("\(method).response.json")
         }
         let model = try await connectedModel(daemon)
-        model.repos.request(.enroll(path: "/Users/dev/Documents"))
-        await model.repos.confirmPending()
-        XCTAssertEqual(model.repos.outcome, .failed("The path is not inside a Git repository."))
+        model.startEnroll()
+        await model.repoDialog.submitPath("/Users/dev/Documents")
+        await model.repoDialog.confirm()
+        XCTAssertEqual(outcome(model), .failed("The path is not inside a Git repository."))
         await model.stop()
         daemon.stop()
     }

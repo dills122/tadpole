@@ -97,16 +97,6 @@ public struct CleanupPresentation: Equatable, Sendable {
         groups: [], totalText: "All candidates together: no estimate", selectionText: "Nothing selected",
         canReview: false, emptyText: "No cleanup candidates", hiddenCurrentCount: 0)
 
-    /// Only the "Ready to remove" group, for the menu bar window. The service-wide total
-    /// covers groups that are not shown, so it is replaced by a pointer to the preview.
-    public var readyOnly: CleanupPresentation {
-        CleanupPresentation(
-            groups: groups.filter { $0.group == .readyToRemove },
-            totalText: "Select worktrees and review for a combined estimate.",
-            selectionText: selectionText, canReview: canReview, emptyText: "No worktrees are ready to remove",
-            hiddenCurrentCount: hiddenCurrentCount)
-    }
-
     /// Shown while the list is the one from the last time you looked (docs: issue #327). Selection is off.
     public static let fromLastTimeText =
         "This is the list from the last time you looked. Refreshing… You can select worktrees once it is up to date."
@@ -207,7 +197,8 @@ public struct CleanupPresentation: Equatable, Sendable {
             activity: w.activity, activityIsCurrent: current,
             state: StatusMapping.localChanges(w.localChanges.state),
             why: why(w),
-            reasonsText: w.cleanup.reasons.map { reasonLabel($0, mergeTarget: w.merge.target) }.joined(separator: ", "),
+            reasonsText: w.cleanup.reasons.map { PlainWords.cleanupReason($0, mergeTarget: w.merge.target) }
+                .joined(separator: ", "),
             reclaimText: PlainWords.isUnmeasured(s) ? (measuring && s.unmeasurable.files == 0 ? PlainWords.measuringWords : "unknown") : "about \(ByteFormat.string(s.estimatedReclaimableBytes)) (estimate)",
             selectable: c.selectable && !selectionOff,
             selectionNote: c.selectable ? nil : blockedReason(w))
@@ -261,25 +252,5 @@ public struct CleanupPresentation: Equatable, Sendable {
         guard !out.isEmpty else { return "Not ready to remove" }
         let first = out.prefix(2).map { $0 }
         return ([first[0]] + first.dropFirst().map { $0.prefix(1).lowercased() + $0.dropFirst() }).joined(separator: ", ")
-    }
-
-    /// `mergeTarget` is the service's full name for the branch the worktree was checked against ("origin/main"),
-    /// the same text the Worktrees screen shows. Without one the label says only "not confirmed".
-    static func reasonLabel(_ r: CleanupReason, mergeTarget: String? = nil) -> String {
-        switch r {
-        case .recentlyActive: return "recently active"
-        case .idleBeyondThreshold: return "idle beyond threshold"
-        case .integrationConfirmed: return "integration confirmed"
-        case .integrationUnconfirmed:
-            return mergeTarget.map { "integration not confirmed against \($0)" } ?? "integration not confirmed"
-        case .integrationUnknown: return "integration unknown"
-        case .localData: return "local data"
-        case .commitsAtRisk: return "commits at risk"
-        case .activityUnknown: return "activity unknown"
-        case .busy: return "busy"
-        case .unavailable: return "unavailable"
-        case .newBranchAtOldCommit: return "new branch at an old commit"
-        case .protected: return "protected"
-        }
     }
 }

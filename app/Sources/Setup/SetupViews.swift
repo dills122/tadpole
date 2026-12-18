@@ -142,13 +142,7 @@ private struct StepList: View {
 
 private struct Loading: View {
     let text: String
-    var body: some View {
-        HStack(spacing: UISpacing.betweenRows) {
-            ProgressView().controlSize(.small)
-            Text(text).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
-        }
-        .accessibilityElement(children: .combine)
-    }
+    var body: some View { LoadingRow(text).accessibilityElement(children: .combine) }
 }
 
 // MARK: Screens

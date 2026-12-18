@@ -116,17 +116,17 @@ final class SetupWiringTests: XCTestCase {
         XCTAssertEqual(model.openSheets, [.finishUpdating])
     }
 
-    /// Check now in Settings reaches the same update client About's Check now reached: the one in the About source.
-    func testCheckNowAndTheSwitchInSettingsReachTheWiredUpdateClient() {
+    /// The switch in Settings reaches the update client wired in the About source. Check now moved to the sidebar footer
+    /// (owner decision 13, 2026-12-17, #909), so Settings asks the client for nothing else.
+    func testTheSwitchInSettingsReachesTheWiredUpdateClient() {
         let fake = CountingUpdater()
         let model = aboutModel(source: AboutSource(appVersion: "1", installedVersion: { nil }, opener: NoLinkOpener(), updater: fake))
         XCTAssertFalse(model.updates.dailyCheckOn, "off until the person turns it on")
         XCTAssertEqual(fake.checks, 0, "building the app checks nothing")
-        model.updates.checkNow()
-        XCTAssertEqual(fake.checks, 1)
         model.updates.setDailyCheck(true)
         XCTAssertEqual(fake.daily, [true])
-        XCTAssertFalse(model.anySheetOpen, "Check now opens no sheet of ours (#647: an update started from a sheet hung)")
+        XCTAssertEqual(fake.checks, 0, "the switch does not check by itself")
+        XCTAssertFalse(model.anySheetOpen, "the switch opens no sheet of ours (#647: an update started from a sheet hung)")
     }
 
     func testTheSettingsPageIsGivenTheUpdatesSectionAndTheHelpLinks() throws {

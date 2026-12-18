@@ -299,7 +299,6 @@ public struct UpdatePresentation: Equatable, Sendable {
             + "(~/.tadpole). Your shell files, login items, Git settings and repositories are not changed. The previous version is kept "
             + "so you can go back."
         public static let settingsLine = "Updates show at the bottom of the sidebar."
-        public static let menuBarValue = "Update available"
 
         public static func versionHelp(_ v: String) -> String { "Tadpole \(v)" }
         public static func checkedHelp(_ date: Date) -> String {

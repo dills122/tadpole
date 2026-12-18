@@ -1,6 +1,7 @@
 import XCTest
 import TadpoleClient
 import TadpoleCore
+import TadpoleTestSupport
 @testable import TadpoleWorktrees
 
 /// Issue #598: the inspector's values use the words of the table and its chips (docs/design/app-ui.md 4.4), and the

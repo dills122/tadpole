@@ -186,10 +186,7 @@ public struct RemoveWorktreeView: View {
             case .closed:
                 EmptyView()
             case .previewing:
-                HStack(spacing: UISpacing.betweenRows) {
-                    ProgressView().controlSize(.small)
-                    Text("Checking what is in this worktree…").font(UIType.font(.body)).foregroundStyle(UITextColor.content)
-                }
+                LoadingRow("Checking what is in this worktree…")
             case .reviewing(let review):
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     // Wraps in full: two long paths that differ only in the middle must not be cut there (swift audit A11).
@@ -212,10 +209,7 @@ public struct RemoveWorktreeView: View {
                 }
                 OtherChoicesBlock(choices: model.otherChoices)
             case .removing:
-                HStack(spacing: UISpacing.betweenRows) {
-                    ProgressView().controlSize(.small)
-                    Text("Removing…").font(UIType.font(.body)).foregroundStyle(UITextColor.content)
-                }
+                LoadingRow("Removing…")
             case .finished(let outcome):
                 OutcomeBlock(outcome: outcome)
                 if canEscalate {

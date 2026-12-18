@@ -5,7 +5,8 @@ import TadpoleClient
 import TadpoleUI
 @testable import TadpoleCleanup
 
-/// Rendered to an image with no screen permission; checks only that each phase draws.
+/// Rendered to an image with no screen permission; checks only that each phase draws (the page, and the sheet the
+/// window hosts over it for the review and the result).
 /// No screenshot comparison: the layout has not been looked at on a screen. [unverified]
 @MainActor
 final class CleanupViewRenderTests: XCTestCase {
@@ -25,8 +26,10 @@ final class CleanupViewRenderTests: XCTestCase {
         renders(CleanupView(model: m), "selected")
         await m.review()
         renders(CleanupView(model: m), "reviewing")
+        renders(CleanupSheetView(model: m), "reviewing sheet")
         await m.confirm()
         renders(CleanupView(model: m), "finished")
+        renders(CleanupSheetView(model: m), "finished sheet")
         let failing = CleanupModel(performer: try FakePerformer(candidates: .failure(ClientError.notConnected)))
         await failing.refresh()
         renders(CleanupView(model: failing), "load error")
