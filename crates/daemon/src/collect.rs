@@ -524,6 +524,7 @@ mod tests {
             common_dir,
             primary_path: main.to_path_buf(),
             volume: VolumeId(1),
+            volume_uuid: None,
             backend: BackendId::new("clone"),
             management: Management::Paused,
             availability: Availability::Available,

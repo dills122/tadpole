@@ -307,9 +307,10 @@ impl Reconciler {
     // ---- observation ------------------------------------------------------
 
     /// Observe one repository from its stored record and rows. Read-only on Git and disk.
-    fn plan(&self, repo: RepoRecord, rows: Vec<WorktreeRecord>) -> Plan {
+    fn plan(&self, mut repo: RepoRecord, rows: Vec<WorktreeRecord>) -> Plan {
         let row_ids = rows.iter().map(|w| w.id.as_str().to_owned()).collect();
-        let (availability, listing) = match repo_reach(&repo) {
+        let reach = repo_reach(&mut repo);
+        let (availability, listing) = match reach {
             Reach::Present => match self.list(&repo) {
                 Ok(l) => (Availability::Available, Ok(l)),
                 Err(why) => (Availability::Unknown, Err(why)),
@@ -351,6 +352,7 @@ impl Reconciler {
             common_dir: repo.common_dir.clone(),
             primary_path,
             volume: repo.volume,
+            volume_uuid: repo.volume_uuid,
             availability,
             worktrees: wfacts,
         };
@@ -509,7 +511,7 @@ impl Reconciler {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let remembered = lock(&self.seen_devices).get(path).copied();
                 let expected = remembered.unwrap_or(repo_volume.0);
-                match nearest_existing_dev(path) {
+                match nearest_existing(path).map(|(_, dev)| dev) {
                     Some(dev) if dev == expected => Presence::Missing,
                     // Another device and no memory of the path's own device: either an
                     // unmounted volume's leftover mount point or a mounted volume that is
@@ -717,13 +719,22 @@ enum Reach {
     VolumeOffline,
 }
 
-fn repo_reach(repo: &RepoRecord) -> Reach {
+fn repo_reach(repo: &mut RepoRecord) -> Reach {
     match fs::metadata(&repo.common_dir) {
-        Ok(_) => Reach::Present,
+        Ok(_) => {
+            if let Some((dev, uuid)) = crate::volume::probe(&repo.common_dir) {
+                if repo.volume_uuid.is_some_and(|known| known != uuid) {
+                    return Reach::VolumeOffline;
+                }
+                repo.volume = dev;
+                repo.volume_uuid = Some(uuid);
+            }
+            Reach::Present
+        }
         // Unreadable but there: let Git answer (it reports Unknown on failure).
         Err(e) if e.kind() != io::ErrorKind::NotFound => Reach::Present,
-        Err(_) => match nearest_existing_dev(&repo.common_dir) {
-            Some(dev) if dev == repo.volume.0 => Reach::Gone,
+        Err(_) => match nearest_existing(&repo.common_dir) {
+            Some((ancestor, dev)) if repo.on_volume(ancestor, dev) => Reach::Gone,
             _ => Reach::VolumeOffline,
         },
     }
@@ -751,11 +762,11 @@ fn parent_is_live(path: &Path) -> bool {
     mount_root || fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_some())
 }
 
-fn nearest_existing_dev(path: &Path) -> Option<u64> {
+fn nearest_existing(path: &Path) -> Option<(&Path, u64)> {
     let mut dir = path.parent();
     while let Some(d) = dir {
         match fs::metadata(d) {
-            Ok(meta) => return Some(meta.dev()),
+            Ok(meta) => return Some((d, meta.dev())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => dir = d.parent(),
             Err(_) => return None,
         }

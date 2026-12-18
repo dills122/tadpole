@@ -25,6 +25,7 @@ mod spool;
 mod test_child;
 #[cfg(test)]
 mod testsupport;
+mod volume;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -109,6 +110,9 @@ fn prepare(
     let prior_birth = install_epoch::db_birth(&config.database);
     let mut registry = registry::Registry::open(&config.database)
         .map_err(|e| format!("registry {}: {e}", config.database.display()))?;
+    registry
+        .refresh_volumes(crate::volume::probe)
+        .map_err(|e| format!("refresh registry volumes: {e}"))?;
     // The install date is set once, at the first start ever, and never changes (item
     // INSTALL-EPOCH). Failing to record it only means today's behavior, so it is not fatal.
     let now = std::time::SystemTime::now()

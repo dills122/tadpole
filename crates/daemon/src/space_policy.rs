@@ -11,7 +11,6 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use tadpole_core::types::VolumeId;
 
 /// How the stored setting reacts below a minimum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,14 +85,9 @@ impl Policy {
         !self.minimums.is_empty()
     }
 
-    pub fn minimum_for(&self, volume: VolumeId) -> Option<u64> {
-        self.minimums.get(&wire_id(volume)).copied()
+    pub fn minimum_for(&self, volume: &str) -> Option<u64> {
+        self.minimums.get(volume).copied()
     }
-}
-
-/// Same text the daemon puts on the wire (`vol_<hex>`); `repos.rs` keeps the original.
-fn wire_id(v: VolumeId) -> String {
-    format!("vol_{:x}", v.0)
 }
 
 #[cfg(test)]
@@ -102,8 +96,8 @@ mod tests {
     use serde_json::json;
 
     const MIB: u64 = 1024 * 1024;
-    const VOL: VolumeId = VolumeId(0x2a);
-    const OTHER: VolumeId = VolumeId(7);
+    const VOL: &str = "vol_2a";
+    const OTHER: &str = "vol_7";
 
     fn setting(mode: &str, mins: &[(&str, u64)]) -> Value {
         json!({
