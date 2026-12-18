@@ -24,6 +24,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use tadpole_conformance::fixtures::dated_git;
 use tadpole_conformance::oracle::snapshot;
 
 const REAL_GIT: &str = "/usr/bin/git";
@@ -141,25 +142,15 @@ impl World {
 
     /// A command with a scrubbed environment, a private HOME and no global Git config.
     fn cmd(&self, program: impl AsRef<OsStr>, cwd: &Path) -> Command {
-        let mut c = Command::new(program);
-        c.current_dir(cwd)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", self.root.p("home"))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_AUTHOR_NAME", "Alpha")
-            .env("GIT_AUTHOR_EMAIL", "alpha@example.invalid")
-            .env("GIT_COMMITTER_NAME", "Alpha")
-            .env("GIT_COMMITTER_EMAIL", "alpha@example.invalid")
-            .env("GIT_AUTHOR_DATE", "1767225600 +0000")
-            .env("GIT_COMMITTER_DATE", "1767225600 +0000")
-            .env("LC_ALL", "C")
-            .env("TZ", "UTC")
-            .env("TADPOLE_SOCKET", self.socket())
-            .stdin(Stdio::null());
+        let mut c = dated_git(
+            program,
+            cwd,
+            &self.root.p("home"),
+            "/usr/bin:/bin",
+            ("Alpha", "alpha@example.invalid"),
+            0,
+        );
+        c.env("TADPOLE_SOCKET", self.socket()).stdin(Stdio::null());
         c
     }
 

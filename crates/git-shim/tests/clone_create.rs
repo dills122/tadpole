@@ -15,6 +15,8 @@ mod test_child;
 #[path = "clone_create/harness.rs"]
 mod harness;
 
+pub mod common;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -35,55 +37,18 @@ use tadpole_core::types::{
 };
 use tempfile::TempDir;
 
-const REAL_GIT: &str = "/usr/bin/git";
-const SHIM: &str = env!("CARGO_BIN_EXE_git");
+use common::{alive, collect, Out, REAL_GIT, SHIM};
 
 // ---------------------------------------------------------------------------
 // Running Git and the shim
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, PartialEq, Eq, Clone)]
-struct Out {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-}
-
 fn base_command(program: &str, cwd: &Path, home: &Path) -> Command {
-    let mut cmd = Command::new(program);
-    cmd.current_dir(cwd)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", home)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", "true")
-        .env("GIT_PAGER", "cat")
-        .env("GIT_AUTHOR_NAME", "Shim Test")
-        .env("GIT_AUTHOR_EMAIL", "shim@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Shim Test")
-        .env("GIT_COMMITTER_EMAIL", "shim@example.invalid")
-        .env("GIT_AUTHOR_DATE", "1767225600 +0000")
-        .env("GIT_COMMITTER_DATE", "1767225600 +0000")
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        // A progress meter appears once a checkout outlasts this many seconds;
-        // it must not depend on machine load.
-        .env("GIT_PROGRESS_DELAY", "3600")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut cmd = common::command(program, cwd, home, "/usr/bin:/bin");
+    // A progress meter must not depend on machine load.
+    cmd.env("GIT_PAGER", "cat")
+        .env("GIT_PROGRESS_DELAY", "3600");
     cmd
-}
-
-fn collect(out: std::process::Output) -> Out {
-    Out {
-        code: out.status.code(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    }
 }
 
 /// One half of a twin: a root with `home/`, `repo/` and the shim's config.
@@ -108,20 +73,18 @@ impl Side {
             head: String::new(),
         };
         let repo = side.repo();
-        fs::create_dir_all(&repo).unwrap();
-        side.git(&["init", "-q", "-b", "main"]);
-        side.git(&["config", "commit.gpgsign", "false"]);
-        fs::write(repo.join("a.txt"), "one\n").unwrap();
-        fs::create_dir_all(repo.join("sub")).unwrap();
-        fs::write(repo.join("sub/b.txt"), "two\n").unwrap();
-        fs::write(repo.join("sub/big.bin"), vec![7u8; 300_000]).unwrap();
-        fs::write(repo.join("run.sh"), "#!/bin/sh\necho hi\n").unwrap();
-        fs::set_permissions(repo.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
-        symlink("a.txt", repo.join("link")).unwrap();
-        side.git(&["add", "."]);
-        side.git(&["commit", "-q", "-m", "first commit subject"]);
-        side.git(&["branch", "existing"]);
-        side.head = side.git(&["rev-parse", "HEAD"]).stdout.trim().to_string();
+        side.head = common::seed_repo(
+            &repo,
+            "first commit subject",
+            |args| side.git(args),
+            || {
+                fs::write(repo.join("sub/big.bin"), vec![7u8; 300_000]).unwrap();
+                fs::write(repo.join("run.sh"), "#!/bin/sh\necho hi\n").unwrap();
+                fs::set_permissions(repo.join("run.sh"), fs::Permissions::from_mode(0o755))
+                    .unwrap();
+                symlink("a.txt", repo.join("link")).unwrap();
+            },
+        );
         setup(&side);
         side
     }
@@ -345,6 +308,40 @@ impl Twin {
         (one(&self.shim, SHIM), one(&self.plain, REAL_GIT))
     }
 
+    #[track_caller]
+    fn assert_success(&self, cwd: &str, args: &[&str], env: &[(&str, &OsString)], label: &str) {
+        let (shim, plain) = self.run_both(cwd, args, env);
+        assert_eq!(
+            plain.code,
+            Some(0),
+            "{label}: plain Git must succeed: {plain:?}"
+        );
+        assert_eq!(
+            shim, plain,
+            "{label}: output and status must equal plain Git"
+        );
+    }
+
+    #[track_caller]
+    fn assert_parity(&self, cwd: &str, args: &[&str], env: &[(&str, &OsString)], label: &str) {
+        self.assert_success(cwd, args, env, label);
+        self.assert_same_state("wt", label);
+    }
+
+    #[track_caller]
+    fn assert_refused(&self, args: &[&str], label: &str) {
+        let (shim, plain) = self.run_both("repo", args, &[]);
+        assert_ne!(
+            plain.code,
+            Some(0),
+            "{label}: plain Git must refuse: {plain:?}"
+        );
+        assert_eq!(
+            shim, plain,
+            "{label}: message and status must equal plain Git"
+        );
+    }
+
     fn assert_same_state(&self, name: &str, label: &str) {
         let a = self.shim.snapshot(&self.shim.root.join(name));
         let b = self.plain.snapshot(&self.plain.root.join(name));
@@ -353,6 +350,31 @@ impl Twin {
             "{label}: repository or worktree state differs from plain Git"
         );
     }
+}
+
+const CODEX_ADD: &[&str] = &[
+    "-c",
+    "safe.bareRepository=explicit",
+    "-c",
+    "core.fsmonitor=false",
+    "worktree",
+    "add",
+    "--detach",
+    "../wt",
+    "{head}",
+];
+
+fn parity(twin: &Twin, cwd: &str, args: &[&str], vars: &[(&str, &str)]) {
+    let vars: Vec<_> = vars.iter().map(|(k, v)| (*k, OsString::from(v))).collect();
+    let env: Vec<_> = vars.iter().map(|(k, v)| (*k, v)).collect();
+    twin.assert_parity(cwd, args, &env, &args.join(" "));
+}
+
+fn replay(cwd: &str, args: &[&str], vars: &[(&str, &str)]) -> Twin {
+    let twin = Twin::new();
+    twin.enable();
+    parity(&twin, cwd, args, vars);
+    twin
 }
 
 fn assert_managed(side: &Side, name: &str, label: &str) {
@@ -413,9 +435,7 @@ fn supported_forms_in_an_enabled_repository_are_created_by_clones_and_equal_plai
         (
             "-C and a relative path",
             ".",
-            &[
-                "-C", "repo", "worktree", "add", "-b", "feat", "../wt", "{head}",
-            ],
+            &common::orchestrator_add("repo", "feat", "../wt", "{head}"),
         ),
         (
             "start point typed as HEAD",
@@ -427,21 +447,7 @@ fn supported_forms_in_an_enabled_repository_are_created_by_clones_and_equal_plai
             "repo",
             &["worktree", "add", "-b", "feat", "../wt", "existing"],
         ),
-        (
-            "launcher -c overrides",
-            "repo",
-            &[
-                "-c",
-                "safe.bareRepository=explicit",
-                "-c",
-                "core.fsmonitor=false",
-                "worktree",
-                "add",
-                "--detach",
-                "../wt",
-                "{head}",
-            ],
-        ),
+        ("launcher -c overrides", "repo", CODEX_ADD),
         (
             "options after the positionals",
             "repo",
@@ -454,19 +460,7 @@ fn supported_forms_in_an_enabled_repository_are_created_by_clones_and_equal_plai
         ),
     ];
     for (label, cwd, args) in cases {
-        let twin = Twin::new();
-        twin.enable();
-        let (shim, plain) = twin.run_both(cwd, args, &[]);
-        assert_eq!(
-            plain.code,
-            Some(0),
-            "{label}: plain Git must succeed: {plain:?}"
-        );
-        assert_eq!(
-            shim, plain,
-            "{label}: output and status must equal plain Git"
-        );
-        twin.assert_same_state("wt", label);
+        let twin = replay(cwd, args, &[]);
         assert_managed(&twin.shim, "wt", label);
         assert_ne!(
             twin.plain.coverage(&twin.plain.root.join("wt")).ok(),
@@ -565,16 +559,7 @@ fn requests_plain_git_refuses_get_plain_gits_message_and_status_and_leave_nothin
         twin.enable();
         prep(&twin.shim);
         prep(&twin.plain);
-        let (shim, plain) = twin.run_both("repo", args, &[]);
-        assert_ne!(
-            plain.code,
-            Some(0),
-            "{label}: plain Git must refuse: {plain:?}"
-        );
-        assert_eq!(
-            shim, plain,
-            "{label}: message and status must equal plain Git"
-        );
+        twin.assert_refused(args, label);
         twin.assert_same_state("wt", label);
         assert_not_ours(&twin.shim, "wt", label);
     }
@@ -613,10 +598,7 @@ fn only_the_enabled_marker_turns_the_clone_path_on() {
         if let Some(c) = content {
             twin.shim.write_marker(c);
         }
-        let (shim, plain) = twin.run_both("repo", &args, &[]);
-        assert_eq!(plain.code, Some(0), "{label}");
-        assert_eq!(shim, plain, "{label}: must be plain Git's output");
-        twin.assert_same_state("wt", label);
+        twin.assert_parity("repo", &args, &[], label);
         assert_not_ours(&twin.shim, "wt", label);
     }
 }
@@ -645,9 +627,7 @@ fn a_marker_that_is_not_a_plain_readable_file_means_off() {
     for (label, make) in cases {
         let twin = Twin::new();
         make(&twin.shim);
-        let (shim, plain) = twin.run_both("repo", &args, &[]);
-        assert_eq!(plain.code, Some(0), "{label}");
-        assert_eq!(shim, plain, "{label}");
+        twin.assert_success("repo", &args, &[], label);
         assert_not_ours(&twin.shim, "wt", label);
     }
 }
@@ -703,10 +683,7 @@ fn a_delegated_request_runs_plain_git_with_the_original_arguments() {
             head,
         ];
         let args: Vec<&str> = args_owned.iter().map(String::as_str).collect();
-        let (shim, plain) = twin.run_both("repo", &args, &[]);
-        assert_eq!(plain.code, Some(0), "{label}: {plain:?}");
-        assert_eq!(shim, plain, "{label}");
-        twin.assert_same_state("wt", label);
+        twin.assert_parity("repo", &args, &[], label);
         assert_not_ours(&twin.shim, "wt", label);
     }
 }
@@ -736,9 +713,7 @@ fn a_linked_add_preserves_the_callers_persistent_hooks_setting() {
         // choose the worktree config to copy after the command override expires.
         let mut args = prefix.to_vec();
         args.extend(["worktree", "add", "--detach", "../wt", "{head}"]);
-        let (shim, plain) = twin.run_both("first", &args, &[]);
-        assert_eq!(plain.code, Some(0), "{plain:?}");
-        assert_eq!(shim, plain);
+        twin.assert_success("first", &args, &[], "linked worktree config");
         for side in [&twin.plain, &twin.shim] {
             assert!(!side.root.join("ran").exists(), "main worktree hook ran");
             let path = side.git_in(&side.root.join("wt"), &["config", "core.hooksPath"]);
@@ -776,7 +751,7 @@ fn a_linked_add_delegates_when_only_main_sees_a_configured_hook() {
         let linked = side.run(REAL_GIT, &side.root.join("first"), &query, &[]);
         assert_eq!(linked.code, Some(1), "{linked:?}");
     }
-    let (shim, plain) = twin.run_both(
+    twin.assert_success(
         "first",
         &[
             "-c",
@@ -790,9 +765,8 @@ fn a_linked_add_delegates_when_only_main_sees_a_configured_hook() {
             "{head}",
         ],
         &[],
+        "main-only configured hook",
     );
-    assert_eq!(plain.code, Some(0), "{plain:?}");
-    assert_eq!(shim, plain);
     for side in [&twin.plain, &twin.shim] {
         assert!(!side.root.join("ran").exists(), "main-only hook ran");
     }
@@ -821,25 +795,12 @@ fn a_hooks_path_of_dev_null_disables_hooks_and_keeps_the_worktree_managed() {
         });
         twin.enable();
         let env: Vec<_> = vars.iter().map(|(k, v)| (k.as_str(), v)).collect();
-        let (shim, plain) = twin.run_both(
+        twin.assert_success(
             "repo",
-            &[
-                "-c",
-                "safe.bareRepository=explicit",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.fsmonitor=false",
-                "worktree",
-                "add",
-                "--detach",
-                "../wt",
-                "{head}",
-            ],
+            &common::codex_disabled_hooks("../wt"),
             &env,
+            "hooksPath=/dev/null",
         );
-        assert_eq!(plain.code, Some(0), "{plain:?}");
-        assert_eq!(shim, plain);
         for side in [&twin.plain, &twin.shim] {
             assert!(!side.root.join("ran").exists(), "a disabled hook ran");
         }
@@ -1435,17 +1396,8 @@ fn calls(side: &Side) -> Vec<(i32, String)> {
         .collect()
 }
 
-fn alive(pid: i32) -> bool {
-    // SAFETY: signal 0 only tests for existence.
-    unsafe { libc::kill(pid, 0) == 0 }
-}
-
-fn wait_for(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < limit, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+fn wait_for(what: &str, limit: Duration, done: impl FnMut() -> bool) {
+    common::wait_for(what, limit, Duration::from_millis(20), done);
 }
 
 fn wait_exit_within(child: &mut std::process::Child, limit: Duration) -> Option<ExitStatus> {
@@ -2071,19 +2023,7 @@ fn forms_without_a_commit_are_created_by_clones_and_equal_plain_git() {
         ),
     ];
     for (label, cwd, args, branch) in cases {
-        let twin = Twin::new();
-        twin.enable();
-        let (shim, plain) = twin.run_both(cwd, args, &[]);
-        assert_eq!(
-            plain.code,
-            Some(0),
-            "{label}: plain Git must succeed: {plain:?}"
-        );
-        assert_eq!(
-            shim, plain,
-            "{label}: output and status must equal plain Git"
-        );
-        twin.assert_same_state("wt", label);
+        let twin = replay(cwd, args, &[]);
         assert_managed(&twin.shim, "wt", label);
         if let Some(b) = branch {
             let head = twin
@@ -2105,10 +2045,7 @@ fn a_commit_less_form_on_a_detached_head_equals_plain_git() {
             s.git(&["checkout", "-q", "--detach"]);
         });
         twin.enable();
-        let (shim, plain) = twin.run_both("repo", args, &[]);
-        assert_eq!(plain.code, Some(0), "{args:?}: {plain:?}");
-        assert_eq!(shim, plain, "{args:?}");
-        twin.assert_same_state("wt", &format!("{args:?}"));
+        twin.assert_parity("repo", args, &[], &format!("{args:?}"));
         assert_managed(&twin.shim, "wt", &format!("{args:?}"));
     }
 }
@@ -2619,14 +2556,12 @@ fn a_bare_repository_with_an_enabled_marker_is_declined_as_bare() {
         s.git(&["config", "core.bare", "true"]);
     });
     twin.enable();
-    let (shim, plain) = twin.run_both(
+    twin.assert_parity(
         "repo",
         &["worktree", "add", "--detach", "{root}/wt", "{head}"],
         &[],
+        "bare",
     );
-    assert_eq!(plain.code, Some(0), "{plain:?}");
-    assert_eq!(shim, plain);
-    twin.assert_same_state("wt", "bare");
     assert_not_ours(&twin.shim, "wt", "bare");
     let events = twin.shim.spool();
     assert_eq!(events.len(), 1, "{events:?}");
@@ -2696,11 +2631,12 @@ fn an_unwritable_spool_never_changes_git_or_fails_it() {
         let twin = Twin::new();
         twin.enable();
         prep(&twin.shim);
-        let (shim, plain) =
-            twin.run_both("repo", &["worktree", "add", "-b", "feat", "{root}/wt"], &[]);
-        assert_eq!(plain.code, Some(0));
-        assert_eq!(shim, plain, "{label}");
-        twin.assert_same_state("wt", label);
+        twin.assert_parity(
+            "repo",
+            &["worktree", "add", "-b", "feat", "{root}/wt"],
+            &[],
+            label,
+        );
         assert_managed(&twin.shim, "wt", label);
         if *label == "spool is a symlink" {
             assert!(
@@ -2862,13 +2798,7 @@ fn an_implicit_head_that_sets_up_tracking_equals_plain_git() {
         ] {
             let twin = Twin::new();
             twin.enable();
-            let (shim, plain) = twin.run_both("repo", &args, &[]);
-            assert_eq!(plain.code, Some(0), "{args:?}: {plain:?}");
-            assert_eq!(
-                shim, plain,
-                "{args:?}: words and status must equal plain Git"
-            );
-            twin.assert_same_state("wt", &format!("{args:?}"));
+            twin.assert_parity("repo", &args, &[], &format!("{args:?}"));
             assert_eq!(
                 twin.shim.branch_config(),
                 twin.plain.branch_config(),
@@ -3003,16 +2933,7 @@ fn remote_case(
         setup(s);
     });
     twin.enable();
-    let (shim, plain) = twin.run_both(cwd, args, &[]);
-    assert_eq!(
-        plain.code,
-        Some(0),
-        "{label}: plain Git must succeed: {plain:?}"
-    );
-    assert_eq!(
-        shim, plain,
-        "{label}: output and status must equal plain Git"
-    );
+    twin.assert_success(cwd, args, &[], label);
     let a = twin.shim.deep(&twin.shim.root.join("wt"), Some(branch));
     let b = twin.plain.deep(&twin.plain.root.join("wt"), Some(branch));
     // No exemption: the reflogs equal plain Git's too (issue #164).
@@ -3284,9 +3205,7 @@ fn the_tracking_form_refusals_are_plain_gits() {
             prep(s);
         });
         twin.enable();
-        let (shim, plain) = twin.run_both("repo", args, &[]);
-        assert_ne!(plain.code, Some(0), "{label}: plain Git refuses: {plain:?}");
-        assert_eq!(shim, plain, "{label}");
+        twin.assert_refused(args, label);
         assert_eq!(
             twin.shim
                 .norm(&twin.shim.git(&["worktree", "list", "--porcelain"]).stdout),
@@ -3450,9 +3369,7 @@ fn a_post_checkout_hook_run_from_a_subdirectory_gets_gits_prefix() {
     ];
     for (i, (cwd, args)) in cases.iter().enumerate() {
         let name = format!("wt{}", i + 1);
-        let (shim, plain) = twin.run_both(cwd, args, &[]);
-        assert_eq!(plain.code, Some(0), "{plain:?}");
-        assert_eq!(shim, plain, "{cwd} {args:?}");
+        twin.assert_success(cwd, args, &[], &format!("{cwd} {args:?}"));
         assert_managed(&twin.shim, &name, "post-checkout from a subdirectory");
         let (a, b) = (
             env_without_shim_vars(&twin.shim),
@@ -3614,9 +3531,7 @@ fn the_hook_is_resolved_like_git_from_the_invoking_directory() {
         twin.enable();
         let mut args: Vec<&str> = lead.to_vec();
         args.extend(["worktree", "add", "--detach", "{root}/wt", "{head}"]);
-        let (shim, plain) = twin.run_both(cwd, &args, &[]);
-        assert_eq!(plain.code, Some(0), "{label}: {plain:?}");
-        assert_eq!(shim, plain, "{label}");
+        twin.assert_success(cwd, &args, &[], label);
         assert_eq!(
             read(&twin.shim, "ran"),
             read(&twin.plain, "ran"),
@@ -4112,26 +4027,6 @@ fn track_where_it_changes_what_git_does_is_plain_gits() {
 // (upstream or none), `HEAD` and its reflog, the worktree and the output.
 // ---------------------------------------------------------------------------
 
-/// The Claude Code CLI's exact invocation, with `{name}` for the branch.
-fn claude_shape(name: &str) -> Vec<String> {
-    [
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "checkout.workers=10",
-        "worktree",
-        "add",
-        "--no-track",
-        "-B",
-        name,
-        "{root}/wt",
-        "HEAD^{commit}",
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect()
-}
-
 /// (label, arguments, branch to compare, setup of both sides)
 type RemoteCase<'a> = (&'a str, &'a [&'a str], &'a str, &'a dyn Fn(&Side));
 
@@ -4149,8 +4044,7 @@ fn with_second_commit(s: &Side) {
 #[test]
 fn claude_code_and_vscode_shapes_are_created_by_clones_and_equal_plain_git() {
     let none: &dyn Fn(&Side) = &|_| {};
-    let claude = claude_shape("worktree-probe");
-    let claude: Vec<&str> = claude.iter().map(String::as_str).collect();
+    let claude = common::claude_shape("worktree-probe", "{root}/wt");
     let cases: &[RemoteCase] = &[
         (
             "Claude Code CLI, new branch",
@@ -4285,8 +4179,7 @@ fn claude_code_and_vscode_shapes_are_created_by_clones_and_equal_plain_git() {
 
 #[test]
 fn reset_and_no_track_cases_plain_git_words_differently_are_left_to_it() {
-    let claude = claude_shape("dup");
-    let claude: Vec<&str> = claude.iter().map(String::as_str).collect();
+    let claude = common::claude_shape("dup", "{root}/wt");
     // Plain Git succeeds in every one; the shim must pass through.
     let cases: &[RemoteCase] = &[
         (
@@ -4340,22 +4233,20 @@ fn reset_and_no_track_cases_plain_git_words_differently_are_left_to_it() {
 #[test]
 fn reset_and_no_track_requests_plain_git_refuses_get_its_answer_and_leave_nothing() {
     type Prep = &'static dyn Fn(&Side);
-    let claude = claude_shape("taken");
-    let claude: Vec<&str> = claude.iter().map(String::as_str).collect();
-    let main = claude_shape("main");
-    let main: Vec<&str> = main.iter().map(String::as_str).collect();
+    let claude = common::claude_shape("taken", "{root}/wt");
+    let main = common::claude_shape("main", "{root}/wt");
     let cases: Vec<(&str, Prep, Vec<&str>)> = vec![
         (
             "-B of the branch the main worktree has checked out",
             &|_| {},
-            main.clone(),
+            main.to_vec(),
         ),
         (
             "-B of a branch a linked worktree has checked out",
             &|s| {
                 s.git(&["worktree", "add", "-q", "-b", "taken", "../other", "HEAD"]);
             },
-            claude.clone(),
+            claude.to_vec(),
         ),
         (
             "-B at a tree, not a commit",
@@ -4399,16 +4290,7 @@ fn reset_and_no_track_requests_plain_git_refuses_get_its_answer_and_leave_nothin
         twin.enable();
         prep(&twin.shim);
         prep(&twin.plain);
-        let (shim, plain) = twin.run_both("repo", args, &[]);
-        assert_ne!(
-            plain.code,
-            Some(0),
-            "{label}: plain Git must refuse: {plain:?}"
-        );
-        assert_eq!(
-            shim, plain,
-            "{label}: message and status must equal plain Git"
-        );
+        twin.assert_refused(args, label);
         twin.assert_same_state("wt", label);
         for b in ["main", "taken"] {
             assert_eq!(

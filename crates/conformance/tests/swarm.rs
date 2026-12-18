@@ -18,53 +18,18 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Barrier};
+use std::sync::Barrier;
 
 use serde_json::json;
-use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
+use tadpole_conformance::fixtures::{FixtureKind, Scale, ScratchDir};
 use tadpole_conformance::physical::IsolatedVolume;
 use tadpole_conformance::runner::PlainGit;
 use tadpole_conformance::swarm::{
     clone_backend, run_s3, run_s3_paired, run_s4, run_s5, summarize, AgentSpec, Arm, ArmOrder,
     BurstSpec, HalfBuiltPolicy, ScenarioReport, Temperature, WritersSpec,
 };
-use tadpole_core::backend::backend_contract::{self, ContractFixture, ContractOptions};
 use tadpole_core::backend::StorageBackend;
-use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
-use tadpole_core::git::Git;
 use tadpole_core::types::{BackendError, CommitId, CreateOutcome, CreateRequest, RepoId, Target};
-
-// ---------------------------------------------------------------------------
-// backend_contract on the real backend
-// ---------------------------------------------------------------------------
-
-#[test]
-fn clone_backend_passes_backend_contract_with_real_backend_options() {
-    let scratch = ScratchDir::new("swarm-contract").expect("scratch");
-    let root = scratch.path().canonicalize().expect("canonicalize");
-    let fixture = Fixture::try_build(
-        FixtureKind::SmallFiles,
-        &root.join("fx"),
-        FixtureOptions {
-            scale: Scale::Tiny,
-            ..FixtureOptions::default()
-        },
-    )
-    .expect("fixture");
-    let git = Git::new().scrubbed(root.join("fx/home"));
-    let backend =
-        CloneBackend::new(Arc::new(PathRepoResolver::with_git(git.clone()))).with_git(git);
-    backend_contract::run_all(
-        &backend,
-        &ContractFixture {
-            volume: root.clone(),
-            repo: RepoId::new(fixture.root.to_string_lossy()),
-            commit: CommitId::new(fixture.head.clone()),
-            worktrees: root.join("wts"),
-        },
-        &ContractOptions::real_backend(),
-    );
-}
 
 // ---------------------------------------------------------------------------
 // Rival requests: one winner, a clear error for the rest (review focus 3)

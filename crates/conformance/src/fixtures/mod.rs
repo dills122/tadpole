@@ -25,6 +25,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use git::Git;
+pub use git::{dated_git, pinned_git};
 pub use scratch::ScratchDir;
 
 /// Seed used by [`Fixture::build`].

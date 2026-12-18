@@ -3,25 +3,7 @@
 use super::*;
 
 const DETACHED: &[&str] = &["worktree", "add", "--detach", "../wt", "{head}"];
-const AO: &[&str] = &[
-    "-C", "repo", "worktree", "add", "-b", "task", "../wt", "existing",
-];
-
-fn parity(twin: &Twin, cwd: &str, args: &[&str], vars: &[(&str, &str)]) {
-    let vars: Vec<_> = vars.iter().map(|(k, v)| (*k, OsString::from(v))).collect();
-    let env: Vec<_> = vars.iter().map(|(k, v)| (*k, v)).collect();
-    let (shim, plain) = twin.run_both(cwd, args, &env);
-    assert_eq!(plain.code, Some(0), "{args:?}: {plain:?}");
-    assert_eq!(shim, plain, "{args:?}");
-    twin.assert_same_state("wt", &args.join(" "));
-}
-
-fn replay(cwd: &str, args: &[&str], vars: &[(&str, &str)]) -> Twin {
-    let twin = Twin::new();
-    twin.enable();
-    parity(&twin, cwd, args, vars);
-    twin
-}
+const AO: &[&str] = &common::orchestrator_add("repo", "task", "../wt", "existing");
 
 // Active expected failures: pin the exact reason and absence of ownership.
 // A different miss (including never reaching the shim) must fail CI.
@@ -43,17 +25,6 @@ const CODEX_CONFIG: [(&str, &str); 5] = [
     ("GIT_CONFIG_VALUE_0", ""),
     ("GIT_CONFIG_KEY_1", "http.https://host.invalid.extraHeader"),
     ("GIT_CONFIG_VALUE_1", "X-Fixture: synthetic"),
-];
-const CODEX_ADD: &[&str] = &[
-    "-c",
-    "safe.bareRepository=explicit",
-    "-c",
-    "core.fsmonitor=false",
-    "worktree",
-    "add",
-    "--detach",
-    "../wt",
-    "{head}",
 ];
 
 #[test]
@@ -312,19 +283,7 @@ fn launcher_add_forms() {
     // Only Claude CLI was observed. Desktop and custom hooks are unverified.
     let twin = replay(
         "repo",
-        &[
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "checkout.workers=10",
-            "worktree",
-            "add",
-            "--no-track",
-            "-B",
-            "worktree-probe",
-            "../wt",
-            "HEAD^{commit}",
-        ],
+        &common::claude_shape("worktree-probe", "../wt"),
         &[],
     );
     assert_managed(&twin.shim, "wt", "Claude CLI #896");

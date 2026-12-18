@@ -52,15 +52,12 @@ use tadpole_core::clone::post_checkout::{self, run as run_hook, HookLookup, Hook
 use tadpole_core::types::{CommitId, CreateRequest, RepoId, Target, ViewHandle};
 
 use crate::clone_arm::{AddResult, CloneArm, Decided};
-use crate::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
+use crate::fixtures::{dated_git, Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
 use crate::oracle::{self, Snapshot};
 use crate::physical;
 use crate::runner::{PlainGit, Side, StepOutcome};
 use tadpole_core::backend::StorageBackend;
 
-/// 2026-01-01T00:00:00Z, the fixture clock origin. Step `n` runs at
-/// `BASE_EPOCH + 60 * (tick base + n)`.
-const BASE_EPOCH: u64 = 1_767_225_600;
 const SETUP_TICK_BASE: u64 = 1_000;
 const ADD_TICK: u64 = 2_000;
 const STEP_TICK_BASE: u64 = 10_000;
@@ -1760,34 +1757,22 @@ fn sharing_of(case: &ParityCase, arm: &Arm) -> Option<Sharing> {
 /// Ordinary Git with a clean environment: no user or system config, fixed
 /// identity, and a clock fixed per `tick` so equal work gives equal ids.
 fn run_git(cwd: &Path, home: &Path, tick: u64, args: &[String]) -> Result<Output, String> {
-    let stamp = format!("{} +0000", BASE_EPOCH + 60 * tick);
-    let mut command = Command::new("git");
-    command
-        .current_dir(cwd)
-        .args(args)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", home)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", "true")
-        .env("GIT_PAGER", "cat")
-        .env("GIT_AUTHOR_NAME", "Tadpole Runner")
-        .env("GIT_AUTHOR_EMAIL", "runner@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Tadpole Runner")
-        .env("GIT_COMMITTER_EMAIL", "runner@example.invalid")
-        .env("GIT_AUTHOR_DATE", &stamp)
-        .env("GIT_COMMITTER_DATE", &stamp)
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        // A checkout that outlasts this prints a progress meter on stderr;
-        // whether an arm crosses that line depends on machine load.
-        .env("GIT_PROGRESS_DELAY", "3600");
-    let out = command
-        .output()
-        .map_err(|e| format!("spawn git {}: {e}", args.first().map_or("", String::as_str)))?;
+    let out = dated_git(
+        "git",
+        cwd,
+        home,
+        std::env::var_os("PATH").unwrap_or_default(),
+        ("Tadpole Runner", "runner@example.invalid"),
+        tick,
+    )
+    .args(args)
+    .env("GIT_EDITOR", "true")
+    .env("GIT_PAGER", "cat")
+    // A checkout that outlasts this prints a progress meter on stderr;
+    // whether an arm crosses that line depends on machine load.
+    .env("GIT_PROGRESS_DELAY", "3600")
+    .output()
+    .map_err(|e| format!("spawn git {}: {e}", args.first().map_or("", String::as_str)))?;
     Ok(Output {
         code: out.status.code(),
         stdout: out.stdout,

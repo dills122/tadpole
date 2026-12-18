@@ -49,7 +49,6 @@ use std::io::Write as _;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex};
 use std::time::{Duration, Instant};
@@ -64,14 +63,11 @@ use tadpole_core::types::{
     ViewHandle,
 };
 
-use crate::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale};
+use crate::fixtures::{dated_git, Fixture, FixtureKind, FixtureOptions, Scale};
 use crate::oracle::{self, Snapshot};
 use crate::physical::{self, IsolatedVolume};
 use crate::runner::{PlainGit, Step};
 
-/// 2026-01-01T00:00:00Z. A step at tick `n` runs at `BASE_EPOCH + 60 * n`, so
-/// equal work gives equal commit ids in both arms.
-const BASE_EPOCH: u64 = 1_767_225_600;
 const S4_TICK_BASE: u64 = 30_000;
 
 // ---------------------------------------------------------------------------
@@ -664,35 +660,25 @@ impl GitEnv {
         args: &[&str],
         optional_locks: bool,
     ) -> Result<Out, String> {
-        let stamp = format!("{} +0000", BASE_EPOCH + 60 * tick);
-        let out = Command::new("git")
-            .current_dir(cwd)
-            .args(args)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", &self.home)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_EDITOR", "true")
-            .env("GIT_PAGER", "cat")
-            .env("GIT_AUTHOR_NAME", "Tadpole Swarm")
-            .env("GIT_AUTHOR_EMAIL", "swarm@example.invalid")
-            .env("GIT_COMMITTER_NAME", "Tadpole Swarm")
-            .env("GIT_COMMITTER_EMAIL", "swarm@example.invalid")
-            .env("GIT_AUTHOR_DATE", &stamp)
-            .env("GIT_COMMITTER_DATE", &stamp)
-            .env("GIT_PROGRESS_DELAY", "3600")
-            .env("LC_ALL", "C")
-            .env("TZ", "UTC")
-            .envs(if optional_locks {
-                None
-            } else {
-                Some(("GIT_OPTIONAL_LOCKS", "0"))
-            })
-            .output()
-            .map_err(|e| format!("spawn git {}: {e}", args.first().copied().unwrap_or("")))?;
+        let out = dated_git(
+            "git",
+            cwd,
+            &self.home,
+            std::env::var_os("PATH").unwrap_or_default(),
+            ("Tadpole Swarm", "swarm@example.invalid"),
+            tick,
+        )
+        .args(args)
+        .env("GIT_EDITOR", "true")
+        .env("GIT_PAGER", "cat")
+        .env("GIT_PROGRESS_DELAY", "3600")
+        .envs(if optional_locks {
+            None
+        } else {
+            Some(("GIT_OPTIONAL_LOCKS", "0"))
+        })
+        .output()
+        .map_err(|e| format!("spawn git {}: {e}", args.first().copied().unwrap_or("")))?;
         Ok(Out {
             code: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),

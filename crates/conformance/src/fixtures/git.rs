@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,6 +10,51 @@ use super::FixtureError;
 const BASE_EPOCH: u64 = 1_767_225_600;
 pub(crate) const IDENTITY_NAME: &str = "Tadpole Fixture";
 pub(crate) const IDENTITY_EMAIL: &str = "fixture@example.invalid";
+
+/// Start a fixture command with no inherited environment or user Git config.
+/// Some probes deliberately use Git's own clock and locale. Use [`dated_git`]
+/// when the two sides need identical commits.
+pub fn pinned_git(
+    program: impl AsRef<OsStr>,
+    cwd: &Path,
+    home: &Path,
+    path: impl AsRef<OsStr>,
+    (name, email): (&str, &str),
+) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(cwd)
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", name)
+        .env("GIT_AUTHOR_EMAIL", email)
+        .env("GIT_COMMITTER_NAME", name)
+        .env("GIT_COMMITTER_EMAIL", email);
+    cmd
+}
+
+/// A noninteractive [`pinned_git`] command in the C locale, with author and
+/// committer dates set to `tick` minutes after 2026-01-01T00:00:00Z.
+pub fn dated_git(
+    program: impl AsRef<OsStr>,
+    cwd: &Path,
+    home: &Path,
+    path: impl AsRef<OsStr>,
+    identity: (&str, &str),
+    tick: u64,
+) -> Command {
+    let stamp = format!("{} +0000", BASE_EPOCH + 60 * tick);
+    let mut cmd = pinned_git(program, cwd, home, path, identity);
+    cmd.env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_AUTHOR_DATE", &stamp)
+        .env("GIT_COMMITTER_DATE", &stamp)
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC");
+    cmd
+}
 
 /// Runs the Git CLI with a clean environment: temporary HOME inside the
 /// fixture directory, global and system config disabled, fixed identity and a
@@ -35,25 +80,15 @@ impl Git {
     }
 
     fn command(&self, cwd: &Path) -> Command {
-        let stamp = format!("{} +0000", BASE_EPOCH + 60 * self.tick());
-        let mut c = Command::new("git");
-        c.current_dir(cwd)
-            .env_clear()
-            .env("PATH", &self.path)
-            .env("HOME", &self.home)
-            .env("XDG_CONFIG_HOME", self.home.join(".config"))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_AUTHOR_NAME", IDENTITY_NAME)
-            .env("GIT_AUTHOR_EMAIL", IDENTITY_EMAIL)
-            .env("GIT_COMMITTER_NAME", IDENTITY_NAME)
-            .env("GIT_COMMITTER_EMAIL", IDENTITY_EMAIL)
-            .env("GIT_AUTHOR_DATE", &stamp)
-            .env("GIT_COMMITTER_DATE", &stamp)
-            .env("LC_ALL", "C")
-            .env("TZ", "UTC");
+        let mut c = dated_git(
+            "git",
+            cwd,
+            &self.home,
+            &self.path,
+            (IDENTITY_NAME, IDENTITY_EMAIL),
+            self.tick(),
+        );
+        c.env("XDG_CONFIG_HOME", self.home.join(".config"));
         c
     }
 

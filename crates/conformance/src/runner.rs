@@ -31,7 +31,6 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 use serde::Deserialize;
 use tadpole_core::backend::{JournalReader, StorageBackend};
@@ -41,12 +40,9 @@ use tadpole_core::types::{
     ReshareOutcome, SkipReason, Support, Target, Unmeasurable, ViewHandle, ViewReport, VolumeId,
 };
 
-use crate::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
+use crate::fixtures::{dated_git, Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
 use crate::oracle::{self, Snapshot};
 
-/// 2026-01-01T00:00:00Z, the fixture clock origin. Step `n` runs at
-/// `BASE_EPOCH + 60 * (STEP_TICK_BASE + n)`.
-const BASE_EPOCH: u64 = 1_767_225_600;
 const STEP_TICK_BASE: u64 = 10_000;
 
 // ---------------------------------------------------------------------------
@@ -750,29 +746,19 @@ fn run_git(
     tick: u64,
     args: &[String],
 ) -> Result<RunOutput, String> {
-    let stamp = format!("{} +0000", BASE_EPOCH + 60 * tick);
     let exe: &OsStr = program.map_or(OsStr::new("git"), |p| p.path.as_os_str());
-    let mut command = Command::new(exe);
+    let mut command = dated_git(
+        exe,
+        cwd,
+        home,
+        std::env::var_os("PATH").unwrap_or_default(),
+        ("Tadpole Runner", "runner@example.invalid"),
+        tick,
+    );
     command
-        .current_dir(cwd)
         .args(args)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", home)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
-        .env("GIT_PAGER", "cat")
-        .env("GIT_AUTHOR_NAME", "Tadpole Runner")
-        .env("GIT_AUTHOR_EMAIL", "runner@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Tadpole Runner")
-        .env("GIT_COMMITTER_EMAIL", "runner@example.invalid")
-        .env("GIT_AUTHOR_DATE", &stamp)
-        .env("GIT_COMMITTER_DATE", &stamp)
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC");
+        .env("GIT_PAGER", "cat");
     if let Some(program) = program {
         command.envs(program.env.iter().map(|(k, v)| (k, v)));
     }

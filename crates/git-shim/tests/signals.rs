@@ -12,6 +12,8 @@
 //! can be sent while any chosen Git child is running. Everything happens in
 //! disposable temp directories with a scrubbed environment.
 
+pub mod common;
+
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -36,8 +38,8 @@ use tadpole_git_shim::parse::{AddTarget, WorktreeAdd};
 use tadpole_git_shim::signals::CancelToken;
 use tempfile::TempDir;
 
-const REAL_GIT: &str = "/usr/bin/git";
-const SHIM: &str = env!("CARGO_BIN_EXE_git");
+use common::{alive, REAL_GIT, SHIM};
+use tadpole_conformance::fixtures::pinned_git;
 const CHILD_ENV: &str = "TREEPOOL_E22_CHILD";
 
 // ---------------------------------------------------------------------------
@@ -143,23 +145,19 @@ fn child_probe() {
 // ---------------------------------------------------------------------------
 
 fn raw(home: &Path, cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new(REAL_GIT)
-        .current_dir(cwd)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", home)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-        .env("LC_ALL", "C")
-        .args(args)
-        .output()
-        .expect("spawn git");
+    let out = pinned_git(
+        REAL_GIT,
+        cwd,
+        home,
+        "/usr/bin:/bin",
+        ("Test", "test@example.invalid"),
+    )
+    .env("GIT_CONFIG_SYSTEM", "/dev/null")
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("LC_ALL", "C")
+    .args(args)
+    .output()
+    .expect("spawn git");
     assert!(
         out.status.success(),
         "git {args:?} failed: {}",
@@ -391,17 +389,8 @@ impl Drop for Fx {
     }
 }
 
-fn alive(pid: i32) -> bool {
-    // Signal 0 only checks existence; a zombie counts as alive.
-    unsafe { libc::kill(pid, 0) == 0 }
-}
-
-fn wait_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
-    let end = Instant::now() + limit;
-    while !done() {
-        assert!(Instant::now() < end, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+fn wait_until(what: &str, limit: Duration, done: impl FnMut() -> bool) {
+    common::wait_for(what, limit, Duration::from_millis(5), done);
 }
 
 fn wait_exit(child: &mut Child, limit: Duration) -> ExitStatus {
@@ -826,21 +815,17 @@ enum Hit {
 
 /// `git` in `cwd`: whether it exited 0, and its stdout. Never asserts.
 fn git_in(fx: &Fx, cwd: &Path, args: &[&str]) -> (bool, String) {
-    let out = Command::new(REAL_GIT)
-        .current_dir(cwd)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &fx.home)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "Agent")
-        .env("GIT_AUTHOR_EMAIL", "agent@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Agent")
-        .env("GIT_COMMITTER_EMAIL", "agent@example.invalid")
-        .env("LC_ALL", "C")
-        .args(args)
-        .output()
-        .expect("spawn git");
+    let out = pinned_git(
+        REAL_GIT,
+        cwd,
+        &fx.home,
+        "/usr/bin:/bin",
+        ("Agent", "agent@example.invalid"),
+    )
+    .env("LC_ALL", "C")
+    .args(args)
+    .output()
+    .expect("spawn git");
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),

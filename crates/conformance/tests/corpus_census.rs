@@ -41,11 +41,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use tadpole_conformance::clone_arm::{AddResult, CloneArm};
+use tadpole_conformance::fixtures::pinned_git;
 use tadpole_conformance::oracle::{self, Snapshot};
 use tadpole_conformance::physical::cohort;
 use tadpole_conformance::runner::PlainGit;
@@ -231,26 +231,22 @@ fn git_run(home: &Path, cwd: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn git_bytes(home: &Path, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new("git")
-        .current_dir(cwd)
-        .args(args)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", home)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", "true")
-        .env("GIT_PAGER", "cat")
-        .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .env("GIT_AUTHOR_NAME", "Tadpole Corpus")
-        .env("GIT_AUTHOR_EMAIL", "corpus@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Tadpole Corpus")
-        .env("GIT_COMMITTER_EMAIL", "corpus@example.invalid")
-        .output()
-        .map_err(|e| format!("cannot run git: {e}"))?;
+    let out = pinned_git(
+        "git",
+        cwd,
+        home,
+        std::env::var_os("PATH").unwrap_or_default(),
+        ("Tadpole Corpus", "corpus@example.invalid"),
+    )
+    .args(args)
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .env("GIT_CONFIG_SYSTEM", "/dev/null")
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GIT_EDITOR", "true")
+    .env("GIT_PAGER", "cat")
+    .env("GIT_LFS_SKIP_SMUDGE", "1")
+    .output()
+    .map_err(|e| format!("cannot run git: {e}"))?;
     if out.status.success() {
         Ok(out.stdout)
     } else {
