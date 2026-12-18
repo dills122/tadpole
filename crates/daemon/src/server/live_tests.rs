@@ -742,8 +742,86 @@ fn a_settled_list_hears_of_an_uncommitted_edit_once_its_look_is_old() {
     server.reconcile_now();
     assert!(server.looks_queued() > queued, "the pass queued no look");
     next_look_change(&rx, &wid, "local_changes");
+    // More ticks with nothing new: the edit was announced exactly once.
+    refresh_ticks(&server, 2, 2);
+    let again: Vec<Value> = sent_so_far(&rx)
+        .into_iter()
+        .filter(|n| n["params"]["worktree_id"] == wid)
+        .collect();
+    assert!(again.is_empty(), "announced more than once: {again:?}");
     let row = row_for(&server, &id, &wt).unwrap();
     assert_eq!(row["local_changes"]["state"], "changes", "{row}");
+}
+
+/// Runs `ticks` passes and waits after each for the refresh looks of the `shown`
+/// worktrees to finish. One worker per repository publishes a look's event before it
+/// makes the next look, so after a tick every event of the ticks before it has been sent.
+fn refresh_ticks(server: &Server, ticks: usize, shown: u64) {
+    for _ in 0..ticks {
+        let done = server.looks_finished();
+        server.reconcile_now();
+        server.wait_for_looks_finished(done + shown);
+    }
+}
+
+/// Nothing changes: the refresh keeps looking (the looks are old at once here) and never
+/// announces anything, over several ticks.
+#[test]
+fn nothing_changing_announces_nothing_over_several_refresh_ticks() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/still", "still");
+    let space: &'static crate::space_report::SpaceReporter = Box::leak(Box::new(
+        crate::space_report::SpaceReporter::new(Duration::from_secs(3600), Default::default()),
+    ));
+    let server = sb
+        .server()
+        .with_space(space)
+        .with_look_refresh(Duration::ZERO);
+    server.start_live(manual(), sb.scrubbed_git());
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let (_conn, rx) = subscribe(&server, json!(["repos", "worktrees"]));
+    let wid = row_for(&server, &id, &wt).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    next_look_change(&rx, &wid, "space"); // the list's first measurement
+    let _ = sent_so_far(&rx);
+
+    let queued = server.looks_queued();
+    refresh_ticks(&server, 4, 2);
+    assert!(
+        server.looks_queued() >= queued + 8,
+        "the ticks looked at nothing"
+    );
+    let events = sent_so_far(&rx);
+    assert!(events.is_empty(), "nothing changed, yet: {events:?}");
+}
+
+/// The shim's spool moves a worktree's recorded activity, which no pass announces. The
+/// next pass looks at it again, however young its look.
+#[test]
+fn a_shown_worktree_whose_activity_moved_is_looked_at_on_the_next_pass() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/busy", "busy");
+    let server = refreshing_server(&sb, Duration::from_secs(3600));
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let wid = row_for(&server, &id, &wt).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_conn, _rx) = subscribe(&server, json!(["worktrees"]));
+    server.reconcile_now();
+    let queued = server.looks_queued();
+    server
+        .registry()
+        .set_last_activity(&crate::registry::WorktreeId::new(wid), Some(1_700_000_000))
+        .unwrap();
+    server.reconcile_now();
+    assert_eq!(server.looks_queued(), queued + 1);
 }
 
 #[test]

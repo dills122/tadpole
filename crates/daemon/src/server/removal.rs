@@ -970,8 +970,9 @@ impl Looker {
 
     /// After a reconcile pass, while a client listens for repository or worktree events:
     /// - look again at every worktree a client was shown whose look is older than
-    ///   [`LOOK_REFRESH`], or whose last look failed longer ago than the failed-look retry
-    ///   time (a failure drops the look, so nothing else would ever try again);
+    ///   [`LOOK_REFRESH`], whose recorded activity moved since its look, or whose last look
+    ///   failed longer ago than the failed-look retry time (a failure drops the look, so
+    ///   nothing else would ever try again);
     /// - and start the space scan of every repository whose space a client was shown, if
     ///   its numbers are no longer fresh (the scan's own rules apply: the cache time, and
     ///   the back-off of a repository over the file budget).
@@ -988,7 +989,11 @@ impl Looker {
         if !listening {
             return;
         }
-        let (shown, stale): (HashSet<PathBuf>, HashSet<PathBuf>) = {
+        // The recorded activity each shown look was made with: a row whose activity has
+        // moved since is looked at on this pass (the shim's spool moves it; a pass does not
+        // announce it), whatever the look's age.
+        type Seen = HashMap<PathBuf, Option<i64>>;
+        let (shown, stale, seen): (HashSet<PathBuf>, HashSet<PathBuf>, Seen) = {
             let served = lock(&self.served);
             let glances = lock(&self.glances);
             let failed = lock(&self.failed);
@@ -1002,7 +1007,11 @@ impl Looker {
                 })
                 .cloned()
                 .collect();
-            (served.keys().cloned().collect(), stale)
+            let seen = served
+                .keys()
+                .filter_map(|p| glances.get(p).map(|g| (p.clone(), g.last_activity)))
+                .collect();
+            (served.keys().cloned().collect(), stale, seen)
         };
         if shown.is_empty() {
             return;
@@ -1024,7 +1033,10 @@ impl Looker {
                 }
                 let old: Vec<WorktreeRecord> = rows
                     .iter()
-                    .filter(|w| stale.contains(&w.path))
+                    .filter(|w| {
+                        stale.contains(&w.path)
+                            || seen.get(&w.path).is_some_and(|a| *a != w.last_activity)
+                    })
                     .cloned()
                     .collect();
                 if !old.is_empty() {
