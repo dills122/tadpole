@@ -29,13 +29,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::volume::wire_id;
 use serde_json::{json, Value};
 use tadpole_core::classify::activity::{
     self, ActiveReason, Activity, Clock, InactivityPolicy, Observation,
 };
 use tadpole_core::classify::merge::{self, MergeRequest, MergeVerdict, Note, TargetSpec};
 use tadpole_core::git::Git;
-use tadpole_core::types::{Coverage, PendingReason, RepoId, VolumeId};
+use tadpole_core::types::{Coverage, PendingReason, RepoId};
 
 use super::{id_with_prefix, lock, unknown_keys, Call, ErrorKind, Reply, RpcError, Server, Topic};
 use crate::enroll::{reach, EnrollError, EnrollOutcome, Reach};
@@ -98,10 +99,6 @@ pub(super) fn rfc3339(secs: i64) -> String {
 // Views
 // ---------------------------------------------------------------------------
 
-fn volume_wire_id(v: VolumeId) -> String {
-    format!("vol_{:x}", v.0)
-}
-
 fn availability_text(a: Availability) -> &'static str {
     match a {
         Availability::Available => "available",
@@ -148,7 +145,7 @@ fn coverage_value(c: Coverage) -> Value {
 
 /// What the daemon can say about a volume, from the repositories that live on it.
 struct VolumeInfo {
-    id: VolumeId,
+    id: String,
     mount_path: PathBuf,
     online: bool,
     apfs: Option<bool>,
@@ -158,7 +155,7 @@ struct VolumeInfo {
 impl VolumeInfo {
     fn to_value(&self) -> Value {
         json!({
-            "id": volume_wire_id(self.id),
+            "id": self.id,
             "mount_path": self.mount_path.to_string_lossy(),
             "online": self.online,
             "apfs": self.apfs,
@@ -229,7 +226,7 @@ fn volume_info_from_kernel(repo: &RepoRecord) -> VolumeInfo {
             if p.exists() {
                 if let Some((mount_path, apfs, free)) = statfs_of(p) {
                     return VolumeInfo {
-                        id: repo.volume,
+                        id: repo.volume_key(),
                         mount_path,
                         online: true,
                         apfs: Some(apfs),
@@ -252,7 +249,7 @@ fn volume_info_from_kernel(repo: &RepoRecord) -> VolumeInfo {
             |name| Path::new("/Volumes").join(name),
         );
     VolumeInfo {
-        id: repo.volume,
+        id: repo.volume_key(),
         mount_path,
         online,
         apfs: None,
@@ -272,7 +269,7 @@ fn volumes_of(repos: &[RepoRecord], free: Option<&FreeFn>) -> Vec<VolumeInfo> {
             None => out.push(info),
         }
     }
-    out.sort_by_key(|v| v.id.0);
+    out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
 
@@ -397,21 +394,21 @@ fn attention_items(inputs: &AttentionInputs, ctx: &Attention) -> Vec<Value> {
         if reach(repo) == Reach::VolumeOffline {
             attention.push(json!({
                 "kind": "volume_offline", "repo_id": repo.id.as_str(),
-                "worktree_id": null, "volume_id": volume_wire_id(repo.volume),
+                "worktree_id": null, "volume_id": repo.volume_key(),
             }));
         }
     }
     if inputs.policy.has_minimums() {
         let repos: Vec<RepoRecord> = inputs.repos.iter().map(|i| i.repo.clone()).collect();
         for v in volumes_of(&repos, ctx.free.as_ref()) {
-            let low = match (v.online, v.free_bytes, inputs.policy.minimum_for(v.id)) {
+            let low = match (v.online, v.free_bytes, inputs.policy.minimum_for(&v.id)) {
                 (true, Some(free), Some(minimum)) => free < minimum,
                 _ => false,
             };
             if low {
                 attention.push(json!({
                     "kind": "low_space", "repo_id": null,
-                    "worktree_id": null, "volume_id": volume_wire_id(v.id),
+                    "worktree_id": null, "volume_id": v.id,
                 }));
             }
         }
@@ -488,7 +485,7 @@ fn repo_value(reg: &Registry, repo: &RepoRecord) -> Result<Value, RpcError> {
         "display_name": repo.display_name,
         "common_dir": repo.common_dir.to_string_lossy(),
         "primary_path": repo.primary_path.to_string_lossy(),
-        "volume_id": volume_wire_id(repo.volume),
+        "volume_id": repo.volume_key(),
         "backend": repo.backend.as_str(),
         "management": management_text(repo.management),
         "availability": availability_text(repo.availability),
@@ -715,26 +712,30 @@ fn map_enroll(e: EnrollError) -> RpcError {
             ErrorKind::VolumeUnsupported,
             "The volume is not APFS, so clones are not available.",
         )
-        .with_details(json!({ "volume_id": volume_wire_id(volume) })),
+        .with_details(json!({ "volume_id": wire_id(volume, None) })),
         // The contract has no kind for "could not tell"; it is reported as unsupported
         // with a message that says so. Nothing was enrolled.
         EnrollError::VolumeUnknown { volume } => RpcError::new(
             ErrorKind::VolumeUnsupported,
             "The volume could not be checked for clone support. Nothing was enrolled.",
         )
-        .with_details(json!({ "volume_id": volume_wire_id(volume) })),
+        .with_details(json!({ "volume_id": wire_id(volume, None) })),
         EnrollError::VolumeOffline => RpcError::new(
             ErrorKind::VolumeUnsupported,
             "The volume could not be read. Nothing was enrolled.",
         ),
         EnrollError::RepoNotFound { repo } => RpcError::repo_not_found(repo.as_str()),
-        EnrollError::VolumeUnavailable { repo, volume } => RpcError::new(
+        EnrollError::VolumeUnavailable {
+            repo,
+            volume,
+            volume_uuid,
+        } => RpcError::new(
             ErrorKind::VolumeUnavailable,
             "The repository volume is offline. Nothing was changed.",
         )
         .with_details(json!({
             "repo_id": repo.as_str(),
-            "volume_id": volume_wire_id(volume),
+            "volume_id": wire_id(volume, volume_uuid),
         })),
         EnrollError::Registry(e) => RpcError::registry(e),
         other
@@ -871,11 +872,7 @@ impl Server {
             let repos: Vec<RepoRecord> = reg
                 .repos()?
                 .into_iter()
-                .filter(|r| {
-                    volume
-                        .as_ref()
-                        .is_none_or(|v| *v == volume_wire_id(r.volume))
-                })
+                .filter(|r| volume.as_ref().is_none_or(|v| *v == r.volume_key()))
                 .collect();
             let views = repos
                 .iter()

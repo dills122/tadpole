@@ -292,6 +292,7 @@ fn resume_on_an_offline_volume_changes_nothing_and_writes_no_marker() {
         primary_path: common.parent().unwrap().to_path_buf(),
         // A device number no directory here has: its volume is not mounted.
         volume: VolumeId(u64::MAX),
+        volume_uuid: None,
         backend: BackendId::new("clone"),
         management: Management::Paused,
         availability: Availability::Available,
@@ -1422,3 +1423,154 @@ fn a_missed_worktree_and_an_offline_volume_raise_attention_items() {
 
 #[path = "live_tests.rs"]
 mod live_tests;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn historical_devices_on_one_volume_collapse_before_the_first_rpc() {
+    use std::os::unix::fs::MetadataExt;
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    for (name, dev) in [("first", 0x100000d), ("second", 0x1000010)] {
+        let mut repo = sb.enroll(&mut reg, &sb.repo(name));
+        repo.volume = VolumeId(dev);
+        repo.volume_uuid = None;
+        reg.upsert_repo(&repo).unwrap();
+    }
+    reg.set_app_setting(
+        "low_space",
+        &json!({"mode":"warn", "volume_minimums":[
+            {"volume_id":"vol_100000d","minimum_free_bytes":100},
+            {"volume_id":"vol_1000010","minimum_free_bytes":100}
+        ]}),
+    )
+    .unwrap();
+    drop(reg);
+    let config = crate::Config {
+        socket: sb.root.join("run/t.sock"),
+        database: sb.root.join("db/registry.db"),
+        live: LiveConfig::default(),
+    };
+    let (_listener, reg) = crate::prepare(&config).unwrap();
+    let server = Server::new(reg).with_free_space(Arc::new(|_| Some(50)));
+    let list = ok(&server, "repos.list", json!({}));
+    assert_eq!(list["volumes"].as_array().unwrap().len(), 1);
+    let id = list["volumes"][0]["id"].as_str().unwrap();
+    assert_eq!(id.len(), 36);
+    assert!(id[4..].chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(list["repos"].as_array().unwrap().len(), 2);
+    assert!(list["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["volume_id"] == id));
+    let filtered = ok(&server, "repos.list", json!({"volume_id": id}));
+    assert_eq!(filtered["repos"].as_array().unwrap().len(), 2);
+    let status = ok(&server, "diagnostics.status", json!({}));
+    assert_eq!(status["volumes"].as_array().unwrap().len(), 1);
+    assert_eq!(status["volumes"][0]["id"], id);
+    assert_eq!(status["registry"]["schema_version"], 2);
+    assert!(status["attention"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["kind"] == "low_space" && a["volume_id"] == id));
+    let mut reopened = sb.registry();
+    reopened.refresh_volumes(crate::volume::probe).unwrap();
+    assert_eq!(
+        reopened.app_setting("low_space").unwrap().unwrap()["volume_minimums"],
+        json!([{"volume_id":id,"minimum_free_bytes":100}])
+    );
+    for repo in reopened.repos().unwrap() {
+        assert_eq!(repo.volume_key(), id);
+        assert_eq!(
+            repo.volume.0,
+            std::fs::metadata(repo.common_dir).unwrap().dev()
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn different_volumes_stay_separate_and_reused_device_cannot_lend_free_bytes() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let mut first = sb.enroll(&mut reg, &sb.repo("one"));
+    let mut second = sb.enroll(&mut reg, &sb.repo("two"));
+    let (dev, uuid) = crate::volume::probe(&first.common_dir).unwrap();
+    assert_eq!(
+        first.volume_uuid,
+        Some(uuid),
+        "already stable at enrollment"
+    );
+    for repo in [&mut first, &mut second] {
+        repo.volume_uuid = None;
+        repo.volume = VolumeId(42);
+        reg.upsert_repo(repo).unwrap();
+    }
+    let setting = json!({"mode":"warn","volume_minimums":[
+        {"volume_id":"vol_2a","minimum_free_bytes":100}
+    ]});
+    reg.set_app_setting("low_space", &setting).unwrap();
+    // At migration the paths belong to distinct volumes with the same
+    // historical device number. Then the second mount is replaced by the first.
+    reg.refresh_volumes(|path| {
+        Some(if path == first.common_dir {
+            (dev, uuid)
+        } else {
+            (VolumeId(7), uuid ^ 1)
+        })
+    })
+    .unwrap();
+    reg.refresh_volumes(crate::volume::probe).unwrap();
+    assert_eq!(reg.app_setting("low_space").unwrap(), Some(setting));
+    let server = Server::new(reg).with_free_space(Arc::new(move |path| {
+        assert_eq!(path, first.common_dir, "never sample a replacement disk");
+        Some(25)
+    }));
+    let list = ok(&server, "repos.list", json!({}));
+    assert_eq!(list["volumes"].as_array().unwrap().len(), 2);
+    for (expected, online) in [(uuid, true), (uuid ^ 1, false)] {
+        let id = format!("vol_{expected:032x}");
+        let filtered = ok(&server, "repos.list", json!({"volume_id":id}));
+        assert_eq!(filtered["repos"].as_array().unwrap().len(), 1);
+        let v = &filtered["volumes"][0];
+        assert_eq!(v["id"], id);
+        assert_eq!(v["online"], online);
+        assert_eq!(
+            v["free_bytes"],
+            if online { json!(25) } else { Value::Null }
+        );
+    }
+}
+
+#[test]
+fn unresolved_volumes_retain_their_last_identity_and_minimum() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let mut repo = sb.enroll(&mut reg, &sb.repo("unknown"));
+    let mut legacy = sb.enroll(&mut reg, &sb.repo("offline"));
+    legacy.volume_uuid = None;
+    legacy.volume = VolumeId(42);
+    reg.upsert_repo(&legacy).unwrap();
+    let setting = json!({"mode":"warn","volume_minimums":[
+        {"volume_id":"vol_2a","minimum_free_bytes":100}
+    ]});
+    reg.set_app_setting("low_space", &setting).unwrap();
+    reg.refresh_volumes(|_| None).unwrap();
+    assert_eq!(reg.repo(&legacy.id).unwrap().unwrap(), legacy);
+    assert_eq!(reg.repo(&repo.id).unwrap().unwrap(), repo);
+    assert_eq!(reg.app_setting("low_space").unwrap(), Some(setting));
+    // A remount updates the live device without changing the stored UUID.
+    repo.volume_uuid = Some(10);
+    reg.upsert_repo(&repo).unwrap();
+    reg.refresh_volumes(|p| (p == repo.common_dir).then_some((VolumeId(9), 10)))
+        .unwrap();
+    repo.volume = VolumeId(9);
+    assert_eq!(reg.repo(&repo.id).unwrap().unwrap(), repo);
+    assert_eq!(reg.repo(&legacy.id).unwrap().unwrap(), legacy);
+    reg.remove_repo(&repo.id).unwrap();
+    assert!(reg
+        .app_setting(&format!("volume_uuid:{}", repo.id.as_str()))
+        .unwrap()
+        .is_none());
+}

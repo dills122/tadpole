@@ -445,6 +445,7 @@ fn a_repository_on_an_unreachable_volume_is_unknown_and_nothing_is_removed() {
     // The recorded volume is not the one the path resolves to now: an unmounted volume.
     let mut ghost = reg.repo(&repo.id).unwrap().unwrap();
     ghost.volume = VolumeId(ghost.volume.0 + 1);
+    ghost.volume_uuid = ghost.volume_uuid.map(|id| id ^ 1);
     reg.upsert_repo(&ghost).unwrap();
     std::fs::rename(&main, sb.root.join("hidden")).unwrap();
 
@@ -885,6 +886,8 @@ fn a_repository_on_an_unmounted_volume_is_volume_offline_and_comes_back() {
     let rc = reconciler(&sb);
     rc.reconcile_all(&mut reg).unwrap();
 
+    let original_key = repo.volume_key();
+
     img.detach().expect("detach");
     let report = rc.reconcile_all(&mut reg).unwrap();
     assert_eq!(
@@ -900,6 +903,10 @@ fn a_repository_on_an_unmounted_volume_is_volume_offline_and_comes_back() {
     img.attach().expect("attach");
     rc.reconcile_all(&mut reg).unwrap();
     assert_eq!(
+        reg.repo(&repo.id).unwrap().unwrap().volume_key(),
+        original_key
+    );
+    assert_eq!(
         reg.repos().unwrap()[0].availability,
         Availability::Available
     );
@@ -907,6 +914,10 @@ fn a_repository_on_an_unmounted_volume_is_volume_offline_and_comes_back() {
         row_at(&reg, &repo, &wt).unwrap().presence,
         Presence::Present
     );
+
+    let internal = sb.enroll(&mut reg, &sb.repo("internal"));
+    assert_ne!(original_key, internal.volume_key());
+    assert!(repo.volume_uuid.is_some() && internal.volume_uuid.is_some());
 }
 
 // ---- events are hints ---------------------------------------------------------------
@@ -1085,4 +1096,29 @@ fn the_device_rules_for_a_missing_worktree_hold_with_injected_device_numbers() {
         Presence::Unknown
     );
     assert!(!rc.vouches_for_missing(Path::new("no-such-worktree-573"), ours));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn reconcile_resolves_a_returning_legacy_volume_and_recognizes_a_move_after_renumbering() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("returning");
+    let original = sb.enroll(&mut reg, &main);
+    let mut old = original.clone();
+    old.volume = VolumeId(42);
+    old.volume_uuid = None;
+    reg.upsert_repo(&old).unwrap();
+    reg.refresh_volumes(|_| None).unwrap();
+    reconcile(&sb, &mut reg);
+    let mut current = reg.repo(&old.id).unwrap().unwrap();
+    assert_eq!(current.volume, original.volume);
+    assert_eq!(current.volume_uuid, original.volume_uuid);
+    assert!(current.volume_uuid.is_some());
+    current.volume = VolumeId(43);
+    reg.upsert_repo(&current).unwrap();
+    std::fs::rename(&main, sb.root.join("moved")).unwrap();
+    let report = reconcile(&sb, &mut reg);
+    assert_eq!(outcome(&report, &old).availability, Availability::Moved);
+    assert_eq!(crate::enroll::reach(&current), crate::enroll::Reach::Gone);
 }

@@ -122,6 +122,7 @@ pub enum EnrollError {
     /// `volume_unavailable`: the repository's volume is offline. Nothing was changed.
     VolumeUnavailable {
         repo: RepoId,
+        volume_uuid: Option<u128>,
         volume: VolumeId,
     },
     /// The repository's path is gone on a mounted volume. It is flagged `Moved`.
@@ -151,7 +152,7 @@ impl fmt::Display for EnrollError {
             Self::VolumeUnknown { volume } => write!(f, "volume {} could not be probed", volume.0),
             Self::VolumeOffline => f.write_str("volume offline or unreadable"),
             Self::RepoNotFound { repo } => write!(f, "unknown repository {repo}"),
-            Self::VolumeUnavailable { repo, volume } => {
+            Self::VolumeUnavailable { repo, volume, .. } => {
                 write!(f, "volume {} of repository {repo} is offline", volume.0)
             }
             Self::Moved { repo } => write!(f, "repository {repo} is no longer at its path"),
@@ -201,12 +202,17 @@ pub(crate) enum Reach {
 /// volume from an unmounted volume.
 pub(crate) fn reach(repo: &RepoRecord) -> Reach {
     if repo.common_dir.exists() {
+        if let Some(known) = repo.volume_uuid {
+            if crate::volume::probe(&repo.common_dir).is_some_and(|(_, uuid)| uuid != known) {
+                return Reach::VolumeOffline;
+            }
+        }
         return Reach::Present;
     }
     let mut dir = repo.common_dir.parent();
     while let Some(d) = dir {
         if let Ok(meta) = std::fs::metadata(d) {
-            return if meta.dev() == repo.volume.0 {
+            return if repo.on_volume(d, meta.dev()) {
                 Reach::Gone
             } else {
                 Reach::VolumeOffline
@@ -279,7 +285,11 @@ fn admin_ids(common_dir: &Path) -> HashMap<PathBuf, String> {
     map
 }
 
-fn facts_for(found: &Found, volume: VolumeId) -> Result<RepoFacts, EnrollError> {
+fn facts_for(
+    found: &Found,
+    volume: VolumeId,
+    volume_uuid: Option<u128>,
+) -> Result<RepoFacts, EnrollError> {
     let ids = admin_ids(&found.common_dir);
     let mut worktrees = Vec::with_capacity(found.worktrees.len());
     for (i, w) in found.worktrees.iter().enumerate() {
@@ -308,6 +318,7 @@ fn facts_for(found: &Found, volume: VolumeId) -> Result<RepoFacts, EnrollError> 
         common_dir: found.common_dir.clone(),
         primary_path: found.primary_path.clone(),
         volume,
+        volume_uuid,
         availability: Availability::Available,
         worktrees,
     })
@@ -398,13 +409,18 @@ impl Enroller {
     /// The volume `common_dir` lives on, if it can host clones. Used by enrollment and by
     /// a confirmed move, so a repository that moved to another volume is judged (and
     /// recorded) on the volume it is on now.
-    fn probe_volume(&self, common_dir: &Path) -> Result<VolumeId, EnrollError> {
+    fn probe_volume(&self, common_dir: &Path) -> Result<(VolumeId, Option<u128>), EnrollError> {
         let cap = (self.probe)(common_dir).map_err(|e| match e {
             BackendError::VolumeOffline => EnrollError::VolumeOffline,
             other => EnrollError::Git(other.to_string()),
         })?;
         match cap.support {
-            Support::Supported => Ok(cap.volume),
+            Support::Supported => {
+                let uuid = crate::volume::probe(common_dir)
+                    .filter(|(dev, _)| *dev == cap.volume)
+                    .map(|(_, uuid)| uuid);
+                Ok((cap.volume, uuid))
+            }
             Support::Unsupported(reason) => Err(EnrollError::VolumeUnsupported {
                 volume: cap.volume,
                 reason,
@@ -488,8 +504,8 @@ impl Enroller {
             });
         }
 
-        let volume = self.probe_volume(&found.common_dir)?;
-        let facts = facts_for(&found, volume)?;
+        let (volume, volume_uuid) = self.probe_volume(&found.common_dir)?;
+        let facts = facts_for(&found, volume, volume_uuid)?;
         // Create the entry under an id nothing else holds, then mirror the worktrees.
         // Starting `Paused` means a half-finished enrollment never adopts anything.
         let id = unused_repo_id(reg, &found.common_dir)?;
@@ -503,6 +519,7 @@ impl Enroller {
             common_dir: found.common_dir.clone(),
             primary_path: found.primary_path.clone(),
             volume,
+            volume_uuid,
             backend: self.backend.clone(),
             management: Management::Paused,
             availability: Availability::Available,
@@ -591,8 +608,8 @@ impl Enroller {
             None => return Err(not_moved()),
         }
         // The new location may be on another volume: judge it, and record it, as enroll does.
-        let volume = self.probe_volume(&found.common_dir)?;
-        let facts = facts_for(&found, volume)?;
+        let (volume, volume_uuid) = self.probe_volume(&found.common_dir)?;
+        let facts = facts_for(&found, volume, volume_uuid)?;
         reg.move_repo(id, &found.common_dir, &found.primary_path)?;
         reg.apply_facts(&GitFacts { repos: vec![facts] }, &self.defaults())?;
         reg.repo(id)?
@@ -629,6 +646,7 @@ impl Enroller {
                 return Err(EnrollError::VolumeUnavailable {
                     repo: id.clone(),
                     volume: repo.volume,
+                    volume_uuid: repo.volume_uuid,
                 })
             }
             Reach::Gone => {
@@ -649,7 +667,16 @@ impl Enroller {
             primary_path: primary.path.clone(),
             worktrees,
         };
-        let facts = facts_for(&found, repo.volume)?;
+        let (dev, uuid) = crate::volume::probe(&found.common_dir)
+            .map_or((repo.volume, repo.volume_uuid), |(dev, id)| (dev, Some(id)));
+        if repo.volume_uuid.is_some() && repo.volume_uuid != uuid {
+            return Err(EnrollError::VolumeUnavailable {
+                repo: id.clone(),
+                volume: repo.volume,
+                volume_uuid: repo.volume_uuid,
+            });
+        }
+        let facts = facts_for(&found, dev, uuid)?;
         let report = reg.apply_facts(&GitFacts { repos: vec![facts] }, &self.defaults())?;
         reg.set_management(id, Management::Enabled)?;
         let repo = reg

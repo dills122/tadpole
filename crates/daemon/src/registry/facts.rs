@@ -28,6 +28,8 @@ pub struct RepoFacts {
     /// Path of the primary checkout.
     pub primary_path: PathBuf,
     pub volume: VolumeId,
+    /// Full filesystem UUID when verified. A device number alone is a legacy identity.
+    pub volume_uuid: Option<u128>,
     /// `Available` only when Git answered for this repository. For `VolumeOffline`,
     /// `Moved` or `Unknown` the listing below is not authoritative and no registry row
     /// is removed because of it.

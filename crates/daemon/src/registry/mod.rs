@@ -22,6 +22,7 @@ mod facts;
 mod schema;
 #[cfg(test)]
 mod tests;
+mod volumes;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -186,6 +187,8 @@ pub struct RepoRecord {
     pub common_dir: PathBuf,
     pub primary_path: PathBuf,
     pub volume: VolumeId,
+    /// Full filesystem UUID when verified. A device number alone is a legacy identity.
+    pub volume_uuid: Option<u128>,
     pub backend: BackendId,
     pub management: Management,
     pub availability: Availability,
@@ -413,7 +416,8 @@ fn journal_state_from(text: &str) -> Result<JournalState> {
 }
 
 const REPO_COLUMNS: &str =
-    "repo_id, common_dir, primary_path, display_name, volume_id, backend, management, availability";
+    "repo_id, common_dir, primary_path, display_name, volume_id, backend, management, availability,
+    (SELECT value FROM app_setting WHERE key = 'volume_uuid:' || repository.repo_id)";
 
 fn repo_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<RepoRecord>> {
     let id: String = row.get(0)?;
@@ -424,6 +428,7 @@ fn repo_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<RepoRecord>
     let backend: String = row.get(5)?;
     let management: String = row.get(6)?;
     let availability: String = row.get(7)?;
+    let identity: Option<String> = row.get(8)?;
     Ok((|| {
         Ok(RepoRecord {
             id: RepoId::new(id),
@@ -431,6 +436,7 @@ fn repo_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<RepoRecord>
             common_dir: blob_path(common_dir),
             primary_path: blob_path(primary_path),
             volume: volume_from_sql(volume),
+            volume_uuid: identity.as_deref().map(volumes::decode).transpose()?,
             backend: BackendId::new(backend),
             management: Management::from_text(&management)?,
             availability: Availability::from_text(&availability)?,
@@ -562,7 +568,11 @@ impl Registry {
     /// Insert or replace a repository by id. A different id claiming the same common
     /// directory is a [`RegistryError::Conflict`].
     pub fn upsert_repo(&mut self, repo: &RepoRecord) -> Result<()> {
-        upsert_repo(&self.conn, repo)
+        let tx = self.conn.transaction()?;
+        upsert_repo(&tx, repo)?;
+        volumes::store(&tx, repo, None)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn repo(&self, id: &RepoId) -> Result<Option<RepoRecord>> {
@@ -603,10 +613,12 @@ impl Registry {
     /// Remove a repository and its worktrees, pending adoptions and overrides. The
     /// journal stays: it records operations, not enrollment. Touches nothing on disk.
     pub fn remove_repo(&mut self, id: &RepoId) -> Result<()> {
-        let n = self
-            .conn
-            .execute("DELETE FROM repository WHERE repo_id = ?1", [id.as_str()])?;
-        require_one(n, || format!("repository {id}"))
+        let tx = self.conn.transaction()?;
+        let n = tx.execute("DELETE FROM repository WHERE repo_id = ?1", [id.as_str()])?;
+        require_one(n, || format!("repository {id}"))?;
+        volumes::forget(&tx, id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     // ---- worktrees --------------------------------------------------------
@@ -957,16 +969,19 @@ impl Registry {
                 )
                 .optional()?
                 .transpose()?;
+            let prior = existing.as_ref().map(|r| (r.volume, r.volume_uuid));
             let repo = match existing {
                 Some(mut repo) => {
                     // Counted only when something differs (issue #929): an unchanged
                     // repository must not be announced as changed on every pass.
                     if repo.primary_path != rf.primary_path
                         || repo.volume != rf.volume
+                        || repo.volume_uuid != rf.volume_uuid
                         || repo.availability != rf.availability
                     {
                         repo.primary_path = rf.primary_path.clone();
                         repo.volume = rf.volume;
+                        repo.volume_uuid = rf.volume_uuid;
                         repo.availability = rf.availability;
                         report.repos_updated += 1;
                     }
@@ -980,6 +995,7 @@ impl Registry {
                         common_dir: rf.common_dir.clone(),
                         primary_path: rf.primary_path.clone(),
                         volume: rf.volume,
+                        volume_uuid: rf.volume_uuid,
                         backend: defaults.backend.clone(),
                         management: Management::Paused,
                         availability: rf.availability,
@@ -987,6 +1003,13 @@ impl Registry {
                 }
             };
             upsert_repo(&tx, &repo)?;
+            if prior.and_then(|(_, uuid)| uuid) != repo.volume_uuid {
+                let legacy = prior.filter(|(_, uuid)| uuid.is_none()).map(|(dev, _)| dev);
+                volumes::store(&tx, &repo, legacy)?;
+                if legacy.is_some() {
+                    volumes::migrate_minimums(&tx)?;
+                }
+            }
 
             let mut listed = Vec::with_capacity(rf.worktrees.len());
             for wf in &rf.worktrees {
