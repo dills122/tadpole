@@ -1,7 +1,7 @@
 import XCTest
 import TadpoleApp
 import TadpoleClient
-import TadpoleCore
+@testable import TadpoleCore
 @testable import TadpoleRepos
 import TadpoleTestSupport
 
@@ -9,12 +9,16 @@ import TadpoleTestSupport
 /// every request, so the reads are counted on the wire. Never the real service.
 ///
 /// With the popover and the window closed, the service's events must cost no read at all; opening the popover reads the
-/// lists exactly once; while it is open, events read at most once per event window. The policy's waits are held by the
-/// test (`HeldWaits`), so no clock is involved.
+/// lists exactly once; while it is open, events read at most once per event window. The policy's waits and the lists'
+/// own coalescing waits (`RefreshCoalescer`, 150 ms after each read) are held by the test (`HeldWaits`), so no clock is
+/// involved (issue #932: the coalescing wait was a real sleep, and on a slow runner its "one more" read landed inside
+/// a count).
 @MainActor
 final class RefreshPolicyWiringTests: XCTestCase {
     private let window = RefreshPolicy.Timing.standard.eventWindow
     private let background = RefreshPolicy.Timing.standard.backgroundInterval
+    /// `RefreshCoalescer`'s wait after each read of the list and the status (its default delay).
+    private let coalesce = Duration.milliseconds(150)
     /// The four repositories of the owner's install, each reported changed on every 30 s reconcile (#929).
     private let repoIds = ["repo_1", "repo_2", "repo_3", "repo_4"]
 
@@ -43,15 +47,21 @@ final class RefreshPolicyWiringTests: XCTestCase {
         var environment = AppEnvironment.daemonBacked(
             client: client, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), workGuard: WorkGuard())
         environment.refreshPolicy = RefreshPolicy(sleeper: sleeps.sleeper)
+        // The lists' coalescing waits too: `observe` takes the sleeper when `start()` calls it.
+        environment.status.feed.coalesceSleeper = sleeps.sleeper
         let tap = EventTap(client.eventUpdates())
         let model = AppModel(environment: environment)
+        model.repos.refreshSleeper = sleeps.sleeper
         model.start()
         await Wait.until("the daemon's data loads") {
             model.repos.hasLoaded && model.status != nil && model.connection.isConnected
         }
-        // The connection's read opened the list's window; let it end, as 10 s would.
+        // The connection's read opened the list's window and its coalescing wait; let both end, as 10 s and 150 ms
+        // would. Nothing else asked for a read meanwhile, so the list is idle afterwards.
+        await Wait.until("the list's coalescing wait") { sleeps.count(self.coalesce) == 1 }
         await settle()
         sleeps.release(window)
+        sleeps.release(coalesce)
         await settle()
         return Running(model: model, tap: tap, daemon: daemon)
     }
@@ -114,6 +124,8 @@ final class RefreshPolicyWiringTests: XCTestCase {
         let running = try await start(sleeps)
         let tapped = running.tap.count
         for _ in 0..<3 { try running.daemon.push("events.attentionChanged.notification.json") }
+        // Before the pass counts its own hints: one of these arriving late would land inside its count (#932).
+        await Wait.until("the attention hints arrived") { running.tap.count == tapped + 3 }
         var seq = 1
         try await reconcilePass(running, seq: &seq)
         await Wait.until("the hints arrived") { running.tap.count == tapped + 7 }
@@ -200,14 +212,22 @@ final class RefreshPolicyWiringTests: XCTestCase {
 
         sleeps.release(window)
         await Wait.until("the window's one read") { self.count(running.daemon, "repos.list") == lists + 1 }
+        await Wait.until("the list's coalescing wait after it") { sleeps.count(self.coalesce) == 1 }
         await settle()
         XCTAssertEqual(count(running.daemon), all + 1, "twenty hints, one list read, no status read")
 
-        // The batch opened the next window: another burst waits for it, then is one read.
+        // The batch opened the next window: another burst waits for it.
         for _ in 0..<5 { try await reconcilePass(running, seq: &seq) }
         XCTAssertEqual(count(running.daemon), all + 1)
+        XCTAssertEqual(sleeps.count(window), 1, "the list's next window")
+        // The window ends while the list's own 150 ms coalescing wait still runs: what it let through is one more read
+        // when that wait ends, however the first batch's hints met the first read.
         sleeps.release(window)
+        await settle()
+        XCTAssertEqual(count(running.daemon), all + 1, "the list's coalescing wait still holds the read")
+        sleeps.release(coalesce)
         await Wait.until("the next window's read") { self.count(running.daemon, "repos.list") == lists + 2 }
+        await Wait.until("the list's coalescing wait after it") { sleeps.count(self.coalesce) == 1 }
         await settle()
         XCTAssertEqual(count(running.daemon), all + 2)
         await stop(running, sleeps)
