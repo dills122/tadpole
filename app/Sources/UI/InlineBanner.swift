@@ -71,17 +71,24 @@ public struct InlineBanner: View {
     }
 }
 
-/// A small spinner with a line of words, for a screen that has not loaded yet.
+/// A small spinner with a line of words, for a screen that has not loaded yet or a step that is under way.
 public struct LoadingRow: View {
     private let text: String
-    public init(_ text: String) { self.text = text }
+    private let wraps: Bool
+    /// `wraps` lets a long sentence wrap in full instead of being cut (a sheet's "Nothing is deleted." line).
+    public init(_ text: String, wraps: Bool = false) {
+        self.text = text
+        self.wraps = wraps
+    }
 
     public var body: some View {
         HStack(spacing: UISpacing.betweenRows) {
             ProgressView().controlSize(.small)
-            Text(text).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
+            if wraps { words.uiWrapping() } else { words }
         }
     }
+
+    private var words: some View { Text(text).font(UIType.font(.body)).foregroundStyle(UITextColor.content) }
 }
 
 /// A loading state that fills its screen: the spinner and words centred in the space the screen has

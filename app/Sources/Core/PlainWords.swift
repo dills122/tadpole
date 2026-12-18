@@ -11,6 +11,29 @@ public enum PlainWords {
         return name.isEmpty ? path : name
     }
 
+    // MARK: Cleanup reasons
+
+    /// A cleanup reason as the Cleanup and Worktrees screens list it. One copy, so the two never differ.
+    /// `mergeTarget` is the service's full name for the branch the worktree was checked against ("origin/main"),
+    /// the same text the Worktrees screen shows. Without one the label says only "not confirmed".
+    public static func cleanupReason(_ r: CleanupReason, mergeTarget: String? = nil) -> String {
+        switch r {
+        case .recentlyActive: return "recently active"
+        case .idleBeyondThreshold: return "idle beyond threshold"
+        case .integrationConfirmed: return "integration confirmed"
+        case .integrationUnconfirmed:
+            return mergeTarget.map { "integration not confirmed against \($0)" } ?? "integration not confirmed"
+        case .integrationUnknown: return "integration unknown"
+        case .localData: return "local data"
+        case .commitsAtRisk: return "commits at risk"
+        case .activityUnknown: return "activity unknown"
+        case .busy: return "busy"
+        case .unavailable: return "unavailable"
+        case .newBranchAtOldCommit: return "new branch at an old commit"
+        case .protected: return "protected"
+        }
+    }
+
     // MARK: Last active
 
     public struct LastActive: Equatable, Sendable {

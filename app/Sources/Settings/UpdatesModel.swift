@@ -1,12 +1,12 @@
 import Foundation
 import Observation
 
-/// The Updates section of Settings (moved from the About sheet, owner 2026-12-11): the opt-in daily switch, Check now,
-/// what a check sends, the installed programs' version and Finish Updating. Nothing is checked before a button is pressed
+/// The Updates section of Settings (moved from the About sheet, owner 2026-12-11): the opt-in daily switch, the Releases
+/// page for a copy that cannot update itself, what a check sends, the installed programs' version and Finish Updating. Nothing is checked before a button is pressed
 /// or the switch is turned on (docs/design/updates.md, tenet 10).
 ///
-/// Check now lives on a page, not a sheet: #647 was an update started while the About sheet was attached, which made
-/// AppKit drop Sparkle's quit (fixed for every quit by `QuitRequest`, #650).
+/// Check now moved to the sidebar footer and Tadpole ▸ Check for Updates… (owner decision 13, 2026-12-17, #909;
+/// `UpdateStatusModel`).
 @MainActor
 @Observable
 public final class UpdatesModel {
@@ -52,11 +52,9 @@ public final class UpdatesModel {
         dailyCheckOn = updater.isAvailable && updater.dailyCheckEnabled
     }
 
-    /// "Check now": the update client asks the update address once and shows its own window. A copy that cannot update
-    /// itself (not packaged, no update key) opens the Releases page in the browser instead.
-    public func checkNow() {
-        if updater.isAvailable { updater.checkNow() } else { opener.open(AboutLinks.releasesURL) }
-    }
+    /// "Open the Releases page", shown only by a copy that cannot update itself (not packaged, no update key): opens
+    /// the page in the browser. Tadpole itself makes no network call.
+    public func openReleases() { opener.open(AboutLinks.releasesURL) }
 
     /// The "once a day" switch. Off until the person turns it on; ignored when the app cannot update itself.
     public func setDailyCheck(_ on: Bool) {

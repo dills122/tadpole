@@ -93,7 +93,8 @@ public struct WorktreesPresentation: Equatable, Sendable {
         }
         out.append(Detail(
             label: "cleanup",
-            value: groupLabel(w.cleanup.group) + ": " + w.cleanup.reasons.map(reasonLabel).joined(separator: ", ")))
+            value: groupLabel(w.cleanup.group) + ": "
+                + w.cleanup.reasons.map { PlainWords.cleanupReason($0) }.joined(separator: ", ")))
         out.append(Detail(label: "space", value: spaceDetail(w.space)))
         return out
     }
@@ -223,23 +224,6 @@ public struct WorktreesPresentation: Equatable, Sendable {
         case .current: return "current"
         case .needsReview: return "needs review"
         case .readyToRemove: return "ready to remove"
-        }
-    }
-
-    private static func reasonLabel(_ r: CleanupReason) -> String {
-        switch r {
-        case .recentlyActive: return "recently active"
-        case .idleBeyondThreshold: return "idle beyond threshold"
-        case .integrationConfirmed: return "integration confirmed"
-        case .integrationUnconfirmed: return "integration not confirmed"
-        case .integrationUnknown: return "integration unknown"
-        case .localData: return "local data"
-        case .commitsAtRisk: return "commits at risk"
-        case .activityUnknown: return "activity unknown"
-        case .busy: return "busy"
-        case .unavailable: return "unavailable"
-        case .newBranchAtOldCommit: return "new branch at an old commit"
-        case .protected: return "protected"
         }
     }
 
