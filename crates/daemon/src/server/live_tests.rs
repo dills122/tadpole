@@ -693,6 +693,93 @@ fn two_identical_reconcile_passes_publish_no_repo_changed() {
     );
 }
 
+// ---- refreshing old looks a client was shown (issue #929 review) --------------------
+
+/// A live server whose shown looks are refreshed after every pass (`refresh` old).
+fn refreshing_server(sb: &Sandbox, refresh: Duration) -> Server {
+    let server = sb.server().with_look_refresh(refresh);
+    server.start_live(manual(), sb.scrubbed_git());
+    server
+}
+
+/// The first `events.worktreeChanged` from a look of `wid` that names `field`, waiting on
+/// the channel (the worker publishes after it counts the look finished).
+fn next_look_change(rx: &std::sync::mpsc::Receiver<String>, wid: &str, field: &str) -> Value {
+    loop {
+        let line = rx
+            .recv_timeout(super::waits::HANG_GUARD)
+            .unwrap_or_else(|e| panic!("no look change of {wid} naming {field}: {e}"));
+        let n: Value = serde_json::from_str(&line).unwrap();
+        if n["method"] == "events.worktreeChanged"
+            && n["params"]["worktree_id"] == wid
+            && n["params"]["fields"]
+                .as_array()
+                .is_some_and(|f| f.iter().any(|x| x == field))
+        {
+            return n;
+        }
+    }
+}
+
+/// An uncommitted edit changes no path, HEAD or presence, so no pass announces it. Once
+/// the shown look is old enough, the pass after it looks again and the open screen hears.
+#[test]
+fn a_settled_list_hears_of_an_uncommitted_edit_once_its_look_is_old() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/edited", "edited");
+    sb.commit_file(&wt, "notes.txt", "first\n");
+    let server = refreshing_server(&sb, Duration::ZERO);
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let row = row_for(&server, &id, &wt).unwrap();
+    assert_eq!(row["local_changes"]["state"], "clean", "{row}");
+    let wid = row["id"].as_str().unwrap().to_owned();
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+
+    std::fs::write(wt.join("notes.txt"), "edited, not committed\n").unwrap();
+    let queued = server.looks_queued();
+    server.reconcile_now();
+    assert!(server.looks_queued() > queued, "the pass queued no look");
+    next_look_change(&rx, &wid, "local_changes");
+    let row = row_for(&server, &id, &wt).unwrap();
+    assert_eq!(row["local_changes"]["state"], "changes", "{row}");
+}
+
+#[test]
+fn a_shown_look_younger_than_the_refresh_time_is_not_looked_at_again() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/fresh", "fresh");
+    let server = refreshing_server(&sb, Duration::from_secs(3600));
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    row_for(&server, &id, &wt).unwrap();
+    let (_conn, _rx) = subscribe(&server, json!(["worktrees", "repos"]));
+    let queued = server.looks_queued();
+    server.reconcile_now();
+    server.reconcile_now();
+    assert_eq!(server.looks_queued(), queued);
+}
+
+#[test]
+fn with_nobody_listening_no_look_is_refreshed() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/alone", "alone");
+    let server = refreshing_server(&sb, Duration::ZERO);
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    row_for(&server, &id, &wt).unwrap();
+    let queued = server.looks_queued();
+    server.reconcile_now();
+    assert_eq!(
+        server.looks_queued(),
+        queued,
+        "no subscriber, yet looks were queued"
+    );
+}
+
 #[test]
 fn a_paused_repository_spool_is_not_read() {
     let sb = Sandbox::new();

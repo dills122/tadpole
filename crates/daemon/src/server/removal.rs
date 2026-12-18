@@ -159,6 +159,9 @@ pub(super) struct RemovalState {
     wait: Duration,
     /// How long after a failed look the next one is not started (see `failed`).
     retry_failed: Duration,
+    /// How old a look shown to a client may get before the live loop looks again
+    /// ([`LOOK_REFRESH`]; tests change it).
+    refresh: Duration,
 }
 
 impl Default for RemovalState {
@@ -174,6 +177,7 @@ impl Default for RemovalState {
             own_wait: OWN_LOOK_WAIT,
             settled: Arc::default(),
             retry_failed: FAILED_LOOK_RETRY,
+            refresh: LOOK_REFRESH,
             // Tests drive small repositories and want each first call to be complete, so
             // they wait long; the daemon waits a second (owner bug report 2026-12-08).
             wait: if cfg!(test) {
@@ -202,6 +206,9 @@ struct LookQueue {
     pending: Vec<LookJob>,
     queued: HashSet<PathBuf>,
     running: bool,
+    /// Looks ever queued here (tests).
+    #[cfg(test)]
+    queued_total: usize,
 }
 
 pub(super) struct LookJob {
@@ -382,6 +389,16 @@ pub(super) enum Look {
 /// a screen. Short, so a label is never old news; removal and cleanup never use it.
 const GLANCE_TTL: Duration = Duration::from_secs(30);
 
+/// How old a look that a client was shown may get before the live loop looks again
+/// [design choice, not measured]. Git and the registry do not see everything a look reads
+/// (an uncommitted edit, a process that left the worktree, time passing the idle
+/// threshold), so without this a screen left open would keep an old label until something
+/// else made it read. A look that changes what was shown publishes
+/// `events.worktreeChanged`, and the client reads again. Issue #929: this used to happen
+/// every 30 s for every worktree, because every pass announced every repository as
+/// changed.
+const LOOK_REFRESH: Duration = Duration::from_secs(5 * 60);
+
 /// How long after a look failed the next one is left alone. A failure (Git does not list the
 /// path, as for a volume that is not mounted) is kept for this long, so a screen that
 /// refreshes at every event does not start a failing Git call each time, and no call
@@ -450,6 +467,13 @@ impl RemovalState {
     #[cfg(test)]
     pub(super) fn with_look_wait(mut self, wait: Duration) -> Self {
         self.wait = wait;
+        self
+    }
+
+    /// How old a shown look may get before the live loop looks again (tests).
+    #[cfg(test)]
+    pub(super) fn with_look_refresh(mut self, refresh: Duration) -> Self {
+        self.refresh = refresh;
         self
     }
 }
@@ -877,6 +901,125 @@ pub(super) struct LookWorker {
     own: Arc<OwnLooks>,
     settled: Arc<(Mutex<u64>, Condvar)>,
     hub: Arc<Mutex<Hub>>,
+}
+
+/// The shared look queues and stores, without the server: what the live loop needs to
+/// queue looks after a pass ([`Looker::refresh_shown`]).
+#[derive(Clone)]
+pub(super) struct Looker {
+    env: RemovalEnv,
+    glances: Arc<Mutex<HashMap<PathBuf, Glance>>>,
+    failed: Arc<Mutex<HashMap<PathBuf, Instant>>>,
+    served: Arc<Mutex<HashMap<PathBuf, Value>>>,
+    looks: Arc<Mutex<Looks>>,
+    own: Arc<OwnLooks>,
+    settled: Arc<(Mutex<u64>, Condvar)>,
+    hub: Arc<Mutex<Hub>>,
+    refresh: Duration,
+}
+
+impl Looker {
+    fn worker(&self, repo: &RepoId) -> LookWorker {
+        LookWorker {
+            repo: repo.as_str().to_owned(),
+            env: self.env.clone(),
+            glances: Arc::clone(&self.glances),
+            failed: Arc::clone(&self.failed),
+            served: Arc::clone(&self.served),
+            looks: Arc::clone(&self.looks),
+            own: Arc::clone(&self.own),
+            settled: Arc::clone(&self.settled),
+            hub: Arc::clone(&self.hub),
+        }
+    }
+
+    /// Enqueue a repository's rows together so the worker sees the whole batch.
+    /// Skip any path that is already waiting or running.
+    fn queue(&self, repo: &RepoRecord, rows: &[WorktreeRecord], settings: &Settings) {
+        let mut looks = lock(&self.looks);
+        let q = looks.repos.entry(repo.id.as_str().to_owned()).or_default();
+        for w in rows {
+            if q.queued.insert(w.path.clone()) {
+                #[cfg(test)]
+                {
+                    q.queued_total += 1;
+                }
+                q.pending.push(LookJob {
+                    repo: repo.clone(),
+                    w: w.clone(),
+                    settings: settings.clone(),
+                });
+            }
+        }
+        if q.running || q.pending.is_empty() {
+            return;
+        }
+        q.running = true;
+        let worker = self.worker(&repo.id);
+        let spawned = std::thread::Builder::new()
+            .name("tadpole-look".into())
+            .spawn(move || worker.run());
+        if spawned.is_err() {
+            q.running = false;
+            q.pending.clear();
+            q.queued.clear();
+        }
+    }
+
+    /// After a reconcile pass: look again at every worktree a client was shown whose look
+    /// is older than [`LOOK_REFRESH`], while a client listens for repository or worktree
+    /// events. Changes Git and the registry do not see (an uncommitted edit, a process that
+    /// left) then reach an open screen within that time; a look that changes nothing sends
+    /// nothing. Nobody listening: nothing is looked at. Holds no lock while it queues.
+    pub(super) fn refresh_shown(&self, registry: &Mutex<Registry>) {
+        let listening = {
+            let hub = lock(&self.hub);
+            hub.listens(Topic::Repos) || hub.listens(Topic::Worktrees)
+        };
+        if !listening {
+            return;
+        }
+        let stale: HashSet<PathBuf> = {
+            let served = lock(&self.served);
+            let glances = lock(&self.glances);
+            served
+                .keys()
+                .filter(|p| {
+                    glances
+                        .get(*p)
+                        .is_some_and(|g| g.at.elapsed() >= self.refresh)
+                })
+                .cloned()
+                .collect()
+        };
+        if stale.is_empty() {
+            return;
+        }
+        let work: Vec<_> = {
+            let reg = lock(registry);
+            let Ok(repos) = reg.repos() else { return };
+            repos
+                .into_iter()
+                .filter(|r| Server::untouchable(r).is_none())
+                .filter_map(|r| {
+                    let rows: Vec<WorktreeRecord> = reg
+                        .worktrees(&r.id)
+                        .ok()?
+                        .into_iter()
+                        .filter(|w| stale.contains(&w.path))
+                        .collect();
+                    if rows.is_empty() {
+                        return None;
+                    }
+                    let settings = Server::removal_settings(&reg, &r).ok()?;
+                    Some((r, settings, rows))
+                })
+                .collect()
+        };
+        for (repo, settings, rows) in &work {
+            self.queue(repo, rows, settings);
+        }
+    }
 }
 
 impl LookWorker {
@@ -1313,6 +1456,16 @@ impl Server {
         lock(&self.removal.looks).batches
     }
 
+    /// Looks ever queued, by any caller (tests).
+    #[cfg(test)]
+    pub(super) fn looks_queued(&self) -> usize {
+        lock(&self.removal.looks)
+            .repos
+            .values()
+            .map(|q| q.queued_total)
+            .sum()
+    }
+
     /// Tests: block until at least `at_least` background looks have finished (see
     /// [`Server::looks_finished`]). It waits on the worker's own signal, not a clock; the
     /// guard only turns a lost signal into a failure that says so.
@@ -1333,9 +1486,15 @@ impl Server {
         }
     }
 
+    /// A worker for `repo`'s queue (tests call its `finish` directly).
+    #[cfg(test)]
     pub(super) fn look_worker(&self, repo: &RepoId) -> LookWorker {
-        LookWorker {
-            repo: repo.as_str().to_owned(),
+        self.looker().worker(repo)
+    }
+
+    /// The look queues and stores, to queue looks from outside a request (the live loop).
+    pub(super) fn looker(&self) -> Looker {
+        Looker {
             env: self.removal.env.clone(),
             glances: Arc::clone(&self.removal.glances),
             failed: Arc::clone(&self.removal.failed),
@@ -1344,36 +1503,14 @@ impl Server {
             own: Arc::clone(&self.removal.own),
             settled: Arc::clone(&self.removal.settled),
             hub: Arc::clone(&self.hub),
+            refresh: self.removal.refresh,
         }
     }
 
     /// Enqueue a repository's rows together so the worker sees the whole batch.
     /// Skip any path that is already waiting or running.
     fn queue_looks(&self, repo: &RepoRecord, rows: &[WorktreeRecord], settings: &Settings) {
-        let mut looks = lock(&self.removal.looks);
-        let q = looks.repos.entry(repo.id.as_str().to_owned()).or_default();
-        for w in rows {
-            if q.queued.insert(w.path.clone()) {
-                q.pending.push(LookJob {
-                    repo: repo.clone(),
-                    w: w.clone(),
-                    settings: settings.clone(),
-                });
-            }
-        }
-        if q.running || q.pending.is_empty() {
-            return;
-        }
-        q.running = true;
-        let worker = self.look_worker(&repo.id);
-        let spawned = std::thread::Builder::new()
-            .name("tadpole-look".into())
-            .spawn(move || worker.run());
-        if spawned.is_err() {
-            q.running = false;
-            q.pending.clear();
-            q.queued.clear();
-        }
+        self.looker().queue(repo, rows, settings);
     }
 
     /// Queue the first look of every worktree of every repository, in the background. Run

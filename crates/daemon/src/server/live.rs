@@ -384,6 +384,7 @@ impl Server {
             let hub = Arc::clone(&hub);
             let attention = Arc::clone(&attention);
             let snaps = Arc::new(Mutex::new(seed_snapshots(&lock(&registry))));
+            let looker = self.looker();
             move |report: &PassReport| {
                 let events = {
                     let mut reg = lock(&registry);
@@ -398,6 +399,9 @@ impl Server {
                 // coverage, and what finds a moved repository or an absent volume.
                 attention.pass_succeeded();
                 super::repos::refresh_attention(&registry, &hub, &attention, true);
+                // What the pass cannot see (an uncommitted edit, a process that left): look
+                // again at old looks a listening client was shown (issue #929).
+                looker.refresh_shown(&registry);
             }
         };
         let on_error = {
