@@ -928,3 +928,7 @@ Unchanged: Sparkle stays opt-in and off by default, nothing runs as root, and no
 ## 2026-12-17 Research archive [S138]
 
 The owner approved archiving the closed research scripts and their tests, the E0 census workspace and historical documents by [annotated tag](archived/research-2026-12-17.md) under [#450](https://github.com/dills122/tadpole/issues/450). This narrows decision 14 of 2026-12-14 [S130]. Keep `vfs/` in the tree. The CORPUS-1 runner, parity and its bench helper, the lockfile reader and the measurements remain available.
+
+## 2026-12-17 Adoption report retired [S139]
+
+The owner approved retiring the daemon's adoption report (backlog v2 item 2.7r; refactor plan item C3, daemon audit D1) by annotated tag `archive/adoption-report-2026-12-17`, as was done for re-share on 2026-12-09. While re-share is off its only production output was one log line of counts, and no RPC returned it. Keep the registry's `pending_adoption` table and `resolve_pending_adoption`: collection uses them. Adoption of existing worktrees still waits on re-share (2026-12-06, decision 1). This closes the adopt half of [#854](https://github.com/dills122/tadpole/issues/854) and changes no frozen contract.

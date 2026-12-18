@@ -81,8 +81,12 @@ public final class AppModel {
     /// has answered, so nothing is claimed without data.
     public var coverage: CoverageExplanation? { status.map { CoverageExplanation.make(status: $0) } }
 
-    /// The All repositories list. Fed by the same client; refetches on daemon events.
+    /// The All repositories list. Fed by the same client; reads again on daemon events only as `refreshPolicy` lets them
+    /// through (issue #929).
     @ObservationIgnored public let repos: ReposModel
+    /// When the service's events make the lists read (issue #929): nothing while the popover and the window are closed,
+    /// once when the popover opens, spaced out while something is open, and the badge at most every few minutes.
+    @ObservationIgnored public let refreshPolicy: RefreshPolicy
 
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let registrar: LaunchAgentRegistrar
@@ -125,6 +129,7 @@ public final class AppModel {
         aboutSource.events.attach { status.apply($0) }
         self.client = client
         self.statusStore = environment.status
+        self.refreshPolicy = environment.refreshPolicy
         self.registrar = registrar
         self.firstLaunch = firstLaunch
         self.firstLaunchDecided = firstLaunch.hasDecided
@@ -213,9 +218,14 @@ public final class AppModel {
     public func start() {
         guard tasks.isEmpty else { return }
         let client = self.client
-        // Event streams are not replayed, so subscribe before the client can connect.
-        statusStore.observe(client.eventUpdates())
-        repos.observe(client.eventUpdates(), refreshNow: false)
+        // Event streams are not replayed, so subscribe before the client can connect. Both lists run all day, so their
+        // events go through the refresh policy: held while nothing is open (issue #929). The status, which the badge
+        // shows, still reads a held change after the policy's long interval.
+        statusStore.observe(
+            refreshPolicy.events(from: client.eventUpdates(), scope: .status, gate: .whileOpen(background: true)))
+        repos.observe(
+            refreshPolicy.events(from: client.eventUpdates(), scope: .repoList, gate: .whileOpen(background: false)),
+            refreshNow: false)
         tasks.append(Task { [weak self] in
             for await state in client.stateUpdates() { self?.apply(state) }
         })
@@ -229,6 +239,9 @@ public final class AppModel {
         for t in tasks { t.cancel() }
         tasks = []
         repos.stop()
+        popoverRead?.cancel()
+        popoverRead = nil
+        refreshPolicy.stop()
         repoDialog.cancel()
         removeFlow.normal.cancel()
         removeFlow.force.cancel()
@@ -309,7 +322,32 @@ public final class AppModel {
     /// popover just before it opens the window: a window is showing or about to be, whatever `WindowLifecycle` saw. So
     /// the window's reads run; they never stay paused under a person's click (fails open, FIX-WINDOW-REOPEN). Closing
     /// the last counted window pauses them again.
-    private func personAsked() { workspace.setVisible(true) }
+    private func personAsked() { windowVisibilityChanged(true) }
+
+    // MARK: What is on screen (issue #929)
+
+    /// The window came on screen or its last one closed (`WindowLifecycle`). The window's screens pause while it is
+    /// hidden; the always-on lists read what they held when it comes back.
+    public func windowVisibilityChanged(_ visible: Bool) {
+        workspace.setVisible(visible)
+        refreshPolicy.setWindowOpen(visible)
+    }
+
+    /// The read the popover's last opening started. Tests wait for it.
+    @ObservationIgnored public private(set) var popoverRead: Task<Void, Never>?
+
+    /// The menu bar popover came on screen or went. It shows what it holds at once; opening it reads the repository list
+    /// and the status once, side by side. Nothing is read while the service is away: the popover says so already, and the
+    /// reconnect reads everything.
+    public func popoverVisibilityChanged(_ visible: Bool) {
+        guard refreshPolicy.setPopoverOpen(visible), connection.isConnected else { return }
+        popoverRead = Task { [weak self] in
+            guard let self else { return }
+            async let list: Void = self.repos.refresh()
+            async let status: Void = self.refreshStatus()
+            _ = await (list, status)
+        }
+    }
 
     /// An attention item's deep link: the section that explains it.
     public func openAttention(_ kind: AttentionKind) async {

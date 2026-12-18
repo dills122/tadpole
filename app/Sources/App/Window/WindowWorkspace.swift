@@ -72,6 +72,8 @@ public final class WindowWorkspace {
     @ObservationIgnored private let status: StatusStore
     @ObservationIgnored private let loginItem: LoginItemControl
     @ObservationIgnored private let shimProbe: ShimProbe
+    /// Spaces out the events each screen hears while it listens (issue #929).
+    @ObservationIgnored private let refreshPolicy: RefreshPolicy
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
     @ObservationIgnored private var cleanupSnapshots: [String: CandidatesResult] = [:]
@@ -92,6 +94,12 @@ public final class WindowWorkspace {
         self.worktreesSource = environment.worktreesSource
         self.loginItem = environment.loginItem
         self.shimProbe = environment.shimProbe
+        self.refreshPolicy = environment.refreshPolicy
+    }
+
+    /// The service's events for one screen, spaced out by the refresh policy (at most about one read per window).
+    private func screenEvents() -> AsyncStream<ClientEvent> {
+        refreshPolicy.events(from: client.eventUpdates(), gate: .spacedOnly)
     }
 
     private func host(_ key: SectionHostKey) -> (any SectionHost)? {
@@ -147,7 +155,7 @@ public final class WindowWorkspace {
                     fromLastTimeNotice: fromLastTimeNotice)
                 // Subscribe before the first fetch so no event between the two is missed. A Space screen opened while the
                 // window is hidden listens and reads at once, as it always did; only a visible one is tracked as listening.
-                model.observe(client.eventUpdates())
+                model.observe(screenEvents())
                 if isVisible { observing[.space] = model }
                 if let last = spaceSnapshots[repoId] { model.seed(last) }
                 space = model
@@ -249,7 +257,7 @@ public final class WindowWorkspace {
 
     private func startObserving(_ key: SectionHostKey, _ model: any SectionHost, refreshNow: Bool) {
         observing[key] = model
-        model.observe(client.eventUpdates(), refreshNow: refreshNow)
+        model.observe(screenEvents(), refreshNow: refreshNow)
     }
 
     /// Each model listens to the service only while the window is visible and its section is on screen (a page nobody
@@ -261,7 +269,7 @@ public final class WindowWorkspace {
             if observing[key] === wanted { continue }
             observing[key]?.pause()
             observing[key] = wanted
-            wanted?.observe(client.eventUpdates(), refreshNow: true)
+            wanted?.observe(screenEvents(), refreshNow: true)
         }
     }
 

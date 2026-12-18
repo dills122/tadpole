@@ -34,7 +34,6 @@ use tadpole_core::types::{Coverage, RepoId};
 
 use super::repos::now_secs;
 use super::{lock, Hub, Server, Topic};
-use crate::adopt::Adopter;
 use crate::collect::{Collected, Collector, Request as CollectRequest, Volume, VolumeKind};
 use crate::coverage::{apply_pass, LauncherBook, Ledger};
 use crate::enroll::{reach, Reach};
@@ -50,25 +49,6 @@ use crate::spool::{name_launcher, Kind, SpoolReader};
 pub(super) struct Observed {
     pub ledger: Ledger,
     pub launchers: LauncherBook,
-    /// The report on existing worktrees (item 2.7r): refreshed at startup and after every
-    /// reconcile pass. Rebuilt from the registry and disk, so a restart repeats it.
-    pub adoption: Adopter,
-}
-
-/// Recompute the adoption report and say, in one line with counts only, when it changed.
-/// Read-only: the report reads the registry and stats paths and writes nothing.
-fn refresh_adoption(reg: &Registry, observed: &Mutex<Observed>) {
-    let delta = lock(observed).adoption.refresh(reg);
-    match delta {
-        Ok(d) if d == crate::adopt::Delta::default() => {}
-        Ok(d) => eprintln!(
-            "tadpoled: existing worktrees (re-share is off): {} new, {} changed, {} gone",
-            d.added.len(),
-            d.changed.len(),
-            d.gone.len()
-        ),
-        Err(e) => eprintln!("tadpoled: adoption report: {e}"),
-    }
 }
 
 /// How often the live parts work.
@@ -399,12 +379,9 @@ impl Server {
 
         let reconciler = Arc::new(Reconciler::new(git));
         let collector = Collector::inherit();
-        // The report exists from the first moment, before any pass has run.
-        refresh_adoption(&lock(&registry), &observed);
         let on_pass = {
             let registry = Arc::clone(&registry);
             let hub = Arc::clone(&hub);
-            let observed = Arc::clone(&observed);
             let attention = Arc::clone(&attention);
             let snaps = Arc::new(Mutex::new(seed_snapshots(&lock(&registry))));
             move |report: &PassReport| {
@@ -414,8 +391,6 @@ impl Server {
                         eprintln!("tadpoled: coverage: {e}");
                     }
                     collect_removed(&mut reg, report, &collector);
-                    // After coverage is applied, so the report sees what this pass settled.
-                    refresh_adoption(&reg, &observed);
                     diff_pass(&reg, report, &mut lock(&snaps))
                 };
                 announce(&hub, report, &events);
@@ -509,14 +484,6 @@ impl Server {
         if let Some(live) = self.live.get() {
             live.hint(repo);
         }
-    }
-
-    /// The adoption report as JSON: re-share state, a summary, and one entry per existing
-    /// worktree with its verdict and reasons. Internal for now: the frozen wire schema has
-    /// no field for it (see `docs/gates/evidence/2.7r.md`), so no RPC returns it.
-    #[cfg(test)] // No RPC returns it until the schema has a field; tests read it.
-    pub fn adoption_report(&self) -> Value {
-        lock(&self.observed).adoption.to_value()
     }
 
     /// The `launchers` and `delegations` of `diagnostics.status`. Before the spool is
