@@ -164,11 +164,6 @@ pub struct PassReport {
 pub enum Hint {
     /// A registered repository.
     Repo(RepoId),
-    /// A path somewhere inside a registered repository or one of its worktrees. A path
-    /// that belongs to no registered repository is ignored.
-    #[allow(dead_code)]
-    // The daemon hints by repository; paths are for tests and later events.
-    Path(PathBuf),
 }
 
 /// Observation made without the registry lock, ready to be applied.
@@ -233,7 +228,6 @@ impl Reconciler {
     }
 
     /// Reconcile one repository. `None` when it is not registered.
-    #[allow(dead_code)] // See `reconcile_all`.
     pub fn reconcile_repo(
         &self,
         reg: &mut Registry,
@@ -270,7 +264,6 @@ impl Reconciler {
     }
 
     /// Observe one repository. Runs Git; call it without holding a shared registry lock.
-    #[allow(dead_code)] // See `reconcile_all`.
     pub fn plan_repo(&self, reg: &Registry, id: &RepoId) -> Result<Option<Plan>, RegistryError> {
         let Some(repo) = reg.repo(id)? else {
             return Ok(None);
@@ -795,62 +788,12 @@ fn resolve_hints(reg: &Registry, hints: &[Hint]) -> Result<Vec<RepoId>, Registry
             ids.push(id.clone());
         }
     };
-    for hint in hints {
-        match hint {
-            Hint::Repo(id) => {
-                if repos.iter().any(|r| &r.id == id) {
-                    add(id);
-                }
-            }
-            Hint::Path(p) => {
-                let forms = [p.clone(), canonical(p)];
-                let common = common_dir_named_by(p);
-                for repo in &repos {
-                    let rows = reg.worktrees(&repo.id)?;
-                    let inside = |root: &Path| forms.iter().any(|f| f.starts_with(root));
-                    if inside(&repo.common_dir)
-                        || common.as_ref().is_some_and(|c| {
-                            *c == repo.common_dir || canonical(c) == repo.common_dir
-                        })
-                        || inside(&repo.primary_path)
-                        || rows.iter().any(|w| inside(&w.path))
-                    {
-                        add(&repo.id);
-                    }
-                }
-            }
+    for Hint::Repo(id) in hints {
+        if repos.iter().any(|r| &r.id == id) {
+            add(id);
         }
     }
     Ok(ids)
-}
-
-/// The Git common directory a path says it belongs to, from the nearest `.git` entry at
-/// or above it: a `.git` directory is the common directory; a `.git` file of a linked
-/// worktree points at `<common>/worktrees/<id>`. Reads at most 4 KiB; the answer is only
-/// ever compared with registered repositories.
-fn common_dir_named_by(path: &Path) -> Option<PathBuf> {
-    use std::io::Read;
-    let mut dir = Some(path);
-    while let Some(d) = dir {
-        let dot_git = d.join(".git");
-        match fs::symlink_metadata(&dot_git) {
-            Ok(m) if m.is_dir() => return Some(dot_git),
-            Ok(m) if m.is_file() => {
-                let mut buf = Vec::new();
-                fs::File::open(&dot_git)
-                    .ok()?
-                    .take(4096)
-                    .read_to_end(&mut buf)
-                    .ok()?;
-                let text = buf.strip_prefix(b"gitdir: ")?;
-                let text = text.strip_suffix(b"\n").unwrap_or(text);
-                let admin = PathBuf::from(OsStr::from_bytes(text));
-                return admin.parent()?.parent().map(Path::to_path_buf);
-            }
-            _ => dir = d.parent(),
-        }
-    }
-    None
 }
 
 fn row_facts(row: &WorktreeRecord, presence: Presence) -> WorktreeFacts {

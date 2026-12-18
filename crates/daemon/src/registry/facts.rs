@@ -2,14 +2,14 @@
 //!
 //! The registry owns these types. The Git inspector (item 1.3) and the reconcile loop
 //! (item 2.4) fill them from `git` and the disk, and hand them to
-//! [`Registry::apply_facts`](super::Registry::apply_facts) or implement
-//! [`GitFactsSource`]. Nothing here carries file contents, only paths Git already shows.
+//! [`Registry::apply_facts`](super::Registry::apply_facts). Nothing here carries file
+//! contents, only paths Git already shows.
 
 use std::path::PathBuf;
 
 use tadpole_core::types::VolumeId;
 
-use super::{Availability, Head, Presence, RegistryError};
+use super::{Availability, Head, Presence};
 
 /// Everything observed about the enrolled repositories at one moment.
 ///
@@ -46,10 +46,4 @@ pub struct WorktreeFacts {
     /// Whether the directory exists. Git still lists a worktree deleted by hand, so
     /// `Missing` means flagged, never pruned.
     pub presence: Presence,
-}
-
-/// Supplies [`GitFacts`]. Item 2.4 implements this over the real Git inspector.
-pub trait GitFactsSource {
-    /// Observe now. Must fail rather than return a partial result.
-    fn observe(&self) -> Result<GitFacts, RegistryError>;
 }
