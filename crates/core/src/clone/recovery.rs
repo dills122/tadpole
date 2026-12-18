@@ -104,8 +104,8 @@ use std::sync::{Mutex, PoisonError};
 use crate::backend::JournalReader;
 use crate::clone::backend::{
     admin_dir, anchor_of, canon, existing_marker, exists, git_dir_of, holds_guard, is_enospc,
-    refresh_held, release_guard, release_init_lock, run_git, HeldRefresh, RepoLock, RunError,
-    RunOut, MARKER,
+    nul_list, refresh_held, release_guard, release_init_lock, run_git, HeldRefresh, RepoLock,
+    RunError, RunOut, MARKER,
 };
 use crate::clone::eligibility;
 use crate::clone::journal::{
@@ -922,11 +922,7 @@ fn complete_files(rx: &Rx<'_>, tree: &Path, guard: Option<(&Path, &OpId)>) -> St
         if transforms || !eligibility::transformed_paths(&attrs).is_empty() {
             return Err(Reason::Transformed.into());
         }
-        let mut list = Vec::new();
-        for p in &missing {
-            list.extend_from_slice(p.as_os_str().as_bytes());
-            list.push(0);
-        }
+        let list = nul_list(&missing);
         // No `-f`: Git creates each file exclusively and refuses an occupied name.
         rx.git_ok(tree, &["checkout-index", "-z", "--stdin"], Some(&list))?;
         refresh(rx, tree, guard)?;

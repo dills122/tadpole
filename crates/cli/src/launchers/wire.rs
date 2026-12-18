@@ -96,24 +96,14 @@ enum Status {
 }
 
 impl Status {
-    fn key(self) -> &'static str {
+    fn labels(self) -> (&'static str, &'static str) {
         match self {
-            Status::WouldDo => "would_do",
-            Status::AlreadyDone => "already_done",
-            Status::Done => "done",
-            Status::Skipped => "skipped",
-            Status::Failed => "failed",
-            Status::Stays => "stays",
-        }
-    }
-    fn word(self) -> &'static str {
-        match self {
-            Status::WouldDo => "would do",
-            Status::AlreadyDone => "already done",
-            Status::Done => "done",
-            Status::Skipped => "skipped",
-            Status::Failed => "FAILED",
-            Status::Stays => "stays",
+            Status::WouldDo => ("would_do", "would do"),
+            Status::AlreadyDone => ("already_done", "already done"),
+            Status::Done => ("done", "done"),
+            Status::Skipped => ("skipped", "skipped"),
+            Status::Failed => ("failed", "FAILED"),
+            Status::Stays => ("stays", "stays"),
         }
     }
 }
@@ -171,15 +161,22 @@ impl Report {
         }
     }
 
+    fn record_failed(&mut self, error: &std::io::Error) {
+        self.set(
+            "record",
+            Status::Failed,
+            Some(format!(
+                "cannot write ~/.tadpole/install.json: {}",
+                plain(error)
+            )),
+        );
+    }
+
     fn text(&self, tail: &str) -> String {
         let mut t = format!("{}\n", self.heading);
         for (n, s) in self.steps.iter().enumerate() {
-            t.push_str(&format!(
-                "  {} {:<12} {}\n",
-                n + 1,
-                s.status.word(),
-                s.detail
-            ));
+            let (_, word) = s.status.labels();
+            t.push_str(&format!("  {} {:<12} {}\n", n + 1, word, s.detail));
         }
         for note in &self.notes {
             t.push_str(&format!("  {note}\n"));
@@ -198,9 +195,10 @@ impl Report {
             "dry_run": self.dry_run,
             "outcome": outcome,
             "changed": changed,
-            "steps": self.steps.iter().enumerate().map(|(n, s)| json!({
-                "n": n + 1, "id": s.id, "status": s.status.key(), "detail": s.detail,
-            })).collect::<Vec<Value>>(),
+            "steps": self.steps.iter().enumerate().map(|(n, s)| {
+                let (key, _) = s.status.labels();
+                json!({"n": n + 1, "id": s.id, "status": key, "detail": s.detail})
+            }).collect::<Vec<Value>>(),
             "notes": self.notes,
             "line": self.line.as_ref().map(|(file, line)| json!({"file": file, "text": line})),
             "tail": tail,
@@ -684,14 +682,7 @@ pub fn setup(
         m.launchers.insert(id.clone(), record);
         if let Err(e) = save_checked(&home, &m) {
             let _ = before_apply.save(&manifest_path(&home));
-            r.set(
-                "record",
-                Status::Failed,
-                Some(format!(
-                    "cannot write ~/.tadpole/install.json: {}",
-                    plain(&e)
-                )),
-            );
+            r.record_failed(&e);
             return Ok(r.finish(
                 "stopped",
                 false,
@@ -736,14 +727,7 @@ pub fn setup(
                 Status::Skipped,
                 Some("not added: the record of it could not be saved first".into()),
             );
-            r.set(
-                "record",
-                Status::Failed,
-                Some(format!(
-                    "cannot write ~/.tadpole/install.json: {}",
-                    plain(&e)
-                )),
-            );
+            r.record_failed(&e);
             return Ok(r.finish(
                 "stopped",
                 false,
@@ -1162,14 +1146,7 @@ pub fn undo(
     }
     if let Err(e) = m.save(&manifest_path(&home)) {
         // The record on disk is still the one before, so the same undo run again finishes.
-        r.set(
-            "record",
-            Status::Failed,
-            Some(format!(
-                "cannot write ~/.tadpole/install.json: {}",
-                plain(&e)
-            )),
-        );
+        r.record_failed(&e);
         return Ok(r.finish(
             "stopped",
             plan.remove_line,
