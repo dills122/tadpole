@@ -38,7 +38,8 @@
 //!   operations before it serves.
 //! - Mirroring operation ids into the registry journal (`Registry::append_journal`) is not
 //!   done: the file journal stays the authority for shim operations.
-//! - Adoption has nothing to replay: while re-share is off it only reports (item 2.7r).
+//! - Adoption has nothing to replay: there is no adoption path. The adoption report
+//!   (item 2.7r) is retired (archive tag `archive/adoption-report-2026-12-17`).
 //! - The re-share lane is retired (archive tag `archive/reshare-lane-2026-12-09`). Nothing here
 //!   is told about re-share records; the backend only reports an old one it finds, and never
 //!   deletes the kept copy.

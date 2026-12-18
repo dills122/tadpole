@@ -1,7 +1,5 @@
 //! The `tadpoled` background service.
 
-#[allow(dead_code)] // The live loop uses refresh and to_value; the rest is for tests.
-mod adopt;
 mod cleanup;
 mod collect;
 mod coverage;

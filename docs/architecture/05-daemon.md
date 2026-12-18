@@ -21,7 +21,7 @@ Own the registry of repositories and worktrees, publish it over the `tadpole/0` 
 | `enroll.rs`, `marker.rs`, `leave.rs` | enroll, pause, resume; the `enabled`/`paused` marker; release (`repos.remove`) |
 | `recovery.rs`, `migrate.rs`, `install_epoch.rs` | restart recovery; R1 state migration; the install date |
 | `space_report.rs`, `space_policy.rs`, `deps_report.rs` | space numbers, low-space policy, Tier B accounting |
-| `remove.rs`, `cleanup.rs`, `force.rs`, `collect.rs`, `adopt.rs` | removal engines, bulk cleanup, force removal, collection of vanished worktrees, adoption report |
+| `remove.rs`, `cleanup.rs`, `force.rs`, `collect.rs` | removal engines, bulk cleanup, force removal, collection of vanished worktrees |
 | `removal_journal.rs` | the removal journal: `Entry` writes an `Intent` to `<common>/tadpole/removals.log` (and the `removals.paths` side record) before a destructive Git call and closes it from Git's listing and the disk (piece 08) |
 
 ## Technology and patterns
@@ -219,6 +219,6 @@ Notes on the order, from `main.rs`: the socket is bound **before** the database 
 
 - The create path never asks the daemon for admission; the uncalled admission engine was archived by tag (`archive/low-space-admission-2026-12-17`) and deleted; see piece 01.
 - `Enroller::confirm_move` and `allows_new_work` are not exposed over RPC (both are `#[cfg(test)]` until they are): a moved repository is flagged and surfaced as an attention item, but the owner cannot confirm the move from the app.
-- Adoption of existing worktrees: `adopt.rs` detects and reports only; it never moves bytes (piece 07).
+- Adoption of existing worktrees. The report-only scan (`adopt.rs`) was retired on 2026-12-17 (archive tag `archive/adoption-report-2026-12-17`); piece 07.
 - Mirroring operation ids into the SQLite journal (see above).
 - **Stale-comment findings, superseded.** The 2026-12-09 note here listed two comments that did not match the code: `main.rs` on `leave` and `registry`, and `recovery.rs` on the startup call. Both were fixed in #417, and #595 removed the remaining stale comment notes; `repos.remove` calls `leave::leave`, the registry is the server's store, and `main.rs` calls `recovery::at_startup`. [superseded]

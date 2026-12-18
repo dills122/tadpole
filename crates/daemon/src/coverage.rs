@@ -43,8 +43,8 @@
 //! enrolled ("managed since"); when only one of the two is known it is that one
 //! ([`crate::install_epoch`]). The two wordings are "created before Tadpole was installed"
 //! ([`Why::CreatedBeforeInstall`]) and "created before this repository was added to
-//! Tadpole" ([`Why::CreatedBeforeRepository`]); item 2.7r (adoption) is where "existing, so
-//! not expected" is worded. A worktree the shim created is `Managed` whatever its age.
+//! Tadpole" ([`Why::CreatedBeforeRepository`]). A worktree the shim created is `Managed`
+//! whatever its age.
 //!
 //! **Bypass versus delegation.** A found-later worktree in an enabled repository means
 //! *either* the shim never saw the request (a launcher bypassed it) *or* the shim saw it
