@@ -5,12 +5,12 @@
 //! counters. The caller supplies the database path.
 //!
 //! **Git stays authoritative.** Repository identity, worktree paths, admin ids, HEAD and
-//! presence are facts the registry mirrors, and [`Registry::apply_facts`] /
-//! [`Registry::rebuild_from`] recreate them from a [`GitFacts`] observation. State only
-//! the owner or the service knows (paused or enabled, backend, coverage, last activity,
-//! pending adoptions, settings, counters, journal) cannot come from Git. After a
-//! rebuild it is back at a conservative default: repositories `Paused`, coverage
-//! `Unknown`, nothing journaled. Reconcile (item 2.4) re-observes the rest.
+//! presence are facts the registry mirrors, and [`Registry::apply_facts`] recreates them
+//! from a [`GitFacts`] observation. State only the owner or the service knows (paused or
+//! enabled, backend, coverage, last activity, pending adoptions, settings, counters,
+//! journal) cannot come from Git. After a rebuild it is back at a conservative default:
+//! repositories `Paused`, coverage `Unknown`, nothing journaled. Reconcile (item 2.4)
+//! re-observes the rest.
 //!
 //! The journal stores the frozen `JournalEntry { op_id, step, state }` shape: ids and
 //! step names, never file contents. [`Registry`] implements `JournalReader`.
@@ -39,7 +39,7 @@ use tadpole_core::types::{
 
 // `RepoFacts` and `WorktreeFacts` are the types item 2.4 builds; only tests use them here.
 #[allow(unused_imports)]
-pub use facts::{GitFacts, GitFactsSource, RepoFacts, WorktreeFacts};
+pub use facts::{GitFacts, RepoFacts, WorktreeFacts};
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -58,10 +58,10 @@ pub enum RegistryError {
     NotFound(String),
     /// The write would break a uniqueness rule.
     Conflict(String),
-    /// The input is not acceptable, for example an empty journal id.
+    /// The input is not acceptable, for example an empty journal id. Only the test-only
+    /// journal writer produces it.
+    #[cfg(test)]
     Invalid(String),
-    /// A [`GitFactsSource`] could not observe Git.
-    Facts(String),
 }
 
 impl fmt::Display for RegistryError {
@@ -75,8 +75,8 @@ impl fmt::Display for RegistryError {
             Self::Corrupt(m) => write!(f, "registry value unreadable: {m}"),
             Self::NotFound(m) => write!(f, "not found in registry: {m}"),
             Self::Conflict(m) => write!(f, "registry conflict: {m}"),
+            #[cfg(test)]
             Self::Invalid(m) => write!(f, "invalid registry input: {m}"),
-            Self::Facts(m) => write!(f, "could not observe git: {m}"),
         }
     }
 }
@@ -208,6 +208,7 @@ pub struct WorktreeRecord {
 }
 
 /// A worktree seen but not yet adopted.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingAdoption {
     pub repo: RepoId,
@@ -241,37 +242,11 @@ pub struct SettingsChange {
 }
 
 /// Everything in the registry that lives in the Git-derived tables, owner state included.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub repos: Vec<RepoRecord>,
     pub worktrees: Vec<WorktreeRecord>,
-}
-
-/// Only the columns [`GitFacts`] can supply. Two registries with equal `GitView`s agree
-/// on everything Git and the disk can tell; the rest is owner state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitView {
-    pub repos: Vec<GitRepoView>,
-    pub worktrees: Vec<GitWorktreeView>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitRepoView {
-    pub id: RepoId,
-    pub common_dir: PathBuf,
-    pub primary_path: PathBuf,
-    pub volume: VolumeId,
-    pub availability: Availability,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitWorktreeView {
-    pub id: WorktreeId,
-    pub repo: RepoId,
-    pub path: PathBuf,
-    pub admin_id: String,
-    pub head: Head,
-    pub presence: Presence,
 }
 
 /// Defaults for rows [`Registry::apply_facts`] creates because Git showed something the
@@ -419,6 +394,7 @@ fn head_from_sql(kind: &str, name: Option<String>, commit: Option<String>) -> Re
     }
 }
 
+#[cfg(test)]
 fn journal_state_text(s: JournalState) -> &'static str {
     match s {
         JournalState::Intent => "intent",
@@ -526,17 +502,20 @@ impl Registry {
     }
 
     /// Migrate to the newest schema.
+    #[cfg(test)]
     pub fn migrate_up(&mut self) -> Result<()> {
         schema::migrate_up(&self.conn, &schema::MIGRATIONS, schema::LATEST)
     }
 
     /// Roll the schema back to `target`. Drops the data of every table those steps
     /// created. For tests and manual repair, never an automatic path.
+    #[cfg(test)]
     pub fn migrate_down(&mut self, target: u32) -> Result<()> {
         schema::migrate_down(&self.conn, &schema::MIGRATIONS, target)
     }
 
     /// The SQLite journal mode in force, expected to be `wal`.
+    #[cfg(test)]
     pub fn journal_mode(&self) -> Result<String> {
         Ok(self
             .conn
@@ -612,6 +591,7 @@ impl Registry {
 
     /// Record that a repository now lives at a new path. The id and every dependent row
     /// stay: a moved repository is the same repository, not a duplicate.
+    #[cfg(test)] // Only the test-only `Enroller::confirm_move` moves a repository.
     pub fn move_repo(&mut self, id: &RepoId, common_dir: &Path, primary_path: &Path) -> Result<()> {
         let n = self.conn.execute(
             "UPDATE repository SET common_dir = ?2, primary_path = ?3 WHERE repo_id = ?1",
@@ -632,6 +612,7 @@ impl Registry {
     // ---- worktrees --------------------------------------------------------
 
     /// Insert or replace a worktree by id. The repository must exist.
+    #[cfg(test)]
     pub fn upsert_worktree(&mut self, w: &WorktreeRecord) -> Result<()> {
         self.require_repo(&w.repo)?;
         upsert_worktree(&self.conn, w)
@@ -664,6 +645,7 @@ impl Registry {
         require_one(n, || format!("worktree {id}"))
     }
 
+    #[cfg(test)]
     pub fn set_last_activity(&mut self, id: &WorktreeId, at: Option<i64>) -> Result<()> {
         let n = self.conn.execute(
             "UPDATE worktree SET last_activity = ?2 WHERE worktree_id = ?1",
@@ -675,6 +657,7 @@ impl Registry {
     // ---- pending adoption ---------------------------------------------------
 
     /// Record a worktree seen but not adopted. The same path again updates the row.
+    #[cfg(test)]
     pub fn add_pending_adoption(
         &mut self,
         repo: &RepoId,
@@ -697,6 +680,7 @@ impl Registry {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn pending_adoptions(&self, repo: &RepoId) -> Result<Vec<PendingAdoption>> {
         let mut stmt = self.conn.prepare(
             "SELECT path, reason, op_id FROM pending_adoption WHERE repo_id = ?1 ORDER BY path",
@@ -734,6 +718,7 @@ impl Registry {
     /// Append one entry. The journal is append-only: a step's current state is its
     /// latest entry. Ids and step names only, with length limits as a guard against
     /// parking content in it.
+    #[cfg(test)]
     pub fn append_journal(&self, entry: &JournalEntry) -> Result<()> {
         if entry.op_id.as_str().is_empty() || entry.step.is_empty() {
             return Err(RegistryError::Invalid("empty journal op id or step".into()));
@@ -756,16 +741,9 @@ impl Registry {
         Ok(())
     }
 
-    /// Entries of one operation, oldest first.
-    pub fn journal_for_op(&self, op: &OpId) -> Result<Vec<JournalEntry>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT op_id, step, state FROM journal WHERE op_id = ?1 ORDER BY seq")?;
-        read_journal(&mut stmt, [op.as_str()])
-    }
-
     // ---- settings -------------------------------------------------------------
 
+    #[cfg(test)]
     pub fn set_app_setting(&mut self, key: &str, value: &Value) -> Result<()> {
         self.conn.execute(
             "INSERT INTO app_setting (key, value) VALUES (?1, ?2)
@@ -831,21 +809,13 @@ impl Registry {
     }
 
     /// Set a per-repository override. The repository must exist.
+    #[cfg(test)]
     pub fn set_repo_setting(&mut self, repo: &RepoId, key: &str, value: &Value) -> Result<()> {
         self.require_repo(repo)?;
         self.conn.execute(
             "INSERT INTO repo_setting (repo_id, key, value) VALUES (?1, ?2, ?3)
              ON CONFLICT (repo_id, key) DO UPDATE SET value = ?3",
             params![repo.as_str(), key, value.to_string()],
-        )?;
-        Ok(())
-    }
-
-    /// Remove a per-repository override so the app value applies again.
-    pub fn clear_repo_setting(&mut self, repo: &RepoId, key: &str) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM repo_setting WHERE repo_id = ?1 AND key = ?2",
-            params![repo.as_str(), key],
         )?;
         Ok(())
     }
@@ -932,6 +902,7 @@ impl Registry {
     // ---- counters ---------------------------------------------------------------
 
     /// Add `delta` to a counter, creating it at zero first. Returns the new value.
+    #[cfg(test)]
     pub fn add_counter(&self, name: &str, delta: i64) -> Result<i64> {
         Ok(self.conn.query_row(
             "INSERT INTO counter (name, value) VALUES (?1, ?2)
@@ -943,6 +914,7 @@ impl Registry {
     }
 
     /// A counter's value, zero when never set.
+    #[cfg(test)]
     pub fn counter(&self, name: &str) -> Result<i64> {
         Ok(self
             .conn
@@ -951,12 +923,6 @@ impl Registry {
             })
             .optional()?
             .unwrap_or(0))
-    }
-
-    pub fn counters(&self) -> Result<BTreeMap<String, i64>> {
-        let mut stmt = self.conn.prepare("SELECT name, value FROM counter")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     // ---- facts and rebuild --------------------------------------------------
@@ -1069,18 +1035,8 @@ impl Registry {
         Ok(report)
     }
 
-    /// Observe through `source` and apply the result. If the observation fails the
-    /// registry is left untouched. On an empty database this is the rebuild.
-    pub fn rebuild_from(
-        &mut self,
-        source: &dyn GitFactsSource,
-        defaults: &RebuildDefaults,
-    ) -> Result<ApplyReport> {
-        let facts = source.observe()?;
-        self.apply_facts(&facts, defaults)
-    }
-
     /// Full copy of repositories and worktrees, ordered by id.
+    #[cfg(test)]
     pub fn snapshot(&self) -> Result<Snapshot> {
         let repos = self.repos()?;
         let mut worktrees = Vec::new();
@@ -1090,37 +1046,7 @@ impl Registry {
         Ok(Snapshot { repos, worktrees })
     }
 
-    /// The Git-derivable part of [`Registry::snapshot`], for comparing a rebuilt
-    /// registry with the original.
-    pub fn git_view(&self) -> Result<GitView> {
-        let snap = self.snapshot()?;
-        Ok(GitView {
-            repos: snap
-                .repos
-                .into_iter()
-                .map(|r| GitRepoView {
-                    id: r.id,
-                    common_dir: r.common_dir,
-                    primary_path: r.primary_path,
-                    volume: r.volume,
-                    availability: r.availability,
-                })
-                .collect(),
-            worktrees: snap
-                .worktrees
-                .into_iter()
-                .map(|w| GitWorktreeView {
-                    id: w.id,
-                    repo: w.repo,
-                    path: w.path,
-                    admin_id: w.admin_id,
-                    head: w.head,
-                    presence: w.presence,
-                })
-                .collect(),
-        })
-    }
-
+    #[cfg(test)]
     fn require_repo(&self, id: &RepoId) -> Result<()> {
         let n: i64 = self.conn.query_row(
             "SELECT count(*) FROM repository WHERE repo_id = ?1",

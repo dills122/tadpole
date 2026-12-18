@@ -13,7 +13,7 @@ Account for disk honestly (shared, private, reclaimable, unmeasurable), classify
 | Extent inventory (physical sharing) | `crates/core/src/space/inventory.rs` (`Inventory`, `SelectionReport`, E24) |
 | Bounded on-demand measurement | `crates/core/src/space/measure.rs` (`MeasureOptions`, `SpaceState::{Measured, NotMeasured}`) |
 | Daemon space numbers, cache, wire encoding | `crates/daemon/src/space_report.rs` (`SpaceReporter`, `peek`, `state_of`, `CACHE_TTL`, `MAX_FILES`, `wire`) |
-| Low-space policy | `crates/daemon/src/space_policy.rs` (`Policy`, `Mode`, `Decision`, `Declined`, `checkout_upper_bound`) |
+| Low-space policy | `crates/daemon/src/space_policy.rs` (`Policy`, `Mode`: the setting only) |
 | Tier B space and counts | `crates/daemon/src/deps_report.rs` (piece 11) |
 | Classification (pure) | `crates/core/src/classify/` (`merge.rs`, `activity.rs`, `groups.rs`, `observed.rs`) |
 | Idle detector | `crates/core/src/clone/idle.rs` (`is_idle`, `IdlePolicy`, `Idle`, `Busy`, `UnknownReason`) |
@@ -43,7 +43,7 @@ For a selection `S`: `private_bytes` (exactly one measured file, in `S`), `share
 - **Tier B:** seed directories under `<common>/tadpole/deps/seeds` join the same scan as one more owner (so a cloned `node_modules` reads as shared) and the file budget grows by an allowance capped at `deps_report::DEP_FILES_CAP`.
 - The app's Space screen adds a per-directory scan of ignored files in the app itself (piece 10).
 
-**Low-space policy** (`space_policy.rs`, owner decision S43): `warn` by default; `decline` with a per-volume minimum declines new managed worktrees below it; a missing minimum or unknown free space only warns ("never declines on a number it does not have"); `in_flight` bytes of admitted requests count so a burst cannot all pass on one free-space reading; a request that plain Git will run (delegated or missed) counts the whole checkout as its upper bound. **Today the decision has no call site in the create path**, so it is read only for the `low_space` attention item (pieces 01, 07).
+**Low-space policy** (`space_policy.rs`, owner decision S43): `warn` by default, with an optional minimum free space per volume. The module parses the stored `app.low_space` setting; it is read only for the `low_space` attention item (pieces 01, 07). The admission engine that would have declined new managed worktrees below a minimum never had a call site in the create path; it was archived by tag (`archive/low-space-admission-2026-12-17`) and deleted on the owner's 2026-12-14 decision (brief item 13). The frozen schema setting and the `low_space` error kind stay.
 
 ## Classification: the cleanup groups
 

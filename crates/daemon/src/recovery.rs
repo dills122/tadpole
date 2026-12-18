@@ -16,8 +16,7 @@
 //!   [`Summary`]. One repository failing (a damaged journal, Git not answering) is recorded
 //!   as [`Outcome::Failed`] and never stops the others.
 //! - A **paused** repository is skipped ([`Skipped::Paused`]): pause means the service does
-//!   not touch its worktrees. [`Recovery::run_repo`] settles one repository, for the
-//!   caller that resumes it.
+//!   not touch its worktrees.
 //! - A repository on another backend is skipped ([`Skipped::OtherBackend`]).
 //! - The registry is only read. Recovery changes the disk (through the backend); the
 //!   reconcile pass that follows turns the new disk state into rows, keyed by the admin
@@ -43,9 +42,6 @@
 //! - The re-share lane is retired (archive tag `archive/reshare-lane-2026-12-09`). Nothing here
 //!   is told about re-share records; the backend only reports an old one it finds, and never
 //!   deletes the kept copy.
-
-// Only `at_startup` is called from `main.rs`; the rest is for tests.
-#![allow(dead_code)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -192,16 +188,6 @@ impl Recovery {
     pub fn run(&self, reg: &Registry) -> Result<Summary, RegistryError> {
         let repos = reg.repos()?.iter().map(|r| self.one(r)).collect::<Vec<_>>();
         Ok(Summary { repos })
-    }
-
-    /// Settles one repository, for the caller that resumes it. `None` when the registry
-    /// does not know it.
-    pub fn run_repo(
-        &self,
-        reg: &Registry,
-        id: &RepoId,
-    ) -> Result<Option<RepoReport>, RegistryError> {
-        Ok(reg.repo(id)?.map(|r| self.one(&r)))
     }
 
     fn one(&self, repo: &RepoRecord) -> RepoReport {
@@ -539,30 +525,6 @@ mod tests {
         child("create", &sb, at, mode, "main", "a").then_some((sb, main))
     }
 
-    /// Recovery, then twice more: the second and third runs must do nothing and report
-    /// exactly what the first did, and the result must be whole or gone each time.
-    fn recover_and_restart_twice(sb: &Sandbox, main: &Path, what: &str) {
-        let reg = sb.registry();
-        let recovery = Recovery::new(sb.scrubbed_git());
-        let first = recovery.run(&reg).unwrap();
-        assert_eq!(first.failed(), 0, "{what}: {first:?}");
-        assert!(first.needs_attention().is_empty(), "{what}: {first:?}");
-        assert_whole_or_gone(sb, main, "a", what);
-        // The same reports with nothing handled.
-        let mut quiet = first.clone();
-        for r in &mut quiet.repos {
-            if let Outcome::Settled(x) = &mut r.outcome {
-                x.handled.clear();
-            }
-        }
-        for n in [2, 3] {
-            let again = recovery.run(&reg).unwrap();
-            assert_eq!(again.acted(), 0, "{what}: run {n} still acted: {again:?}");
-            assert_eq!(again, quiet, "{what}: run {n} differs from the first");
-            whole_or_gone(sb, main, "a", what, false);
-        }
-    }
-
     // ---- S8: the creation, killed at every Git call -----------------------------------
 
     fn creation_killed_everywhere(mode: Publication) {
@@ -577,8 +539,8 @@ mod tests {
                 .run(&sb.registry())
                 .unwrap();
             acted += before.acted();
-            // `recover_and_restart_twice` starts from the settled state: run 1 above did
-            // the work, so its first run here is already a repeat and must do nothing.
+            // Run 1 above did the work, so the next run is already a repeat and must do
+            // nothing.
             let reg = sb.registry();
             let again = Recovery::new(sb.scrubbed_git()).run(&reg).unwrap();
             assert_eq!(again.acted(), 0, "{what}: a settled repository acted again");
@@ -636,8 +598,11 @@ mod tests {
         assert_eq!(state(&sb), before, "a paused repository was touched");
 
         reg.set_management(&repo.id, Management::Enabled).unwrap();
-        let report = recovery.run_repo(&reg, &repo.id).unwrap().expect("known");
-        assert!(matches!(report.outcome, Outcome::Settled(_)), "{report:?}");
+        let summary = recovery.run(&reg).unwrap();
+        assert!(
+            matches!(summary.repos[0].outcome, Outcome::Settled(_)),
+            "{summary:?}"
+        );
         assert_whole_or_gone(&sb, &main, "a", "after resume");
     }
 
@@ -718,16 +683,6 @@ mod tests {
             .log_line()
             .expect("an operation needing attention must be logged");
         assert!(line.contains("1 need attention"), "{line}");
-    }
-
-    #[test]
-    fn run_repo_on_an_unknown_id_is_none() {
-        let sb = sandbox();
-        let reg = sb.registry();
-        let got = Recovery::new(sb.scrubbed_git())
-            .run_repo(&reg, &RepoId::new("repo_missing"))
-            .unwrap();
-        assert!(got.is_none());
     }
 
     #[test]

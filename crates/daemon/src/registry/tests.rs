@@ -99,13 +99,6 @@ fn hand_built_facts() -> GitFacts {
     }
 }
 
-struct FixedFacts(GitFacts);
-impl GitFactsSource for FixedFacts {
-    fn observe(&self) -> std::result::Result<GitFacts, RegistryError> {
-        Ok(self.0.clone())
-    }
-}
-
 fn acme_id() -> RepoId {
     derive_repo_id(Path::new("/work/acme web/.git"))
 }
@@ -523,10 +516,6 @@ fn journal_is_append_only_ordered_and_durable_across_reopen() {
     assert_eq!(reg.entries().unwrap(), written);
     let reader: &dyn JournalReader = &reg;
     assert_eq!(reader.entries().unwrap().len(), 4);
-    assert_eq!(
-        reg.journal_for_op(&OpId::new("op1")).unwrap(),
-        vec![written[0].clone(), written[2].clone()]
-    );
 }
 
 #[test]
@@ -593,7 +582,11 @@ fn settings_inherit_override_and_clear() {
     assert_eq!(rb.effective, Some(json!(30)));
     assert_eq!(rb.repo_override, None);
 
-    reg.clear_repo_setting(&a.id, "inactivity_days").unwrap();
+    reg.apply_settings(&change(
+        vec![],
+        Some((&a.id, vec![("inactivity_days", None)])),
+    ))
+    .unwrap();
     let ra = reg.resolve_setting(Some(&a.id), "inactivity_days").unwrap();
     assert_eq!(ra.effective, Some(json!(30)));
 
@@ -721,8 +714,7 @@ fn counters_add_and_persist() {
     }
     let reg = open(dir.path());
     assert_eq!(reg.counter("creates").unwrap(), 5);
-    let all = reg.counters().unwrap();
-    assert_eq!(all.get("skips"), Some(&1));
+    assert_eq!(reg.counter("skips").unwrap(), 1);
 }
 
 #[test]
@@ -760,6 +752,64 @@ fn pending_adoption_add_list_resolve() {
 
 // ---- rebuild from facts ---------------------------------------------------
 
+/// Only the columns [`GitFacts`] can supply. Two registries with equal `GitView`s agree
+/// on everything Git and the disk can tell; the rest is owner state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GitView {
+    repos: Vec<GitRepoView>,
+    worktrees: Vec<GitWorktreeView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GitRepoView {
+    id: RepoId,
+    common_dir: PathBuf,
+    primary_path: PathBuf,
+    volume: VolumeId,
+    availability: Availability,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GitWorktreeView {
+    id: WorktreeId,
+    repo: RepoId,
+    path: PathBuf,
+    admin_id: String,
+    head: Head,
+    presence: Presence,
+}
+
+/// The Git-derivable part of [`Registry::snapshot`], for comparing a rebuilt registry
+/// with the original.
+fn git_view(reg: &Registry) -> GitView {
+    let snap = reg.snapshot().unwrap();
+    GitView {
+        repos: snap
+            .repos
+            .into_iter()
+            .map(|r| GitRepoView {
+                id: r.id,
+                common_dir: r.common_dir,
+                primary_path: r.primary_path,
+                volume: r.volume,
+                availability: r.availability,
+            })
+            .collect(),
+        worktrees: snap
+            .worktrees
+            .into_iter()
+            .map(|w| GitWorktreeView {
+                id: w.id,
+                repo: w.repo,
+                path: w.path,
+                admin_id: w.admin_id,
+                head: w.head,
+                presence: w.presence,
+            })
+            .collect(),
+    }
+}
+
 #[test]
 fn delete_database_and_rebuild_an_equal_registry() {
     let dir = tempfile::tempdir().unwrap();
@@ -770,18 +820,16 @@ fn delete_database_and_rebuild_an_equal_registry() {
         // Owner-chosen state that Git cannot supply.
         reg.set_management(&acme_id(), Management::Enabled).unwrap();
         reg.add_counter("creates", 4).unwrap();
-        reg.git_view().unwrap()
+        git_view(&reg)
     };
     delete_database(dir.path());
 
     let mut reg = open(dir.path());
     assert!(reg.repos().unwrap().is_empty());
-    let report = reg
-        .rebuild_from(&FixedFacts(facts.clone()), &defaults())
-        .unwrap();
+    let report = reg.apply_facts(&facts, &defaults()).unwrap();
     assert_eq!(report.repos_added, 2);
     assert_eq!(report.worktrees_added, 5);
-    assert_eq!(reg.git_view().unwrap(), before);
+    assert_eq!(git_view(&reg), before);
 
     // What Git cannot tell us comes back conservative, never optimistic.
     for repo in reg.repos().unwrap() {
@@ -922,25 +970,6 @@ fn offline_or_moved_repo_never_loses_rows_and_missing_is_not_removed() {
     );
 }
 
-#[test]
-fn facts_source_failure_leaves_registry_untouched() {
-    struct Failing;
-    impl GitFactsSource for Failing {
-        fn observe(&self) -> std::result::Result<GitFacts, RegistryError> {
-            Err(RegistryError::Facts("git unavailable".into()))
-        }
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let mut reg = open(dir.path());
-    reg.apply_facts(&hand_built_facts(), &defaults()).unwrap();
-    let before = reg.snapshot().unwrap();
-    assert!(matches!(
-        reg.rebuild_from(&Failing, &defaults()),
-        Err(RegistryError::Facts(_))
-    ));
-    assert_eq!(reg.snapshot().unwrap(), before);
-}
-
 // ---- fixture: a real Git repository in a disposable directory -------------
 
 fn git(dir: &Path, home: &Path, args: &[&str]) -> String {
@@ -1042,16 +1071,14 @@ fn rebuild_from_a_real_git_fixture_matches_after_database_deletion() {
     let before = {
         let mut reg = open(&db);
         reg.apply_facts(&facts, &defaults()).unwrap();
-        reg.git_view().unwrap()
+        git_view(&reg)
     };
     delete_database(&db);
     let mut reg = open(&db);
-    reg.rebuild_from(&FixedFacts(facts_from_git(&repo, &home)), &defaults())
+    reg.apply_facts(&facts_from_git(&repo, &home), &defaults())
         .unwrap();
-    assert_eq!(reg.git_view().unwrap(), before);
-    let missing = reg
-        .git_view()
-        .unwrap()
+    assert_eq!(git_view(&reg), before);
+    let missing = git_view(&reg)
         .worktrees
         .into_iter()
         .filter(|w| w.presence == Presence::Missing)

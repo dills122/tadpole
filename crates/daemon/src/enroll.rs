@@ -13,13 +13,14 @@
 //!   does not match a registered repository but a registered one has vanished from its
 //!   own, still-mounted volume and the evidence says it is the same repository, the old
 //!   record is marked `Availability::Moved` and [`EnrollOutcome::MovedCandidate`] is
-//!   returned. Nothing new is enrolled. The owner then calls [`Enroller::confirm_move`]
-//!   (same id, settings and coverage) or removes the old entry first. A repository on an
-//!   unmounted volume is never called moved.
+//!   returned. Nothing new is enrolled. The owner then calls `Enroller::confirm_move`
+//!   (same id, settings and coverage) or removes the old entry first. Confirming a move
+//!   is not exposed over RPC yet, so `confirm_move` is built for tests only. A
+//!   repository on an unmounted volume is never called moved.
 //! - **Pause** stops new enrollment and adoption only: it flips `Management::Paused` and
 //!   touches nothing else. While paused, enrolling a path of that repository returns
-//!   `AlreadyEnrolled` and adds no worktree row. [`allows_new_work`] is the check for
-//!   enrollment and adoption code.
+//!   `AlreadyEnrolled` and adds no worktree row. `allows_new_work` (tests only for now)
+//!   is the check for enrollment and adoption code.
 //! - **Resume** reconciles the repository against Git and the disk, then enables it. If
 //!   the volume is offline or the repository is gone, it changes nothing (a vanished
 //!   path is only flagged `Moved`) and stays paused.
@@ -127,8 +128,9 @@ pub enum EnrollError {
     Moved {
         repo: RepoId,
     },
-    /// [`Enroller::confirm_move`] was called for a repository that is not flagged moved,
+    /// `Enroller::confirm_move` was called for a repository that is not flagged moved,
     /// or for a path that is not that repository.
+    #[allow(dead_code)] // Built only by the test-only `confirm_move`; the server maps it.
     NotMoved {
         repo: RepoId,
     },
@@ -176,6 +178,7 @@ impl From<GitError> for EnrollError {
 
 /// Enrollment and adoption are allowed only for an enabled repository that Git answered
 /// for on the last observation.
+#[cfg(test)]
 pub fn allows_new_work(repo: &RepoRecord) -> bool {
     repo.management == Management::Enabled && repo.availability == Availability::Available
 }
@@ -563,6 +566,7 @@ impl Enroller {
 
     /// Accept that the repository flagged `Moved` now lives at `new_path`. Keeps its id,
     /// settings, coverage and journal; refreshes paths and worktrees from Git.
+    #[cfg(test)]
     pub fn confirm_move(
         &self,
         reg: &mut Registry,

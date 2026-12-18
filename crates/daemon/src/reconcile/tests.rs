@@ -925,7 +925,7 @@ fn a_hint_picks_what_to_look_at_and_is_never_taken_as_fact() {
 
     // A hint about `a` looks at `a` only: `b`'s change waits for the periodic pass.
     let report = rc
-        .reconcile_hinted(&mut reg, &[Hint::Path(wa.clone())])
+        .reconcile_hinted(&mut reg, &[Hint::Repo(repo_a.id.clone())])
         .unwrap();
     assert_eq!(report.repos.len(), 1);
     assert!(row_at(&reg, &repo_a, &wa).is_some());
@@ -935,18 +935,14 @@ fn a_hint_picks_what_to_look_at_and_is_never_taken_as_fact() {
     let before = reg.snapshot().unwrap();
     rc.reconcile_hinted(
         &mut reg,
-        &[Hint::Path(wa.clone()), Hint::Repo(repo_a.id.clone())],
+        &[Hint::Repo(repo_a.id.clone()), Hint::Repo(repo_a.id.clone())],
     )
     .unwrap();
     assert_eq!(reg.snapshot().unwrap(), before);
 
     // A hint for something unknown enrolls nothing and reconciles nothing.
-    let stray = sb.repo("stray");
     let report = rc
-        .reconcile_hinted(
-            &mut reg,
-            &[Hint::Path(stray), Hint::Repo(RepoId::new("repo_nope"))],
-        )
+        .reconcile_hinted(&mut reg, &[Hint::Repo(RepoId::new("repo_nope"))])
         .unwrap();
     assert!(report.repos.is_empty());
     assert_eq!(reg.repos().unwrap().len(), 2);
@@ -1003,7 +999,7 @@ fn the_loop_catches_a_change_with_no_hint_and_acts_on_a_hint_early() {
         },
     );
     let wt2 = sb.linked(&main, "wts/hinted", "hinted");
-    slow.hint(Hint::Path(wt2.clone()));
+    slow.hint(Hint::Repo(repo.id.clone()));
     let n = rx2
         .recv_timeout(Duration::from_secs(10))
         .expect("a hinted pass ran");
