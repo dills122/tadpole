@@ -457,6 +457,9 @@ pub struct Remover<'a> {
     clean_settled_exception: bool,
     /// [`IGNORED_WALK_BUDGET`]; tests lower it.
     ignored_walk_budget: usize,
+    /// Check ignored files only for a worktree that could otherwise be ready (see
+    /// [`Remover::deferring_ignored_check`]). Off: every preview checks them.
+    defer_ignored: bool,
 }
 
 impl<'a> Remover<'a> {
@@ -480,6 +483,7 @@ impl<'a> Remover<'a> {
             idle: Box::new(idle::is_idle_with_policy),
             clean_settled_exception: false,
             ignored_walk_budget: IGNORED_WALK_BUDGET,
+            defer_ignored: false,
         }
     }
 
@@ -506,6 +510,18 @@ impl<'a> Remover<'a> {
     #[must_use]
     pub fn with_clean_settled_exception(mut self) -> Self {
         self.clean_settled_exception = true;
+        self
+    }
+
+    /// For the background glances behind the lists only (issue #929), never for a removal:
+    /// `git status` does not list ignored files and they are not walked unless everything
+    /// else says the worktree is ready to remove. Ignored data can only hold a removal back,
+    /// so a worktree that is not ready without it stays not ready, and a ready one gets the
+    /// same check a full preview makes. For a worktree that cannot be ready the ignored
+    /// check is not made, and the preview does not name ignored data among its reasons.
+    #[must_use]
+    pub fn deferring_ignored_check(mut self) -> Self {
+        self.defer_ignored = true;
         self
     }
 
@@ -660,8 +676,14 @@ impl<'a> Remover<'a> {
             g.evidence.live_head = self.git.rev_parse(wt, "HEAD").unwrap_or_default();
             self.gather_activity(&mut g, req, wt);
             // Local data first: the gone-upstream rule needs to know the worktree is clean.
-            self.gather_local(&mut g, &worktree);
+            self.gather_local(&mut g, &worktree, !self.defer_ignored);
             self.gather_merge(&mut g, &worktree);
+            if self.defer_ignored && self.could_be_ready(&g, req) {
+                // Ready unless ignored data says otherwise: check it as a full preview does,
+                // before the relaxed idle check below reads the classification.
+                g.ignored_all.clear();
+                self.gather_local(&mut g, &worktree, true);
+            }
             self.relax_idle_when_ready(&mut g, req, wt);
             if self.clean_settled_exception {
                 g.clean_settled = self.clean_and_settled(&g, wt);
@@ -743,21 +765,40 @@ impl<'a> Remover<'a> {
     /// answer "idle"; then only an answer of `Idle::Yes` changes anything.
     fn relax_idle_when_ready(&self, g: &mut Gathered, req: &Request<'_>, wt: &Path) {
         let relaxed = IdlePolicy::IgnoreUnreadableOtherUidOrSystem;
-        if !self.settings.lenient_idle_when_ready
-            || self.settings.idle_policy != IdlePolicy::Strict
-            || !matches!(g.evidence.idle, Some(Idle::Unknown(_)))
-        {
+        let Some(if_idle) = self.relaxable(g, req) else {
             return;
-        }
-        let mut if_idle = g.evidence.clone();
-        if_idle.idle = Some(Idle::Yes);
-        if_idle.activity = Some(self.activity_verdict(req, g.observed_activity, Idle::Yes));
+        };
         if !classify(&if_idle).selectable() {
             return;
         }
         if (self.idle)(wt, self.settings.settle, relaxed) == Idle::Yes {
             g.evidence = if_idle;
         }
+    }
+
+    /// The evidence as it would be if the relaxed idle check answered yes, when that check
+    /// may run at all (see [`Remover::relax_idle_when_ready`]).
+    fn relaxable(&self, g: &Gathered, req: &Request<'_>) -> Option<Evidence> {
+        if !self.settings.lenient_idle_when_ready
+            || self.settings.idle_policy != IdlePolicy::Strict
+            || !matches!(g.evidence.idle, Some(Idle::Unknown(_)))
+        {
+            return None;
+        }
+        let mut if_idle = g.evidence.clone();
+        if_idle.idle = Some(Idle::Yes);
+        if_idle.activity = Some(self.activity_verdict(req, g.observed_activity, Idle::Yes));
+        Some(if_idle)
+    }
+
+    /// Whether the worktree is ready to remove now, or would be after the relaxed idle check,
+    /// with ignored data assumed clear. Only such a worktree needs the ignored check for its
+    /// classification ([`Remover::deferring_ignored_check`]).
+    fn could_be_ready(&self, g: &Gathered, req: &Request<'_>) -> bool {
+        classify(&g.evidence).selectable()
+            || self
+                .relaxable(g, req)
+                .is_some_and(|e| classify(&e).selectable())
     }
 
     fn gather_merge(&self, g: &mut Gathered, worktree: &Worktree) {
@@ -771,7 +812,9 @@ impl<'a> Remover<'a> {
         g.evidence.merge = Some(merge::assess(&self.git, &req));
     }
 
-    fn gather_local(&self, g: &mut Gathered, worktree: &Worktree) {
+    /// `with_ignored`: list and walk ignored files. Without it the ignored check is not
+    /// made and counts as clear, which only [`Remover::deferring_ignored_check`] allows.
+    fn gather_local(&self, g: &mut Gathered, worktree: &Worktree, with_ignored: bool) {
         let wt = worktree.path.as_path();
         let mut local = LocalData {
             // A checked-out branch stays, so its commits are not at risk. A detached HEAD
@@ -789,7 +832,7 @@ impl<'a> Remover<'a> {
                 // Collapsed: an untracked or ignored directory is one entry, so a
                 // `node_modules` is not a hundred thousand lines.
                 untracked: UntrackedMode::Normal,
-                ignored: true,
+                ignored: with_ignored,
             },
         );
         let status_ok = match status {
@@ -798,8 +841,11 @@ impl<'a> Remover<'a> {
                 g.at_risk.ignored = Listing::from_paths(&g.ignored_all);
                 // Git collapses an ignored directory to one entry; look inside it for a
                 // repository or a secret before anything counts as clear (tenet 3).
-                g.at_risk.ignored_held =
-                    review_ignored(wt, &g.ignored_all, self.ignored_walk_budget);
+                g.at_risk.ignored_held = if with_ignored {
+                    review_ignored(wt, &g.ignored_all, self.ignored_walk_budget)
+                } else {
+                    Vec::new()
+                };
                 local.ignored = bool_check(!g.at_risk.ignored_held.is_empty());
                 true
             }
@@ -1553,6 +1599,137 @@ mod tests {
         assert!(!preview.removable());
         assert_eq!(preview.at_risk.ignored.total, 1);
         assert!(wt.join(".env").exists());
+    }
+
+    // ---- glances: the ignored check only where it can matter (issue #929) ---------
+
+    /// A Git wrapper that notes every status that lists ignored files in `log`.
+    fn logging_ignored_status(fx: &Fx) -> (PathBuf, PathBuf) {
+        let log = fx.root.join("ignored-status.log");
+        let git = fx.git_wrapper(&format!(
+            "*\" status \"*--ignored=traditional*) echo listed >> '{}';;",
+            log.display()
+        ));
+        (git, log)
+    }
+
+    fn ignored_listings(log: &Path) -> usize {
+        fs::read_to_string(log).map_or(0, |s| s.lines().count())
+    }
+
+    #[test]
+    fn a_glance_of_a_worktree_that_cannot_be_ready_does_not_list_ignored_files() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "target/\n");
+        fs::create_dir_all(wt.join("target")).unwrap();
+        fs::write(wt.join("target/out"), "build output").unwrap();
+        // A tracked change: never ready, whatever the ignored files hold.
+        fs::write(wt.join("feature.txt"), "edited\n").unwrap();
+        let (git, log) = logging_ignored_status(&fx);
+        let clk = clock();
+
+        let glance = fx
+            .remover(&clk)
+            .with_git_program(&git)
+            .deferring_ignored_check()
+            .preview(&req(&main, &wt))
+            .unwrap();
+        assert_ne!(glance.classification.group, Group::ReadyToRemove);
+        assert!(!glance.removable());
+        assert_eq!(ignored_listings(&log), 0, "the glance listed ignored files");
+
+        // A full preview (removal, inspect) still lists them.
+        let full = fx
+            .remover(&clk)
+            .with_git_program(&git)
+            .preview(&req(&main, &wt))
+            .unwrap();
+        assert_eq!(ignored_listings(&log), 1);
+        assert_eq!(full.classification.group, glance.classification.group);
+    }
+
+    #[test]
+    fn a_glance_of_a_worktree_that_could_be_ready_still_checks_ignored_data() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, ".env\n");
+        fs::write(wt.join(".env"), "TOKEN=1\n").unwrap();
+        let (git, log) = logging_ignored_status(&fx);
+        let clk = clock();
+        let glance = fx
+            .remover(&clk)
+            .with_git_program(&git)
+            .deferring_ignored_check()
+            .preview(&req(&main, &wt))
+            .unwrap();
+        assert_eq!(ignored_listings(&log), 1);
+        assert!(glance
+            .classification
+            .reasons
+            .contains(&Reason::LocalData(LocalItem::Ignored)));
+        assert!(!glance.removable());
+        assert_ne!(glance.classification.group, Group::ReadyToRemove);
+        assert_eq!(glance.at_risk.ignored.total, 1);
+    }
+
+    #[test]
+    fn a_glance_and_a_full_preview_agree_on_a_ready_worktree() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "target/\n");
+        fs::create_dir_all(wt.join("target")).unwrap();
+        fs::write(wt.join("target/out"), "build output").unwrap();
+        let clk = clock();
+        let full = fx.remover(&clk).preview(&req(&main, &wt)).unwrap();
+        let glance = fx
+            .remover(&clk)
+            .deferring_ignored_check()
+            .preview(&req(&main, &wt))
+            .unwrap();
+        assert!(full.removable(), "{full:?}");
+        assert_eq!(glance.classification, full.classification);
+        assert_eq!(glance.at_risk.ignored.shown, [PathBuf::from("target/")]);
+    }
+
+    /// With the bulk-cleanup leniency, a worktree that is ready only after the relaxed idle
+    /// check is still a candidate: the glance checks its ignored data first, and agrees with a
+    /// full preview (the secret holds it back, and the relaxed check is not asked).
+    #[test]
+    fn a_glance_checks_ignored_data_before_the_relaxed_idle_check() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, ".env\n");
+        fs::write(wt.join(".env"), "TOKEN=1\n").unwrap();
+        let clk = clock();
+        let previews = [false, true].map(|glance| {
+            let relaxed_asked = std::sync::Mutex::new(0);
+            let r = Remover::scrubbed(fx.home(), &clk)
+                .with_settings(Settings {
+                    lenient_idle_when_ready: true,
+                    ..Settings::default()
+                })
+                .with_idle_probe(|_, _, policy| {
+                    if policy == IdlePolicy::Strict {
+                        Idle::Unknown(UnknownReason::Permission)
+                    } else {
+                        *relaxed_asked.lock().unwrap() += 1;
+                        Idle::Yes
+                    }
+                });
+            let r = if glance {
+                r.deferring_ignored_check()
+            } else {
+                r
+            };
+            let p = r.preview(&req(&main, &wt)).unwrap();
+            let asked = *relaxed_asked.lock().unwrap();
+            (p, asked)
+        });
+        let [(full, full_asked), (glance, glance_asked)] = previews;
+        assert!(!glance.removable(), "{glance:?}");
+        assert!(glance
+            .classification
+            .reasons
+            .contains(&Reason::LocalData(LocalItem::Ignored)));
+        assert_eq!(glance.classification, full.classification);
+        assert_eq!((glance_asked, full_asked), (0, 0));
     }
 
     // ---- inside ignored directories (audit A F1) ---------------------------------

@@ -860,8 +860,46 @@ fn applying_the_same_facts_twice_changes_nothing() {
         ),
         (0, 0, 0)
     );
-    assert_eq!((report.repos_updated, report.worktrees_updated), (2, 5));
+    // Nothing differs, so nothing counts as updated (issue #929: counting every row made
+    // every 30 s pass announce every repository as changed).
+    assert_eq!((report.repos_updated, report.worktrees_updated), (0, 0));
     assert_eq!(reg.snapshot().unwrap(), first);
+}
+
+#[test]
+fn apply_facts_counts_only_the_rows_that_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let mut facts = hand_built_facts();
+    reg.apply_facts(&facts, &defaults()).unwrap();
+
+    // One worktree's HEAD moves: that worktree, and no repository, is updated.
+    let head = &mut facts.repos[0].worktrees[0].head;
+    *head = match head.clone() {
+        Head::Branch { name, .. } => Head::Branch {
+            name,
+            commit: Some(commit(99)),
+        },
+        _ => Head::Detached(commit(99)),
+    };
+    let report = reg.apply_facts(&facts, &defaults()).unwrap();
+    assert_eq!((report.repos_updated, report.worktrees_updated), (0, 1));
+
+    // The offline repository's volume comes back: that repository is updated, and its
+    // worktree only when its own presence changes (it does not here).
+    facts.repos[1].availability = Availability::Available;
+    let report = reg.apply_facts(&facts, &defaults()).unwrap();
+    assert_eq!((report.repos_updated, report.worktrees_updated), (1, 0));
+
+    // A worktree's presence and path change: counted once.
+    facts.repos[0].worktrees[1].presence = Presence::Missing;
+    facts.repos[0].worktrees[1].path = PathBuf::from("/moved");
+    let report = reg.apply_facts(&facts, &defaults()).unwrap();
+    assert_eq!((report.repos_updated, report.worktrees_updated), (0, 1));
+
+    // And the same facts again: nothing.
+    let report = reg.apply_facts(&facts, &defaults()).unwrap();
+    assert_eq!((report.repos_updated, report.worktrees_updated), (0, 0));
 }
 
 #[test]

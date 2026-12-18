@@ -20,8 +20,9 @@
 //!   a scan. Removal estimates use fresh numbers if available and only scan if the
 //!   gate is free. An estimate is never a reason to wait for another scan.
 //! - **Bounded.** One scan visits at most [`MAX_FILES`] files across the repository
-//!   [design choice]; beyond that every worktree of the repository is not measured. A
-//!   scan runs at background I/O priority.
+//!   [design choice]; beyond that every worktree of the repository is not measured, and
+//!   the repository is not scanned again for [`TOO_LARGE_RETRY`] unless its set of
+//!   worktrees changes (issue #929). A scan runs at background I/O priority.
 //! - **Dependencies (Tier B, T2b).** When the repository has seed directories under
 //!   `<git common dir>/tadpole/deps/seeds`, they are one more owner in the same scan (so
 //!   cloned `node_modules` read as shared) and the file budget grows by an allowance worked
@@ -54,8 +55,15 @@ use crate::deps_report;
 use crate::registry::{RepoRecord, WorktreeRecord};
 use crate::server::lock;
 
-/// How long a repository's measurement is reused.
-pub const CACHE_TTL: Duration = Duration::from_secs(30);
+/// How long a repository's measurement is reused [design choice, not measured]. Was 30 s;
+/// raised for issue #929, where a list refreshed every 30 s rescanned every repository each
+/// time. A changed set of worktrees is measured again at once whatever the age.
+pub const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+/// How long a repository over the file budget ([`MAX_FILES`]) is left alone before it is
+/// scanned again [design choice, not measured]. Such a scan opens every file up to the budget
+/// and then reports "not measured", so repeating it every [`CACHE_TTL`] only costs CPU
+/// (issue #929). A changed set of worktrees is measured again at once.
+pub const TOO_LARGE_RETRY: Duration = Duration::from_secs(30 * 60);
 /// Files one scan may visit across a repository's worktrees.
 pub const MAX_FILES: u64 = 200_000;
 /// Repositories kept in the cache before it is cleared.
@@ -68,6 +76,8 @@ struct Entry {
     at: Instant,
     set: SetKey,
     result: BTreeMap<String, SpaceState>,
+    /// The scan went over the file budget: kept for [`TOO_LARGE_RETRY`], not the TTL.
+    too_large: bool,
 }
 
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
@@ -276,10 +286,15 @@ impl SpaceReporter {
 
 impl Inner {
     fn is_fresh(&self, e: &Entry, set: &SetKey) -> bool {
+        let ttl = if e.too_large {
+            TOO_LARGE_RETRY.max(self.ttl)
+        } else {
+            self.ttl
+        };
         e.set == *set
             && (self.clock)()
                 .checked_duration_since(e.at)
-                .is_some_and(|d| d < self.ttl)
+                .is_some_and(|d| d < ttl)
     }
 
     /// Make the cache for `plan`'s repository fresh, scanning if it is not, and return the
@@ -308,12 +323,16 @@ impl Inner {
             .filter(|(id, now)| before.and_then(|b| b.get(*id)) != Some(*now))
             .map(|(id, _)| id.clone())
             .collect();
+        let too_large = result
+            .values()
+            .any(|s| matches!(s, SpaceState::NotMeasured(NotMeasured::TooLarge { .. })));
         st.cache.insert(
             plan.common_dir.clone(),
             Entry {
                 at: (self.clock)(),
                 set: plan.set.clone(),
                 result,
+                too_large,
             },
         );
         changed
@@ -593,6 +612,14 @@ mod tests {
     }
 
     fn fake_reporter(ttl: Duration, scan_cost: Duration) -> (std::sync::Arc<Fake>, SpaceReporter) {
+        fake_reporter_with(ttl, MeasureOptions::default(), scan_cost)
+    }
+
+    fn fake_reporter_with(
+        ttl: Duration,
+        opts: MeasureOptions,
+        scan_cost: Duration,
+    ) -> (std::sync::Arc<Fake>, SpaceReporter) {
         let fake = std::sync::Arc::new(Fake {
             base: Instant::now(),
             offset: Mutex::new(Duration::ZERO),
@@ -600,7 +627,7 @@ mod tests {
         let (c, sc) = (fake.clone(), fake.clone());
         let r = SpaceReporter::with_hooks(
             ttl,
-            MeasureOptions::default(),
+            opts,
             Box::new(move || c.now()),
             Box::new(move |trees, opts| {
                 let out = measure(trees, opts);
@@ -639,6 +666,70 @@ mod tests {
         clock.advance(Duration::from_secs(1));
         r.state_of(&repo, std::slice::from_ref(&a), &a);
         assert_eq!(r.scans(), 3, "a changed worktree set is a new measurement");
+    }
+
+    /// A reporter whose budget (one file) the two worktrees of `two_worktrees` exceed.
+    fn over_budget_reporter() -> (std::sync::Arc<Fake>, SpaceReporter) {
+        let opts = MeasureOptions {
+            max_files: 1,
+            ..MeasureOptions::default()
+        };
+        fake_reporter_with(CACHE_TTL, opts, Duration::ZERO)
+    }
+
+    fn too_large(st: &SpaceState) -> bool {
+        matches!(st, SpaceState::NotMeasured(NotMeasured::TooLarge { .. }))
+    }
+
+    /// Issue #929: a repository over the file budget was scanned again every TTL, opening
+    /// every file up to the budget only to report "not measured" once more.
+    #[test]
+    fn an_over_budget_repository_is_not_scanned_again_until_the_retry_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let (clock, r) = over_budget_reporter();
+        assert!(too_large(&r.state_of(&repo, &both, &a)));
+        assert_eq!(r.scans(), 1);
+        clock.advance(CACHE_TTL);
+        assert!(too_large(&r.state_of(&repo, &both, &a)));
+        assert_eq!(r.scans(), 1, "an over-budget result is kept past the TTL");
+        clock.advance(TOO_LARGE_RETRY - CACHE_TTL - Duration::from_secs(1));
+        r.state_of(&repo, &both, &a);
+        assert_eq!(r.scans(), 1, "one second before the retry time");
+        clock.advance(Duration::from_secs(1));
+        r.state_of(&repo, &both, &a);
+        assert_eq!(r.scans(), 2, "at the retry time it is measured again");
+    }
+
+    #[test]
+    fn an_over_budget_repository_is_scanned_again_when_its_worktrees_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let (_clock, r) = over_budget_reporter();
+        assert!(too_large(&r.state_of(&repo, &[a.clone(), b], &a)));
+        assert_eq!(r.scans(), 1);
+        r.state_of(&repo, std::slice::from_ref(&a), &a);
+        assert_eq!(r.scans(), 2, "a changed worktree set is a new measurement");
+    }
+
+    #[test]
+    fn a_measured_repository_still_expires_at_the_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let (clock, r) = fake_reporter(CACHE_TTL, Duration::ZERO);
+        assert!(matches!(
+            r.state_of(&repo, &both, &a),
+            SpaceState::Measured(_)
+        ));
+        clock.advance(CACHE_TTL);
+        r.state_of(&repo, &both, &a);
+        assert_eq!(
+            r.scans(),
+            2,
+            "only an over-budget result waits for the retry time"
+        );
     }
 
     #[test]

@@ -797,6 +797,16 @@ fn store_glance(glances: &Mutex<HashMap<PathBuf, Glance>>, path: &Path, glance: 
     glances.insert(path.to_path_buf(), glance);
 }
 
+/// How thorough a look is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Depth {
+    /// The background look behind the lists: ignored files are checked only when they
+    /// could decide readiness ([`Remover::deferring_ignored_check`], issue #929).
+    Glance,
+    /// Everything a removal preview checks (`worktrees.inspect`).
+    Full,
+}
+
 /// One look at a worktree through the removal engine. Runs Git and the idle check.
 fn take_look(
     env: &RemovalEnv,
@@ -805,11 +815,16 @@ fn take_look(
     w: &WorktreeRecord,
     settings: &Settings,
     now: i64,
+    depth: Depth,
 ) -> Option<Glance> {
     // Counted as running inside the worktree for as long as it reads it (issue #541).
     let _look = own.look(&w.path);
     let clock = SystemClock;
     let remover = remover_with(env, &clock, settings.clone());
+    let remover = match depth {
+        Depth::Glance => remover.deferring_ignored_check(),
+        Depth::Full => remover,
+    };
     let request = Request {
         repo_dir: &repo.primary_path,
         worktree: &w.path,
@@ -896,6 +911,7 @@ impl LookWorker {
                     &job.w,
                     &job.settings,
                     now_secs(),
+                    Depth::Glance,
                 );
                 self.finish(&job, after);
             }
@@ -1181,7 +1197,15 @@ impl Server {
             return None;
         }
         let Look::Cached { wait_until } = how else {
-            let glance = take_look(&self.removal.env, &self.removal.own, repo, w, settings, now)?;
+            let glance = take_look(
+                &self.removal.env,
+                &self.removal.own,
+                repo,
+                w,
+                settings,
+                now,
+                Depth::Full,
+            )?;
             lock(&self.removal.failed).remove(&w.path);
             store_glance(&self.removal.glances, &w.path, glance.clone());
             return Some(glance);

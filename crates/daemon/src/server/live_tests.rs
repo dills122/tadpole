@@ -726,6 +726,41 @@ fn removing_a_worktree_publishes_repo_changed() {
     assert_eq!(changed["params"]["change"], "updated");
 }
 
+/// Issue #929: every pass used to count every row as updated, so every repository was
+/// announced as changed every 30 s, and the app re-listed and re-checked every worktree.
+#[test]
+fn two_identical_reconcile_passes_publish_no_repo_changed() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/quiet", "quiet");
+    let server = live_server(&sb, manual());
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let (_conn, rx) = subscribe(&server, json!(["repos"]));
+
+    server.reconcile_now();
+    server.reconcile_now();
+    let repo_events: Vec<Value> = sent_so_far(&rx)
+        .into_iter()
+        .filter(|n| n["method"] == "events.repoChanged")
+        .collect();
+    assert!(
+        repo_events.is_empty(),
+        "unchanged passes announced repository changes: {repo_events:?}"
+    );
+
+    // A real change still does: a commit moves the worktree's HEAD.
+    std::fs::write(wt.join("n.txt"), "x\n").unwrap();
+    sb.git(&wt, &["add", "-A"]);
+    sb.git(&wt, &["commit", "-q", "-m", "n"]);
+    server.reconcile_now();
+    find_event(
+        &sent_so_far(&rx),
+        "events.repoChanged after a commit",
+        |n| n["method"] == "events.repoChanged" && n["params"]["repo_id"] == id,
+    );
+}
+
 #[test]
 fn a_paused_repository_spool_is_not_read() {
     let sb = Sandbox::new();
