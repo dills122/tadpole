@@ -264,6 +264,8 @@ fn a_repository_on_an_absent_volume_is_never_touched() {
         let rid = tadpole_core::types::RepoId::new(repo.clone());
         let mut record = reg.repo(&rid).unwrap().expect("the repository");
         record.volume = VolumeId(std::fs::metadata(&sb.root).unwrap().dev().wrapping_add(1));
+        // A device change alone now describes a remount of the same disk.
+        record.volume_uuid = record.volume_uuid.map(|id| id ^ 1);
         reg.upsert_repo(&record).unwrap();
     }
 

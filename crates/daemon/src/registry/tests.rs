@@ -43,6 +43,7 @@ fn hand_built_facts() -> GitFacts {
                 common_dir: PathBuf::from("/work/acme web/.git"),
                 primary_path: PathBuf::from("/work/acme web"),
                 volume: VolumeId(16777230),
+                volume_uuid: None,
                 availability: Availability::Available,
                 worktrees: vec![
                     wt(
@@ -84,6 +85,7 @@ fn hand_built_facts() -> GitFacts {
                 common_dir: PathBuf::from("/Volumes/Work/lib/.git"),
                 primary_path: PathBuf::from("/Volumes/Work/lib"),
                 volume: VolumeId(42),
+                volume_uuid: None,
                 availability: Availability::VolumeOffline,
                 worktrees: vec![wt(
                     "/Volumes/Work/lib",
@@ -253,6 +255,7 @@ fn repo_record(common: &str) -> RepoRecord {
         primary_path: common_dir.parent().unwrap().to_path_buf(),
         common_dir,
         volume: VolumeId(u64::MAX - 3),
+        volume_uuid: None,
         backend: BackendId::new("clone"),
         management: Management::Enabled,
         availability: Availability::Available,
@@ -873,6 +876,7 @@ fn apply_facts_updates_existing_worktree_path_and_presence() {
             common_dir: PathBuf::from("/r/.git"),
             primary_path: PathBuf::from("/r"),
             volume: VolumeId(1),
+            volume_uuid: None,
             availability: Availability::Available,
             worktrees: vec![wt(
                 "/r",
@@ -1027,6 +1031,7 @@ fn facts_from_git(repo: &Path, home: &Path) -> GitFacts {
             common_dir: common,
             primary_path: repo.to_path_buf(),
             volume: VolumeId(1),
+            volume_uuid: None,
             availability: Availability::Available,
             worktrees,
         }],
@@ -1176,4 +1181,76 @@ fn an_unknown_repository_has_no_date_and_cannot_get_one() {
     let ghost = RepoId::new("repo_ghost");
     assert_eq!(reg.repo_enrolled_at(&ghost).unwrap(), None);
     assert!(!reg.set_enrolled_at_once(&ghost, 1).unwrap());
+}
+
+#[test]
+fn volume_upgrade_rolls_back_device_uuid_and_minimum_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let mut repo = repo_record("/work/first/.git");
+    repo.volume = VolumeId(7);
+    reg.upsert_repo(&repo).unwrap();
+    let setting =
+        json!({"mode":"warn","volume_minimums":[{"volume_id":"vol_7","minimum_free_bytes":10}]});
+    reg.set_app_setting("low_space", &setting).unwrap();
+    reg.conn
+        .execute_batch(
+            "CREATE TRIGGER reject_change BEFORE UPDATE ON app_setting
+        WHEN NEW.key = 'low_space' BEGIN SELECT RAISE(ABORT, 'test'); END;",
+        )
+        .unwrap();
+    assert!(reg.refresh_volumes(|_| Some((VolumeId(8), 1))).is_err());
+    assert_eq!(reg.repo(&repo.id).unwrap().unwrap(), repo);
+    assert_eq!(reg.app_setting("low_space").unwrap().unwrap(), setting);
+}
+
+#[test]
+fn volume_upgrade_does_not_choose_between_conflicting_minimums() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    for (name, dev) in [("one", 1), ("two", 2)] {
+        let mut repo = repo_record(&format!("/work/{name}/.git"));
+        repo.volume = VolumeId(dev);
+        reg.upsert_repo(&repo).unwrap();
+    }
+    let setting = json!({"mode":"decline","volume_minimums":[
+        {"volume_id":"vol_1","minimum_free_bytes":10},
+        {"volume_id":"vol_2","minimum_free_bytes":20}
+    ]});
+    reg.set_app_setting("low_space", &setting).unwrap();
+    reg.refresh_volumes(|_| Some((VolumeId(3), 123))).unwrap();
+    assert_eq!(reg.app_setting("low_space").unwrap().unwrap(), setting);
+    assert!(reg
+        .repos()
+        .unwrap()
+        .iter()
+        .all(|r| r.volume_uuid == Some(123)));
+}
+
+#[test]
+fn volume_minimum_waits_for_every_repository_with_that_historical_device() {
+    for (second, expected) in [(11, "vol_0000000000000000000000000000000b"), (12, "vol_7")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = open(dir.path());
+        for name in ["one", "two"] {
+            let mut repo = repo_record(&format!("/work/{name}/.git"));
+            repo.volume = VolumeId(7);
+            reg.upsert_repo(&repo).unwrap();
+        }
+        let setting = json!({"mode":"warn","volume_minimums":[
+            {"volume_id":"vol_7","minimum_free_bytes":10}
+        ]});
+        reg.set_app_setting("low_space", &setting).unwrap();
+        reg.refresh_volumes(|p| p.starts_with("/work/one").then_some((VolumeId(8), 11)))
+            .unwrap();
+        assert_eq!(reg.app_setting("low_space").unwrap().unwrap(), setting);
+        drop(reg);
+        let mut reg = open(dir.path());
+        reg.refresh_volumes(|p| p.starts_with("/work/two").then_some((VolumeId(9), second)))
+            .unwrap();
+        assert_eq!(
+            reg.app_setting("low_space").unwrap().unwrap()["volume_minimums"][0]["volume_id"],
+            expected
+        );
+    }
 }

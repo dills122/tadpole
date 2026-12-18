@@ -511,6 +511,7 @@ mod tests {
             common_dir: dir.join("common"),
             primary_path: dir.to_path_buf(),
             volume: VolumeId(1),
+            volume_uuid: None,
             backend: BackendId::new("clone"),
             management: Management::Enabled,
             availability: Availability::Available,

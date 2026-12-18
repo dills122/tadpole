@@ -183,6 +183,7 @@ fn repo_record(common: &Path) -> RepoRecord {
         common_dir: common.to_path_buf(),
         primary_path: common.parent().unwrap().to_path_buf(),
         volume: VolumeId(7),
+        volume_uuid: None,
         backend: BackendId::new("clone"),
         management: Management::Enabled,
         availability: Availability::Available,

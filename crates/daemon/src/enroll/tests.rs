@@ -444,6 +444,7 @@ fn a_repository_on_an_offline_volume_is_never_called_moved() {
         common_dir: sb.root.join("Work/lib/.git"),
         primary_path: sb.root.join("Work/lib"),
         volume: VolumeId(4_242_424),
+        volume_uuid: None,
         backend: tadpole_core::types::BackendId::new("clone"),
         management: Management::Enabled,
         availability: Availability::Available,
@@ -609,6 +610,7 @@ fn resume_of_an_offline_volume_changes_nothing() {
         common_dir: sb.root.join("ext/lib/.git"),
         primary_path: sb.root.join("ext/lib"),
         volume: VolumeId(4_242_424),
+        volume_uuid: None,
         backend: tadpole_core::types::BackendId::new("clone"),
         management: Management::Paused,
         availability: Availability::VolumeOffline,
@@ -616,7 +618,7 @@ fn resume_of_an_offline_volume_changes_nothing() {
     reg.upsert_repo(&gone).unwrap();
     let before = reg.snapshot().unwrap();
     match sb.enroller().resume(&mut reg, &gone.id) {
-        Err(EnrollError::VolumeUnavailable { repo, volume }) => {
+        Err(EnrollError::VolumeUnavailable { repo, volume, .. }) => {
             assert_eq!(repo, gone.id);
             assert_eq!(volume, VolumeId(4_242_424));
         }

@@ -39,6 +39,7 @@ fn repo(id: &str, common: &str) -> RepoRecord {
         common_dir: PathBuf::from(common),
         primary_path: PathBuf::from(common).parent().unwrap().to_path_buf(),
         volume: VolumeId(1),
+        volume_uuid: None,
         backend: BackendId::new("clone"),
         management: Management::Enabled,
         availability: Availability::Available,
