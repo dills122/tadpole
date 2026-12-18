@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{Check, Consent, Ctx, Problem, Step};
+use super::{problem, Check, Consent, Ctx, Problem, Step};
 
 /// What a read-only look at a repository found. Nothing here writes to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,13 +43,6 @@ pub trait Enroller {
     fn selftest(&self, git: &Path, shim: &Path) -> Result<String, String>;
     /// `tadpole doctor`, as text and its exit code.
     fn doctor(&self) -> (String, u8);
-}
-
-fn problem(what: impl Into<String>, fix: impl Into<String>) -> Problem {
-    Problem {
-        what: what.into(),
-        fix: fix.into(),
-    }
 }
 
 fn human_bytes(n: u64) -> String {

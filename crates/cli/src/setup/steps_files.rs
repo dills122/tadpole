@@ -10,14 +10,7 @@ use std::path::{Path, PathBuf};
 use super::manifest::FileEntry;
 use super::preflight::find_real_git;
 use super::sha256;
-use super::{Check, Ctx, Problem, Step};
-
-fn problem(what: impl Into<String>, fix: impl Into<String>) -> Problem {
-    Problem {
-        what: what.into(),
-        fix: fix.into(),
-    }
-}
+use super::{problem, Check, Ctx, Problem, Step};
 
 pub(super) fn sha_of(path: &Path) -> Option<String> {
     fs::read(path).ok().map(|b| sha256::hex(&b))

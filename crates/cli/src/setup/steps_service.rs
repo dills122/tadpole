@@ -9,16 +9,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::manifest::AgentEntry;
-use super::{Check, Consent, Ctx, Problem, Services, Step};
+use super::{problem, Check, Consent, Ctx, Problem, Services, Step};
 use crate::launchd::{self, AgentEnv, APP_LABEL, SERVICE_LABEL};
 use crate::{app_login, service};
-
-fn problem(what: impl Into<String>, fix: impl Into<String>) -> Problem {
-    Problem {
-        what: what.into(),
-        fix: fix.into(),
-    }
-}
 
 fn daemon_path(ctx: &Ctx<'_>) -> Option<PathBuf> {
     ctx.install_dir().map(|d| d.join("bin/tadpoled"))

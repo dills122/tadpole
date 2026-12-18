@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::{Check, Ctx, Problem, Step};
+use super::{problem, Check, Ctx, Problem, Step};
 
 /// What the machine says. The real one runs system programs; tests use a fake.
 pub trait SetupHost {
@@ -72,13 +72,6 @@ impl SetupHost for RealHost {
 
 /// The shipped stub: running it without the command line tools opens Apple's installer dialog.
 const APPLE_GIT_STUB: &str = "/usr/bin/git";
-
-fn problem(what: impl Into<String>, fix: impl Into<String>) -> Problem {
-    Problem {
-        what: what.into(),
-        fix: fix.into(),
-    }
-}
 
 fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path)
