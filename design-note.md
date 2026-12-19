@@ -54,7 +54,7 @@ marketing superlatives.
 
 | Path | Job |
 |---|---|
-| `/` | Hero with the idea in one sentence and one picture; why it exists, with three measured results (one of them the miss); four rules it keeps; the menu bar app (real render); three steps; what it does not do; closing link to the 10-minute guide |
+| `/` | Hero with the idea in one sentence and one picture; why it exists, with three measured results (Tadpole, pnpm and Cargo); four rules it keeps; the menu bar app (real render); three steps; what it does not do; closing link to the 10-minute guide |
 | `/how-it-works/` | The APFS clone idea; the five-step flow of `git worktree add`; when it steps aside to plain Git; the pieces; the measured numbers, good and bad; turning it off |
 | `/download/` | The brand mark, alpha status in plain words and a link to GitHub Releases (there is no stable release; `/releases/latest` would skip pre-releases, so the link is the releases list); a contents list; requirements; four install steps with the check commands; updates; build from source; remove |
 | `/trust/` | Short version of `docs/trust.md`: at a glance, is this the real Tadpole, what it sends, writes, runs and deletes, what is and is not proven, how it is built, report a problem |
@@ -90,9 +90,24 @@ as inline SVG"), exposed to assistive technology as one image with the same titl
 as before, and captioned as an illustration, not a measurement. Meaning is carried by **shape**
 (solid against dashed outline) and by text, never by colour alone.
 
-The home page shows three results from the table on `/how-it-works/`, with the same figures: the
-two disk savings and the creation time that missed its target, each with its `measured` or
-`missed its target` tag and the note that they are the project's own measurements on one Mac.
+The three cards describe separate tests. Only the first measures Tadpole savings.
+Sources on main at `301ed5f6` for the parallel agent copy and the numbers on How it works:
+
+- `docs/install.md`, section 7, covers terminal agents and PATH. VS Code opens
+  the ordinary folder. No automatic coverage of Dock launches is assumed.
+- `docs/gates/gate-1.md`, lines 4 and 2, gives the 96.2–99.4% range (R2, R3,
+  R6, five pairs, ten worktrees, tracked files only) and warm width-one medians
+  to clean status (435 vs 1,229 ms and 3,610 vs 10,700 ms for 2,000 and 20,000
+  2 KiB files). See #554 and `docs/gates/evidence/perf-1.md` for the disclosure
+  and inconclusive launcher experiment. Gate 1b and 1d cover builds.
+- `docs/gates/evidence/node-deps-spike.md`, setup and M0, R2 auto, pnpm
+  10.13.1, three offline installs with scripts off on one APFS volume.
+  Median logical size 262 MiB, private blocks 0.5 MiB, free-space delta
+  8.5 MiB including metadata. M3 records import failures and version changes.
+- `docs/rust-build-output.md`, Measured settings for worker worktrees (S126),
+  gives 5,237 vs 1,577 MiB across three sequential builds of plain copies of
+  7d8f792b plus 84 MiB of local cache in the configured arm with SCCACHE_BASEDIRS.
+  Cargo profile settings reduce disk use. sccache reuses compilation work.
 
 There is one real screenshot: the menu bar popover from `docs/usability/popover-readability/`,
 drawn offscreen by the app's own SwiftUI code with sample data. Its caption says that. It sits on

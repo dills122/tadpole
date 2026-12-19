@@ -42,9 +42,9 @@
 <section class="hero" aria-labelledby="hero-title">
 <div class="shell">
 <div class="hero-copy">
-<p class="eyebrow">For developers who run many Git worktrees</p>
-<h1 id="hero-title"><span class="h1-line">Many worktrees.</span> <span class="h1-accent">One copy of every unchanged file.</span></h1>
-<p class="lede">Tadpole makes <code>git worktree add</code> cheap on disk on a Mac. Each tracked file in a new worktree is an APFS clone that shares disk blocks until someone edits it. Built for people who give each coding agent its own worktree.</p>
+<p class="eyebrow">Git worktrees for Mac</p>
+<h1 id="hero-title"><span class="h1-line">Parallel coding agents.</span> <span class="h1-accent">One worktree each.</span></h1>
+<p class="lede">Each agent edits its own files without duplicating your code on disk. Tadpole automatically shares unchanged blocks of tracked files when you run <code>git worktree add</code> in an enrolled repository.</p>
 <div class="actions">
 <a class="btn btn--primary" href="/download/">Download the alpha</a>
 <a class="btn btn--quiet" href="/how-it-works/">How it works</a>
@@ -88,7 +88,7 @@
 <li><span class="swatch swatch--own"></span>Takes its own disk space</li>
 <li><span class="swatch swatch--ref"></span>Shares blocks with another file</li>
 </ul>
-<figcaption>An illustration, not a measurement: four checkouts of the same files. With plain Git each one is a full copy. With Tadpole the worktrees share the main checkout's blocks, and only the files an agent edits take new space.</figcaption>
+<figcaption>Illustration of four checkouts. With Tadpole, three agents changed just three blocks. The rest still share space with the original files.</figcaption>
 </figure>
 </div>
 </section>
@@ -96,41 +96,41 @@
 <section class="section section--band" aria-labelledby="why-title">
 <div class="shell">
 <div class="section-head">
-<p class="eyebrow">Why it exists</p>
-<h2 id="why-title">Ten agents should not mean ten copies of your code.</h2>
+<p class="eyebrow">Your workflow</p>
+<h2 id="why-title">Keep every branch ready to run.</h2>
 </div>
 <div class="duo">
 <div>
-<p>A Git worktree is an extra folder checked out from the same repository, so you can work on two branches at once. People who run coding agents in parallel give each agent its own worktree.</p>
-<p>Every worktree normally holds a full copy of every tracked file. Ten agents on a big repository use about ten times the disk, and people end up deleting unfinished work to make room.</p>
+<p>Let one agent fix a bug while another builds a feature. Each Git worktree gives you a separate folder and branch. Open either in VS Code without stashing changes or switching branches.</p>
+<p>Use Codex or Claude Code from a terminal with Tadpole’s Git shim first on your <code>PATH</code>. Keep using plain Git commands.</p>
 </div>
 <div class="duo-card">
-<p class="eyebrow">What changes</p>
-<p>With Tadpole, disk use grows with what is different between worktrees, not with how many there are. Each worktree is still a normal folder of normal files. Git does not know or care, and edits stay private to the worktree that made them.</p>
-<p>The saving is disk space, not time: creating a worktree takes longer than with plain Git.</p>
+<p class="eyebrow">Where you save</p>
+<p>Tadpole shares tracked files through APFS. Each agent can edit its own files independently. Only changed blocks need new space for file data.</p>
+<p>Dependencies and builds can dwarf your code. Two optional choices help there, too.</p>
 </div>
 </div>
 <ul class="stats" aria-label="Measured results">
 <li>
-<p class="stat-num">96.2 to 99.4%</p>
+<p class="stat-num">96.2–99.4%</p>
 <p class="stat-label">less physical space for tracked files</p>
-<p class="stat-note">Ten worktrees against plain Git, on three real repositories with no build.</p>
+<p class="stat-note">Tadpole vs plain Git across ten worktrees on three repositories, before builds.</p>
 <span class="tag">measured</span>
 </li>
 <li>
-<p class="stat-num">13.2 to 24.7%</p>
-<p class="stat-label">less with <code>node_modules</code> and a build</p>
-<p class="stat-note">On three JavaScript repositories; about 0% on a fourth with very heavy dependencies.</p>
-<span class="tag">measured</span>
+<p class="stat-num">0.5 MiB</p>
+<p class="stat-label">of private <code>node_modules</code> data</p>
+<p class="stat-note">Per extra worktree with pnpm’s store on the same APFS volume. 8.5 MiB including metadata.</p>
+<span class="tag">optional pnpm</span>
 </li>
 <li class="is-miss">
-<p class="stat-num">About 3 times</p>
-<p class="stat-label">slower to create a worktree</p>
-<p class="stat-note">On 2,000 and 20,000 small files; about 1.1 times on a few large files.</p>
-<span class="tag tag--miss">missed its target</span>
+<p class="stat-num">1,577 MiB</p>
+<p class="stat-label">of Rust build output across three checkouts</p>
+<p class="stat-note">Down from 5,237 MiB with optional Cargo settings. The test also used 84 MiB for sccache.</p>
+<span class="tag tag--miss">optional Cargo settings</span>
 </li>
 </ul>
-<p class="small muted">The project's own measurements on one Apple silicon Mac, on disposable copies of repositories, not from daily use. <a class="arrow" href="/how-it-works/#numbers">See the measurements, including the ones that missed</a></p>
+<p class="small muted">Separate Mac tests. Tadpole handles tracked files. You choose and configure pnpm or Cargo yourself. <a class="arrow" href="/how-it-works/#numbers">See setup, measurements and creation times</a></p>
 </div>
 </section>
 
@@ -202,8 +202,8 @@
 <h2 id="limits-title" class="section-title">What it does not do yet</h2>
 </div>
 <ul class="checklist checklist--no limits">
-<li>It saves disk space, not time. Creating a worktree takes longer than with plain Git, about three times as long in a repository of many small files.</li>
-<li>Dependency folders and build output, such as <code>node_modules</code> or <code>target/</code>, are not shared, so how much you save depends on the project.</li>
+<li>Creating a worktree takes longer than with plain Git, especially with many small files.</li>
+<li>Dependency folders and build output, such as <code>node_modules</code> or <code>target/</code>, are outside Tadpole’s scope.</li>
 <li>Repositories with submodules, Git LFS or files Git transforms on checkout get plain Git and no sharing.</li>
 <li>It runs only on macOS with APFS on Apple silicon. There is no Linux, Windows or Intel Mac version.</li>
 <li>Nobody outside the project has audited the code.</li>
