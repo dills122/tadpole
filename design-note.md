@@ -214,6 +214,15 @@ and the site has none. The logo swaps between the brand's light and dark masters
 `<picture>`, and so does the popover screenshot. `forced-colors` (Windows High Contrast) maps the
 diagram to system colours, shows it in its final state, and outlines the buttons and panels.
 
+## Print
+
+Printed pages are black on white with the navigation, buttons and contents lists left out. The
+closing panel and code blocks turn white with a black outline, and their text, including the
+panel's paragraph, turns black. The block map's solid blocks and the step numbers keep their fill
+on paper (`print-color-adjust: exact`), because the fill is the meaning, and the block map prints
+in its final state. On 2026-12-19 the home and download pages were printed to PDF from headless
+Chromium with background printing off and read page by page [measured in Chromium only].
+
 ## Constraints kept
 
 - Static HTML and CSS only. No JavaScript, no external fonts, trackers or third-party requests.
