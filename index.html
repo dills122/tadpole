@@ -25,26 +25,30 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="site-header">
 <div class="shell header-row">
-<a class="brand" href="/" aria-current="page"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg"><img src="/assets/logo-light.svg" alt="" width="28" height="28"></picture>Tadpole <span class="brand-tag">alpha</span></a>
+<a class="brand" href="/" aria-current="page"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg"><img src="/assets/logo-light.svg" alt="" width="30" height="30"></picture>Tadpole <span class="brand-tag">alpha</span></a>
 <nav class="site-nav" aria-label="Main">
 <ul>
 <li><a href="/how-it-works/">How it works</a></li>
-<li><a href="/download/">Download</a></li>
 <li><a href="/trust/">Trust</a></li>
 <li><a href="/faq/">FAQ</a></li>
 <li><a href="https://github.com/dills122/tadpole">GitHub</a></li>
 </ul>
 </nav>
+<a class="header-cta" href="/download/">Download</a>
 </div>
 </header>
 <main id="main">
 
 <section class="hero" aria-labelledby="hero-title">
-<div class="shell hero-grid">
-<div>
-<p class="eyebrow">For developers who run many Git worktrees</p>
-<h1 id="hero-title">Many worktrees. One copy of every unchanged file.</h1>
-<p class="lede">Tadpole makes <code>git worktree add</code> cheap on disk on a Mac. Each tracked file in a new worktree is an APFS clone of the same file in a sibling worktree, so it shares disk blocks until someone edits it. Built for people who give each coding agent its own worktree.</p>
+<div class="shell">
+<div class="hero-copy">
+<p class="eyebrow">Git worktrees for Mac</p>
+<h1 id="hero-title"><span class="h1-line">Parallel coding agents.</span> <span class="h1-accent">One worktree each.</span></h1>
+<p class="lede">Keep edits separate without copying all your code. In enrolled repositories, Tadpole shares unchanged file blocks on APFS when you run <code>git worktree add</code>.</p>
+<div class="actions">
+<a class="btn btn--primary" href="/download/">Download the alpha</a>
+<a class="btn btn--quiet" href="/how-it-works/">How it works</a>
+</div>
 <ul class="specs" aria-label="Requirements and status">
 <li class="is-alpha">Early alpha</li>
 <li>macOS 14 or later</li>
@@ -52,159 +56,105 @@
 <li>APFS</li>
 <li>Open source</li>
 </ul>
-<div class="actions">
-<a class="btn btn--primary" href="/download/">Download the alpha</a>
-<a class="btn btn--quiet" href="/how-it-works/">How it works</a>
-</div>
-<p class="small muted">Tadpole can remove worktree folders when you ask it to. Read <a href="/trust/">what it writes, runs and deletes</a> before you use it on work you care about.</p>
+<p class="small muted hero-note">Tadpole can remove worktree folders on request. Read <a href="/trust/">what it writes, runs and deletes</a> before using it.</p>
 </div>
 
-<figure class="figure">
-<div class="blockmap-frame">
-<svg class="blockmap" viewBox="0 0 304 322" role="img" aria-labelledby="bm-title bm-desc">
-<title id="bm-title">Disk blocks behind four checkouts, with plain Git and with Tadpole</title>
-<desc id="bm-desc">With plain Git, the main checkout and three agent worktrees each hold all ten blocks of their own: 40 blocks on disk. With Tadpole, the main checkout holds its ten blocks and the three agent worktrees share them; only the three blocks the agents edited take new space: 13 blocks on disk.</desc>
-<text class="bm-head" x="0" y="14">Plain git worktree add</text>
-<text class="bm-label" x="0" y="41">main</text>
-<rect class="bm-own" x="70" y="28" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="94" y="28" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="118" y="28" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="142" y="28" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="166" y="28" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="190" y="28" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="214" y="28" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="238" y="28" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="262" y="28" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="286" y="28" width="18" height="18" rx="2"/>
-<text class="bm-label" x="0" y="65">agent-1</text>
-<rect class="bm-own" x="70" y="52" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="94" y="52" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="118" y="52" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="142" y="52" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="166" y="52" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="190" y="52" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="214" y="52" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="238" y="52" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="262" y="52" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="286" y="52" width="18" height="18" rx="2"/>
-<text class="bm-label" x="0" y="89">agent-2</text>
-<rect class="bm-own" x="70" y="76" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="94" y="76" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="118" y="76" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="142" y="76" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="166" y="76" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="190" y="76" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="214" y="76" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="238" y="76" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="262" y="76" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="286" y="76" width="18" height="18" rx="2"/>
-<text class="bm-label" x="0" y="113">agent-3</text>
-<rect class="bm-own" x="70" y="100" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="94" y="100" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="118" y="100" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="142" y="100" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="166" y="100" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="190" y="100" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="214" y="100" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="238" y="100" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="262" y="100" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="286" y="100" width="18" height="18" rx="2"/>
-<text class="bm-total" x="70" y="144">40 blocks on disk</text>
-<line class="bm-rule" x1="0" y1="163" x2="304" y2="163"/>
-<text class="bm-head" x="0" y="190">With Tadpole</text>
-<text class="bm-label" x="0" y="217">main</text>
-<rect class="bm-own" x="70" y="204" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="94" y="204" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="118" y="204" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="142" y="204" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="166" y="204" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="190" y="204" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="214" y="204" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="238" y="204" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="262" y="204" width="18" height="18" rx="2"/>
-<rect class="bm-own" x="286" y="204" width="18" height="18" rx="2"/>
-<text class="bm-label" x="0" y="241">agent-1</text>
-<rect class="bm-ref" x="70.75" y="228.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="94.75" y="228.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-edit d1" x="118.75" y="228.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="142.75" y="228.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="166.75" y="228.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="190.75" y="228.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="214.75" y="228.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-edit d2" x="238.75" y="228.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="262.75" y="228.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="286.75" y="228.75" width="16.5" height="16.5" rx="2"/>
-<text class="bm-label" x="0" y="265">agent-2</text>
-<rect class="bm-ref" x="70.75" y="252.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="94.75" y="252.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="118.75" y="252.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="142.75" y="252.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-edit d3" x="166.75" y="252.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="190.75" y="252.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="214.75" y="252.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="238.75" y="252.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="262.75" y="252.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="286.75" y="252.75" width="16.5" height="16.5" rx="2"/>
-<text class="bm-label" x="0" y="289">agent-3</text>
-<rect class="bm-ref" x="70.75" y="276.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="94.75" y="276.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="118.75" y="276.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="142.75" y="276.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="166.75" y="276.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="190.75" y="276.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="214.75" y="276.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="238.75" y="276.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="262.75" y="276.75" width="16.5" height="16.5" rx="2"/>
-<rect class="bm-ref" x="286.75" y="276.75" width="16.5" height="16.5" rx="2"/>
-<text class="bm-total" x="70" y="320">13 blocks on disk</text>
-</svg>
+<figure class="figure compare-figure">
+<div class="compare" role="img" aria-labelledby="bm-title" aria-describedby="bm-desc">
+<span id="bm-title" class="vh">Disk blocks behind four checkouts, with plain Git and with Tadpole</span>
+<span id="bm-desc" class="vh">With plain Git, the main checkout and three agent worktrees each hold all ten blocks of their own: 40 blocks on disk. With Tadpole, the main checkout holds its ten blocks and the three agent worktrees share them; only the three blocks the agents edited take new space: 13 blocks on disk.</span>
+<div class="compare-panel">
+<p class="compare-head">Plain <code>git worktree add</code></p>
+<div class="bm">
+<div class="bm-row"><span class="bm-name">main</span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span></div>
+<div class="bm-row"><span class="bm-name">agent-1</span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span></div>
+<div class="bm-row"><span class="bm-name">agent-2</span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span></div>
+<div class="bm-row"><span class="bm-name">agent-3</span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span></div>
+</div>
+<p class="compare-total"><strong>40</strong> blocks on disk</p>
+</div>
+<div class="compare-panel compare-panel--tadpole">
+<p class="compare-head">With Tadpole</p>
+<div class="bm">
+<div class="bm-row"><span class="bm-name">main</span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span><span class="b"></span></div>
+<div class="bm-row"><span class="bm-name">agent-1</span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--edit d1"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--edit d2"></span><span class="b b--ref"></span><span class="b b--ref"></span></div>
+<div class="bm-row"><span class="bm-name">agent-2</span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--edit d3"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span></div>
+<div class="bm-row"><span class="bm-name">agent-3</span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span><span class="b b--ref"></span></div>
+</div>
+<p class="compare-total"><strong>13</strong> blocks on disk</p>
+</div>
+</div>
 <ul class="legend" aria-hidden="true">
 <li><span class="swatch swatch--own"></span>Takes its own disk space</li>
 <li><span class="swatch swatch--ref"></span>Shares blocks with another file</li>
 </ul>
-</div>
-<figcaption>An illustration, not a measurement: four checkouts of the same files. With plain Git each one is a full copy. With Tadpole the worktrees share the main checkout's blocks, and only the files an agent edits take new space.</figcaption>
+<figcaption>Illustration of four checkouts sharing ten original blocks. Three edited blocks need new space.</figcaption>
 </figure>
 </div>
 </section>
 
 <section class="section section--band" aria-labelledby="why-title">
-<div class="shell split">
-<div class="prose">
-<p class="eyebrow">Why it exists</p>
-<h2 id="why-title" class="section-title">Ten agents should not mean ten copies of your code.</h2>
-<p>A Git worktree is an extra folder checked out from the same repository, so you can work on two branches at once. People who run coding agents in parallel give each agent its own worktree.</p>
-<p>Every worktree normally holds a full copy of every tracked file. Ten agents on a big repository use about ten times the disk, and people end up deleting unfinished work to make room.</p>
+<div class="shell">
+<div class="section-head">
+<p class="eyebrow">Your workflow</p>
+<h2 id="why-title">Keep every branch ready to run.</h2>
 </div>
-<div class="prose">
-<p class="eyebrow">What changes</p>
-<p>With Tadpole, disk use grows with what is different between worktrees, not with how many there are. Each worktree is still a normal folder of normal files. Git does not know or care, and edits stay private to the worktree that made them.</p>
-<p>The saving is disk space, not time: creating a worktree takes a little longer than with plain Git.</p>
-<p><a href="/how-it-works/#numbers">See the measurements, including the ones that missed</a></p>
+<div class="duo">
+<div>
+<p>One agent fixes a bug while another builds a feature. Open either folder in VS Code without stashing changes.</p>
+<p>Launch Codex or Claude Code from a terminal with Tadpole’s Git shim first on your <code>PATH</code>.</p>
 </div>
+<div class="duo-card">
+<p class="eyebrow">Where you save</p>
+<p>Tadpole shares tracked files.</p>
+<p>For more savings, use pnpm for dependencies or tune Cargo for short-lived Rust builds.</p>
+</div>
+</div>
+<ul class="stats" aria-label="Measured results">
+<li>
+<p class="stat-num">96.2–99.4%</p>
+<p class="stat-label">less physical space for tracked files</p>
+<p class="stat-note">Tadpole vs plain Git across ten worktrees on three repositories, before builds.</p>
+<span class="tag">measured</span>
+</li>
+<li>
+<p class="stat-num">0.5 MiB</p>
+<p class="stat-label">of new file data per <code>pnpm install</code></p>
+<p class="stat-note">262 MiB of dependencies from a warm store on the same APFS volume. 8.5 MiB on disk including metadata.</p>
+<span class="tag">optional pnpm</span>
+</li>
+<li class="is-miss">
+<p class="stat-num">70%</p>
+<p class="stat-label">less Rust build output</p>
+<p class="stat-note">Across three checkouts with two Cargo settings and sccache. The cache used another 84 MiB.</p>
+<span class="tag tag--miss">optional Cargo settings</span>
+</li>
+</ul>
+<p class="small muted">Separate Mac tests. <a class="arrow" href="/how-it-works/#numbers">See setup, measurements and creation times</a></p>
 </div>
 </section>
 
 <section class="section" aria-labelledby="rules-title">
 <div class="shell">
-<p class="eyebrow">How it stays out of your way</p>
-<h2 id="rules-title" class="section-title">Git stays in charge. Tadpole only steps in when it can match Git exactly.</h2>
+<div class="section-head">
+<h2 id="rules-title">Git stays in charge.</h2>
+</div>
 <ol class="principles">
 <li>
-<h3>Plain Git is the reference</h3>
-<p>Git owns worktrees, branches, history and the index. Tadpole checks every file it clones against the Git object it must equal. Anything it cannot reproduce exactly, such as submodules, Git LFS or filters, goes to plain Git.</p>
+<h3>Verified files</h3>
+<p>Tadpole checks each cloned file against Git before the worktree is ready.</p>
 </li>
 <li>
-<h3>Agents need no new instructions</h3>
-<p>Agents and people keep typing plain <code>git worktree add</code>. You enroll a repository once, and the program that runs the agent needs Tadpole's Git shim first on its <code>PATH</code>. Nothing is added to your working files.</p>
+<h3>Same commands</h3>
+<p>Agents keep using <code>git worktree add</code>.</p>
 </li>
 <li>
-<h3>If it breaks, Git still works</h3>
-<p>When the Git shim cannot do its job, it runs the real Git unchanged. <code>tadpole pause</code> sends the next worktree to plain Git, and your existing worktrees are ordinary files either way.</p>
+<h3>Automatic fallback</h3>
+<p>Plain Git takes over when Tadpole can’t share files.</p>
 </li>
 <li>
-<h3>Removal waits for you</h3>
-<p>Tadpole removes a worktree folder only after a preview and your confirmation. Normal removal refuses the main checkout, locked or busy worktrees and unmerged branches, and leaves your branches alone. Force removal is in the app only, after you type the worktree's full path.</p>
+<h3>Cleanup by request</h3>
+<p>Removal requires a preview and confirmation. It deletes ignored files too, but keeps your branches.</p>
 </li>
 </ol>
 </div>
@@ -214,53 +164,57 @@
 <div class="shell split">
 <div class="prose">
 <p class="eyebrow">The menu bar app</p>
-<h2 id="app-title" class="section-title">See what is shared, and what is not.</h2>
-<p>A small menu bar app shows whether the service is running, which repositories Tadpole manages and which worktrees were made without it (they work, but each is a full copy).</p>
-<p>The app's window lists every worktree with its space use and offers cleanup of finished ones, each after a review. A command line tool, <code>tadpole</code>, does the same checks from a terminal: <code>tadpole doctor</code>, <code>tadpole coverage</code>, <code>tadpole pause</code>.</p>
+<h2 id="app-title" class="section-title">Spot full copies.</h2>
+<p>Check whether Tadpole is running and spot worktrees created without it. Open the app to compare disk use and review cleanup.</p>
 </div>
 <figure class="shot">
+<div class="shot-stage">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="/assets/img/popover-dark.png">
 <img src="/assets/img/popover-light.png" width="360" height="414" alt="The Tadpole menu bar popover. It says Running, then a notice: 4 worktrees in tadpole were made without Tadpole. They work, but each is a full copy. A Review button follows. Below, the repository tadpole is marked Not covered, with 21 worktrees and 279.8 GB free, and the menu items Open Tadpole, Review cleanup, Settings and Quit Tadpole.">
 </picture>
-<figcaption>The popover as drawn by the app's own code on <code>main</code>, with sample data, not a photo of a real Mac. On a Mac it sits on the system's translucent menu material.</figcaption>
+</div>
+<figcaption>Preview with sample data.</figcaption>
 </figure>
 </div>
 </section>
 
-<section class="section" aria-labelledby="limits-title">
-<div class="shell split">
-<div class="prose">
-<p class="eyebrow">Plainly</p>
-<h2 id="limits-title" class="section-title">What it does not do yet</h2>
-<ul class="checklist checklist--no">
-<li>It saves disk space, not time. Creating a worktree takes longer than with plain Git, about three times as long in a repository of many small files.</li>
-<li>Dependency folders and build output, such as <code>node_modules</code> or <code>target/</code>, are not shared, so how much you save depends on the project.</li>
-<li>Repositories with submodules, Git LFS or files Git transforms on checkout get plain Git and no sharing.</li>
-<li>It runs only on macOS with APFS on Apple silicon. There is no Linux, Windows or Intel Mac version.</li>
-<li>Nobody outside the project has audited the code.</li>
-</ul>
+<section class="section" aria-labelledby="start-title">
+<div class="shell">
+<div class="section-head">
+<p class="eyebrow">Three steps</p>
+<h2 id="start-title">Get started</h2>
 </div>
-<div class="prose">
-<p class="eyebrow">Get started</p>
-<ol class="steps-inline steps-inline--stacked">
-<li><h3>Download and check</h3><p>Get the signed, notarized disk image from GitHub and check it with two Terminal commands.</p></li>
-<li><h3>Set it up</h3><p>Drag Tadpole to Applications and open it. The Set up Tadpole window asks before it changes anything and never uses <code>sudo</code>.</p></li>
-<li><h3>Enroll a repository</h3><p>Run <code>tadpole enroll</code> inside it. Worktrees made through Tadpole's Git shim then share disk space, and <code>tadpole coverage</code> shows which agent programs go through it.</p></li>
+<ol class="steps-inline">
+<li><h3>Verify the download</h3><p>Check the disk image against the published checksum.</p></li>
+<li><h3>Open Tadpole</h3><p>Launch it from Applications. Setup asks before changing your <code>PATH</code>.</p></li>
+<li><h3>Enroll a repository</h3><p>In a new terminal, run <code>tadpole enroll</code> inside the repository.</p></li>
 </ol>
-</div>
 </div>
 </section>
 
-<section class="section section--band" aria-labelledby="closing-title">
-<div class="shell closing">
+<section class="section section--band" aria-labelledby="limits-title">
+<div class="shell split split--top split--label">
 <div>
-<h2 id="closing-title">Try it on a throwaway copy first.</h2>
-<p class="lede">The alpha guide walks through a ten-minute run on a copy of a repository, and its last step removes everything.</p>
+<h2 id="limits-title" class="section-title">Alpha limits</h2>
 </div>
+<ul class="checklist checklist--no limits">
+<li>Creating worktrees takes longer than with plain Git, especially with many small files.</li>
+<li>Tadpole doesn’t share installed dependencies or build output.</li>
+<li>Submodules, Git LFS and checkout filters get plain Git without sharing.</li>
+<li>No independent code audit yet.</li>
+</ul>
+</div>
+</section>
+
+<section class="section" aria-labelledby="closing-title">
+<div class="shell">
+<div class="closing">
+<h2 id="closing-title">Try the alpha on a disposable copy.</h2>
 <div class="actions">
 <a class="btn btn--primary" href="/download/">Download</a>
 <a class="btn btn--quiet" href="https://github.com/dills122/tadpole/blob/main/docs/alpha.md#try-it-in-10-minutes">The 10-minute guide</a>
+</div>
 </div>
 </div>
 </section>
@@ -269,6 +223,7 @@
 <footer class="site-footer">
 <div class="shell footer-grid">
 <div>
+<p class="footer-mark"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg"><img src="/assets/logo-light.svg" alt="" width="32" height="32"></picture>Tadpole</p>
 <p class="credit">Made by <a href="https://dsteele.dev">Dylan Steele</a> at <a href="https://shwimp.studio">Shrimpworks</a>.</p>
 <p>Open source under the <a href="https://github.com/dills122/tadpole/blob/main/LICENSE">Apache License 2.0</a>. The Tadpole name and logo are not under that license.</p>
 </div>
