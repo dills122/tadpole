@@ -137,25 +137,24 @@
 <section class="section" aria-labelledby="rules-title">
 <div class="shell">
 <div class="section-head">
-<p class="eyebrow">How it stays out of your way</p>
-<h2 id="rules-title">Git stays in charge. Tadpole only steps in when it can match Git exactly.</h2>
+<h2 id="rules-title">Git stays in charge.</h2>
 </div>
 <ol class="principles">
 <li>
-<h3>Plain Git is the reference</h3>
-<p>Git owns worktrees, branches, history and the index. Tadpole checks every file it clones against the Git object it must equal. Anything it cannot reproduce exactly, such as submodules, Git LFS or filters, goes to plain Git.</p>
+<h3>Verified files</h3>
+<p>Tadpole checks each clone against Git’s copy.</p>
 </li>
 <li>
-<h3>Agents need no new instructions</h3>
-<p>Agents and people keep typing plain <code>git worktree add</code>. You enroll a repository once, and the program that runs the agent needs Tadpole's Git shim first on its <code>PATH</code>. Nothing is added to your working files.</p>
+<h3>Same commands</h3>
+<p>Agents keep using <code>git worktree add</code>.</p>
 </li>
 <li>
-<h3>If it breaks, Git still works</h3>
-<p>When the Git shim cannot do its job, it runs the real Git unchanged. <code>tadpole pause</code> sends the next worktree to plain Git, and your existing worktrees are ordinary files either way.</p>
+<h3>Automatic fallback</h3>
+<p>Plain Git takes over when Tadpole can’t share files.</p>
 </li>
 <li>
-<h3>Removal waits for you</h3>
-<p>Tadpole removes a worktree folder only after a preview and your confirmation. Normal removal refuses the main checkout, locked or busy worktrees and unmerged branches, and leaves your branches alone. Force removal is in the app only, after you type the worktree's full path.</p>
+<h3>Cleanup by request</h3>
+<p>Tadpole removes worktrees only after you preview and confirm.</p>
 </li>
 </ol>
 </div>
@@ -165,9 +164,8 @@
 <div class="shell split">
 <div class="prose">
 <p class="eyebrow">The menu bar app</p>
-<h2 id="app-title" class="section-title">See what is shared, and what is not.</h2>
-<p>A small menu bar app shows whether the service is running, which repositories Tadpole manages and which worktrees were made without it (they work, but each is a full copy).</p>
-<p>The app's window lists every worktree with its space use and offers cleanup of finished ones, each after a review. A command line tool, <code>tadpole</code>, does the same checks from a terminal: <code>tadpole doctor</code>, <code>tadpole coverage</code>, <code>tadpole pause</code>.</p>
+<h2 id="app-title" class="section-title">Spot full copies.</h2>
+<p>See which worktrees bypassed Tadpole and check disk use for each one.</p>
 </div>
 <figure class="shot">
 <div class="shot-stage">
@@ -176,7 +174,7 @@
 <img src="/assets/img/popover-light.png" width="360" height="414" alt="The Tadpole menu bar popover. It says Running, then a notice: 4 worktrees in tadpole were made without Tadpole. They work, but each is a full copy. A Review button follows. Below, the repository tadpole is marked Not covered, with 21 worktrees and 279.8 GB free, and the menu items Open Tadpole, Review cleanup, Settings and Quit Tadpole.">
 </picture>
 </div>
-<figcaption>The popover as drawn by the app's own code on <code>main</code>, with sample data, not a photo of a real Mac. On a Mac it sits on the system's translucent menu material.</figcaption>
+<figcaption>Preview with sample data.</figcaption>
 </figure>
 </div>
 </section>
@@ -188,9 +186,9 @@
 <h2 id="start-title">Get started</h2>
 </div>
 <ol class="steps-inline">
-<li><h3>Download and check</h3><p>Get the signed, notarized disk image from GitHub and check it with two Terminal commands.</p></li>
-<li><h3>Set it up</h3><p>Drag Tadpole to Applications and open it. Its setup asks before it changes anything and never uses <code>sudo</code>.</p></li>
-<li><h3>Enroll a repository</h3><p>Run <code>tadpole enroll</code> inside it. Worktrees made through Tadpole's Git shim then share disk space, and <code>tadpole coverage</code> shows which agent programs go through it.</p></li>
+<li><h3>Verify the download.</h3></li>
+<li><h3>Install and open Tadpole.</h3></li>
+<li><h3>Run <code>tadpole enroll</code> in the repo.</h3></li>
 </ol>
 </div>
 </section>
@@ -198,15 +196,13 @@
 <section class="section section--band" aria-labelledby="limits-title">
 <div class="shell split split--top split--label">
 <div>
-<p class="eyebrow">Plainly</p>
-<h2 id="limits-title" class="section-title">What it does not do yet</h2>
+<h2 id="limits-title" class="section-title">Alpha limits</h2>
 </div>
 <ul class="checklist checklist--no limits">
-<li>Creating a worktree takes longer than with plain Git, especially with many small files.</li>
-<li>Dependency folders and build output, such as <code>node_modules</code> or <code>target/</code>, are outside Tadpole’s scope.</li>
-<li>Repositories with submodules, Git LFS or files Git transforms on checkout get plain Git and no sharing.</li>
-<li>It runs only on macOS with APFS on Apple silicon. There is no Linux, Windows or Intel Mac version.</li>
-<li>Nobody outside the project has audited the code.</li>
+<li>Creating worktrees takes longer than with plain Git, especially with many small files.</li>
+<li>Tadpole doesn’t share installed dependencies or build output.</li>
+<li>Submodules, Git LFS and checkout filters get plain Git without sharing.</li>
+<li>No independent code audit yet.</li>
 </ul>
 </div>
 </section>
@@ -214,8 +210,7 @@
 <section class="section" aria-labelledby="closing-title">
 <div class="shell">
 <div class="closing">
-<h2 id="closing-title">Try it on a throwaway copy first.</h2>
-<p class="lede">The alpha guide walks through a ten-minute run on a copy of a repository, and its last step removes everything.</p>
+<h2 id="closing-title">Try the alpha on a disposable copy.</h2>
 <div class="actions">
 <a class="btn btn--primary" href="/download/">Download</a>
 <a class="btn btn--quiet" href="https://github.com/dills122/tadpole/blob/main/docs/alpha.md#try-it-in-10-minutes">The 10-minute guide</a>
