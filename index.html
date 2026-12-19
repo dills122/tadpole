@@ -119,18 +119,18 @@
 </li>
 <li>
 <p class="stat-num">0.5 MiB</p>
-<p class="stat-label">of private <code>node_modules</code> data</p>
-<p class="stat-note">Per extra worktree with pnpm’s store on the same APFS volume. 8.5 MiB including metadata.</p>
+<p class="stat-label">of new file data per <code>pnpm install</code></p>
+<p class="stat-note">262 MiB of dependencies from a warm store on the same APFS volume. 8.5 MiB on disk including metadata.</p>
 <span class="tag">optional pnpm</span>
 </li>
 <li class="is-miss">
-<p class="stat-num">1,577 MiB</p>
-<p class="stat-label">of Rust build output across three checkouts</p>
-<p class="stat-note">Down from 5,237 MiB with optional Cargo settings. The test also used 84 MiB for sccache.</p>
+<p class="stat-num">70%</p>
+<p class="stat-label">less Rust build output</p>
+<p class="stat-note">Across three checkouts with two Cargo settings and sccache. The cache used another 84 MiB.</p>
 <span class="tag tag--miss">optional Cargo settings</span>
 </li>
 </ul>
-<p class="small muted">Separate Mac tests. Tadpole handles tracked files. You choose and configure pnpm or Cargo yourself. <a class="arrow" href="/how-it-works/#numbers">See setup, measurements and creation times</a></p>
+<p class="small muted">Separate Mac tests. <a class="arrow" href="/how-it-works/#numbers">See setup, measurements and creation times</a></p>
 </div>
 </section>
 

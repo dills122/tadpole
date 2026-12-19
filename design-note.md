@@ -107,6 +107,7 @@ Sources on main at `301ed5f6` for the parallel agent copy and the numbers on How
 - `docs/rust-build-output.md`, Measured settings for worker worktrees (S126),
   gives 5,237 vs 1,577 MiB across three sequential builds of plain copies of
   7d8f792b plus 84 MiB of local cache in the configured arm with SCCACHE_BASEDIRS.
+  The 70% figure rounds (1 − 1,577 / 5,237) × 100 for build output alone.
   Cargo profile settings reduce disk use. sccache reuses compilation work.
 
 There is one real screenshot: the menu bar popover from `docs/usability/popover-readability/`,
