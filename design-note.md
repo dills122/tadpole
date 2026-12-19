@@ -18,6 +18,26 @@ claim is taken from `README.md`, `docs/trust.md`, `docs/install.md`, `docs/alpha
 `docs/how-it-works.md` on `main`; nothing is invented. If this site and `docs/trust.md`
 ever disagree, `docs/trust.md` wins (the trust page says so).
 
+**Content brought up to date on 2026-12-19** (the site still described 0.1.0-alpha.1 as "the released
+alpha" while 0.1.0-alpha.5 was out). Nothing new is claimed; each changed sentence has one of
+these sources:
+
+| What the site now says | Source |
+|---|---|
+| Five alphas, all pre-releases; the newest on 19 December 2026 is 0.1.0-alpha.5, published 18 December 2026; each release has a `.dmg`, `SHA256SUMS` and an `.sbom.cdx.json` | GitHub releases of `dills122/tadpole`, read with `gh release list` and `gh release view` on 2026-12-19 [measured] |
+| Download three files, and `shasum -c` prints `OK` for the disk image and the bill of materials | Run on the 0.1.0-alpha.5 files on 2026-12-19: with only the disk image and `SHA256SUMS` in the folder, `shasum -a 256 -c SHA256SUMS` also prints `FAILED open or read` for the missing bill of materials and exits 1; with all three it prints two `OK` lines [measured]. The old step said two files. Same instruction as the alpha.5 release notes |
+| The checks table on `/trust/` is for 0.1.0-alpha.5: signature and notarization pass, checksums pass, bill of materials published, build attestation passes | Run on one Mac on 2026-12-19 on the downloaded release files, without opening the image: `codesign --verify --strict`, `spctl -a -t open --context context:primary-signature` (`accepted`, `source=Notarized Developer ID`), `xcrun stapler validate` (`The validate action worked!`), `shasum -a 256 -c SHA256SUMS`, and `gh attestation verify Tadpole-0.1.0-alpha.5.dmg --repo dills122/tadpole` (exit 0; SLSA provenance from `release.yml` at the release tag) [measured]. The GitHub API lists an attestation for the disk image of alpha.2 to alpha.5 and none for alpha.1 [measured]. The bill of materials was not compared with `Cargo.lock` again |
+| 0.1.0-alpha.1 had no update check; from 0.1.0-alpha.2 on the app has one, off until you ask | `docs/release-notes/0.1.0-alpha.2.md` and `docs/trust.md` section 3 on `main` |
+| How to ask for a check: **Check now**, **Tadpole › Check for Updates…**, **Check for updates once a day**; the bottom of the sidebar | The three strings are in the app source at tag `v0.1.0-alpha.5` [read from code]; the sidebar and the menu item are in `docs/release-notes/0.1.0-alpha.5.md` |
+| After **Install Update** and **Install and Relaunch**, Tadpole finishes the update by itself, with no Terminal step, since alpha.5; a hand update finishes the same way; in a test on one Mac on 18 December 2026 the finishing step took about six seconds | `docs/release-notes/0.1.0-alpha.5.md` |
+| Some recovery paths, such as an update interrupted half way, have only been run in tests | `docs/install.md` section 8 on `main` ("[unverified] on a real Mac, where no real crash was caused") |
+| The update request's address and `User-Agent` (`Sparkle/2.10.1`) | Unchanged; `app/Package.swift` at tag `v0.1.0-alpha.5` still pins Sparkle to 2.10.1 [read from code] |
+
+Left as they were, because their source still says the same: the clean-account first launch has
+not been walked through (issue #351 is open), dependency sharing is "still being built and not
+part of the alpha path" (`docs/how-it-works.md`), only Apple Git 2.50.1 was compared, and
+`docs/trust.md` itself is still the 2026-12-09 check of 0.1.0-alpha.1.
+
 ## Audience
 
 Developers on Apple silicon Macs who keep many Git worktrees of one repository open, above all
@@ -175,7 +195,8 @@ Shell 72rem, prose 42rem. *Superseded 2026-12-19:* "Radii 4 px and 8 px. No shad
 
 Breakpoints are where the content needs them: 40rem (tables stack below it, fact cards pair up
 above it), 48rem (header on one row and sticky, block map panels side by side, rule cards in two
-columns), 52rem (three results and three steps in a row), 56rem (split sections, FAQ group
+columns), 36rem to 52rem (each measured result is one row: the number on the left, its
+explanation on the right), 44rem (three steps in a row), 52rem (three results in a row), 56rem (split sections, FAQ group
 headings beside their lists, footer in two columns), 64rem (sticky side contents on long pages).
 *Superseded 2026-12-19:* "60rem (hero two columns)"; the hero is one centred column.
 Section rhythm is one value, `clamp(3rem, 7vw, 5.5rem)` above and below, alternating paper and
@@ -186,7 +207,8 @@ header item is in normal flow and may wrap, so with larger text the button moves
 instead of covering the brand. From
 48rem it is one sticky row with a translucent, blurred background where the browser supports
 `backdrop-filter` and a solid one where it does not; `scroll-padding-top` keeps anchors and
-focused elements clear of it.
+focused elements clear of it, and `scroll-padding-bottom` keeps a focused element off the very
+bottom edge. The focus ring is a 3 px outline that follows each element's own corners.
 
 Tap targets are at least 44 px high on a phone (nav links, footer links, FAQ rows; the header
 button is 40 px) and at least 36 px on the desktop header and footer; buttons are 48 px.
@@ -196,8 +218,10 @@ fall back to one. On 2026-12-19 all six pages were loaded in headless Chromium w
 default font size set to 20, 24 and 32 px, at 320, 360, 390, 414, 600, 768, 1024 and 1280 px:
 nothing in the header overlapped and no element reached past the viewport [measured].
 
-Code blocks are a dark terminal block in both themes, wrapped rather than scrolled sideways.
-Inline code has a faint `--wash` chip. FAQ groups are one rounded list each, in the manner of a
+Code blocks are a dark terminal block in both themes, wrapped rather than scrolled sideways; the
+one long path has `<wbr>` after each slash so it breaks there. Inline code is a faint `--wash`
+chip that moves to the next line whole and wraps inside only when it is longer than a line, so
+`--dry-run` is never split at its hyphen. FAQ groups are one rounded list each, in the manner of a
 macOS settings list, with a chevron that turns when a row is open.
 
 ## Motion
@@ -213,6 +237,37 @@ Both themes follow `prefers-color-scheme`; there is no toggle, because a toggle 
 and the site has none. The logo swaps between the brand's light and dark masters with
 `<picture>`, and so does the popover screenshot. `forced-colors` (Windows High Contrast) maps the
 diagram to system colours, shows it in its final state, and outlines the buttons and panels.
+
+## Functional check, 2026-12-19
+
+Run with Playwright in a scratch directory against a local server that sends the real `_headers`
+policy, in **Chromium, WebKit (the Safari engine) and Firefox**, on all six pages, at 1280 px and
+390 px, light and dark, and again with JavaScript off [measured in headless builds of the three
+engines; not on a real Safari, a real Firefox or a phone].
+
+- Every page loads with status 200 and the policy header; no console error, policy violation or
+  failed request; every image loads; no sideways overflow.
+- Every internal link was clicked in each engine and landed on the right page; an anchor link lands
+  with its target below the sticky header. Every `href` anchor has a matching `id`, and no `id` is
+  used twice. An unknown path gets the 404 page with status 404, and its links lead back.
+- All 21 external links returned 200 after redirects (checked once, with `curl`), and each GitHub
+  `#anchor` is a real heading in the file on `main`. The release assets of 0.1.0-alpha.5 and the
+  address in `appcast.xml` returned 200.
+- Keyboard: the skip link is the first stop, is visible when focused, and the next stop after it
+  is inside the main content. Tab order equals source order on every page. Every stop shows the
+  focus ring, is at least half inside the viewport and is never under the sticky header (Firefox
+  leaves 6 of 672 stops partly cut off at the bottom edge; the others are fully in view). FAQ rows
+  open and close with Enter and Space. Header links work with Enter. In WebKit links are reached
+  with Option+Tab, which is Safari's default.
+- No target is under 24 by 24 px, covered by another element, or overlapping another target.
+- With JavaScript off the pages are the same, FAQ rows open and links navigate.
+- Larger text: default font 20 and 24 px at 320 px wide and 24 px at 390 px (Chromium, Firefox),
+  and page zoom of 150% and 200% on a 320 px window, 200% on 640 px and 400% on 1280 px (all
+  three): no header overlap and nothing past the viewport.
+
+One thing to know, kept on purpose: on a phone the Download button is drawn beside the brand but
+comes after the four links in the tab order, because the source order is brand, links, Download
+(the order drawn on wider screens).
 
 ## Print
 

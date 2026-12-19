@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trust and privacy: Tadpole</title>
-<meta name="description" content="What Tadpole sends (nothing in the released alpha), writes, runs and deletes, how to check a download, and what is not proven.">
+<meta name="description" content="What Tadpole sends (nothing unless you ask it to check for updates), writes, runs and deletes, how to check a download, and what is not proven.">
 <link rel="canonical" href="https://tadpole.shrimpworks.dev/trust/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Tadpole">
 <meta property="og:title" content="Trust and privacy: Tadpole">
-<meta property="og:description" content="What Tadpole sends (nothing in the released alpha), writes, runs and deletes, how to check a download, and what is not proven.">
+<meta property="og:description" content="What Tadpole sends (nothing unless you ask it to check for updates), writes, runs and deletes, how to check a download, and what is not proven.">
 <meta property="og:url" content="https://tadpole.shrimpworks.dev/trust/">
 <meta property="og:image" content="https://tadpole.shrimpworks.dev/assets/img/social-preview.png">
 <meta property="og:image:alt" content="The Tadpole logo and name">
@@ -68,7 +68,7 @@
 
 <h2 id="glance">At a glance</h2>
 <dl class="facts">
-<div><dt>Sends</dt><dd><strong>Nothing</strong>The released alpha makes no network calls: no telemetry, no crash reports, no account.</dd></div>
+<div><dt>Sends</dt><dd><strong>Nothing unless you ask</strong>No telemetry, no crash reports, no account. The one exception is an update check that stays off until you turn it on.</dd></div>
 <div><dt>Writes</dt><dd><strong>Its own folders</strong>Plus a small folder inside <code>.git</code> of repositories you enroll. Never your Git configuration.</dd></div>
 <div><dt>Deletes</dt><dd><strong>Only when you confirm</strong>A worktree folder, after a preview and your confirmation. Never the main checkout.</dd></div>
 <div><dt>Undo</dt><dd><strong>One command</strong><code>tadpole uninstall</code> undoes what setup did. Your worktrees stay ordinary files.</dd></div>
@@ -79,27 +79,29 @@
 <p>Each check says something different. None of them, on its own, says the software is harmless.</p>
 <div class="table-wrap">
 <table class="stack">
-<caption>Checks for release 0.1.0-alpha.1</caption>
-<thead><tr><th scope="col">Check</th><th scope="col">What it tells you</th><th scope="col">For 0.1.0-alpha.1</th></tr></thead>
+<caption>Checks for release 0.1.0-alpha.5</caption>
+<thead><tr><th scope="col">Check</th><th scope="col">What it tells you</th><th scope="col">For 0.1.0-alpha.5</th></tr></thead>
 <tbody>
-<tr><th scope="row">Apple Developer ID signature and notarization</th><td data-label="What it tells you">Signed by one Apple Developer account and unchanged since; Apple's automated scan found no known malicious content. Notarization is not a review of the code.</td><td data-label="For 0.1.0-alpha.1"><span class="tag">passes</span></td></tr>
-<tr><th scope="row"><code>SHA256SUMS</code></th><td data-label="What it tells you">The file you have is the file that was published. The sums come from the same release, so they catch a damaged or swapped download, not a swapped release.</td><td data-label="For 0.1.0-alpha.1"><span class="tag">passes</span></td></tr>
-<tr><th scope="row">Software bill of materials</th><td data-label="What it tells you">A list of every Rust library inside the programs, with versions and checksums. Not whether they are free of bugs.</td><td data-label="For 0.1.0-alpha.1"><span class="tag">published</span></td></tr>
-<tr><th scope="row">GitHub build attestation</th><td data-label="What it tells you">This exact file was built by this repository's release workflow.</td><td data-label="For 0.1.0-alpha.1"><span class="tag tag--miss">not available</span></td></tr>
+<tr><th scope="row">Apple Developer ID signature and notarization</th><td data-label="What it tells you">Signed by one Apple Developer account and unchanged since; Apple's automated scan found no known malicious content. Notarization is not a review of the code.</td><td data-label="For 0.1.0-alpha.5"><span class="tag">passes</span></td></tr>
+<tr><th scope="row"><code>SHA256SUMS</code></th><td data-label="What it tells you">The file you have is the file that was published. The sums come from the same release, so they catch a damaged or swapped download, not a swapped release.</td><td data-label="For 0.1.0-alpha.5"><span class="tag">passes</span></td></tr>
+<tr><th scope="row">Software bill of materials</th><td data-label="What it tells you">A list of every Rust library inside the programs, with versions and checksums. Not whether they are free of bugs.</td><td data-label="For 0.1.0-alpha.5"><span class="tag">published</span></td></tr>
+<tr><th scope="row">GitHub build attestation</th><td data-label="What it tells you">This exact file was built by this repository's release workflow.</td><td data-label="For 0.1.0-alpha.5"><span class="tag">passes</span></td></tr>
 </tbody>
 </table>
 </div>
+<p class="small muted">Rerun on one Mac on 19 December 2026 with the files of release 0.1.0-alpha.5. The build attestation was checked with <code>gh attestation verify Tadpole-&lt;version&gt;.dmg --repo dills122/tadpole</code>; the first release, 0.1.0-alpha.1, has none. The bill of materials was checked against its checksum, not compared with the source again.</p>
 <p>The commands are on the <a href="/download/#steps">download page</a>. The build is not reproducible bit for bit; if you would rather not trust a download, <a href="/download/#source">build it from source</a>.</p>
 
 <h2 id="sends">What it sends</h2>
-<p><strong>The released alpha, 0.1.0-alpha.1, makes no network calls and sends no data anywhere.</strong> There is no telemetry, no update check and no crash reporting. The command line tool, the service and the Git shim contain no network client at all. You can check: <code>scripts/audit-no-network.sh</code> in the source looks for network libraries and calls. Your own <code>git fetch</code> and <code>git push</code> still use the network, because they are plain Git.</p>
-<h3>The one exception, in the next version: an update check you turn on</h3>
+<p><strong>Tadpole sends nothing unless you ask it to check for updates.</strong> There is no telemetry and no crash reporting. The command line tool, the service and the Git shim contain no network client at all. You can check: <code>scripts/audit-no-network.sh</code> in the source looks for network libraries and calls. Your own <code>git fetch</code> and <code>git push</code> still use the network, because they are plain Git.</p>
+<h3>The one exception: an update check you turn on</h3>
+<p>The first alpha, 0.1.0-alpha.1, had no update check. From 0.1.0-alpha.2 on, the app has one.</p>
 <ul class="checklist">
-<li>It is <strong>off</strong> until you press <strong>Check now</strong> in About, or turn on the daily check.</li>
+<li>It is <strong>off</strong> until you ask: press <strong>Check now</strong>, choose <strong>Tadpole › Check for Updates…</strong>, or turn on <strong>Check for updates once a day</strong>.</li>
 <li>It then asks one address, <code>https://tadpole.shrimpworks.dev/appcast.xml</code>, for the list of versions. That request shows your internet address to this site, and its <code>User-Agent</code> is <code>Tadpole/&lt;version&gt; Sparkle/2.10.1</code>. No system profile and nothing about your repositories is sent.</li>
 <li>It never downloads or installs anything until you choose <strong>Install Update</strong>. The update itself then comes from github.com, which sees your internet address too.</li>
 <li>Every update must carry a signature from the project's update key as well as Apple's signature and notarization, and the list of versions is signed too, so an edited site cannot offer a made-up update.</li>
-<li>Not yet run on a real Mac: no real update has been done.</li>
+<li>Run on one Mac so far: in a test on 18 December 2026 the update finished by itself after the relaunch, in about six seconds.</li>
 </ul>
 <h3>This website</h3>
 <p>No cookies, no scripts, no trackers, and nothing loaded from other sites. It is hosted on Cloudflare, which, like any host, handles each request and keeps ordinary server logs. The project adds no analytics on top.</p>
