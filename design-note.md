@@ -181,13 +181,20 @@ headings beside their lists, footer in two columns), 64rem (sticky side contents
 Section rhythm is one value, `clamp(3rem, 7vw, 5.5rem)` above and below, alternating paper and
 band.
 
-On a phone the header is two rows: the brand and the Download button, then the four links. From
+On a phone the header is two rows: the brand and the Download button, then the four links. Every
+header item is in normal flow and may wrap, so with larger text the button moves to its own row
+instead of covering the brand. From
 48rem it is one sticky row with a translucent, blurred background where the browser supports
 `backdrop-filter` and a solid one where it does not; `scroll-padding-top` keeps anchors and
 focused elements clear of it.
 
-Tap targets are at least 44 px high on a phone (nav links, footer links, FAQ rows) and at least
-36 px on the desktop header and footer; buttons are 48 px.
+Tap targets are at least 44 px high on a phone (nav links, footer links, FAQ rows; the header
+button is 40 px) and at least 36 px on the desktop header and footer; buttons are 48 px.
+
+Larger text: every one-column grid has a track that can shrink, and the footer's two link columns
+fall back to one. On 2026-12-19 all six pages were loaded in headless Chromium with the browser's
+default font size set to 20, 24 and 32 px, at 320, 360, 390, 414, 600, 768, 1024 and 1280 px:
+nothing in the header overlapped and no element reached past the viewport [measured].
 
 Code blocks are a dark terminal block in both themes, wrapped rather than scrolled sideways.
 Inline code has a faint `--wash` chip. FAQ groups are one rounded list each, in the manner of a
