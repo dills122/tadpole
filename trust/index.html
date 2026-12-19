@@ -97,7 +97,7 @@
 <h3>The one exception: an update check you turn on</h3>
 <p>The first alpha, 0.1.0-alpha.1, had no update check. From 0.1.0-alpha.2 on, the app has one.</p>
 <ul class="checklist">
-<li>It is <strong>off</strong> until you ask: press <strong>Check now</strong>, choose <strong>Tadpole › Check for Updates…</strong>, or turn on <strong>Check for updates once a day</strong>.</li>
+<li>It is <strong>off</strong> until you ask. To check once: from 0.1.0-alpha.5 on, <strong>Tadpole › Check for Updates…</strong> or the bottom of the sidebar; before that, <strong>Check now</strong>, in Settings (0.1.0-alpha.3 and alpha.4) or in <strong>About Tadpole</strong> (0.1.0-alpha.2). To check every day: the switch <strong>Check for updates once a day</strong>, which is off until you turn it on.</li>
 <li>It then asks one address, <code>https://tadpole.shrimpworks.dev/appcast.xml</code>, for the list of versions. That request shows your internet address to this site, and its <code>User-Agent</code> is <code>Tadpole/&lt;version&gt; Sparkle/2.10.1</code>. No system profile and nothing about your repositories is sent.</li>
 <li>It never downloads or installs anything until you choose <strong>Install Update</strong>. The update itself then comes from github.com, which sees your internet address too.</li>
 <li>Every update must carry a signature from the project's update key as well as Apple's signature and notarization, and the list of versions is signed too, so an edited site cannot offer a made-up update.</li>

@@ -114,9 +114,16 @@ tadpole doctor</code></pre>
 <p>It should say <code>accepted</code> and <code>source=Notarized Developer ID</code>. From a checkout of the source, <code>scripts/verify-release.sh</code> runs every release check in one go.</p>
 
 <h2 id="updates">Updates</h2>
-<p><strong>Tadpole looks for an update only when you ask.</strong> In the app, check for updates at the bottom of the sidebar or choose <strong>Tadpole › Check for Updates…</strong>, then press <strong>Install Update</strong> and <strong>Install and Relaunch</strong>. After the relaunch Tadpole finishes the update by itself, with no Terminal step (since 0.1.0-alpha.5). <a href="/trust/#sends">What the check sends.</a></p>
+<p><strong>Tadpole looks for an update only when you ask.</strong> Where to ask depends on the version you are running now:</p>
+<ul class="checklist">
+<li><strong>0.1.0-alpha.5 and later:</strong> choose <strong>Tadpole › Check for Updates…</strong>, or check at the bottom of the sidebar.</li>
+<li><strong>0.1.0-alpha.3 and alpha.4:</strong> press <strong>Check now</strong> in Settings.</li>
+<li><strong>0.1.0-alpha.2:</strong> press <strong>Check now</strong> in <strong>About Tadpole</strong>.</li>
+<li><strong>0.1.0-alpha.1</strong> cannot update itself: update by hand, as below.</li>
+</ul>
+<p>Then press <strong>Install Update</strong> and <strong>Install and Relaunch</strong>. After the relaunch, 0.1.0-alpha.5 and later finish the update by themselves, with no Terminal step. <a href="/trust/#sends">What the check sends.</a></p>
 <p>To update by hand, download the new release the same way, drag the new Tadpole over the old one in Applications and open it. Tadpole finishes the update the same way. <code>tadpole setup --rollback</code> goes back one version.</p>
-<p class="small muted">In a test on one Mac on 18 December 2026 the finishing step took about six seconds. The first alpha, 0.1.0-alpha.1, cannot update itself: replace it by hand.</p>
+<p class="small muted">In a test on one Mac on 18 December 2026 the finishing step took about six seconds.</p>
 
 <h2 id="source">Build from source</h2>
 <p>If you would rather not trust a download, build it yourself. You need Rust; Xcode with Swift is needed only for the app.</p>
