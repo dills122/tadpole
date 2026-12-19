@@ -44,7 +44,7 @@
 <div class="hero-copy">
 <p class="eyebrow">Git worktrees for Mac</p>
 <h1 id="hero-title"><span class="h1-line">Parallel coding agents.</span> <span class="h1-accent">One worktree each.</span></h1>
-<p class="lede">Each agent edits its own files without duplicating your code on disk. Tadpole automatically shares unchanged blocks of tracked files when you run <code>git worktree add</code> in an enrolled repository.</p>
+<p class="lede">Keep edits separate without copying all your code. In enrolled repositories, Tadpole shares unchanged file blocks on APFS when you run <code>git worktree add</code>.</p>
 <div class="actions">
 <a class="btn btn--primary" href="/download/">Download the alpha</a>
 <a class="btn btn--quiet" href="/how-it-works/">How it works</a>
@@ -56,7 +56,7 @@
 <li>APFS</li>
 <li>Open source</li>
 </ul>
-<p class="small muted hero-note">Tadpole can remove worktree folders when you ask it to. Read <a href="/trust/">what it writes, runs and deletes</a> before you use it on work you care about.</p>
+<p class="small muted hero-note">Tadpole can remove worktree folders on request. Read <a href="/trust/">what it writes, runs and deletes</a> before using it.</p>
 </div>
 
 <figure class="figure compare-figure">
@@ -88,7 +88,7 @@
 <li><span class="swatch swatch--own"></span>Takes its own disk space</li>
 <li><span class="swatch swatch--ref"></span>Shares blocks with another file</li>
 </ul>
-<figcaption>Illustration of four checkouts. With Tadpole, three agents changed just three blocks. The rest still share space with the original files.</figcaption>
+<figcaption>Illustration of four checkouts sharing ten original blocks. Three edited blocks need new space.</figcaption>
 </figure>
 </div>
 </section>
@@ -101,13 +101,13 @@
 </div>
 <div class="duo">
 <div>
-<p>Let one agent fix a bug while another builds a feature. Each Git worktree gives you a separate folder and branch. Open either in VS Code without stashing changes or switching branches.</p>
-<p>Use Codex or Claude Code from a terminal with Tadpole’s Git shim first on your <code>PATH</code>. Keep using plain Git commands.</p>
+<p>One agent fixes a bug while another builds a feature. Open either folder in VS Code without stashing changes.</p>
+<p>Launch Codex or Claude Code from a terminal with Tadpole’s Git shim first on your <code>PATH</code>.</p>
 </div>
 <div class="duo-card">
 <p class="eyebrow">Where you save</p>
-<p>Tadpole shares tracked files through APFS. Each agent can edit its own files independently. Only changed blocks need new space for file data.</p>
-<p>Dependencies and builds can dwarf your code. Two optional choices help there, too.</p>
+<p>Tadpole shares tracked files.</p>
+<p>For more savings, use pnpm for dependencies or tune Cargo for short-lived Rust builds.</p>
 </div>
 </div>
 <ul class="stats" aria-label="Measured results">
@@ -142,7 +142,7 @@
 <ol class="principles">
 <li>
 <h3>Verified files</h3>
-<p>Tadpole checks each clone against Git’s copy.</p>
+<p>Tadpole checks each cloned file against Git before the worktree is ready.</p>
 </li>
 <li>
 <h3>Same commands</h3>
@@ -154,7 +154,7 @@
 </li>
 <li>
 <h3>Cleanup by request</h3>
-<p>Tadpole removes worktrees only after you preview and confirm.</p>
+<p>Removal requires a preview and confirmation. It deletes ignored files too, but keeps your branches.</p>
 </li>
 </ol>
 </div>
@@ -165,7 +165,7 @@
 <div class="prose">
 <p class="eyebrow">The menu bar app</p>
 <h2 id="app-title" class="section-title">Spot full copies.</h2>
-<p>See which worktrees bypassed Tadpole and check disk use for each one.</p>
+<p>Check whether Tadpole is running and spot worktrees created without it. Open the app to compare disk use and review cleanup.</p>
 </div>
 <figure class="shot">
 <div class="shot-stage">
@@ -186,9 +186,9 @@
 <h2 id="start-title">Get started</h2>
 </div>
 <ol class="steps-inline">
-<li><h3>Verify the download.</h3></li>
-<li><h3>Install and open Tadpole.</h3></li>
-<li><h3>Run <code>tadpole enroll</code> in the repo.</h3></li>
+<li><h3>Verify the download</h3><p>Check the disk image against the published checksum.</p></li>
+<li><h3>Open Tadpole</h3><p>Launch it from Applications. Setup asks before changing your <code>PATH</code>.</p></li>
+<li><h3>Enroll a repository</h3><p>In a new terminal, run <code>tadpole enroll</code> inside the repository.</p></li>
 </ol>
 </div>
 </section>
