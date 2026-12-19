@@ -119,6 +119,7 @@
 
 <h2 id="runs">What it runs</h2>
 <p>The real <code>git</code>, and a few system tools to manage its own service (<code>ps</code>, <code>kill</code>, <code>launchctl</code> for the opt-in login items) and to check its own signature (<code>codesign</code>, <code>spctl</code>). Your repository's own <code>post-checkout</code> hook, if it has one; Tadpole adds no code to it.</p>
+<p>After an update you installed, 0.1.0-alpha.5 and later first check that the app and its helper programs are signed by the same Developer ID team, then run their own <code>tadpole setup --upgrade-only</code> to bring the programs in <code>~/.tadpole</code> up to date. That step never touches a shell file, a login item or a repository.</p>
 <p>Two commands look further, and only when you run them: <code>tadpole launchers list</code> and <code>verify</code> read other running programs' environment to find their <code>PATH</code> (keeping only that, in memory, and dropping the rest, which can include API tokens), and start your login shell, which runs your shell's startup files. The full list is in <a href="https://github.com/dills122/tadpole/blob/main/docs/trust.md#3-what-does-it-do-on-my-mac">trust.md</a>.</p>
 
 <h2 id="deletes">What it deletes</h2>
