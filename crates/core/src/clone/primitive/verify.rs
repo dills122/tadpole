@@ -13,8 +13,9 @@
 //!   and [`clone_batch`] returns only when every verification has answered. An
 //!   error returns no list at all.
 //! - Answers are applied in the order the files were submitted. A rejected
-//!   clone is unlinked and the next source tried by the cloning thread; workers
-//!   never change staging.
+//!   clone is unlinked and the next source tried by the cloning thread, into the
+//!   staging directory it already holds for that file; workers never change
+//!   staging.
 //! - A name that is taken may be taken by a clone that is about to be rejected
 //!   (serially it would be gone already). So every collision first settles all
 //!   outstanding verifications and asks again: the first spelling that *passes*
@@ -23,9 +24,9 @@
 //!   replaced, or could not be read) refuses the whole batch.
 
 use super::{
-    clone_unverified, content_matches, file_meta, git_reference_meta, is_kind, mode_matches,
-    openat, stat_at, stat_fd, unlink, BlobExpect, CloneError, CloneOpts, Dir, DirWalk, FileMeta,
-    Stage,
+    clone_unverified, clone_unverified_into, content_matches, file_meta, git_reference_meta,
+    is_kind, mode_matches, openat, stat_at, stat_fd, unlink, BlobExpect, CloneError, CloneOpts,
+    Dir, DirWalk, FileMeta, Stage,
 };
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
@@ -210,10 +211,16 @@ struct NoSpace;
 
 impl Run<'_, '_> {
     /// Clones `file` from the first source from `source` on that can supply it
-    /// and queues its verification.
-    fn start(&mut self, file: usize, mut source: usize) -> Result<(), NoSpace> {
+    /// and queues its verification. `held` is the staging directory an earlier
+    /// source's clone of this file was made in.
+    fn start(
+        &mut self,
+        file: usize,
+        mut source: usize,
+        held: Option<&Arc<OwnedFd>>,
+    ) -> Result<(), NoSpace> {
         while source < self.sources.len() {
-            match self.submit(file, source) {
+            match self.submit(file, source, held) {
                 Ok(()) => return Ok(()),
                 Err(e) if falls_back(&e) => source += 1,
                 Err(CloneError::NoSpace) => return Err(NoSpace),
@@ -231,23 +238,38 @@ impl Run<'_, '_> {
         Ok(())
     }
 
-    fn submit(&mut self, file: usize, source: usize) -> Result<(), CloneError> {
+    fn submit(
+        &mut self,
+        file: usize,
+        source: usize,
+        held: Option<&Arc<OwnedFd>>,
+    ) -> Result<(), CloneError> {
         let (rel, expect) = self.files[file];
         let hook = &mut self.hook;
-        let (dir, name) = clone_unverified(
-            &mut self.walks[source],
-            &self.sources[source],
-            rel,
-            &mut self.dst_walk,
-            self.dst,
-            &expect,
-            &self.opts,
-            &mut |stage| hook(stage, rel),
-        )?;
-        let parent = self
-            .dst_walk
-            .held()
-            .unwrap_or_else(|| Arc::clone(&self.root));
+        let mut at = |stage| hook(stage, rel);
+        let (walk, src) = (&mut self.walks[source], &self.sources[source]);
+        let (parent, name) = match held {
+            Some(held) => {
+                let dir = held.as_raw_fd();
+                let name = clone_unverified_into(walk, src, rel, dir, &expect, &mut at)?;
+                (Arc::clone(held), name)
+            }
+            None => {
+                let (_, name) = clone_unverified(
+                    walk,
+                    src,
+                    rel,
+                    &mut self.dst_walk,
+                    self.dst,
+                    &expect,
+                    &self.opts,
+                    &mut at,
+                )?;
+                let parent = self.dst_walk.held();
+                (parent.unwrap_or_else(|| Arc::clone(&self.root)), name)
+            }
+        };
+        let dir = parent.as_raw_fd();
         // Read now, as the serial path does: the directory's group and ACL at
         // this file's check, never an earlier file's.
         let reference = git_reference_meta(dir, expect.executable)?;
@@ -281,7 +303,7 @@ impl Run<'_, '_> {
             Ok(Err(r)) if r.remove => {
                 unlink(p.parent.as_raw_fd(), &p.name);
                 if falls_back(&r.error) {
-                    self.start(p.file, p.source + 1)?;
+                    self.start(p.file, p.source + 1, Some(&p.parent))?;
                 } else {
                     self.refused = true;
                 }
@@ -304,7 +326,8 @@ impl Run<'_, '_> {
             if file % CHECK_EVERY == 0 {
                 check().map_err(BatchError::Stopped)?;
             }
-            self.start(file, 0).map_err(|NoSpace| BatchError::NoSpace)?;
+            self.start(file, 0, None)
+                .map_err(|NoSpace| BatchError::NoSpace)?;
             while self.pending.len() >= self.window {
                 self.settle().map_err(|NoSpace| BatchError::NoSpace)?;
             }

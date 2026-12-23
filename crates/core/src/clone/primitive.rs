@@ -853,7 +853,46 @@ fn clone_unverified(
 ) -> Result<(RawFd, CString), CloneError> {
     let parts = split_rel(rel)?;
     let (name, dirs) = parts.split_last().ok_or(CloneError::InvalidPath)?;
+    let src_file = open_source(src_walk, src, dirs, name, expect, hook)?;
 
+    // Destination: create and walk staging directories by descriptor.
+    let dir_mode = opts.dir_mode;
+    let dst_parent = dst_walk.descend(dst.raw(), dirs, &mut |parent, comp| {
+        open_dst_dir(parent, comp, dir_mode)
+    })?;
+    hook(Stage::AfterDstDirOpen);
+
+    clone_into(&src_file, dst_parent, name, hook)?;
+    Ok((dst_parent, name.clone()))
+}
+
+/// [`clone_unverified`] into a staging directory the caller already holds: a
+/// next source for a file whose directory was walked for an earlier one.
+fn clone_unverified_into(
+    src_walk: &mut DirWalk,
+    src: &Dir,
+    rel: &Path,
+    dst_parent: RawFd,
+    expect: &BlobExpect,
+    hook: &mut dyn FnMut(Stage),
+) -> Result<CString, CloneError> {
+    let parts = split_rel(rel)?;
+    let (name, dirs) = parts.split_last().ok_or(CloneError::InvalidPath)?;
+    let src_file = open_source(src_walk, src, dirs, name, expect, hook)?;
+    clone_into(&src_file, dst_parent, name, hook)?;
+    Ok(name.clone())
+}
+
+/// Opens `dirs/name` under `src` without following a symlink and refuses what
+/// cannot be the expected blob before anything is cloned.
+fn open_source(
+    src_walk: &mut DirWalk,
+    src: &Dir,
+    dirs: &[CString],
+    name: &CStr,
+    expect: &BlobExpect,
+    hook: &mut dyn FnMut(Stage),
+) -> Result<OwnedFd, CloneError> {
     // Source: walk by descriptor, refusing symlinks.
     hook(Stage::BeforeSrcOpen);
     let src_parent = src_walk.descend(src.raw(), dirs, &mut |parent, comp| {
@@ -888,14 +927,16 @@ fn clone_unverified(
         return Err(CloneError::ModeMismatch);
     }
     hook(Stage::AfterSrcFileOpen);
+    Ok(src_file)
+}
 
-    // Destination: create and walk staging directories by descriptor.
-    let dir_mode = opts.dir_mode;
-    let dst_parent = dst_walk.descend(dst.raw(), dirs, &mut |parent, comp| {
-        open_dst_dir(parent, comp, dir_mode)
-    })?;
-    hook(Stage::AfterDstDirOpen);
-
+/// Clones the opened source file to `name` in `dst_parent`.
+fn clone_into(
+    src_file: &OwnedFd,
+    dst_parent: RawFd,
+    name: &CStr,
+    hook: &mut dyn FnMut(Stage),
+) -> Result<(), CloneError> {
     // Clone the descriptor we checked. Never overwrites: EEXIST is a collision.
     // SAFETY: valid descriptors and NUL-terminated name.
     let rc = unsafe {
@@ -915,7 +956,7 @@ fn clone_unverified(
         });
     }
     hook(Stage::AfterClone);
-    Ok((dst_parent, name.clone()))
+    Ok(())
 }
 
 #[cfg(test)]

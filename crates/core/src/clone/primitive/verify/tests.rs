@@ -370,6 +370,35 @@ fn a_whole_source_that_fails_verification_falls_back() {
     assert!(!got.refused);
 }
 
+/// A retry goes into the staging directory already held for that file, as the
+/// serial loop's next source does: no second walk by name (which would list the
+/// parent again for every retry among many sibling directories).
+#[test]
+fn a_retry_writes_into_the_directory_held_for_the_first_attempt() {
+    let fx = Fx::new(2);
+    let files: Files = ["a/f", "b/f"]
+        .into_iter()
+        .map(|rel| {
+            for i in 0..2 {
+                write(&fx.src(i).join(rel), b"data\n");
+            }
+            set_xattr(&fx.src(0).join(rel));
+            (PathBuf::from(rel), blob(b"data\n"))
+        })
+        .collect();
+    // Move `a` once the walk has left it, before `a/f` is retried.
+    let mut moved = false;
+    let (got, staging) = batch_hooked(&fx, &files, 2, &mut |stage, at, staging| {
+        if stage == Stage::AfterClone && at == Path::new("b/f") && !moved {
+            moved = true;
+            fs::rename(staging.join("a"), staging.join("a-moved")).unwrap();
+        }
+    });
+    assert_eq!(got.cloned, [PathBuf::from("a/f"), PathBuf::from("b/f")]);
+    assert!(!staging.join("a").exists(), "`a` was walked again");
+    assert_eq!(fs::read(staging.join("a-moved/f")).unwrap(), b"data\n");
+}
+
 /// Case-colliding names. Which spelling is kept must not depend on whether the
 /// first one has been verified yet.
 #[test]
