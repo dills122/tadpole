@@ -9,7 +9,8 @@
 //! would have had. A pass-through request changes nothing itself; on the handled
 //! path, after the read-only gates and before `create`, `settle_unfinished` runs
 //! first and can finish or take back an earlier half-made worktree in the
-//! repository (#634).
+//! repository (#634). It waits when settling would run a hook the caller's Git
+//! would not (#905).
 //!
 //! The decision (D2: in-process, daemon-optional) needs no daemon. The daemon
 //! (item 2.2b) only writes the enabled marker.
@@ -525,10 +526,14 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     // changed yet), and hand the request to plain Git on any doubt.
     // The hook's `GIT_PREFIX` is read here too, for the same reason.
     let mut maintenance_git = ctx.git();
+    // Set by the `/dev/null` lookup: its own checks cover every worktree's
+    // settings, and settling then runs with file hooks off.
+    let mut hooks_disabled = false;
     let hook = match backend.resolve_post_checkout(&dir, &ctx.globals.config) {
         HookLookup::Absent => None,
         HookLookup::Disabled { registration_root } => {
             opts.registration_root = registration_root;
+            hooks_disabled = true;
             // Recovery refreshes an earlier index before create applies its -c
             // options. Git can run an FSMonitor script outside hooksPath, so
             // force a full scan for this repair. Never forward caller scripts.
@@ -560,7 +565,12 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     // failure) is finished or rolled back before this one starts, so a retry
     // meets a settled repository. Best effort and silent: it never changes what
     // Git is told, and an operation that cannot be proven safe stays reported.
-    let _ = make_backend(maintenance_git.clone()).settle_unfinished(&req.repo);
+    // Settling runs Git in that operation's worktree, so it also waits when a
+    // hook only that worktree sees would run (#905).
+    let settler = make_backend(maintenance_git.clone());
+    if hooks_disabled || settler.settling_is_safe(&req.repo, &dir, &ctx.globals.config) {
+        let _ = settler.settle_unfinished(&req.repo);
+    }
 
     let check = || leftovers(ctx, &dir, &worktree_path);
     match create(&backend, &req, &opts, &check, ctx.indexed.present()) {

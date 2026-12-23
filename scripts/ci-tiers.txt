@@ -253,6 +253,8 @@ override fast the_hook_has_no_way_to_print_or_exit
 override fast the_marker_format_is_exact
 override fast the_marker_is_read_only_from_a_plain_file_of_at_most_16_bytes
 
+target tadpole-git-shim test:hidden_hooks clone
+
 target tadpole-git-shim test:legacy_names fast
 
 target tadpole-git-shim test:shim clone
