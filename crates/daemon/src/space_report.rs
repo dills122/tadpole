@@ -1020,7 +1020,8 @@ mod tests {
         let (ctl, r) = blocking(CACHE_TTL);
         // The call returns when the scan does; the long wait is only a ceiling.
         let r = r.with_estimate_wait(Duration::from_secs(10));
-        r.peek(&repo, &both, &a, notifier().0);
+        let (notify, rx) = notifier();
+        r.peek(&repo, &both, &a, notify);
         ctl.wait_started();
         let mut wait = r.estimate_budget();
         std::thread::scope(|scope| {
@@ -1028,6 +1029,8 @@ mod tests {
             ctl.release();
             assert_eq!(estimate.join().unwrap(), 1);
         });
+        // The scan thread announces its numbers after waking the estimate.
+        done(&rx);
     }
 
     #[test]
