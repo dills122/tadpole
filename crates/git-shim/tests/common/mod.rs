@@ -8,6 +8,18 @@ use tadpole_conformance::fixtures::dated_git;
 
 pub const REAL_GIT: &str = "/usr/bin/git";
 pub const SHIM: &str = env!("CARGO_BIN_EXE_git");
+
+/// The Git behind [`REAL_GIT`], without Apple's launcher and its `xcodebuild`
+/// check on every call. For setup, inspection and test wrappers only: parity
+/// oracles and pinned `real_git` settings stay on `REAL_GIT`, because a user's
+/// pass-through reaches Git through the launcher (#630).
+#[allow(dead_code)] // Not every test binary that shares this module uses it.
+pub fn direct_git() -> &'static str {
+    tadpole_core::git::launcher::default_git()
+        .to_str()
+        .expect("the developer directory is UTF-8")
+}
+
 pub const IDENTITY: (&str, &str) = ("Shim Test", "shim@example.invalid");
 
 #[derive(Debug, PartialEq, Eq, Clone)]

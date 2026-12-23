@@ -37,7 +37,7 @@ use tadpole_core::types::{
 };
 use tempfile::TempDir;
 
-use common::{alive, collect, Out, REAL_GIT, SHIM};
+use common::{alive, collect, direct_git, Out, REAL_GIT, SHIM};
 
 // ---------------------------------------------------------------------------
 // Running Git and the shim
@@ -107,7 +107,7 @@ impl Side {
 
     fn git_in(&self, cwd: &Path, args: &[&str]) -> Out {
         let out = collect(
-            base_command(REAL_GIT, cwd, &self.home())
+            base_command(direct_git(), cwd, &self.home())
                 .args(args)
                 .output()
                 .unwrap(),
@@ -130,7 +130,7 @@ impl Side {
     /// `branch.*` settings, empty when there are none (Git exits 1 then).
     fn branch_config(&self) -> String {
         collect(
-            base_command(REAL_GIT, &self.repo(), &self.home())
+            base_command(direct_git(), &self.repo(), &self.home())
                 .args(["config", "--get-regexp", r"^branch\."])
                 .output()
                 .unwrap(),
@@ -748,7 +748,7 @@ fn a_linked_add_delegates_when_only_main_sees_a_configured_hook() {
         ]);
         let query = ["config", "--get", "hook.marker.event"];
         assert_eq!(side.git(&query).stdout.trim(), "reference-transaction");
-        let linked = side.run(REAL_GIT, &side.root.join("first"), &query, &[]);
+        let linked = side.run(direct_git(), &side.root.join("first"), &query, &[]);
         assert_eq!(linked.code, Some(1), "{linked:?}");
     }
     twin.assert_success(
@@ -910,7 +910,7 @@ fn check_forwarded_config<'a>(
             value.to_str().unwrap()
         ));
     }
-    script.push_str("exec /usr/bin/git \"$@\"\n");
+    script.push_str(&format!("exec {} \"$@\"\n", direct_git()));
     fs::write(wrapper, script).unwrap();
     vars.iter().map(|(k, v)| (k.as_str(), v)).collect()
 }
@@ -1368,9 +1368,10 @@ fi
 case "$*" in
   *"{fail_on}"*) [ -n "{fail_on}" ] && {{ echo "fatal: injected failure" >&2; exit 1; }} ;;
 esac
-exec {REAL_GIT} "$@"
+exec {git} "$@"
 "#,
-        d = d.display()
+        d = d.display(),
+        git = direct_git()
     );
     let path = d.join("git.sh");
     fs::write(&path, script).unwrap();
@@ -1557,14 +1558,15 @@ check_flags() {{
         esac
         shift 2
     done
-    [ "$hooks" = yes ] || [ "$({REAL_GIT} config --get core.hooksPath)" = /dev/null ] || return 1
-    [ "$monitor" = yes ] || [ "$({REAL_GIT} config --get core.fsmonitor)" = false ] || return 1
+    [ "$hooks" = yes ] || [ "$({git} config --get core.hooksPath)" = /dev/null ] || return 1
+    [ "$monitor" = yes ] || [ "$({git} config --get core.fsmonitor)" = false ] || return 1
     echo "$1" >> '{root}/checked'
 }}
 check_flags "$@" || echo missed >> '{root}/missing-flags'
-exec {REAL_GIT} "$@"
+exec {git} "$@"
 "#,
-            root = side.root.display()
+            root = side.root.display(),
+            git = direct_git()
         ),
     )
     .unwrap();
@@ -2868,7 +2870,7 @@ impl Side {
             put(
                 "head-ref",
                 collect(
-                    base_command(REAL_GIT, wt, &self.home())
+                    base_command(direct_git(), wt, &self.home())
                         .args(["symbolic-ref", "-q", "HEAD"])
                         .output()
                         .unwrap(),
@@ -2897,7 +2899,7 @@ impl Side {
             put(
                 "reflog-branch",
                 collect(
-                    base_command(REAL_GIT, &self.repo(), &self.home())
+                    base_command(direct_git(), &self.repo(), &self.home())
                         .args([
                             "reflog",
                             "show",
