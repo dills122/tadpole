@@ -1374,16 +1374,21 @@ mod tests {
         assert!(!sdk.is_empty(), "plain Git sets SDKROOT on this host");
         fs::write(wt.join("config"), format!("name=demo\nSDKROOT={sdk}\n")).unwrap();
         fx.git(&wt, &["add", "config"]);
+
+        // Confirm while every Git calls it clean, then edit. Whether the preview sees the
+        // edit depends on the host (`DEVELOPER_DIR` keeps it on the launcher): either the
+        // recheck or Git's own removal check must refuse.
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let confirm = ready_confirmation(&r, &rq);
         write_sdk_line(&wt, &sdk, 'x', 1_000_000);
         assert_eq!(
             fx.git(&wt, &["--no-optional-locks", "status", "--porcelain"]),
             " M config"
         );
 
-        let clk = clock();
-        let r = fx.remover(&clk);
-        let rq = req(&main, &wt);
-        let outcome = confirm_and_remove(&r, &rq);
+        let outcome = r.remove(&rq, &confirm);
         assert!(!matches!(outcome, Outcome::Removed(_)), "{outcome:?}");
         assert!(wt.join("config").exists() && fx.registered(&main, &wt));
     }
