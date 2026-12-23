@@ -29,10 +29,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::backend::{anchor_of, canon};
-use super::journal::{scan_op_records, RecordState};
+use super::backend::{anchor_of, canon, git_dir_of};
+use super::journal::{scan_op_records, OpRecord, RecordState};
 use super::recovery::{owner_of, Owner};
-use crate::git::{ConfigScope, EffectiveConfig, Git};
+use crate::git::{ConfigScope, EffectiveConfig, Git, Worktree};
 
 /// What [`resolve`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,13 +156,26 @@ fn check_registration_checkout(
 /// `invoking_dir` can run no hook plain Git would not run there (#905).
 /// Settling runs Git in each one's worktree. When this cannot be shown the
 /// caller leaves them for later and creates as usual: settling is best effort,
-/// and one stuck record must not stop later adds from sharing. `git` must carry
-/// the caller's `-c` overrides. Read-only.
-pub(super) fn settling_is_safe(git: &Git, invoking_dir: &Path, common: &Path) -> bool {
-    check_unfinished_checkouts(git, invoking_dir, common).is_some()
+/// and one stuck record must not stop later adds from sharing.
+///
+/// `runner` is the Git that settles, exactly as it will be run, and `caller`
+/// carries the command's `-c` overrides, which settling does not get.
+/// Read-only.
+pub(super) fn settling_is_safe(
+    runner: &Git,
+    caller: &Git,
+    invoking_dir: &Path,
+    common: &Path,
+) -> bool {
+    check_unfinished_checkouts(runner, caller, invoking_dir, common).is_some()
 }
 
-fn check_unfinished_checkouts(git: &Git, invoking_dir: &Path, common: &Path) -> Option<()> {
+fn check_unfinished_checkouts(
+    runner: &Git,
+    caller_git: &Git,
+    invoking_dir: &Path,
+    common: &Path,
+) -> Option<()> {
     // Recovery runs Git in a worktree only for a creation whose owner is dead.
     let records: Vec<_> = scan_op_records(common)
         .records
@@ -175,32 +188,95 @@ fn check_unfinished_checkouts(git: &Git, invoking_dir: &Path, common: &Path) -> 
     if records.is_empty() {
         return Some(());
     }
-    let caller = git.effective_config(invoking_dir).ok()?;
-    let caller_hooks = git.git_path(invoking_dir, "hooks").ok()?;
-    let (listed, _) = anchor_of(git, common).ok()?;
+    let caller = caller_git.effective_config(invoking_dir).ok()?;
+    let caller_hooks = caller_git.git_path(invoking_dir, "hooks").ok()?;
+    let (listed, _) = anchor_of(runner, common).ok()?;
     for record in records {
-        let final_path = record.worktree;
-        let hidden = final_path
-            .file_name()
-            .map(|name| record.staging.join("tree").join(name));
-        let registered = |p: &Path| listed.iter().any(|w| canon(&w.path) == canon(p));
-        // It enters only a tree Git lists. A move cut short leaves the hidden
-        // path listed and the tree at the final one. A path listed under
-        // neither name holds nothing of ours, whatever is there now.
-        if !registered(&final_path) && !hidden.as_deref().is_some_and(registered) {
-            continue;
-        }
-        for tree in hidden.into_iter().chain([final_path]) {
-            if tree.is_dir() {
-                check_checkout(git, &tree, &caller, &caller_hooks)?;
-            }
+        if let Some(tree) = tree_to_probe(&record, &listed, common)? {
+            check_settled_tree(runner, &tree, &caller, &caller_hooks)?;
         }
     }
     Some(())
 }
 
-/// `None` when the configuration or hooks directory of `checkout` could run a
-/// command the caller's would not, or cannot be told.
+/// The one worktree recovery would run Git in to settle `record`, chosen as its
+/// `create_op` does; `Some(None)` when it would run none. Decided from paths and
+/// the `.git` link alone, so nothing that is not ours is read. `None` when that
+/// link leads elsewhere, or is not a file: leave the operation alone.
+fn tree_to_probe(record: &OpRecord, listed: &[Worktree], common: &Path) -> Option<Option<PathBuf>> {
+    let final_path = &record.worktree;
+    let Some(name) = final_path.file_name() else {
+        return Some(None);
+    };
+    let hidden = record.staging.join("tree").join(name);
+    let registered = |p: &Path| listed.iter().any(|w| canon(&w.path) == canon(p));
+    let present = |p: &Path| p.symlink_metadata().is_ok();
+    // The second case covers a move cut short: Git still lists the hidden
+    // path and the tree is at the final one, which recovery repairs.
+    let tree = if registered(&hidden) && present(&hidden) {
+        &hidden
+    } else if present(final_path) && (registered(final_path) || registered(&hidden)) {
+        final_path
+    } else {
+        return Some(None);
+    };
+    // A listed path may since hold a clone of its own. Recovery stops before
+    // any Git unless `.git` is a file naming a Git directory.
+    match fs::metadata(tree.join(".git")) {
+        Ok(m) if m.is_file() => {}
+        Ok(m) if m.is_dir() => return Some(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(None),
+        _ => return None,
+    }
+    let Some(admin) = git_dir_of(tree) else {
+        return Some(None);
+    };
+    let ours = canon(&tree.join(admin)).parent() == Some(&canon(&common.join("worktrees")));
+    ours.then(|| Some(tree.clone()))
+}
+
+/// `None` when settling in `tree` could run a command the caller's Git would
+/// not, or that cannot be told. The runner lacks the caller's `-c` options, so
+/// only what it would run counts: an override that merely switches something
+/// off which is not set there is no reason to wait.
+fn check_settled_tree(
+    runner: &Git,
+    tree: &Path,
+    caller: &EffectiveConfig,
+    caller_hooks: &Path,
+) -> Option<()> {
+    let config = runner.effective_config(tree).ok()?;
+    let same = |key| config.get(key).map(|e| &e.value) == caller.get(key).map(|e| &e.value);
+    let fsmonitor = config.get("core.fsmonitor");
+    if config.entries.iter().any(|e| e.key.starts_with("hook."))
+        || (fsmonitor.is_some_and(|e| e.value.as_deref() != Some("false"))
+            && !same("core.fsmonitor"))
+    {
+        return None;
+    }
+    let hooks = runner.git_path(tree, "hooks").ok()?;
+    // Another directory's hook of the same name is the caller's own only when
+    // both got there through the same setting (a relative `core.hooksPath`).
+    if hooks != caller_hooks
+        && CHILD_HOOKS.iter().any(|name| {
+            runs(&hooks, name) && (!same("core.hooksPath") || !runs(caller_hooks, name))
+        })
+    {
+        return None;
+    }
+    Some(())
+}
+
+/// True when Git would run `name` from the hooks directory `dir`.
+fn runs(dir: &Path, name: &str) -> bool {
+    fs::metadata(dir.join(name)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// For registration, which runs with the caller's `-c` options: `None` when the
+/// configuration or hooks directory of `checkout` differs in a way that could
+/// run a command the caller's would not, or cannot be told. Stricter than
+/// [`check_settled_tree`]: Git copies this checkout's `config.worktree` into
+/// the new worktree.
 fn check_checkout(
     git: &Git,
     checkout: &Path,
@@ -217,10 +293,6 @@ fn check_checkout(
     }
     // The same relative `core.hooksPath` names another directory here.
     let hooks = git.git_path(checkout, "hooks").ok()?;
-    let runs = |dir: &Path, name| {
-        fs::metadata(dir.join(name))
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
     if hooks != caller_hooks
         && CHILD_HOOKS
             .iter()

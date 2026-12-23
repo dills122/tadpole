@@ -247,6 +247,10 @@ fn leave_unfinished(s: &Side) {
 
 /// The same, killed at the shim's first Git call with `call` in it.
 fn leave_unfinished_at(s: &Side, call: &str) {
+    leave_unfinished_with(s, call, &["--detach"]);
+}
+
+fn leave_unfinished_with(s: &Side, call: &str, form: &[&str]) {
     let conf = s.root.join("shim.conf");
     let killer = s.root.join("killing-git");
     s.script(
@@ -257,11 +261,10 @@ fn leave_unfinished_at(s: &Side, call: &str) {
         ),
     );
     fs::write(&conf, format!("real_git = {}\n", killer.display())).unwrap();
-    let out = s.run(
-        SHIM,
-        &s.repo(),
-        &["worktree", "add", "--detach", "../stuck", "HEAD"],
-    );
+    let mut args = vec!["worktree", "add"];
+    args.extend(form);
+    args.extend(["../stuck", "HEAD"]);
+    let out = s.run(SHIM, &s.repo(), &args);
     assert_eq!(out.code, None, "the shim must have been killed: {out:?}");
     assert_eq!(s.op_records(), 1);
     fs::write(&conf, format!("real_git = {}\n", real_git())).unwrap();
@@ -432,4 +435,164 @@ fn an_unrelated_repository_at_a_dead_records_path_is_not_read() {
         !calls.lines().any(|l| l.starts_with(&inside)),
         "Git ran in the unrelated repository:\n{calls}"
     );
+}
+
+/// A shared add from the main checkout with the caller's `-c` options.
+fn add_with(s: &Side, options: &[&str]) {
+    let mut args = Vec::new();
+    for option in options {
+        args.extend(["-c", option]);
+    }
+    args.extend(["worktree", "add", "--detach", "../wt", "HEAD"]);
+    let _ = fs::remove_file(s.root.join("ran"));
+    let out = s.run(SHIM, &s.repo(), &args);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(s.last_spool()["kind"], "created");
+    assert!(!s.root.join("ran").exists(), "a hidden hook ran");
+}
+
+/// Settling never gets the command's `-c` options, so a hook one of them
+/// switches off for this command would still run there.
+#[test]
+fn an_override_does_not_hide_an_unfinished_worktrees_own_hook() {
+    let s = Side::new();
+    s.enable();
+    s.script(&s.common().join("hooks/post-index-change"), &s.marker(0));
+    leave_unfinished(&s);
+    let empty = s.root.join("no-hooks");
+    fs::create_dir_all(&empty).unwrap();
+    add_with(&s, &[&format!("core.hooksPath={}", empty.display())]);
+    assert_eq!(s.op_records(), 1, "left for a later settle");
+}
+
+/// Nor does a hook that only such an option defines stop settling.
+#[test]
+fn an_override_that_adds_a_hook_does_not_stop_settling() {
+    let s = Side::new();
+    s.enable();
+    leave_unfinished_with(&s, "update-index", &["-b", "topic"]);
+    let include = s.root.join("topic.config");
+    fs::write(&include, s.configured_hook("post-index-change", 0)).unwrap();
+    add_with(
+        &s,
+        &[&format!(
+            "includeIf.onbranch:topic.path={}",
+            include.display()
+        )],
+    );
+    assert_eq!(s.op_records(), 0, "settled");
+}
+
+/// Switching off what is not set there is no reason to wait.
+#[test]
+fn turning_the_monitor_off_still_settles() {
+    let s = Side::new();
+    s.enable();
+    leave_unfinished(&s);
+    add_with(&s, &["core.fsmonitor=false"]);
+    assert_eq!(s.op_records(), 0, "settled");
+}
+
+/// A shared add from the detached caller that records every Git call, and runs
+/// none of them in `not_ours`.
+fn add_without_running_git_in(s: &Side, not_ours: &Path) {
+    let log = log_git_calls(s);
+    let out = s.run(
+        SHIM,
+        &s.root.join("first"),
+        &["worktree", "add", "--detach", "../wt", "HEAD"],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(s.last_spool()["kind"], "created");
+    let calls = fs::read_to_string(&log).unwrap();
+    let inside = format!("{} ", not_ours.display());
+    assert!(
+        !calls.lines().any(|l| l.starts_with(&inside)),
+        "Git ran in {}:\n{calls}",
+        not_ours.display()
+    );
+}
+
+/// The unfinished creation registered and locked its path, which stays listed
+/// after the directory is replaced by a clone of its own.
+#[test]
+fn a_clone_put_at_a_still_listed_path_is_not_read() {
+    let s = Side::new();
+    s.enable();
+    leave_unfinished(&s);
+    let stuck = s.root.join("stuck");
+    fs::remove_dir_all(&stuck).unwrap();
+    fs::create_dir_all(&stuck).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["config", "core.hooksPath", "their-hooks"],
+    ] {
+        let out = s.run(&real_git(), &stuck, args);
+        assert_eq!(out.code, Some(0), "{out:?}");
+    }
+    let listed = s.git(&["worktree", "list", "--porcelain"]).stdout;
+    assert!(listed.contains(stuck.to_str().unwrap()), "{listed}");
+    add_without_running_git_in(&s, &stuck);
+}
+
+#[test]
+fn another_repositorys_worktree_at_a_listed_path_is_not_read_or_settled() {
+    let s = Side::new();
+    s.enable();
+    leave_unfinished(&s);
+    let stuck = s.root.join("stuck");
+    fs::remove_dir_all(&stuck).unwrap();
+    let other = s.root.join("other");
+    common::seed_repo(
+        &other,
+        "another repository",
+        |args| {
+            fs::create_dir_all(&other).unwrap();
+            s.run(&real_git(), &other, args)
+        },
+        || {},
+    );
+    let out = s.run(
+        &real_git(),
+        &other,
+        &["worktree", "add", "-q", "--detach", "../stuck", "HEAD"],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    add_without_running_git_in(&s, &stuck);
+    assert_eq!(s.op_records(), 1, "left for a later settle");
+}
+
+/// A creation killed between the rename into place and Git's links: Git lists
+/// the hidden path, and recovery enters the final one.
+#[test]
+fn a_move_cut_short_is_probed_where_the_tree_is() {
+    let s = Side::new();
+    s.enable();
+    leave_unfinished(&s);
+    let op = fs::read_dir(s.common().join("tadpole/ops"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let hidden = s
+        .root
+        .join(format!(".tadpole-stage-{}", op.to_str().unwrap()))
+        .join("tree/stuck");
+    let admin = stuck_admin(&s);
+    fs::write(
+        admin.join("gitdir"),
+        format!("{}\n", hidden.join(".git").display()),
+    )
+    .unwrap();
+    s.git(&["config", "extensions.worktreeConfig", "true"]);
+    let settings = admin.join("config.worktree");
+    fs::write(&settings, s.configured_hook("post-index-change", 0)).unwrap();
+    add_with(&s, &[]);
+    assert_eq!(s.op_records(), 1, "left for a later settle");
+
+    fs::remove_file(&settings).unwrap();
+    s.git(&["worktree", "remove", "--force", "../wt"]);
+    add_with(&s, &[]);
+    assert_eq!(s.op_records(), 0, "repaired and settled");
 }

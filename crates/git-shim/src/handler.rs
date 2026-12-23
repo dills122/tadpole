@@ -567,8 +567,9 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     // Git is told, and an operation that cannot be proven safe stays reported.
     // Settling runs Git in that operation's worktree, so it also waits when a
     // hook only that worktree sees would run (#905).
-    if hooks_disabled || backend.settling_is_safe(&req.repo, &dir, &ctx.globals.config) {
-        let _ = make_backend(maintenance_git.clone()).settle_unfinished(&req.repo);
+    let settler = make_backend(maintenance_git.clone());
+    if hooks_disabled || settler.settling_is_safe(&req.repo, &dir, &ctx.globals.config) {
+        let _ = settler.settle_unfinished(&req.repo);
     }
 
     let check = || leftovers(ctx, &dir, &worktree_path);
