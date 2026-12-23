@@ -31,11 +31,17 @@ def timeout(*_):
 with tempfile.TemporaryDirectory(prefix="heavy test ") as tmp:
     locks = Path(tmp) / "locks"
     os.environ.update(HOME=tmp, TADPOLE_HEAVY_DIR=str(locks))
-    for key in ("TADPOLE_HEAVY_SLOTS", "CARGO_BUILD_JOBS"):
+    for key in ("TADPOLE_HEAVY_SLOTS", "CARGO_BUILD_JOBS", "RUST_TEST_THREADS"):
         os.environ.pop(key, None)
     assert run().returncode == 2
     assert run("sh", "-c", "exit 7").returncode == 7
     assert run("sh", "-c", "exit 75").returncode == 75
+    threads = ["sh", "-c", 'printf %s "$RUST_TEST_THREADS"']
+    half = max(1, os.cpu_count() // 2)
+    assert run(*threads).stdout == str(half)
+    os.environ["RUST_TEST_THREADS"] = "3"
+    assert run(*threads).stdout == "3"
+    del os.environ["RUST_TEST_THREADS"]
     assert run("printf", "<%s>", "a *", "").stdout == "<a *><>"
     assert locks.stat().st_mode & 0o777 == 0o700
     locks.chmod(0o755)

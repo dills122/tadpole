@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::FixtureError;
 
@@ -56,6 +56,30 @@ pub fn dated_git(
     cmd
 }
 
+/// The `git` fixtures run: the first one on `path` that is not an installed
+/// Tadpole shim. Apple's launcher is replaced by the Git behind it, as core
+/// does for its own calls, so each fixture command does not also pay for an
+/// `xcodebuild` check. A user-chosen Git and `DEVELOPER_DIR` are honoured.
+fn plain_git_on(path: &OsStr) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute() && !dir.join("git-shim.conf").exists())
+        .map(|dir| dir.join("git"))
+        .find(|git| {
+            std::fs::metadata(git).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .map_or_else(
+            || PathBuf::from("git"),
+            |git| tadpole_core::git::launcher::spawn_path(&git).to_path_buf(),
+        )
+}
+
+/// [`plain_git_on`] the process `PATH`, resolved once per process.
+fn plain_git() -> &'static Path {
+    static GIT: OnceLock<PathBuf> = OnceLock::new();
+    GIT.get_or_init(|| plain_git_on(&std::env::var_os("PATH").unwrap_or_default()))
+}
+
 /// Runs the Git CLI with a clean environment: temporary HOME inside the
 /// fixture directory, global and system config disabled, fixed identity and a
 /// fixed clock. Cheap to clone; clones share the clock.
@@ -81,7 +105,7 @@ impl Git {
 
     fn command(&self, cwd: &Path) -> Command {
         let mut c = dated_git(
-            "git",
+            plain_git(),
             cwd,
             &self.home,
             &self.path,
@@ -147,6 +171,44 @@ fn truncate_on_char_boundary(s: &mut String, max: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_git(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let git = dir.join("git");
+        std::fs::write(&git, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git
+    }
+
+    fn path_of(dirs: &[&Path]) -> OsString {
+        std::env::join_paths(dirs).unwrap()
+    }
+
+    #[test]
+    fn fixtures_skip_an_installed_tadpole_shim_and_keep_a_chosen_git() {
+        let dir = crate::fixtures::ScratchDir::new("plain-git").unwrap();
+        let shim = dir.path().join("shimbin");
+        fake_git(&shim);
+        std::fs::write(shim.join("git-shim.conf"), "real_git = /usr/bin/git\n").unwrap();
+        let chosen = fake_git(&dir.path().join("homebrew"));
+        let path = path_of(&[&shim, chosen.parent().unwrap(), Path::new("/usr/bin")]);
+        assert_eq!(plain_git_on(&path), chosen);
+    }
+
+    #[test]
+    fn fixtures_skip_apples_launcher_as_the_core_resolver_does() {
+        let resolved = tadpole_core::git::launcher::default_git();
+        assert_eq!(plain_git_on(OsStr::new("/usr/bin:/bin")), resolved);
+    }
+
+    #[test]
+    fn fixtures_fall_back_to_the_bare_name_without_a_usable_git() {
+        let dir = crate::fixtures::ScratchDir::new("plain-git-none").unwrap();
+        std::fs::write(dir.path().join("git"), "not executable").unwrap();
+        let path = path_of(&[Path::new("relative"), dir.path()]);
+        assert_eq!(plain_git_on(&path), PathBuf::from("git"));
+    }
 
     #[test]
     fn truncation_never_splits_a_multibyte_char() {
