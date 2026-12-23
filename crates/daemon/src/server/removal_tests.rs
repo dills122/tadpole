@@ -1955,9 +1955,9 @@ fn prewarming_makes_the_first_looks_before_anyone_asks() {
     assert_eq!(looks.load(Ordering::SeqCst), 0, "nothing looked at yet");
 
     server.prewarm_looks();
-    // One look per worktree (the main checkout and `done`), each counted when it ends. The
-    // wait is for the workers' own signal; no list call has been made.
-    server.wait_for_looks_finished(2);
+    // One look per linked worktree (`done`), counted when it ends; the main checkout is
+    // left to the first list that asks for it. The wait is for the workers' own signal.
+    server.wait_for_looks_finished(1);
     assert!(looks.load(Ordering::SeqCst) >= 1, "no look was made");
     // Looks were made with no list call at all; a list now shows them.
     let list = ok(&server, "worktrees.list", json!({}));
@@ -2307,4 +2307,148 @@ fn cleanup_over_several_repositories_deletes_nothing_while_its_own_looks_run_and
     let r = ok(&server, "cleanup.remove", json!({"worktree_ids": ids}));
     assert_eq!(r["removed"].as_array().unwrap().len(), 2, "{r}");
     assert!(!wa.exists() && !wb.exists());
+}
+
+/// The idle answer a test can change while the daemon runs, for one worktree.
+fn switchable_idle(of: &Path, answer: &Arc<std::sync::Mutex<tadpole_core::clone::idle::Idle>>) -> IdleFn {
+    let (of, answer) = (of.to_path_buf(), answer.clone());
+    Arc::new(move |path, _, _| {
+        if path == of {
+            *answer.lock().unwrap()
+        } else {
+            tadpole_core::clone::idle::Idle::Yes
+        }
+    })
+}
+
+fn listed(server: &Server, path: &Path) -> Value {
+    ok(server, "worktrees.list", json!({}))["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["path"] == path.to_str().unwrap())
+        .unwrap()
+        .clone()
+}
+
+/// Nothing refreshes on a timer, so a list may say "ready to remove" about a worktree that
+/// has changed since. No removal reads that: a new edit, a process inside or an idle check
+/// with no answer each stop one confirmed from an earlier preview.
+#[test]
+fn a_cached_ready_answer_never_lets_a_removal_through() {
+    use tadpole_core::clone::idle::{Busy, Idle, UnknownReason};
+    for change in ["edit", "process", "unknown"] {
+        let sb = Sandbox::new();
+        let main = sb.repo("proj");
+        let one = sb.merged(&main, "wts/one", "one");
+        let answer = Arc::new(std::sync::Mutex::new(Idle::Yes));
+        {
+            let first = sb.server();
+            enroll(&first, &main);
+        }
+        let server = sb.server_with_idle(switchable_idle(&one, &answer));
+        let row = listed(&server, &one);
+        assert_eq!(row["cleanup"]["group"], "ready_to_remove", "{change}: {row}");
+        let id = row["id"].as_str().unwrap().to_owned();
+        ok(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": id, "dry_run": true}),
+        );
+        ok(
+            &server,
+            "cleanup.remove",
+            json!({"worktree_ids": [id], "dry_run": true}),
+        );
+
+        match change {
+            "edit" => std::fs::write(one.join("new.txt"), "work\n").unwrap(),
+            "process" => *answer.lock().unwrap() = Idle::No(Busy::Cwd { pid: 42 }),
+            _ => *answer.lock().unwrap() = Idle::Unknown(UnknownReason::Other),
+        }
+        // The list still shows its cached answer.
+        assert_eq!(listed(&server, &one)["cleanup"]["group"], "ready_to_remove");
+
+        let bulk = ok(&server, "cleanup.remove", json!({"worktree_ids": [id]}));
+        assert_eq!(bulk["removed"], json!([]), "{change}: {bulk}");
+        let single = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+        assert_eq!(single["result"]["status"], "skipped", "{change}: {single}");
+        let forced = ok(
+            &server,
+            "worktrees.forceRemove",
+            json!({"worktree_id": id, "confirm_path": one.to_str().unwrap()}),
+        );
+        assert_eq!(forced["result"]["status"], "skipped", "{change}: {forced}");
+        assert!(one.join("one.txt").is_file(), "{change}");
+    }
+}
+
+/// A look older than the stale age is waited for, within the request's one budget. When the
+/// new one is not done in time, the old one is shown.
+#[test]
+fn a_stale_look_that_is_slow_to_replace_is_shown_as_it_was() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let one = sb.merged(&main, "wts/one", "one");
+    let two = sb.merged(&main, "wts/two", "two");
+    {
+        let first = sb.server();
+        enroll(&first, &main);
+    }
+    let block = Arc::new(AtomicBool::new(false));
+    let gate = block.clone();
+    let server = sb
+        .server_with_idle(Arc::new(move |_, _, _| {
+            while gate.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            tadpole_core::clone::idle::Idle::Yes
+        }))
+        .with_look_age(Duration::ZERO, Duration::ZERO);
+    listed(&server, &one);
+    server.wait_for_looks_finished(server.looks_queued() as u64);
+
+    let wait = Duration::from_millis(200);
+    let server = server.with_look_wait(wait);
+    block.store(true, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let list = ok(&server, "worktrees.list", json!({}));
+    let took = started.elapsed();
+    block.store(false, Ordering::SeqCst);
+    // One budget for the three rows, not one each.
+    assert!(took >= wait && took < wait * 3, "{took:?}");
+    for path in [&one, &two] {
+        let row = list["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["path"] == path.to_str().unwrap())
+            .unwrap();
+        assert_eq!(row["cleanup"]["group"], "ready_to_remove", "{row}");
+    }
+}
+
+/// `repos.list` never counts a main checkout, so it does not walk one (it is often the
+/// largest tree). A worktree list, which shows its activity, does.
+#[test]
+fn counting_does_not_walk_the_main_checkout() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.merged(&main, "wts/done", "done");
+    {
+        let first = sb.server();
+        enroll(&first, &main);
+    }
+    let walked = Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
+    let seen = walked.clone();
+    let server = sb.server_with_idle(Arc::new(move |path, _, _| {
+        seen.lock().unwrap().push(path.to_path_buf());
+        tadpole_core::clone::idle::Idle::Yes
+    }));
+    let repos = ok(&server, "repos.list", json!({}));
+    assert_eq!(repos["repos"][0]["counts"]["ready_to_remove"], 1, "{repos}");
+    assert!(!walked.lock().unwrap().contains(&main), "{walked:?}");
+    listed(&server, &main);
+    assert!(walked.lock().unwrap().contains(&main), "{walked:?}");
 }

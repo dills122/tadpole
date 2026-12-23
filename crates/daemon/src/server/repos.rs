@@ -888,6 +888,9 @@ impl Server {
         // Git and the idle check run with no lock held.
         // One deadline for the whole call, however many repositories are cold.
         let how = self.first_look_deadline();
+        for repo in &repos {
+            self.queue_stale_counts(&repo.id, how)?;
+        }
         for view in &mut views {
             self.fill_review_counts(view, how)?;
         }
@@ -1113,6 +1116,11 @@ impl Server {
         // One budget for the whole call: a worktree never looked at is waited for only
         // until it runs out, then shown as not looked at (the worker's event fills it in).
         let how = self.first_look_deadline();
+        for of_repo in rows.chunk_by(|a, b| a.0.id == b.0.id) {
+            let (repo, settings, ..) = &of_repo[0];
+            let records: Vec<WorktreeRecord> = of_repo.iter().map(|r| r.2.clone()).collect();
+            self.queue_stale(repo, &records, settings, how);
+        }
         let mut out = Vec::with_capacity(rows.len());
         for (repo, settings, w, mut value) in rows {
             self.classify_into(&repo, &w, &settings, &mut value, now, how);

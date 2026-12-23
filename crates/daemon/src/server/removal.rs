@@ -163,9 +163,11 @@ pub(super) struct RemovalState {
     wait: Duration,
     /// How long after a failed look the next one is not started (see `failed`).
     retry_failed: Duration,
-    /// How old a look shown to a client may get before the live loop looks again
-    /// ([`LOOK_REFRESH`]; tests change it).
-    refresh: Duration,
+    /// How long a shown look is served without asking for a new one ([`GLANCE_TTL`]).
+    ttl: Duration,
+    /// How old a shown look may be before a request waits for a new one ([`STALE_LOOK`];
+    /// tests change both).
+    stale_after: Duration,
 }
 
 impl Default for RemovalState {
@@ -182,7 +184,8 @@ impl Default for RemovalState {
             own_wait: OWN_LOOK_WAIT,
             settled: Arc::default(),
             retry_failed: FAILED_LOOK_RETRY,
-            refresh: LOOK_REFRESH,
+            ttl: GLANCE_TTL,
+            stale_after: STALE_LOOK,
             // Tests drive small repositories and want each first call to be complete, so
             // they wait long; the daemon waits a second (owner bug report 2026-12-08).
             wait: if cfg!(test) {
@@ -209,9 +212,9 @@ struct LookQueue {
     pending: Vec<LookJob>,
     queued: HashSet<PathBuf>,
     running: bool,
-    /// Queued paths somebody has come to wait for since they were queued, whether their
-    /// job is still pending or already taken.
-    wanted: HashSet<PathBuf>,
+    /// Queued paths a request is waiting for, whether their job is still pending or
+    /// already taken: without limit (`None`: never looked at) or until its deadline.
+    wanted: HashMap<PathBuf, Option<Instant>>,
     /// A look somebody waits for is pending, so the worker does not dawdle.
     urgent: Arc<AtomicBool>,
     /// Looks ever queued here (tests).
@@ -219,25 +222,22 @@ struct LookQueue {
     queued_total: usize,
 }
 
+impl LookQueue {
+    fn awaited(&self, path: &Path, now: Instant) -> bool {
+        self.wanted
+            .get(path)
+            .is_some_and(|until| until.is_none_or(|t| now < t))
+    }
+
+    fn any_pending_awaited(&self, now: Instant) -> bool {
+        self.pending.iter().any(|j| self.awaited(&j.w.path, now))
+    }
+}
+
 pub(super) struct LookJob {
     pub(super) repo: RepoRecord,
     pub(super) w: WorktreeRecord,
     pub(super) settings: Settings,
-    /// A refresh of a look already shown, which nobody waits for.
-    background: bool,
-}
-
-impl LookJob {
-    /// A look somebody waits for (tests call `finish` with one directly).
-    #[cfg(test)]
-    pub(super) fn awaited(repo: RepoRecord, w: WorktreeRecord, settings: Settings) -> Self {
-        Self {
-            repo,
-            w,
-            settings,
-            background: false,
-        }
-    }
 }
 
 /// The service's own looks running inside each worktree now, and the removals that hold
@@ -262,7 +262,7 @@ impl LookJob {
 pub(super) struct OwnLooks {
     state: Mutex<OwnUse>,
     changed: Condvar,
-    /// Previews somebody is waiting for now (`worktrees.inspect`, `cleanup.candidates`).
+    /// Live previews somebody is waiting for now (`worktrees.inspect`).
     previews: AtomicUsize,
 }
 
@@ -437,15 +437,11 @@ pub(super) enum Look {
 /// a screen. Short, so a label is never old news; removal and cleanup never use it.
 const GLANCE_TTL: Duration = Duration::from_secs(30);
 
-/// How old a look that a client was shown may get before the live loop looks again
-/// [design choice, not measured]. Git and the registry do not see everything a look reads
-/// (an uncommitted edit, a process that left the worktree, time passing the idle
-/// threshold), so without this a screen left open would keep an old label until something
-/// else made it read. A look that changes what was shown publishes
-/// `events.worktreeChanged`, and the client reads again. Issue #929: this used to happen
-/// every 30 s for every worktree, because every pass announced every repository as
-/// changed.
-const LOOK_REFRESH: Duration = Duration::from_secs(5 * 60);
+/// How old a shown look may be before a list call waits, within its one budget, for a new
+/// one [design choice, not measured]. Nothing looks again on a timer: a quiet worktree is
+/// walked only when somebody asks, so the first answer after a long quiet spell would
+/// otherwise be hours old, and a command-line call gets no second one.
+const STALE_LOOK: Duration = Duration::from_secs(5 * 60);
 
 /// How long after a look failed the next one is left alone. A failure (Git does not list the
 /// path, as for a volume that is not mounted) is kept for this long, so a screen that
@@ -518,10 +514,12 @@ impl RemovalState {
         self
     }
 
-    /// How old a shown look may get before the live loop looks again (tests).
+    /// How long a shown look is served, and how old it may be before a request waits for
+    /// a new one (tests).
     #[cfg(test)]
-    pub(super) fn with_look_refresh(mut self, refresh: Duration) -> Self {
-        self.refresh = refresh;
+    pub(super) fn with_look_age(mut self, ttl: Duration, stale_after: Duration) -> Self {
+        self.ttl = ttl;
+        self.stale_after = stale_after;
         self
     }
 }
@@ -860,12 +858,6 @@ pub(super) fn apply_observed(value: &mut Value, observed: Option<i64>, now: i64)
     }
 }
 
-/// Is a stored look (already known to match `w`'s recorded activity) recent enough to show
-/// without asking for a refresh? Made in the last [`GLANCE_TTL`].
-fn is_current(g: &Glance) -> bool {
-    g.at.elapsed() < GLANCE_TTL
-}
-
 fn store_glance(glances: &Mutex<HashMap<PathBuf, Glance>>, path: &Path, glance: Glance) {
     let mut glances = lock(glances);
     // Keep stale looks: they are what a screen shows while the new one is made. Forget
@@ -970,9 +962,8 @@ pub(super) struct Looker {
     lane: Arc<Lane>,
     settled: Arc<(Mutex<u64>, Condvar)>,
     hub: Arc<Mutex<Hub>>,
-    refresh: Duration,
+    stale_after: Duration,
     retry_failed: Duration,
-    space: &'static crate::space_report::SpaceReporter,
 }
 
 impl Looker {
@@ -994,25 +985,40 @@ impl Looker {
     /// Enqueue a repository's rows together so the worker sees the whole batch.
     /// Skip any path that is already waiting or running.
     ///
-    /// A row with a look made with its recorded activity (or whose last look failed) is
-    /// on screen already, so its new look is a background one. Any other is waited for,
-    /// and goes first.
-    fn queue(&self, repo: &RepoRecord, rows: &[WorktreeRecord], settings: &Settings) {
-        let background: Vec<bool> = {
+    /// `request`: the deadline of the client call that asks, if one does. A row it asks
+    /// for that was never looked at (with its recorded activity) is waited for, and one
+    /// whose look is stale is waited for until the deadline: those go first and are not
+    /// paced. Every other look is a background one ([`super::look_pace`]).
+    fn queue(
+        &self,
+        repo: &RepoRecord,
+        rows: &[WorktreeRecord],
+        settings: &Settings,
+        request: Option<Instant>,
+    ) {
+        let waits: Vec<Option<Option<Instant>>> = {
             let glances = lock(&self.glances);
             let failed = lock(&self.failed);
             rows.iter()
                 .map(|w| {
-                    failed.contains_key(&w.path)
-                        || glances
-                            .get(&w.path)
-                            .is_some_and(|g| g.last_activity == w.last_activity)
+                    let deadline = request?;
+                    if failed.contains_key(&w.path) {
+                        return None;
+                    }
+                    match glances
+                        .get(&w.path)
+                        .filter(|g| g.last_activity == w.last_activity)
+                    {
+                        None => Some(None),
+                        Some(g) => (g.at.elapsed() >= self.stale_after).then_some(Some(deadline)),
+                    }
                 })
                 .collect()
         };
+        let now = Instant::now();
         let mut looks = lock(&self.looks);
         let q = looks.repos.entry(repo.id.as_str().to_owned()).or_default();
-        for (w, background) in rows.iter().zip(background) {
+        for (w, wait) in rows.iter().zip(waits) {
             if q.queued.insert(w.path.clone()) {
                 #[cfg(test)]
                 {
@@ -1022,12 +1028,17 @@ impl Looker {
                     repo: repo.clone(),
                     w: w.clone(),
                     settings: settings.clone(),
-                    background,
                 });
             }
-            if !background {
-                q.wanted.insert(w.path.clone());
-                q.urgent.store(true, Ordering::Relaxed);
+            if let Some(until) = wait {
+                q.wanted
+                    .entry(w.path.clone())
+                    // The longest wait anybody has asked for; `None` is without limit.
+                    .and_modify(|held| *held = held.zip(until).map(|(a, b)| a.max(b)))
+                    .or_insert(until);
+                if q.awaited(&w.path, now) {
+                    q.urgent.store(true, Ordering::Relaxed);
+                }
             }
         }
         if q.running || q.pending.is_empty() {
@@ -1046,19 +1057,15 @@ impl Looker {
         }
     }
 
-    /// After a reconcile pass, while a client listens for repository or worktree events:
-    /// - look again at every worktree a client was shown whose look is older than
-    ///   [`LOOK_REFRESH`], whose recorded activity moved since its look, or whose last look
-    ///   failed longer ago than the failed-look retry time (a failure drops the look, so
-    ///   nothing else would ever try again);
-    /// - and start the space scan of every repository whose space a client was shown, if
-    ///   its numbers are no longer fresh (the scan's own rules apply: the cache time, and
-    ///   the back-off of a repository over the file budget).
+    /// After a reconcile pass, while a client listens for repository or worktree events,
+    /// look again at the worktrees a client was shown whose recorded activity moved since
+    /// their look (the shim's spool moves it; a pass does not announce it), or whose last
+    /// look failed longer ago than the failed-look retry time (a failure drops the look,
+    /// so nothing else would ever try again).
     ///
-    /// Changes Git and the registry do not see (an uncommitted edit, a process that left,
-    /// a build output that grew) then reach an open screen; a look or scan that changes
-    /// nothing sends nothing. Nobody listening: nothing is done. Holds no lock while it
-    /// queues or scans.
+    /// Age alone queues nothing, and no space scan is started here: a quiet worktree is
+    /// walked only when somebody asks (a list call looks again at what is older than
+    /// [`GLANCE_TTL`]). Nobody listening: nothing is done. Holds no lock while it queues.
     pub(super) fn refresh_shown(&self, registry: &Mutex<Registry>) {
         let listening = {
             let hub = lock(&self.hub);
@@ -1067,21 +1074,18 @@ impl Looker {
         if !listening {
             return;
         }
-        // The recorded activity each shown look was made with: a row whose activity has
-        // moved since is looked at on this pass (the shim's spool moves it; a pass does not
-        // announce it), whatever the look's age.
         type Seen = HashMap<PathBuf, Option<i64>>;
-        let (shown, stale, seen): (HashSet<PathBuf>, HashSet<PathBuf>, Seen) = {
+        let (retry, seen): (HashSet<PathBuf>, Seen) = {
             let served = lock(&self.served);
             let glances = lock(&self.glances);
             let failed = lock(&self.failed);
-            let stale = served
+            let retry = served
                 .keys()
-                .filter(|p| match glances.get(*p) {
-                    Some(g) => g.at.elapsed() >= self.refresh,
-                    None => failed
-                        .get(*p)
-                        .is_some_and(|at| at.elapsed() >= self.retry_failed),
+                .filter(|p| {
+                    !glances.contains_key(*p)
+                        && failed
+                            .get(*p)
+                            .is_some_and(|at| at.elapsed() >= self.retry_failed)
                 })
                 .cloned()
                 .collect();
@@ -1089,13 +1093,12 @@ impl Looker {
                 .keys()
                 .filter_map(|p| glances.get(p).map(|g| (p.clone(), g.last_activity)))
                 .collect();
-            (served.keys().cloned().collect(), stale, seen)
+            (retry, seen)
         };
-        if shown.is_empty() {
+        if retry.is_empty() && seen.is_empty() {
             return;
         }
         let mut looks = Vec::new();
-        let mut spaces = Vec::new();
         {
             let reg = lock(registry);
             let Ok(repos) = reg.repos() else { return };
@@ -1106,38 +1109,22 @@ impl Looker {
                 let Ok(rows) = reg.worktrees(&r.id) else {
                     continue;
                 };
-                if !rows.iter().any(|w| shown.contains(&w.path)) {
-                    continue;
-                }
-                let old: Vec<WorktreeRecord> = rows
-                    .iter()
+                let due: Vec<WorktreeRecord> = rows
+                    .into_iter()
                     .filter(|w| {
-                        stale.contains(&w.path)
+                        retry.contains(&w.path)
                             || seen.get(&w.path).is_some_and(|a| *a != w.last_activity)
                     })
-                    .cloned()
                     .collect();
-                if !old.is_empty() {
+                if !due.is_empty() {
                     if let Ok(settings) = Server::removal_settings(&reg, &r) {
-                        looks.push((r.clone(), settings, old));
+                        looks.push((r, settings, due));
                     }
-                }
-                if self.space.was_measured(&r.common_dir) {
-                    spaces.push((r, rows));
                 }
             }
         }
         for (repo, settings, rows) in &looks {
-            self.queue(repo, rows, settings);
-        }
-        for (repo, rows) in &spaces {
-            // Starts a scan only when the numbers are not fresh; the answer is not needed.
-            let _ = self.space.peek(
-                repo,
-                rows,
-                &rows[0],
-                super::repos::space_notify(&self.hub, repo),
-            );
+            self.queue(repo, rows, settings, None);
         }
     }
 }
@@ -1149,25 +1136,26 @@ impl LookWorker {
         let processes = Arc::new(IdleBatch::default());
         loop {
             // Looks somebody waits for go first. Paths stay in queued until finish.
-            let (job, urgent) = {
+            let (job, urgent, background) = {
                 let mut looks = lock(&self.looks);
                 let q = looks.repos.entry(self.repo.clone()).or_default();
                 if q.pending.is_empty() {
                     q.running = false;
                     return;
                 }
-                let waited = |j: &LookJob| !j.background || q.wanted.contains(&j.w.path);
-                let next = q.pending.iter().position(waited).unwrap_or(0);
-                let mut job = q.pending.remove(next);
-                if q.wanted.remove(&job.w.path) {
-                    job.background = false;
-                }
-                let waited = |j: &LookJob| !j.background || q.wanted.contains(&j.w.path);
+                let now = Instant::now();
+                let next = q
+                    .pending
+                    .iter()
+                    .position(|j| q.awaited(&j.w.path, now))
+                    .unwrap_or(0);
+                let job = q.pending.remove(next);
+                let background = !q.awaited(&job.w.path, now);
                 q.urgent
-                    .store(q.pending.iter().any(waited), Ordering::Relaxed);
-                (job, Arc::clone(&q.urgent))
+                    .store(q.any_pending_awaited(now), Ordering::Relaxed);
+                (job, Arc::clone(&q.urgent), background)
             };
-            let _turn = if job.background {
+            let _turn = if background {
                 let waited_for = || urgent.load(Ordering::Relaxed);
                 match self.lane.enter(waited_for, LANE_WAIT) {
                     Entry::Turn(turn) => Some(turn),
@@ -1187,7 +1175,7 @@ impl LookWorker {
             };
             let mut env = self.env.clone();
             env.idle.get_or_insert_with(|| {
-                let pause: Box<dyn Fn() + Send + Sync> = if job.background {
+                let pause: Box<dyn Fn() + Send + Sync> = if background {
                     let (own, path) = (Arc::clone(&self.own), job.w.path.clone());
                     Box::new(pacer(move || {
                         urgent.load(Ordering::Relaxed) || own.wanted(&path)
@@ -1518,7 +1506,7 @@ impl Server {
         };
         // Only a look made with the recorded activity the worktree has now can be shown,
         // however old: a changed activity changes the classification, and an out-of-date
-        // "ready to remove" must never be shown. Age alone only asks for a refresh.
+        // "ready to remove" must never be shown. Age alone only asks for a new one.
         let known = || {
             lock(&self.removal.glances)
                 .get(&w.path)
@@ -1535,7 +1523,10 @@ impl Server {
             g
         };
         let current = known();
-        if current.as_ref().is_some_and(is_current) {
+        if current
+            .as_ref()
+            .is_some_and(|g| g.at.elapsed() < self.removal.ttl)
+        {
             return serve();
         }
         // A look that failed lately is not waited for and not repeated yet: the row says
@@ -1544,16 +1535,21 @@ impl Server {
         if current.is_none() {
             if let Some(at) = failed_at {
                 if at.elapsed() >= self.removal.retry_failed {
-                    self.queue_looks(repo, std::slice::from_ref(w), settings);
+                    self.queue_looks(repo, std::slice::from_ref(w), settings, Some(wait_until));
                 }
                 return serve();
             }
         }
-        self.queue_looks(repo, std::slice::from_ref(w), settings);
-        if current.is_some() {
-            return serve(); // stale, and being refreshed
+        self.queue_looks(repo, std::slice::from_ref(w), settings, Some(wait_until));
+        // A young enough look is shown while the new one is made. Otherwise give the
+        // worker until the deadline: then the old look, or "not looked at", is shown.
+        let old = current.as_ref().map(|g| g.at);
+        if current
+            .as_ref()
+            .is_some_and(|g| g.at.elapsed() < self.removal.stale_after)
+        {
+            return serve();
         }
-        // Never looked at: give the worker until the deadline, then say so.
         let (counter, wake) = &*self.removal.settled;
         let mut seen = lock(counter);
         loop {
@@ -1561,7 +1557,7 @@ impl Server {
                 .repos
                 .get(repo.id.as_str())
                 .is_some_and(|q| q.queued.contains(&w.path));
-            if known().is_some() || !pending {
+            if known().is_some_and(|g| Some(g.at) != old) || !pending {
                 return serve();
             }
             let left = wait_until.saturating_duration_since(Instant::now());
@@ -1573,6 +1569,58 @@ impl Server {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
+    }
+
+    /// Queues at once every row of a request whose look is missing or stale, linked
+    /// worktrees first, so the request's one budget is waited once and not row by row.
+    /// Then `look` waits for each.
+    pub(super) fn queue_stale(
+        &self,
+        repo: &RepoRecord,
+        rows: &[WorktreeRecord],
+        settings: &Settings,
+        how: Look,
+    ) {
+        let Look::Cached { wait_until } = how else {
+            return;
+        };
+        if Self::untouchable(repo).is_some() {
+            return;
+        }
+        let mut due: Vec<WorktreeRecord> = {
+            let glances = lock(&self.removal.glances);
+            let failed = lock(&self.removal.failed);
+            rows.iter()
+                .filter(|w| !failed.contains_key(&w.path))
+                .filter(|w| {
+                    glances
+                        .get(&w.path)
+                        .filter(|g| g.last_activity == w.last_activity)
+                        .is_none_or(|g| g.at.elapsed() >= self.removal.stale_after)
+                })
+                .cloned()
+                .collect()
+        };
+        due.sort_by_key(|w| w.admin_id.is_empty());
+        if !due.is_empty() {
+            self.queue_looks(repo, &due, settings, Some(wait_until));
+        }
+    }
+
+    /// [`Server::queue_stale`] for the rows [`Server::review_counts`] looks at.
+    pub(super) fn queue_stale_counts(&self, id: &RepoId, how: Look) -> Result<(), RpcError> {
+        let (repo, settings, rows) = {
+            let reg = self.registry();
+            let Some(repo) = reg.repo(id)? else {
+                return Ok(());
+            };
+            let settings = Self::removal_settings(&reg, &repo)?;
+            let mut rows = reg.worktrees(id)?;
+            rows.retain(|w| !w.admin_id.is_empty());
+            (repo, settings, rows)
+        };
+        self.queue_stale(&repo, &rows, &settings, how);
+        Ok(())
     }
 
     /// Stops the service's own looks of `paths` and waits for the running ones to end, so
@@ -1673,21 +1721,28 @@ impl Server {
             lane: Arc::clone(&self.removal.lane),
             settled: Arc::clone(&self.removal.settled),
             hub: Arc::clone(&self.hub),
-            refresh: self.removal.refresh,
+            stale_after: self.removal.stale_after,
             retry_failed: self.removal.retry_failed,
-            space: self.space,
         }
     }
 
     /// Enqueue a repository's rows together so the worker sees the whole batch.
     /// Skip any path that is already waiting or running.
-    fn queue_looks(&self, repo: &RepoRecord, rows: &[WorktreeRecord], settings: &Settings) {
-        self.looker().queue(repo, rows, settings);
+    fn queue_looks(
+        &self,
+        repo: &RepoRecord,
+        rows: &[WorktreeRecord],
+        settings: &Settings,
+        request: Option<Instant>,
+    ) {
+        self.looker().queue(repo, rows, settings, request);
     }
 
-    /// Queue the first look of every worktree of every repository, in the background. Run
+    /// Queue the first look of every linked worktree of every repository, in the
+    /// background: paced, one at a time, and a screen that asks for one moves it up. Run
     /// once when the daemon starts serving, so the first screen to ask finds the looks done
-    /// or under way instead of waiting for them. Takes the registry only to read, and makes
+    /// or under way. A main checkout is never counted and may be large, so it is looked at
+    /// only when a list asks for it. Takes the registry only to read, and makes
     /// no look itself.
     pub fn prewarm_looks(&self) {
         let work: Vec<_> = {
@@ -1698,13 +1753,14 @@ impl Server {
                 .filter(|r| Self::untouchable(r).is_none())
                 .filter_map(|r| {
                     let settings = Self::removal_settings(&reg, &r).ok()?;
-                    let rows = reg.worktrees(&r.id).ok()?;
+                    let mut rows = reg.worktrees(&r.id).ok()?;
+                    rows.retain(|w| !w.admin_id.is_empty());
                     Some((r, settings, rows))
                 })
                 .collect()
         };
         for (repo, settings, rows) in &work {
-            self.queue_looks(repo, rows, settings);
+            self.queue_looks(repo, rows, settings, None);
         }
     }
 
@@ -1712,8 +1768,8 @@ impl Server {
     /// `ready_to_remove` (the `repos.list` counts, issue #202). Each worktree gets the
     /// list's own look, through the same short-lived cache, so a repository row and the
     /// list agree, and the ready count is the cleanup screen's. A worktree nobody could look
-    /// at counts as the list shows it (`needs_review`, except the protected main checkout):
-    /// never a measured zero. The registry is locked only to read, not during any look.
+    /// at counts as the list shows it (`needs_review`): never a measured zero. The main
+    /// checkout is protected, so it is never counted and is not looked at here. The registry is locked only to read, not during any look.
     pub(super) fn review_counts(&self, id: &RepoId, how: Look) -> Result<(u64, u64), RpcError> {
         let (repo, settings, rows, cutoff) = {
             let reg = self.registry();
@@ -1729,10 +1785,9 @@ impl Server {
         // `how` carries one budget for the whole call (every worktree of every repository
         // the caller counts), not one per worktree or per repository.
         let (mut review, mut ready) = (0, 0);
-        for w in &rows {
+        for w in rows.iter().filter(|w| !w.admin_id.is_empty()) {
             let group = match self.look(&repo, w, &settings, now, how) {
                 Some(g) => cleanup_group(g.classification.group),
-                None if w.admin_id.is_empty() => "current",
                 None => "needs_review",
             };
             match group {
@@ -2119,7 +2174,6 @@ impl Server {
 
     pub(super) fn cleanup_candidates(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
         unknown_keys(call.params, &["repo_id", "groups"], "")?;
-        let _preview = self.removal.own.preview();
         let only = match call.params.get("repo_id") {
             None => None,
             Some(Value::String(s)) if id_with_prefix(s, "repo_") => Some(s.clone()),
@@ -2199,6 +2253,10 @@ impl Server {
         // worker's `events.worktreeChanged` fills it in. Nothing is removed from what is
         // shown here: `cleanup.remove` re-reads everything.
         let how = self.first_look_deadline();
+        for e in &entries {
+            let rows: Vec<WorktreeRecord> = e.rows.iter().map(|(w, _)| w.clone()).collect();
+            self.queue_stale(&e.repo, &rows, &e.settings, how);
+        }
         let mut candidates = Vec::new();
         let mut combined = 0u64;
         for e in entries {

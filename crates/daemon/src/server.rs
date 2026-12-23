@@ -823,12 +823,16 @@ impl Server {
         self
     }
 
-    /// How old a look shown to a client may get before the live loop looks again
-    /// (default five minutes, issue #929). Tests that model the refresh ask for none.
+    /// How long a shown look is served (default thirty seconds) and how old it may be
+    /// before a request waits for a new one (default five minutes).
     #[must_use]
     #[cfg(test)]
-    pub fn with_look_refresh(mut self, refresh: std::time::Duration) -> Self {
-        self.removal = std::mem::take(&mut self.removal).with_look_refresh(refresh);
+    pub fn with_look_age(
+        mut self,
+        ttl: std::time::Duration,
+        stale_after: std::time::Duration,
+    ) -> Self {
+        self.removal = std::mem::take(&mut self.removal).with_look_age(ttl, stale_after);
         self
     }
 
