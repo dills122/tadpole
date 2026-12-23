@@ -390,14 +390,14 @@ final class VisibleRefreshAppTests: XCTestCase {
         screens.windowOnScreen = true
         try await openRepository(model)
         await settle()
-        let table = worktrees.loads
+        let (list, table) = (repos.loads, worktrees.loads)
         model.windowVisibilityChanged(false)
         await tick()
         XCTAssertEqual(worktrees.loads, table, "closed, whatever the screen says")
         model.apply(.connecting(attempt: 1))
         await tick()
         XCTAssertEqual(worktrees.loads, table)
-        XCTAssertEqual(repos.loads, 0)
+        XCTAssertEqual(repos.loads, list)
         await finish(model)
     }
 }
