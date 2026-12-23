@@ -135,6 +135,35 @@ fn an_unfinished_space_scan_delays_no_removal_and_relaxes_no_protection() {
     ctl.release();
 }
 
+/// Issue #638: a scan holds files open in the worktrees, which the idle check can read as
+/// in use. So the call that deletes starts none, however old the numbers are.
+#[test]
+fn a_real_removal_starts_no_space_scan_of_its_own() {
+    use crate::space_report::{controlled::blocking, CACHE_TTL};
+
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.merged(&main, "wts/done", "done");
+    let (server, _, ids) = sb.enrolled_server(&main);
+    let id = &ids[&done];
+    let (ctl, reporter) = blocking(CACHE_TTL);
+    let reporter = reporter.with_estimate_wait(Duration::from_secs(10));
+    let server = server.with_space(Box::leak(Box::new(reporter)));
+
+    ctl.release();
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["estimated_reclaimable_bytes"], 1, "{p}");
+    ctl.advance(CACHE_TTL);
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert_eq!(r["result"]["estimated_bytes"], 0, "expired: unknown, {r}");
+    assert_eq!(server.space.scans(), 1);
+}
+
 #[test]
 fn preview_then_remove_leaves_the_same_git_state_as_plain_git() {
     let sb = Sandbox::new();

@@ -19,9 +19,10 @@
 //!   At most one scan runs at a time in the whole daemon. No lock of the registry is held by
 //!   a scan.
 //! - **Advisory for removal (#638).** A removal estimate never scans on the caller's
-//!   thread. It takes fresh numbers, or starts the same background scan and waits at most
-//!   [`ESTIMATE_WAIT`] for it; otherwise the estimate is unknown (zero on the wire).
-//!   Nothing about whether a removal is safe depends on these numbers.
+//!   thread. It takes fresh numbers, or waits at most [`ESTIMATE_WAIT`] for a background
+//!   scan (which a preview may start, and the call that deletes does not); otherwise the
+//!   estimate is unknown (zero on the wire). Nothing about whether a removal is safe
+//!   depends on these numbers.
 //! - **Bounded.** One scan visits at most [`MAX_FILES`] files across the repository
 //!   [design choice]; beyond that every worktree of the repository is not measured, and
 //!   the repository is not scanned again for [`TOO_LARGE_RETRY`] (issue #929). A changed
@@ -211,17 +212,20 @@ impl SpaceReporter {
 
     /// Removal's advisory estimate (#638): fresh numbers for this worktree set, waiting at
     /// most [`ESTIMATE_WAIT`] for a background scan to make them. `0` means unknown.
-    /// `notify` is used as in [`SpaceReporter::peek`], when this call starts the scan.
+    ///
+    /// `scan` is `Some` for a preview, which may start the scan and passes what
+    /// [`SpaceReporter::peek`] would. The call that deletes passes `None`: a scan holds
+    /// files open in the worktrees, which its idle check can read as in use.
     pub(crate) fn removal_estimate(
         &self,
         repo: &RepoRecord,
         siblings: &[WorktreeRecord],
         wanted: &WorktreeRecord,
-        notify: Notify,
+        scan: Option<Notify>,
     ) -> u64 {
         let plan = Self::plan(repo, siblings, &self.inner.opts);
         let mut st = lock(&self.inner.state);
-        if self.inner.fresh(&st, &plan).is_none() {
+        if let Some(notify) = scan.filter(|_| self.inner.fresh(&st, &plan).is_none()) {
             self.start_scan(&mut st, plan.clone(), notify);
         }
         while self.inner.fresh(&st, &plan).is_none() {
@@ -975,8 +979,28 @@ mod tests {
         ctl.release();
         // A scan that ends inside the wait is used, and its numbers are announced.
         let (notify, rx) = notifier();
-        assert_eq!(r.removal_estimate(&repo, &[a.clone(), b], &a, notify), 1);
+        assert_eq!(
+            r.removal_estimate(&repo, &[a.clone(), b], &a, Some(notify)),
+            1
+        );
         assert_eq!(done(&rx).len(), 2);
+    }
+
+    #[test]
+    fn removal_without_leave_to_scan_reads_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let (ctl, r) = blocking(CACHE_TTL);
+        assert_eq!(r.removal_estimate(&repo, &both, &a, None), 0);
+        assert!(!r.was_measured(&repo.common_dir), "no scan was started");
+        let (notify, rx) = notifier();
+        r.peek(&repo, &both, &a, notify);
+        ctl.wait_started();
+        ctl.release();
+        done(&rx);
+        assert_eq!(r.removal_estimate(&repo, &both, &a, None), 1);
+        assert_eq!(r.scans(), 1);
     }
 
     /// Issue #638: the preview waited 40 s and more for its own repository's scan.
@@ -989,13 +1013,17 @@ mod tests {
         let r = r.with_estimate_wait(Duration::from_millis(20));
         let (notify, rx) = notifier();
         // The scan is not released, so these calls return only if the wait is bounded.
-        assert_eq!(r.removal_estimate(&repo, &both, &a, notify), 0, "unknown");
+        assert_eq!(
+            r.removal_estimate(&repo, &both, &a, Some(notify)),
+            0,
+            "unknown"
+        );
         ctl.wait_started();
-        assert_eq!(r.removal_estimate(&repo, &both, &a, notifier().0), 0);
+        assert_eq!(r.removal_estimate(&repo, &both, &a, Some(notifier().0)), 0);
         ctl.release();
         done(&rx);
         assert_eq!(r.scans(), 1, "one scan, however many previews");
-        assert_eq!(r.removal_estimate(&repo, &both, &a, notifier().0), 1);
+        assert_eq!(r.removal_estimate(&repo, &both, &a, Some(notifier().0)), 1);
     }
 
     #[test]
@@ -1010,19 +1038,19 @@ mod tests {
         ctl.wait_started();
         ctl.release();
         done(&filled);
-        assert_eq!(r.removal_estimate(&repo, &both, &a, notifier().0), 1);
+        assert_eq!(r.removal_estimate(&repo, &both, &a, Some(notifier().0)), 1);
 
         let mut other = repo.clone();
         other.common_dir = dir.path().join("other");
         let (notify, rx) = notifier();
         r.peek(&other, &both, &a, notify);
         ctl.wait_started();
-        assert_eq!(r.removal_estimate(&repo, &both, &a, notifier().0), 1);
+        assert_eq!(r.removal_estimate(&repo, &both, &a, Some(notifier().0)), 1);
         let one = std::slice::from_ref(&a);
         let (notify, queued) = notifier();
-        assert_eq!(r.removal_estimate(&repo, one, &a, notify), 0);
+        assert_eq!(r.removal_estimate(&repo, one, &a, Some(notify)), 0);
         ctl.advance(CACHE_TTL);
-        assert_eq!(r.removal_estimate(&repo, &both, &a, notifier().0), 0);
+        assert_eq!(r.removal_estimate(&repo, &both, &a, Some(notifier().0)), 0);
         ctl.release();
         done(&rx);
         // The scan queued behind the other repository's now runs. A new answer, so that it
