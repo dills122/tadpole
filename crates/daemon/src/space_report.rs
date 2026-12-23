@@ -18,16 +18,15 @@
 //!   that changes numbers is announced as `events.worktreeChanged` with `fields: ["space"]`.
 //!   At most one scan runs at a time in the whole daemon. No lock of the registry is held by
 //!   a scan.
-//! - **Advisory for removal (#638).** A removal estimate never scans on the caller's
-//!   thread. It takes fresh numbers, or waits at most [`ESTIMATE_WAIT`] for a background
-//!   scan (which a preview may start, and the call that deletes does not); otherwise the
-//!   estimate is unknown (zero on the wire). Nothing about whether a removal is safe
-//!   depends on these numbers.
+//! - **Advisory for removal (#638).** A removal starts no scan: one holds files open in the
+//!   worktrees, which the idle check can read as in use. It takes fresh numbers for exactly
+//!   its set of worktrees, waiting at most [`ESTIMATE_WAIT`] in one call for scans a list
+//!   already started; otherwise the estimate is unknown (zero on the wire). Nothing about
+//!   whether a removal is safe depends on these numbers.
 //! - **Bounded.** One scan visits at most [`MAX_FILES`] files across the repository
-//!   [design choice]; beyond that every worktree of the repository is not measured, and
-//!   the repository is not scanned again for [`TOO_LARGE_RETRY`] (issue #929). A changed
-//!   set of worktrees shortens that back-off to [`CACHE_TTL`], not to nothing: a
-//!   repository with many worktrees changes often. A scan runs at background I/O priority.
+//!   [design choice]. A scan that goes over it is not repeated for [`TOO_LARGE_RETRY`]
+//!   (issue #929), or for [`CACHE_TTL`] once the set of worktrees changes: a repository
+//!   with many worktrees changes often. A scan runs at background I/O priority.
 //! - **Dependencies (Tier B, T2b).** When the repository has seed directories under
 //!   `<git common dir>/tadpole/deps/seeds`, they are one more owner in the same scan (so
 //!   cloned `node_modules` read as shared) and the file budget grows by an allowance worked
@@ -48,7 +47,7 @@
 //!
 //! This is the one place that encoding lives ([`wire`]); see docs/gates/evidence/4.1.md.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -69,8 +68,8 @@ pub const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// and then reports "not measured", so repeating it every [`CACHE_TTL`] only costs CPU
 /// (issue #929). A changed set of worktrees is measured again after [`CACHE_TTL`].
 pub const TOO_LARGE_RETRY: Duration = Duration::from_secs(30 * 60);
-/// Longest a removal waits for space numbers, counted from when the repository's scan was
-/// started, so a cleanup over many worktrees waits once, not once for each (#638).
+/// Longest one removal or cleanup call waits for space numbers, however many worktrees and
+/// repositories it covers (#638).
 pub const ESTIMATE_WAIT: Duration = Duration::from_secs(2);
 /// Files one scan may visit across a repository's worktrees.
 pub const MAX_FILES: u64 = 200_000;
@@ -98,9 +97,8 @@ pub type Notify = Box<dyn FnOnce(Vec<String>) + Send + 'static>;
 #[derive(Default)]
 struct State {
     cache: HashMap<PathBuf, Entry>,
-    /// Repositories (by common dir) with a background scan queued or running, at most one
-    /// each, and when it was started (real time, which bounds [`ESTIMATE_WAIT`]).
-    inflight: HashMap<PathBuf, Instant>,
+    /// Repositories (by common dir) with a background scan running: at most one each.
+    inflight: HashSet<PathBuf>,
 }
 
 struct Inner {
@@ -111,7 +109,7 @@ struct Inner {
     state: Mutex<State>,
     /// Signalled with `state` when a background scan ends.
     finished: Condvar,
-    /// [`ESTIMATE_WAIT`], shorter in tests.
+    /// [`ESTIMATE_WAIT`], shorter or longer in tests.
     estimate_wait: Duration,
     /// Held for the length of one scan, so at most one scan runs at a time in the whole
     /// daemon, however many repositories or callers ask. Never held with `state` locked,
@@ -121,7 +119,6 @@ struct Inner {
 }
 
 /// What one scan will cover.
-#[derive(Clone)]
 struct Plan {
     common_dir: PathBuf,
     trees: Vec<Tree>,
@@ -166,7 +163,7 @@ impl SpaceReporter {
         Self::build(ttl, opts, clock, scanner)
     }
 
-    /// A shorter [`ESTIMATE_WAIT`] for tests. Call before the first scan.
+    /// A different [`ESTIMATE_WAIT`] for tests. Call before the first scan.
     #[cfg(test)]
     pub(crate) fn with_estimate_wait(mut self, wait: Duration) -> Self {
         Arc::get_mut(&mut self.inner)
@@ -210,42 +207,39 @@ impl SpaceReporter {
         }
     }
 
-    /// Removal's advisory estimate (#638): fresh numbers for this worktree set, waiting at
-    /// most [`ESTIMATE_WAIT`] for a background scan to make them. `0` means unknown.
-    ///
-    /// `scan` is `Some` for a preview, which may start the scan and passes what
-    /// [`SpaceReporter::peek`] would. The call that deletes passes `None`: a scan holds
-    /// files open in the worktrees, which its idle check can read as in use.
+    /// What one removal or cleanup call may spend waiting in [`Self::removal_estimate`].
+    pub(crate) fn estimate_budget(&self) -> Duration {
+        self.inner.estimate_wait
+    }
+
+    /// Removal's advisory estimate (#638): fresh numbers for exactly this worktree set.
+    /// `0` means unknown. It starts no scan; it waits for one already queued or running,
+    /// taking the time waited from `wait_left`, which the whole call shares.
     pub(crate) fn removal_estimate(
         &self,
         repo: &RepoRecord,
         siblings: &[WorktreeRecord],
         wanted: &WorktreeRecord,
-        scan: Option<Notify>,
+        wait_left: &mut Duration,
     ) -> u64 {
         let plan = Self::plan(repo, siblings, &self.inner.opts);
         let mut st = lock(&self.inner.state);
-        if let Some(notify) = scan.filter(|_| self.inner.fresh(&st, &plan).is_none()) {
-            self.start_scan(&mut st, plan.clone(), notify);
-        }
-        while self.inner.fresh(&st, &plan).is_none() {
-            let Some(left) = st
-                .inflight
-                .get(&plan.common_dir)
-                .and_then(|started| self.inner.estimate_wait.checked_sub(started.elapsed()))
-            else {
-                break;
-            };
+        while !wait_left.is_zero()
+            && st.inflight.contains(&plan.common_dir)
+            && self.inner.current(&st, &plan).is_none()
+        {
+            let from = Instant::now();
             st = self
                 .inner
                 .finished
-                .wait_timeout(st, left)
+                .wait_timeout(st, *wait_left)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+            *wait_left = wait_left.saturating_sub(from.elapsed());
         }
         match self
             .inner
-            .fresh(&st, &plan)
+            .current(&st, &plan)
             .and_then(|e| e.result.get(wanted.id.as_str()))
         {
             Some(SpaceState::Measured(m)) => m.reclaimable_bytes,
@@ -264,7 +258,7 @@ impl SpaceReporter {
         let plan = Self::plan(repo, siblings, &self.inner.opts);
         self.inner.scan(&plan, lock(&self.inner.gate));
         self.inner
-            .fresh(&lock(&self.inner.state), &plan)
+            .current(&lock(&self.inner.state), &plan)
             .and_then(|e| e.result.get(wanted.id.as_str()).cloned())
             .unwrap_or(SpaceState::NotMeasured(NotMeasured::Missing))
     }
@@ -295,52 +289,45 @@ impl SpaceReporter {
                 e.result.get(wanted.id.as_str()).cloned(),
             )
         });
-        if !known.as_ref().is_some_and(|(fresh, _)| *fresh) {
-            self.start_scan(&mut st, plan, notify);
+        let fresh = known.as_ref().is_some_and(|(fresh, _)| *fresh);
+        if !fresh && st.inflight.insert(plan.common_dir.clone()) {
+            let inner = Arc::clone(&self.inner);
+            let key = plan.common_dir.clone();
+            // The spawn closure owns `plan` and `notify`; on a failed spawn they are dropped.
+            let spawned = std::thread::Builder::new()
+                .name("tadpole-space-scan".into())
+                .spawn(move || {
+                    // Cleared even if the scan panics, so the repository can be scanned again.
+                    let clear = Inflight {
+                        inner: &inner,
+                        key: &plan.common_dir,
+                    };
+                    let changed = inner.scan(&plan, lock(&inner.gate));
+                    drop(clear);
+                    if !changed.is_empty() {
+                        notify(changed);
+                    }
+                });
+            if spawned.is_err() {
+                st.inflight.remove(&key);
+            }
         }
         known.and_then(|(_, state)| state)
     }
 }
 
 impl SpaceReporter {
-    /// Start a background scan of `plan`'s repository unless one is already queued or
-    /// running. `st` is this reporter's locked state.
-    fn start_scan(&self, st: &mut State, plan: Plan, notify: Notify) {
-        if st.inflight.contains_key(&plan.common_dir) {
-            return;
-        }
-        let key = plan.common_dir.clone();
-        st.inflight.insert(key.clone(), Instant::now());
-        let inner = Arc::clone(&self.inner);
-        // The spawn closure owns `plan` and `notify`; on a failed spawn they are dropped.
-        let spawned = std::thread::Builder::new()
-            .name("tadpole-space-scan".into())
-            .spawn(move || {
-                // Cleared even if the scan panics, so the repository can be scanned again.
-                let clear = Inflight {
-                    inner: &inner,
-                    key: &plan.common_dir,
-                };
-                let changed = inner.scan(&plan, lock(&inner.gate));
-                drop(clear);
-                if !changed.is_empty() {
-                    notify(changed);
-                }
-            });
-        if spawned.is_err() {
-            st.inflight.remove(&key);
-        }
-    }
-
     /// Whether a client has asked for this repository's space (a list or inspect peeked
     /// it): only those are kept measured by the live loop's refresh.
     pub(crate) fn was_measured(&self, common_dir: &std::path::Path) -> bool {
         let st = lock(&self.inner.state);
-        st.cache.contains_key(common_dir) || st.inflight.contains_key(common_dir)
+        st.cache.contains_key(common_dir) || st.inflight.contains(common_dir)
     }
 }
 
 impl Inner {
+    /// Whether `e` puts off another scan for the worktrees in `set`. It does not say the
+    /// numbers are of that set: see [`Inner::current`].
     fn is_fresh(&self, e: &Entry, set: &SetKey) -> bool {
         let ttl = match (e.too_large, e.set == *set) {
             (false, true) => self.ttl,
@@ -354,11 +341,12 @@ impl Inner {
             .is_some_and(|d| d < ttl)
     }
 
-    /// The cache entry for `plan`, if it is fresh for that worktree set.
-    fn fresh<'a>(&self, st: &'a State, plan: &Plan) -> Option<&'a Entry> {
+    /// The fresh cache entry measured over exactly `plan`'s worktrees. An over-budget
+    /// scan still has numbers for the volumes done first, and those change with the set.
+    fn current<'a>(&self, st: &'a State, plan: &Plan) -> Option<&'a Entry> {
         st.cache
             .get(&plan.common_dir)
-            .filter(|e| self.is_fresh(e, &plan.set))
+            .filter(|e| e.set == plan.set && self.is_fresh(e, &plan.set))
     }
 
     /// Make the cache for `plan`'s repository fresh, scanning if it is not, and return the
@@ -963,12 +951,11 @@ mod tests {
     }
 
     #[test]
-    fn removal_can_still_measure_after_a_panic_poisoned_the_gate() {
+    fn removal_reads_a_scan_made_after_a_panic_poisoned_the_gate() {
         let dir = tempfile::tempdir().unwrap();
         let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
         let (ctl, r) = blocking(CACHE_TTL);
-        // The call returns when the scan does; the long wait is only a ceiling.
-        let r = r.with_estimate_wait(Duration::from_secs(10));
         std::thread::scope(|scope| {
             let scan = scope.spawn(|| {
                 let _gate = lock(&r.inner.gate);
@@ -976,90 +963,125 @@ mod tests {
             });
             assert!(scan.join().is_err());
         });
-        ctl.release();
-        // A scan that ends inside the wait is used, and its numbers are announced.
-        let (notify, rx) = notifier();
-        assert_eq!(
-            r.removal_estimate(&repo, &[a.clone(), b], &a, Some(notify)),
-            1
-        );
-        assert_eq!(done(&rx).len(), 2);
-    }
-
-    #[test]
-    fn removal_without_leave_to_scan_reads_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let (repo, a, b) = two_worktrees(dir.path());
-        let both = [a.clone(), b];
-        let (ctl, r) = blocking(CACHE_TTL);
-        assert_eq!(r.removal_estimate(&repo, &both, &a, None), 0);
-        assert!(!r.was_measured(&repo.common_dir), "no scan was started");
         let (notify, rx) = notifier();
         r.peek(&repo, &both, &a, notify);
-        ctl.wait_started();
         ctl.release();
         done(&rx);
-        assert_eq!(r.removal_estimate(&repo, &both, &a, None), 1);
-        assert_eq!(r.scans(), 1);
+        let mut wait = Duration::ZERO;
+        assert_eq!(r.removal_estimate(&repo, &both, &a, &mut wait), 1);
     }
 
-    /// Issue #638: the preview waited 40 s and more for its own repository's scan.
+    /// Issue #638: the preview measured its repository itself, for 40 s and more.
     #[test]
-    fn removal_does_not_wait_for_a_long_scan_of_its_own_repository() {
+    fn removal_starts_no_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let (_ctl, r) = blocking(CACHE_TTL);
+        let mut wait = r.estimate_budget();
+        assert_eq!(r.removal_estimate(&repo, &[a.clone(), b], &a, &mut wait), 0);
+        assert!(!r.was_measured(&repo.common_dir), "no scan was queued");
+        assert_eq!(wait, ESTIMATE_WAIT, "and there was nothing to wait for");
+    }
+
+    #[test]
+    fn removals_of_one_call_share_one_wait_for_running_scans() {
         let dir = tempfile::tempdir().unwrap();
         let (repo, a, b) = two_worktrees(dir.path());
         let both = [a.clone(), b];
+        let mut other = repo.clone();
+        other.common_dir = dir.path().join("other");
         let (ctl, r) = blocking(CACHE_TTL);
         let r = r.with_estimate_wait(Duration::from_millis(20));
-        let (notify, rx) = notifier();
-        // The scan is not released, so these calls return only if the wait is bounded.
+        let (first, rx1) = notifier();
+        let (second, rx2) = notifier();
+        r.peek(&repo, &both, &a, first);
+        r.peek(&other, &both, &a, second);
+        // Neither scan is released, so these calls return only if the wait is bounded.
+        let mut wait = r.estimate_budget();
         assert_eq!(
-            r.removal_estimate(&repo, &both, &a, Some(notify)),
+            r.removal_estimate(&repo, &both, &a, &mut wait),
             0,
             "unknown"
         );
-        ctl.wait_started();
-        assert_eq!(r.removal_estimate(&repo, &both, &a, Some(notifier().0)), 0);
+        assert_eq!(wait, Duration::ZERO, "the first one used it up");
+        assert_eq!(r.removal_estimate(&other, &both, &a, &mut wait), 0);
         ctl.release();
-        done(&rx);
-        assert_eq!(r.scans(), 1, "one scan, however many previews");
-        assert_eq!(r.removal_estimate(&repo, &both, &a, Some(notifier().0)), 1);
+        ctl.release();
+        done(&rx1);
+        done(&rx2);
+        assert_eq!(r.removal_estimate(&repo, &both, &a, &mut wait), 1);
     }
 
     #[test]
-    fn removal_reuses_only_fresh_matching_numbers_while_the_gate_is_busy() {
+    fn removal_waits_for_a_scan_that_is_about_to_finish() {
         let dir = tempfile::tempdir().unwrap();
         let (repo, a, b) = two_worktrees(dir.path());
         let both = [a.clone(), b];
         let (ctl, r) = blocking(CACHE_TTL);
-        let r = r.with_estimate_wait(Duration::from_millis(20));
-        let (notify, filled) = notifier();
-        r.peek(&repo, &both, &a, notify);
+        // The call returns when the scan does; the long wait is only a ceiling.
+        let r = r.with_estimate_wait(Duration::from_secs(10));
+        r.peek(&repo, &both, &a, notifier().0);
         ctl.wait_started();
-        ctl.release();
-        done(&filled);
-        assert_eq!(r.removal_estimate(&repo, &both, &a, Some(notifier().0)), 1);
+        let mut wait = r.estimate_budget();
+        std::thread::scope(|scope| {
+            let estimate = scope.spawn(|| r.removal_estimate(&repo, &both, &a, &mut wait));
+            ctl.release();
+            assert_eq!(estimate.join().unwrap(), 1);
+        });
+    }
 
-        let mut other = repo.clone();
-        other.common_dir = dir.path().join("other");
+    #[test]
+    fn removal_uses_only_fresh_numbers_of_the_same_worktrees() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let (ctl, r) = blocking(CACHE_TTL);
         let (notify, rx) = notifier();
-        r.peek(&other, &both, &a, notify);
-        ctl.wait_started();
-        assert_eq!(r.removal_estimate(&repo, &both, &a, Some(notifier().0)), 1);
-        let one = std::slice::from_ref(&a);
-        let (notify, queued) = notifier();
-        assert_eq!(r.removal_estimate(&repo, one, &a, Some(notify)), 0);
-        ctl.advance(CACHE_TTL);
-        assert_eq!(r.removal_estimate(&repo, &both, &a, Some(notifier().0)), 0);
+        r.peek(&repo, &both, &a, notify);
         ctl.release();
         done(&rx);
-        // The scan queued behind the other repository's now runs. A new answer, so that it
-        // has a change to announce.
-        ctl.answer.store(2, std::sync::atomic::Ordering::SeqCst);
-        ctl.wait_started();
-        ctl.release();
-        done(&queued);
-        assert_eq!(r.scans(), 3);
+        let mut wait = Duration::ZERO;
+        assert_eq!(r.removal_estimate(&repo, &both, &a, &mut wait), 1);
+        let one = std::slice::from_ref(&a);
+        assert_eq!(r.removal_estimate(&repo, one, &a, &mut wait), 0);
+        ctl.advance(CACHE_TTL);
+        assert_eq!(r.removal_estimate(&repo, &both, &a, &mut wait), 0);
+    }
+
+    /// An over-budget scan can have measured one volume before another went over. A new
+    /// worktree may share those blocks, so the old number must not be offered as freed.
+    #[test]
+    fn an_over_budget_result_gives_no_estimate_once_the_worktrees_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b.clone()];
+        let r = SpaceReporter::with_hooks(
+            CACHE_TTL,
+            MeasureOptions::default(),
+            Box::new(Instant::now),
+            Box::new(|trees, _| {
+                trees
+                    .iter()
+                    .map(|t| {
+                        let state = if t.id == "wt_a" {
+                            SpaceState::Measured(Measured {
+                                reclaimable_bytes: 7,
+                                ..Measured::default()
+                            })
+                        } else {
+                            SpaceState::NotMeasured(NotMeasured::TooLarge { limit: 1 })
+                        };
+                        (t.id.clone(), state)
+                    })
+                    .collect()
+            }),
+        );
+        r.state_of(&repo, &both, &a);
+        let mut wait = Duration::ZERO;
+        assert_eq!(r.removal_estimate(&repo, &both, &a, &mut wait), 7);
+        let clone = wt("wt_c", &b.path);
+        let three = [a.clone(), b, clone];
+        assert_eq!(r.removal_estimate(&repo, &three, &a, &mut wait), 0);
     }
 
     #[test]

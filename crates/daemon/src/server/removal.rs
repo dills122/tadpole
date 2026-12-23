@@ -513,6 +513,15 @@ impl Subject {
         }
     }
 
+    /// Advisory; see [`crate::space_report::SpaceReporter::removal_estimate`].
+    fn estimate(
+        &self,
+        space: &crate::space_report::SpaceReporter,
+        wait_left: &mut Duration,
+    ) -> u64 {
+        space.removal_estimate(&self.repo, &self.siblings, &self.wt, wait_left)
+    }
+
     fn id(&self) -> &str {
         self.wt.id.as_str()
     }
@@ -1460,15 +1469,6 @@ impl Server {
         }
     }
 
-    /// The advisory estimate of what removing `s` would free; `0` is unknown. It never
-    /// scans on this thread and waits a bounded time (#638). Only a `preview` may start a
-    /// scan: see [`crate::space_report::SpaceReporter::removal_estimate`].
-    fn space_estimate(&self, s: &Subject, preview: bool) -> u64 {
-        let scan = preview.then(|| super::repos::space_notify(&self.hub, &s.repo));
-        self.space
-            .removal_estimate(&s.repo, &s.siblings, &s.wt, scan)
-    }
-
     /// Stops the service's own looks of `paths` and waits for the running ones to end, so
     /// a removal's idle check never sees the service's own Git (issue #541). Hold the guard
     /// until the removal is done.
@@ -1822,6 +1822,7 @@ impl Server {
             lock(&self.removal.kept).normal.remove(id.as_str())
         };
 
+        let mut wait = self.space.estimate_budget();
         let preview = remover.preview(&req).map_err(|e| match e {
             remove::Refused::NotRegistered => changed(id.as_str()),
             _ => git_unreadable(),
@@ -1849,12 +1850,12 @@ impl Server {
             drop(kept);
             return Ok(Reply::ok(json!({
                 "dry_run": true,
-                "preview": self.preview_value(&s, &preview, review.as_ref(), self.space_estimate(&s, true)),
+                "preview": self.preview_value(&s, &preview, review.as_ref(), s.estimate(self.space, &mut wait)),
                 "result": null,
             })));
         }
 
-        let estimate = self.space_estimate(&s, false);
+        let estimate = s.estimate(self.space, &mut wait);
         let mut free_before = None;
         let (status, reason) = if preview.removable() {
             // Only what was shown is confirmed, never what is found now. The kept
@@ -1924,7 +1925,7 @@ impl Server {
         let clock = SystemClock;
         let forcer = self.force_remover(&clock, s.settings.clone());
         let req = s.request();
-        let estimate = self.space_estimate(&s, false);
+        let estimate = s.estimate(self.space, &mut self.space.estimate_budget());
         let skipped = |status: &str, reason: &str| {
             Reply::ok(json!({
                 "result": result_value(s.id(), &s.wt.path, status, Some(reason), 0),
@@ -2183,6 +2184,8 @@ impl Server {
         }
         // One wait budget for the whole call, shared by every repository (issue #541).
         let own_deadline = self.own_look_deadline();
+        // One wait for space numbers, however many repositories (#638).
+        let mut wait = self.space.estimate_budget();
         for group in by_repo.values() {
             let repo = &group[0].repo;
             // See `worktrees_remove` (issue #541). Only what is left of the call's budget.
@@ -2232,7 +2235,7 @@ impl Server {
                             &s.wt.path,
                             "removed",
                             None,
-                            self.space_estimate(s, true),
+                            s.estimate(self.space, &mut wait),
                         ));
                     }
                 }
@@ -2292,7 +2295,7 @@ impl Server {
                         &s.wt.path,
                         "removed",
                         None,
-                        self.space_estimate(s, false),
+                        s.estimate(self.space, &mut wait),
                     ));
                 }
             }

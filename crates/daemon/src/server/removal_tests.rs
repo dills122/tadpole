@@ -63,7 +63,6 @@ fn preview_and_remove_finish_while_another_repository_holds_the_space_gate() {
     // Switch reporters after enrollment so the target has no cached measurement.
     // Listing the other repository starts a scan that holds the gate until release.
     let (ctl, reporter) = blocking(CACHE_TTL);
-    let reporter = reporter.with_estimate_wait(Duration::from_millis(20));
     let server = server.with_space(Box::leak(Box::new(reporter)));
     enroll(&server, &sb.repo("other"));
     ctl.wait_started();
@@ -113,6 +112,9 @@ fn an_unfinished_space_scan_delays_no_removal_and_relaxes_no_protection() {
         .server_with_idle(idle)
         .with_space(Box::leak(Box::new(reporter)));
 
+    // The list starts the repository's scan, which is never released until the end.
+    ok(&server, "worktrees.list", json!({}));
+    ctl.wait_started();
     for (path, status, reason) in [
         (&dirty, "skipped", json!("protected")),
         (&used, "skipped", json!("busy")),
@@ -131,14 +133,13 @@ fn an_unfinished_space_scan_delays_no_removal_and_relaxes_no_protection() {
         assert_eq!(path.exists(), status == "skipped", "{r}");
     }
     assert!(dirty.join("notes.txt").is_file());
-    ctl.wait_started();
     ctl.release();
 }
 
 /// Issue #638: a scan holds files open in the worktrees, which the idle check can read as
-/// in use. So the call that deletes starts none, however old the numbers are.
+/// in use, and it takes as long as the repository is big. A removal starts none.
 #[test]
-fn a_real_removal_starts_no_space_scan_of_its_own() {
+fn a_removal_and_its_preview_start_no_space_scan() {
     use crate::space_report::{controlled::blocking, CACHE_TTL};
 
     let sb = Sandbox::new();
@@ -146,22 +147,22 @@ fn a_real_removal_starts_no_space_scan_of_its_own() {
     let done = sb.merged(&main, "wts/done", "done");
     let (server, _, ids) = sb.enrolled_server(&main);
     let id = &ids[&done];
-    let (ctl, reporter) = blocking(CACHE_TTL);
-    let reporter = reporter.with_estimate_wait(Duration::from_secs(10));
+    let (_ctl, reporter) = blocking(CACHE_TTL);
     let server = server.with_space(Box::leak(Box::new(reporter)));
 
-    ctl.release();
     let p = ok(
         &server,
         "worktrees.remove",
         json!({"worktree_id": id, "dry_run": true}),
     );
-    assert_eq!(p["preview"]["estimated_reclaimable_bytes"], 1, "{p}");
-    ctl.advance(CACHE_TTL);
+    assert_eq!(p["preview"]["estimated_reclaimable_bytes"], 0, "{p}");
     let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
     assert_eq!(r["result"]["status"], "removed", "{r}");
-    assert_eq!(r["result"]["estimated_bytes"], 0, "expired: unknown, {r}");
-    assert_eq!(server.space.scans(), 1);
+    let repo = server.registry().repos().unwrap().remove(0);
+    assert!(
+        !server.space.was_measured(&repo.common_dir),
+        "no scan was queued or run"
+    );
 }
 
 #[test]
@@ -249,6 +250,7 @@ fn normal_removal_refuses_what_it_should_and_changes_nothing() {
     let reporter = reporter.with_estimate_wait(Duration::from_secs(10));
     ctl.release();
     let server = server.with_space(Box::leak(Box::new(reporter)));
+    ok(&server, "worktrees.list", json!({}));
     let before = git_state(&sb, &main);
 
     // Local files and unmerged work: skipped, kept for review. The preview names the data.
