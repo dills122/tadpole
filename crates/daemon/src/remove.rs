@@ -917,7 +917,7 @@ impl<'a> Remover<'a> {
 
     /// The one place a Git command for this remover is built; `force` reuses it.
     pub(crate) fn git_command(&self, cwd: &Path) -> Command {
-        let mut cmd = Command::new(self.git.program_path());
+        let mut cmd = Command::new(self.git.spawn_path());
         cmd.current_dir(cwd).env_clear();
         match &self.git_home {
             Some(home) => {
@@ -1299,6 +1299,24 @@ mod tests {
         let p = r.preview(rq).unwrap();
         assert_eq!(p.classification.group, Group::ReadyToRemove, "{p:?}");
         Confirmation::from_preview(&p).unwrap()
+    }
+
+    #[test]
+    fn git_command_uses_spawn_path_and_preserves_custom_program_fallback() {
+        let fx = Fx::new();
+        let clk = clock();
+        let remover = fx.remover(&clk);
+        assert_eq!(
+            remover.git_command(&fx.root).get_program(),
+            remover.git.spawn_path().as_os_str()
+        );
+
+        let custom = fx.root.join("custom-git");
+        let remover = remover.with_git_program(&custom);
+        assert_eq!(
+            remover.git_command(&fx.root).get_program(),
+            custom.as_os_str()
+        );
     }
 
     // ---- refusals --------------------------------------------------------------

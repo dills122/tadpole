@@ -923,6 +923,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn git_command_uses_spawn_path_and_preserves_custom_program_fallback() {
+        let fx = Fx::new();
+        let clk = clock();
+        let remover = fx.remover(&clk);
+        assert_eq!(
+            remover.remover.git_command(&fx.root).get_program(),
+            remover.git.spawn_path().as_os_str()
+        );
+
+        let custom = fx.root.join("custom-git");
+        let remover = remover.with_git_program(&custom);
+        assert_eq!(
+            remover.remover.git_command(&fx.root).get_program(),
+            custom.as_os_str()
+        );
+    }
+
     // ---- confirmation ----------------------------------------------------------
 
     #[test]
