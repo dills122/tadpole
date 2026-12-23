@@ -29,7 +29,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::git::{ConfigScope, Git};
+use super::backend::anchor_of;
+use super::journal::{scan_op_records, RecordState};
+use super::recovery::{owner_of, Owner};
+use crate::git::{ConfigScope, EffectiveConfig, Git};
 
 /// What [`resolve`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +62,9 @@ pub enum HookLookup {
 ///
 /// [`HookLookup::Unknown`]: a file that is not executable (the hint), an empty `core.hooksPath`, any `hook.*` setting
 /// (config-defined hooks run in newer Git too), a Git call that fails, or a
-/// directory or file that cannot be read or is not a regular file.
+/// directory or file that cannot be read or is not a regular file, or a hook
+/// that one of the flow's own Git calls could run but the caller's would not
+/// ([`check_child_checkouts`]).
 pub fn resolve(git: &Git, invoking_dir: &Path) -> HookLookup {
     let Ok(config) = git.effective_config(invoking_dir) else {
         return HookLookup::Unknown;
@@ -73,6 +78,9 @@ pub fn resolve(git: &Git, invoking_dir: &Path) -> HookLookup {
         Ok(d) if d.is_absolute() => d,
         _ => return HookLookup::Unknown,
     };
+    if check_child_checkouts(git, invoking_dir, &config, &dir).is_none() {
+        return HookLookup::Unknown;
+    }
     // Git's explicit file-hook opt-out (#891). Probing a child of the null
     // device gives ENOTDIR, which remains ambiguous for every other path.
     // Check the literal setting too: Git may normalize a different spelling.
@@ -119,6 +127,76 @@ pub fn resolve(git: &Git, invoking_dir: &Path) -> HookLookup {
         }
         Err(_) => HookLookup::Unknown,
     }
+}
+
+/// Hooks Git runs while the flow registers a worktree or settles an earlier
+/// one. `post-checkout` is not among them: `--no-checkout` skips it.
+const CHILD_HOOKS: [&str; 2] = ["reference-transaction", "post-index-change"];
+
+/// Not every Git call of one creation runs where the command was given:
+/// registration runs in the main checkout, and settling an unfinished
+/// operation runs in its worktree. `None` when the configuration or hooks
+/// directory there could run a command plain Git would not run from
+/// `invoking_dir`, or cannot be told (#905). Read-only.
+fn check_child_checkouts(
+    git: &Git,
+    invoking_dir: &Path,
+    caller: &EffectiveConfig,
+    caller_hooks: &Path,
+) -> Option<()> {
+    let paths = git.repo_paths(invoking_dir).ok()?;
+    let common = &paths.common_dir;
+    let mut checkouts = Vec::new();
+    // Called from the main checkout, registration runs right there.
+    if paths.git_dir != *common {
+        checkouts.push(anchor_of(git, common).ok()?.1);
+    }
+    for (op, record) in scan_op_records(common).records {
+        // Recovery runs no Git for a live owner's operation (a parallel add,
+        // whose half-built tree must not be probed) or an unreadable record.
+        let RecordState::Known(record) = record else {
+            continue;
+        };
+        if owner_of(&op) != Owner::Dead {
+            continue;
+        }
+        // A creation's worktree may still be in its hidden staging directory.
+        let hidden = record
+            .worktree
+            .file_name()
+            .map(|name| record.staging.join("tree").join(name));
+        // Only a worktree: a plain directory left at either path runs nothing.
+        checkouts.extend(
+            hidden
+                .into_iter()
+                .chain([record.worktree])
+                .filter(|p| p.join(".git").exists()),
+        );
+    }
+    for checkout in checkouts.iter().filter(|c| c.is_dir()) {
+        let config = git.effective_config(checkout).ok()?;
+        let differs = |key| config.get(key).map(|e| &e.value) != caller.get(key).map(|e| &e.value);
+        if config.entries.iter().any(|e| e.key.starts_with("hook."))
+            || differs("core.hooksPath")
+            || differs("core.fsmonitor")
+        {
+            return None;
+        }
+        // The same relative `core.hooksPath` names another directory here.
+        let hooks = git.git_path(checkout, "hooks").ok()?;
+        let runs = |dir: &Path, name| {
+            fs::metadata(dir.join(name))
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
+        if hooks != caller_hooks
+            && CHILD_HOOKS
+                .iter()
+                .any(|name| runs(&hooks, name) && !runs(caller_hooks, name))
+        {
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// A worktree list can omit incomplete registrations. Inspect the admin

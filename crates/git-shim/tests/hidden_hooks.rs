@@ -1,0 +1,315 @@
+//! Hooks that only another checkout can see (#905).
+//!
+//! The clone flow runs Git in places the command was not typed: registration
+//! runs in the main checkout, and settling an unfinished creation runs in its
+//! worktree. A hook named only there must not run, so the shim hands such an
+//! add to plain Git before it settles or creates anything.
+//!
+//! Black box, twin repositories, disposable directories, private `HOME`.
+//! Configuration-defined hooks (`hook.*`) run from Git 2.54 on. The default is
+//! `/usr/bin/git`; set `TADPOLE_TEST_HOOK_GIT` to another Git to see their
+//! markers too. Delegation is asserted on every version.
+pub mod common;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use tempfile::TempDir;
+
+use common::{collect, Out, REAL_GIT, SHIM};
+
+fn real_git() -> String {
+    std::env::var("TADPOLE_TEST_HOOK_GIT").unwrap_or_else(|_| REAL_GIT.to_owned())
+}
+
+struct Side {
+    _tmp: TempDir,
+    root: PathBuf,
+}
+
+impl Side {
+    fn new() -> Side {
+        let tmp = tempfile::Builder::new()
+            .prefix("shim-hidden-hooks")
+            .tempdir()
+            .unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir_all(root.join("home")).unwrap();
+        fs::write(
+            root.join("shim.conf"),
+            format!("real_git = {}\n", real_git()),
+        )
+        .unwrap();
+        let side = Side { _tmp: tmp, root };
+        common::seed_repo(&side.repo(), "hidden hooks", |args| side.git(args), || {});
+        // The caller of every case: a detached linked worktree.
+        side.git(&["worktree", "add", "-q", "--detach", "../first", "HEAD"]);
+        side
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.root.join("repo")
+    }
+
+    fn common(&self) -> PathBuf {
+        self.repo().join(".git")
+    }
+
+    fn run(&self, program: &str, cwd: &Path, args: &[&str]) -> Out {
+        let mut cmd = common::command(program, cwd, &self.root.join("home"), "/usr/bin:/bin");
+        cmd.args(args)
+            .env("TADPOLE_GIT_SHIM_CONFIG", self.root.join("shim.conf"));
+        collect(cmd.output().unwrap())
+    }
+
+    fn git(&self, args: &[&str]) -> Out {
+        let out = self.run(&real_git(), &self.repo(), args);
+        assert_eq!(out.code, Some(0), "git {args:?}: {}", out.stderr);
+        out
+    }
+
+    fn script(&self, path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A hook body that leaves a harmless marker and exits `code`.
+    fn marker(&self, code: i32) -> String {
+        format!("echo ran >> '{}/ran'\nexit {code}", self.root.display())
+    }
+
+    /// A `[hook "marker"]` section for `event`.
+    fn configured_hook(&self, event: &str, code: i32) -> String {
+        let command = self.root.join("marker.sh");
+        self.script(&command, &self.marker(code));
+        format!(
+            "[hook \"marker\"]\n\tevent = {event}\n\tcommand = {}\n",
+            command.display()
+        )
+    }
+
+    /// Configuration that exists only while `main` is checked out.
+    fn main_only(&self, text: &str) {
+        let include = self.common().join("main.config");
+        fs::write(&include, text).unwrap();
+        self.git(&[
+            "config",
+            "includeIf.onbranch:main.path",
+            include.to_str().unwrap(),
+        ]);
+    }
+
+    fn enable(&self) {
+        fs::create_dir_all(self.common().join("tadpole")).unwrap();
+        fs::write(self.common().join("tadpole/enabled"), "enabled\n").unwrap();
+    }
+
+    fn op_records(&self) -> usize {
+        fs::read_dir(self.common().join("tadpole/ops")).map_or(0, Iterator::count)
+    }
+
+    fn journal(&self) -> String {
+        fs::read_to_string(self.common().join("tadpole/journal.log")).unwrap_or_default()
+    }
+
+    fn last_spool(&self) -> serde_json::Value {
+        let text = fs::read_to_string(self.common().join("tadpole/spool/events.jsonl")).unwrap();
+        serde_json::from_str(text.lines().last().unwrap()).unwrap()
+    }
+
+    fn norm(&self, text: &str) -> String {
+        text.replace(self.root.to_str().unwrap(), "<ROOT>")
+    }
+
+    /// What plain Git and the shim must agree on after the add.
+    fn state(&self) -> Vec<String> {
+        let admin = self.common().join("worktrees/wt");
+        vec![
+            self.norm(&self.git(&["worktree", "list", "--porcelain"]).stdout),
+            self.git(&["for-each-ref"]).stdout,
+            self.norm(&fs::read_to_string(self.common().join("config")).unwrap()),
+            self.norm(&fs::read_to_string(admin.join("config.worktree")).unwrap_or_default()),
+            self.run(
+                &real_git(),
+                &self.root.join("wt"),
+                &["status", "--porcelain=v2"],
+            )
+            .stdout,
+            fs::read_to_string(self.root.join("ran")).unwrap_or_default(),
+        ]
+    }
+}
+
+struct Twin {
+    shim: Side,
+    plain: Side,
+}
+
+impl Twin {
+    fn new(setup: impl Fn(&Side)) -> Twin {
+        let twin = Twin {
+            shim: Side::new(),
+            plain: Side::new(),
+        };
+        twin.shim.enable();
+        setup(&twin.shim);
+        setup(&twin.plain);
+        twin
+    }
+
+    /// `worktree add` from the detached caller, on both sides. Markers left by
+    /// the setup are dropped first.
+    #[track_caller]
+    fn add(&self) -> Out {
+        let run = |side: &Side, program: &str| {
+            let _ = fs::remove_file(side.root.join("ran"));
+            let out = side.run(
+                program,
+                &side.root.join("first"),
+                &["worktree", "add", "--detach", "../wt", "HEAD"],
+            );
+            Out {
+                code: out.code,
+                stdout: side.norm(&out.stdout),
+                stderr: side.norm(&out.stderr),
+            }
+        };
+        let shim = run(&self.shim, SHIM);
+        let plain = run(&self.plain, &real_git());
+        assert_eq!(shim, plain, "output and status must equal plain Git");
+        assert_eq!(self.shim.state(), self.plain.state());
+        shim
+    }
+
+    /// The add went to plain Git with nothing of ours done first.
+    #[track_caller]
+    fn assert_delegated(&self) {
+        assert_eq!(self.add().code, Some(0));
+        assert!(!self.shim.root.join("ran").exists(), "a hidden hook ran");
+        assert_eq!(self.shim.last_spool()["reason"], "hooks_unresolved");
+    }
+
+    #[track_caller]
+    fn assert_managed(&self) {
+        assert_eq!(self.add().code, Some(0));
+        assert_eq!(self.shim.last_spool()["kind"], "created");
+    }
+}
+
+#[test]
+fn a_configured_hook_only_main_sees_does_not_run() {
+    // A marker alone, and one that would reject the ref update.
+    for code in [0, 1] {
+        for post_checkout in [false, true] {
+            let twin = Twin::new(|s| {
+                s.main_only(&s.configured_hook("reference-transaction", code));
+                if post_checkout {
+                    s.script(&s.common().join("hooks/post-checkout"), ":");
+                }
+            });
+            twin.assert_delegated();
+            assert!(!twin.shim.journal().contains("\tregister\t"));
+            assert_eq!(twin.shim.op_records(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_hooks_path_only_main_sees_does_not_run_its_hooks() {
+    let twin = Twin::new(|s| {
+        let dir = s.common().join("main-hooks");
+        s.script(&dir.join("reference-transaction"), &s.marker(0));
+        s.main_only(&format!("[core]\n\thooksPath = {}\n", dir.display()));
+    });
+    twin.assert_delegated();
+    assert!(!twin.shim.journal().contains("\tregister\t"));
+}
+
+#[test]
+fn a_relative_hooks_path_with_a_hook_only_in_main_does_not_run_it() {
+    let twin = Twin::new(|s| {
+        s.script(
+            &s.repo().join("ignored-hooks/reference-transaction"),
+            &s.marker(0),
+        );
+        s.git(&["config", "core.hooksPath", "ignored-hooks"]);
+    });
+    twin.assert_delegated();
+    assert!(!twin.shim.journal().contains("\tregister\t"));
+}
+
+#[test]
+fn a_hook_only_an_unfinished_worktree_sees_does_not_run_and_it_is_not_settled() {
+    let twin = Twin::new(|_| {});
+    // A shim creation killed at its index refresh leaves an unfinished record.
+    let s = &twin.shim;
+    let conf = s.root.join("shim.conf");
+    let killer = s.root.join("killing-git");
+    s.script(
+        &killer,
+        &format!(
+            "case \" $* \" in *\" update-index \"*) kill -9 $PPID; exit 1;; esac\nexec '{}' \"$@\"",
+            real_git()
+        ),
+    );
+    fs::write(&conf, format!("real_git = {}\n", killer.display())).unwrap();
+    let out = s.run(
+        SHIM,
+        &s.repo(),
+        &["worktree", "add", "--detach", "../stuck", "HEAD"],
+    );
+    assert_eq!(out.code, None, "the shim must have been killed: {out:?}");
+    assert_eq!(s.op_records(), 1);
+    fs::write(&conf, format!("real_git = {}\n", real_git())).unwrap();
+    twin.plain
+        .git(&["worktree", "add", "-q", "--detach", "../stuck", "HEAD"]);
+    for side in [&twin.shim, &twin.plain] {
+        side.git(&["config", "extensions.worktreeConfig", "true"]);
+        let admin = fs::read_dir(side.common().join("worktrees"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("stuck"))
+            })
+            .unwrap();
+        fs::write(
+            admin.join("config.worktree"),
+            side.configured_hook("post-index-change", 0),
+        )
+        .unwrap();
+    }
+    // The unfinished side has its own layout; compare only the new add.
+    let _ = fs::remove_file(s.root.join("ran"));
+    let out = s.run(
+        SHIM,
+        &s.root.join("first"),
+        &["worktree", "add", "--detach", "../wt", "HEAD"],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(!s.root.join("ran").exists(), "a hidden hook ran");
+    assert_eq!(s.last_spool()["reason"], "hooks_unresolved");
+    assert_eq!(s.op_records(), 1, "left for a later settle");
+}
+
+#[test]
+fn settings_every_checkout_shares_keep_the_worktree_managed() {
+    // A conditional include that names no command, and a relative hooks path
+    // whose hooks every checkout has.
+    let twin = Twin::new(|s| {
+        s.main_only("[user]\n\tname = Main Only\n");
+    });
+    twin.assert_managed();
+    let twin = Twin::new(|s| {
+        for checkout in [s.repo(), s.root.join("first")] {
+            s.script(
+                &checkout.join("ignored-hooks/reference-transaction"),
+                "exit 0",
+            );
+        }
+        s.git(&["config", "core.hooksPath", "ignored-hooks"]);
+    });
+    twin.assert_managed();
+}

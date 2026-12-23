@@ -88,6 +88,8 @@ Also [measured, probe H]: a failing hook (exit 7) in plain Git: `git worktree ad
 5. **Rollback rule: a failed hook does not roll anything back.** The worktree, the branch, the files and the managed marker stay, as in plain Git [measured]. Reason: by then the view is complete and valid; a hook may have done partial real work (an install, a generated file), and deleting it is worse and different from Git. If our own steps fail **before** `finish` the existing rules are unchanged (`NeedsRecovery`, nothing deleted by the operation) and the hook is **not** run, as Git would not run it either.
 6. **Opt-in, default off.** The backend's `CreateOptions` default (used by every other caller, `backend.rs:883`, the recovery paths) keeps delegating on a `post-checkout`; only the shim handler, which can run a hook in the caller's process, turns it on. The daemon never runs a hook.
 
+**Amended 2026-12-22 ([#905](https://github.com/dills122/tadpole/issues/905)).** Rule 1's invoking directory is not the only place our Git calls run: registration runs in the main checkout, and settling an unfinished creation runs in its worktree. The pre-flight now also reads each of those that differs from the caller, and delegates before settling or creating anything when it has a `hook.*` setting, a different `core.hooksPath` or `core.fsmonitor` value, or (relative `core.hooksPath`) an executable `reference-transaction` or `post-index-change` file the caller's hooks directory lacks. Tests: `crates/git-shim/tests/hidden_hooks.rs`.
+
 ### Failure modes
 
 | Failure | Effect | Mitigation |
