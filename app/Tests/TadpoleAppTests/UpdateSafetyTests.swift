@@ -45,12 +45,15 @@ private final class Gate: @unchecked Sendable {
     }
 }
 
-/// Dry runs answer at once from the fixtures; the real run waits at the gate. `@unchecked Sendable`: `dryRuns` is guarded
-/// by `lock`; `gate` guards itself.
+/// Dry runs answer at once from the fixtures; the real run waits at the gate, then answers the fixture's report, or with
+/// `fails` something the app cannot read. `@unchecked Sendable`: `dryRuns` is guarded by `lock`; `gate` guards itself.
 private final class GatedSetupRunner: SetupRunner, @unchecked Sendable {
     let gate = Gate()
     private let lock = NSLock()
     private var dryRuns = ["dryrun-maximal", "dryrun-default"]
+    private let fails: Bool
+
+    init(fails: Bool = false) { self.fails = fails }
 
     func run(arguments: [String]) async throws -> SetupRunOutput {
         if arguments.contains("--dry-run") {
@@ -58,6 +61,7 @@ private final class GatedSetupRunner: SetupRunner, @unchecked Sendable {
             return SetupRunOutput(exitCode: 0, stdout: fixtureText(name), stderr: "")
         }
         await gate.wait()
+        if fails { return SetupRunOutput(exitCode: 1, stdout: "", stderr: "") }
         return SetupRunOutput(exitCode: 0, stdout: fixtureText("run-done"), stderr: "")
     }
 }
@@ -85,23 +89,31 @@ private func removeReply(dryRun: Bool, path: String? = nil) throws -> WorktreeRe
     }
 }
 
-/// The normal removal: the preview answers at once, the real removal waits at the gate. `@unchecked Sendable`: its only
-/// state is `gate`, which guards itself.
+/// The normal removal: the preview answers at once, the real removal waits at the gate, and with `fails` then throws.
+/// `@unchecked Sendable`: `fails` never changes; `gate` guards itself.
 private final class GatedNormalRemoval: WorktreeRemovalPerformer, @unchecked Sendable {
     let gate = Gate()
+    private let fails: Bool
+    init(fails: Bool = false) { self.fails = fails }
     func remove(worktreeId: String, dryRun: Bool) async throws -> WorktreeRemoveResult {
-        if !dryRun { await gate.wait() }
+        if !dryRun {
+            await gate.wait()
+            if fails { throw ClientError.connectionLost }
+        }
         return try removeReply(dryRun: dryRun)
     }
 }
 
-/// The force removal: the preview answers at once, the real removal waits at the gate. `@unchecked Sendable`: its only
-/// state is `gate`, which guards itself.
+/// The force removal: the preview answers at once, the real removal waits at the gate, and with `fails` then throws.
+/// `@unchecked Sendable`: `fails` never changes; `gate` guards itself.
 private final class GatedForceRemoval: ForceRemovalPerformer, @unchecked Sendable {
     let gate = Gate()
+    private let fails: Bool
+    init(fails: Bool = false) { self.fails = fails }
     func preview(worktreeId: String) async throws -> WorktreeRemoveResult { try removeReply(dryRun: true) }
     func forceRemove(worktreeId: String, confirmPath: String) async throws -> RemovalResult {
         await gate.wait()
+        if fails { throw ClientError.connectionLost }
         return try XCTUnwrap(removeReply(dryRun: false, path: confirmPath).result)
     }
 }
@@ -109,6 +121,33 @@ private final class GatedForceRemoval: ForceRemovalPerformer, @unchecked Sendabl
 @MainActor
 private func waitFor(_ what: String, _ condition: @MainActor () -> Bool) async throws {
     await Wait.until(what, condition)
+}
+
+/// Stands in for Sparkle's side of "may I relaunch now?" (no test may load Sparkle). It asks the gate once: false means
+/// it relaunches at once by itself, true means it waits until the gate calls the block.
+@MainActor private final class FakeUpdater {
+    private let sleeps = HeldSleeps()
+    private let gate: RelaunchGate
+    private(set) var relaunches = 0
+
+    init(_ workGuard: WorkGuard) {
+        let sleeps = self.sleeps
+        gate = RelaunchGate(workGuard: workGuard, sleeper: { await sleeps.sleeper($0) })
+    }
+
+    var isHeld: Bool { gate.isWaiting }
+
+    func installAndRelaunch() {
+        if !gate.postpone(until: { [weak self] in self?.relaunches += 1 }) { relaunches += 1 }
+    }
+
+    /// One poll of a held relaunch. Returns once the gate has looked, and either waits again or has let go.
+    func poll() async {
+        guard gate.isWaiting else { return }
+        await Wait.until("the gate to wait") { sleeps.isWaiting }
+        sleeps.release()
+        await Wait.until("the gate to look") { sleeps.isWaiting || !gate.isWaiting }
+    }
 }
 
 // MARK: tests
@@ -225,6 +264,116 @@ final class UpdateSafetyTests: XCTestCase {
             close: { await cleanup.dismissOutcome() })
         await run.value
         await model.stop()
+    }
+
+    // MARK: #524: an update's relaunch asked for during real work
+
+    /// The update asks while the work runs. It stays held while the work runs and while its outcome, good or bad, is on
+    /// screen; closing the outcome releases it exactly once. Quit is refused until then (audit G7).
+    private func assertRelaunchResumesOnce(
+        _ kind: String, guard g: WorkGuard, release: () -> Void,
+        finished: @MainActor () -> Bool, close: @MainActor () -> Void
+    ) async {
+        let updater = FakeUpdater(g)
+        updater.installAndRelaunch()
+        await updater.poll()
+        XCTAssertEqual(updater.relaunches, 0, "\(kind): held while it runs")
+        XCTAssertEqual(delegate(g).applicationShouldTerminate(NSApplication.shared), .terminateCancel, "\(kind): running")
+
+        release()
+        await Wait.until("\(kind) to finish", finished)
+        await updater.poll()
+        XCTAssertEqual(updater.relaunches, 0, "\(kind): held while the outcome is on screen")
+        XCTAssertEqual(g.update, .heldForWork, "\(kind)")
+        XCTAssertEqual(
+            delegate(g).applicationShouldTerminate(NSApplication.shared), .terminateCancel,
+            "\(kind): a quit now would install over the unread outcome")
+
+        close()
+        await updater.poll()
+        XCTAssertEqual(updater.relaunches, 1, "\(kind): released once nothing holds it")
+        XCTAssertFalse(updater.isHeld, "\(kind): nothing is left that could release it again")
+        XCTAssertEqual(g.update, .installing, "\(kind)")
+        XCTAssertEqual(delegate(g).applicationShouldTerminate(NSApplication.shared), .terminateNow, "\(kind): the update's quit")
+    }
+
+    func testAnIdleAppLetsTheUpdaterRelaunchAtOnce() {
+        let g = WorkGuard()
+        let model = AppModel(client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), workGuard: g)
+        let updater = FakeUpdater(g)
+        updater.installAndRelaunch()
+        XCTAssertFalse(model.isBusyWithWork)
+        XCTAssertEqual(updater.relaunches, 1)
+        XCTAssertFalse(updater.isHeld)
+    }
+
+    func testARelaunchAskedDuringSetupResumesOnceWhetherSetupSucceedsOrFails() async {
+        for fails in [false, true] {
+            let kind = fails ? "failed setup" : "finished setup"
+            let g = WorkGuard()
+            let runner = GatedSetupRunner(fails: fails)
+            let setup = SetupModel(runner: runner, picker: NoFolders(), clipboard: NoClipboard(), appPath: "/Applications/Tadpole.app", need: .firstTime)
+            let model = AppModel(client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), setup: setup, workGuard: g)
+            setup.open()
+            for _ in 0..<5 { await setup.next() }
+            let run = Task { await setup.setUp() }
+            await Wait.until("\(kind) to be working") { setup.screen == .working }
+            await assertRelaunchResumesOnce(
+                kind, guard: g, release: { runner.gate.release() },
+                finished: { setup.screen == .result }, close: { _ = setup.close() })
+            XCTAssertFalse(model.isBusyWithWork, kind)
+            await run.value
+        }
+    }
+
+    func testARelaunchAskedDuringARemovalResumesOnceWhetherItSucceedsOrFails() async {
+        for fails in [false, true] {
+            let kind = fails ? "failed removal" : "finished removal"
+            let g = WorkGuard()
+            let performer = GatedNormalRemoval(fails: fails)
+            let model = AppModel(
+                client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), worktreeRemoval: performer,
+                forceRemoval: GatedForceRemoval(), workGuard: g)
+            let flow = model.removeFlow
+            await model.requestRemoveWorktree(worktreeId: "wt_feat01")
+            let run = Task { await flow.normal.confirm() }
+            await Wait.until("\(kind) to run") { flow.normal.phase == .removing }
+            await assertRelaunchResumesOnce(
+                kind, guard: g, release: { performer.gate.release() },
+                finished: {
+                    guard case .finished(let outcome) = flow.normal.phase else { return false }
+                    if case .failed = outcome { XCTAssertTrue(fails, kind) } else { XCTAssertFalse(fails, kind) }
+                    return true
+                },
+                close: { flow.normal.close() })
+            await run.value
+        }
+    }
+
+    func testARelaunchAskedDuringAForceRemovalResumesOnceWhetherItSucceedsOrFails() async {
+        for fails in [false, true] {
+            let kind = fails ? "failed force removal" : "finished force removal"
+            let g = WorkGuard()
+            let performer = GatedForceRemoval(fails: fails)
+            let model = AppModel(
+                client: client(), registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), worktreeRemoval: GatedNormalRemoval(),
+                forceRemoval: performer, workGuard: g)
+            let flow = model.removeFlow
+            await model.requestForceRemove(worktreeId: "wt_feat01")
+            guard case .reviewing(let review) = flow.force.phase else { return XCTFail("expected the review, got \(flow.force.phase)") }
+            flow.force.typed = review.path
+            let run = Task { await flow.force.confirm() }
+            await Wait.until("\(kind) to run") { flow.force.phase == .removing }
+            await assertRelaunchResumesOnce(
+                kind, guard: g, release: { performer.gate.release() },
+                finished: {
+                    guard case .finished(let outcome) = flow.force.phase else { return false }
+                    if case .failed = outcome { XCTAssertTrue(fails, kind) } else { XCTAssertFalse(fails, kind) }
+                    return true
+                },
+                close: { flow.force.close() })
+            await run.value
+        }
     }
 
     // MARK: ADR-7: the contract table, one row per mutating flow
@@ -431,5 +580,16 @@ final class UpdateSafetyTests: XCTestCase {
         XCTAssertTrue(text.contains("inner.showReady(toInstallAndRelaunch: answered(stage: .installing, reply: reply))"))
         XCTAssertTrue(text.contains("inner.showUpdateFound(with: appcastItem, state: state, reply: answered(stage: Self.stage(state.stage), reply: reply))"))
         XCTAssertTrue(text.contains("waiting.cycleEnded()"))
+    }
+
+    /// The link `FakeUpdater` stands in for: Sparkle's postpone question hands its own block to the gate, and a failed or
+    /// empty update check forgets a held one. No test may load Sparkle, so this reads the source.
+    func testTheSparklePostponeHookAsksTheGate() throws {
+        let text = try appSource("App/SparkleUpdateChecker.swift")
+        XCTAssertTrue(text.contains("""
+            untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
+                    gate.postpone(until: installHandler)
+            """))
+        XCTAssertEqual(text.components(separatedBy: "gate.cancel()").count - 1, 2, "no update found, and an aborted update")
     }
 }
