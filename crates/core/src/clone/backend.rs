@@ -599,6 +599,20 @@ impl CloneBackend {
         post_checkout::resolve(&self.git_with(git_config), invoking_dir)
     }
 
+    /// Whether [`Self::settle_unfinished`] can run no hook that plain Git run
+    /// in `invoking_dir` with `git_config` would not. Read-only. See
+    /// [`crate::clone::post_checkout`].
+    pub fn settling_is_safe(
+        &self,
+        repo: &RepoId,
+        invoking_dir: &Path,
+        git_config: &[OsString],
+    ) -> bool {
+        self.resolver.common_dir(repo).is_ok_and(|common| {
+            post_checkout::settling_is_safe(&self.git_with(git_config), invoking_dir, &common)
+        })
+    }
+
     fn git_with(&self, config: &[OsString]) -> Git {
         let mut git = self.git.clone();
         if config.is_empty() {

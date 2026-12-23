@@ -240,17 +240,19 @@ fn a_relative_hooks_path_with_a_hook_only_in_main_does_not_run_it() {
     assert!(!twin.shim.journal().contains("\tregister\t"));
 }
 
-#[test]
-fn a_hook_only_an_unfinished_worktree_sees_does_not_run_and_it_is_not_settled() {
-    let twin = Twin::new(|_| {});
-    // A shim creation killed at its index refresh leaves an unfinished record.
-    let s = &twin.shim;
+/// A shim creation killed at its index refresh leaves an unfinished record.
+fn leave_unfinished(s: &Side) {
+    leave_unfinished_at(s, "update-index");
+}
+
+/// The same, killed at the shim's first Git call with `call` in it.
+fn leave_unfinished_at(s: &Side, call: &str) {
     let conf = s.root.join("shim.conf");
     let killer = s.root.join("killing-git");
     s.script(
         &killer,
         &format!(
-            "case \" $* \" in *\" update-index \"*) kill -9 $PPID; exit 1;; esac\nexec '{}' \"$@\"",
+            "case \" $* \" in *\" {call} \"*) kill -9 $PPID; exit 1;; esac\nexec '{}' \"$@\"",
             real_git()
         ),
     );
@@ -263,18 +265,50 @@ fn a_hook_only_an_unfinished_worktree_sees_does_not_run_and_it_is_not_settled() 
     assert_eq!(out.code, None, "the shim must have been killed: {out:?}");
     assert_eq!(s.op_records(), 1);
     fs::write(&conf, format!("real_git = {}\n", real_git())).unwrap();
+}
+
+/// Makes the shim's Git record the directory and arguments of every call.
+fn log_git_calls(s: &Side) -> PathBuf {
+    let log = s.root.join("calls");
+    let logger = s.root.join("logging-git");
+    s.script(
+        &logger,
+        &format!(
+            "echo \"$(pwd -P) $*\" >> '{}'\nexec '{}' \"$@\"",
+            log.display(),
+            real_git()
+        ),
+    );
+    fs::write(
+        s.root.join("shim.conf"),
+        format!("real_git = {}\n", logger.display()),
+    )
+    .unwrap();
+    log
+}
+
+/// The admin directory of the worktree [`leave_unfinished`] registered.
+fn stuck_admin(side: &Side) -> PathBuf {
+    fs::read_dir(side.common().join("worktrees"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("stuck"))
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_hook_only_an_unfinished_worktree_sees_leaves_it_unsettled_and_still_shares() {
+    let twin = Twin::new(|_| {});
+    let s = &twin.shim;
+    leave_unfinished(s);
     twin.plain
         .git(&["worktree", "add", "-q", "--detach", "../stuck", "HEAD"]);
     for side in [&twin.shim, &twin.plain] {
         side.git(&["config", "extensions.worktreeConfig", "true"]);
-        let admin = fs::read_dir(side.common().join("worktrees"))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .find(|p| {
-                p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("stuck"))
-            })
-            .unwrap();
+        let admin = stuck_admin(side);
         fs::write(
             admin.join("config.worktree"),
             side.configured_hook("post-index-change", 0),
@@ -290,7 +324,7 @@ fn a_hook_only_an_unfinished_worktree_sees_does_not_run_and_it_is_not_settled() 
     );
     assert_eq!(out.code, Some(0), "{out:?}");
     assert!(!s.root.join("ran").exists(), "a hidden hook ran");
-    assert_eq!(s.last_spool()["reason"], "hooks_unresolved");
+    assert_eq!(s.last_spool()["kind"], "created");
     assert_eq!(s.op_records(), 1, "left for a later settle");
 }
 
@@ -312,4 +346,90 @@ fn settings_every_checkout_shares_keep_the_worktree_managed() {
         s.git(&["config", "core.hooksPath", "ignored-hooks"]);
     });
     twin.assert_managed();
+}
+
+/// An include there could name a FIFO, which would block Git for ever. The
+/// Desktop override is refused without Git ever running in that worktree.
+#[test]
+fn the_desktop_override_never_reads_an_unfinished_worktrees_includes() {
+    let s = Side::new();
+    s.enable();
+    leave_unfinished(&s);
+    s.git(&["config", "extensions.worktreeConfig", "true"]);
+    fs::write(
+        stuck_admin(&s).join("config.worktree"),
+        format!("[include]\n\tpath = {}/included\n", s.root.display()),
+    )
+    .unwrap();
+    let log = log_git_calls(&s);
+    let out = s.run(
+        SHIM,
+        &s.repo(),
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "worktree",
+            "add",
+            "--detach",
+            "../wt",
+            "HEAD",
+        ],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(s.last_spool()["reason"], "hooks_unresolved");
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(
+        !calls.lines().any(|l| l.contains("stuck")),
+        "Git ran in the unfinished worktree:\n{calls}"
+    );
+}
+
+#[test]
+fn an_unfinished_record_without_a_git_directory_keeps_later_adds_managed() {
+    let s = Side::new();
+    s.enable();
+    leave_unfinished(&s);
+    fs::remove_dir_all(stuck_admin(&s)).unwrap();
+    let out = s.run(
+        SHIM,
+        &s.root.join("first"),
+        &["worktree", "add", "--detach", "../wt", "HEAD"],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(s.last_spool()["kind"], "created");
+    assert_eq!(s.op_records(), 1, "still reported by recovery");
+}
+
+/// A creation that died before registering left nothing at its path. Another
+/// repository put there later is not probed, whatever its settings.
+#[test]
+fn an_unrelated_repository_at_a_dead_records_path_is_not_read() {
+    let s = Side::new();
+    s.enable();
+    leave_unfinished_at(&s, "worktree add");
+    let other = s.root.join("stuck");
+    fs::create_dir_all(&other).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["config", "core.hooksPath", "their-hooks"],
+    ] {
+        let out = s.run(&real_git(), &other, args);
+        assert_eq!(out.code, Some(0), "{out:?}");
+    }
+    let log = log_git_calls(&s);
+    let out = s.run(
+        SHIM,
+        &s.root.join("first"),
+        &["worktree", "add", "--detach", "../wt", "HEAD"],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(s.last_spool()["kind"], "created");
+    let calls = fs::read_to_string(&log).unwrap();
+    let inside = format!("{} ", other.display());
+    assert!(
+        !calls.lines().any(|l| l.starts_with(&inside)),
+        "Git ran in the unrelated repository:\n{calls}"
+    );
 }
