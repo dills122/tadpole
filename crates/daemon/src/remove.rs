@@ -918,7 +918,8 @@ impl<'a> Remover<'a> {
     /// The one place a Git command for this remover is built; `force` reuses it. It runs the
     /// pinned Git, not [`Git::spawn_path`], for removal and for force's content checks: clean
     /// filters see variables that only Apple's launcher sets (#630), so skipping it can turn
-    /// an edit into "clean" and delete it. The preview's status is core's and differs (#949).
+    /// an edit into "clean" and delete it. Core's `Git::status`, which the preview reads,
+    /// runs the pinned Git for the same reason (#949).
     pub(crate) fn git_command(&self, cwd: &Path) -> Command {
         self.command_with(self.git.program_path(), cwd)
     }
@@ -1348,12 +1349,12 @@ mod tests {
             .unwrap();
     }
 
-    /// #630: the launcher sets `SDKROOT` for filters and the real Git does not, so only
-    /// the launcher still calls this edit a change. Removal must answer like plain Git.
-    #[test]
+    /// A merged, ready worktree whose committed `config` sits behind a clean filter that
+    /// drops the line naming the current `SDKROOT` (#630). The filter drops the line for the
+    /// real SDK path, so recording it stages nothing but leaves the index holding this
+    /// file's size. Returns the repository, the worktree and the SDK path plain Git sees.
     #[cfg(target_os = "macos")]
-    fn an_edit_only_plain_git_sees_through_a_filter_is_not_removed() {
-        let fx = Fx::new();
+    fn sdk_filtered(fx: &Fx) -> (PathBuf, PathBuf, String) {
         let main = fx.repo("main-repo");
         fx.git(
             &main,
@@ -1368,16 +1369,23 @@ mod tests {
         let wt = fx.linked(&main, "wt-feat", "feat");
         fx.commit_file(&wt, "feature.txt", "work\n");
         fx.git(&main, &["merge", "-q", "--no-ff", "-m", "merge", "feat"]);
-        // The filter drops the line for the real SDK path, so recording it stages nothing
-        // but leaves the index holding this file's size.
         let sdk = fx.git(&wt, &["-c", "alias.e=!printf %s \"$SDKROOT\"", "e"]);
         assert!(!sdk.is_empty(), "plain Git sets SDKROOT on this host");
         fs::write(wt.join("config"), format!("name=demo\nSDKROOT={sdk}\n")).unwrap();
         fx.git(&wt, &["add", "config"]);
+        (main, wt, sdk)
+    }
 
-        // Confirm while every Git calls it clean, then edit. Whether the preview sees the
-        // edit depends on the host (`DEVELOPER_DIR` keeps it on the launcher): either the
-        // recheck or Git's own removal check must refuse.
+    /// #630: the launcher sets `SDKROOT` for filters and the real Git does not, so only
+    /// the launcher still calls this edit a change. Removal must answer like plain Git.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_edit_only_plain_git_sees_through_a_filter_is_not_removed() {
+        let fx = Fx::new();
+        let (main, wt, sdk) = sdk_filtered(&fx);
+
+        // Confirm while every Git calls it clean, then edit: the recheck or Git's own
+        // removal check must refuse.
         let clk = clock();
         let r = fx.remover(&clk);
         let rq = req(&main, &wt);
@@ -1391,6 +1399,37 @@ mod tests {
         let outcome = r.remove(&rq, &confirm);
         assert!(!matches!(outcome, Outcome::Removed(_)), "{outcome:?}");
         assert!(wt.join("config").exists() && fx.registered(&main, &wt));
+    }
+
+    /// #949: the preview answers like plain Git, so the edit is at risk and not eligible.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_preview_shows_an_edit_only_plain_git_sees_through_a_filter() {
+        let fx = Fx::new();
+        let (main, wt, sdk) = sdk_filtered(&fx);
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+
+        // Control: an old mtime alone makes Git run the filter again, and it is clean.
+        write_sdk_line(&wt, &sdk, 'x', 1_000_000);
+        fs::write(wt.join("config"), format!("name=demo\nSDKROOT={sdk}\n")).unwrap();
+        let clean = r.preview(&rq).unwrap();
+        assert_eq!(
+            clean.classification.group,
+            Group::ReadyToRemove,
+            "{clean:?}"
+        );
+        assert_eq!(clean.at_risk.tracked_changes.total, 0);
+
+        write_sdk_line(&wt, &sdk, 'x', 1_000_000);
+        let dirty = r.preview(&rq).unwrap();
+        assert_eq!(
+            dirty.at_risk.tracked_changes.shown,
+            [PathBuf::from("config")]
+        );
+        assert!(!dirty.classification.selectable(), "{dirty:?}");
+        assert!(Confirmation::from_preview(&dirty).is_none());
     }
 
     // ---- refusals --------------------------------------------------------------

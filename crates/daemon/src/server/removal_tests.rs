@@ -236,6 +236,79 @@ fn preview_then_remove_leaves_the_same_git_state_as_plain_git() {
         .is_some());
 }
 
+/// #949: the list, the cleanup candidates and the dry run all see an edit that only plain
+/// Git's filter run keeps (Apple's launcher sets `SDKROOT` for filters), and a clean
+/// control stays ready.
+#[test]
+#[cfg(target_os = "macos")]
+fn an_edit_only_plain_git_sees_through_a_filter_is_not_offered_as_ready() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.git(
+        &main,
+        &[
+            "config",
+            "filter.sdk.clean",
+            "grep -vF \"SDKROOT=$SDKROOT\"",
+        ],
+    );
+    std::fs::write(main.join(".gitattributes"), "config filter=sdk\n").unwrap();
+    sb.commit_file(&main, "config", "name=demo\n");
+    let wt = sb.merged(&main, "wts/done", "done");
+    let sdk = sb.git(&wt, &["-c", "alias.e=!printf %s \"$SDKROOT\"", "e"]);
+    assert!(!sdk.is_empty(), "plain Git sets SDKROOT on this host");
+    // A fixed old mtime makes Git run the filter again without waiting on the clock.
+    let write = |value: &str| {
+        let path = wt.join("config");
+        std::fs::write(&path, format!("name=demo\nSDKROOT={value}\n")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000))
+            .unwrap();
+    };
+    write(&sdk);
+    sb.git(&wt, &["add", "config"]);
+
+    let (server, repo, ids) = sb.enrolled_server(&main);
+    let id = &ids[&wt];
+    for (value, unstaged, ready) in [(sdk.clone(), 0, true), ("x".repeat(sdk.len()), 1, false)] {
+        write(&value);
+        let p = ok(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": id, "dry_run": true}),
+        );
+        assert_eq!(
+            p["preview"]["local_data"]["unstaged_files"], unstaged,
+            "{p}"
+        );
+        let seen = ok(&server, "worktrees.inspect", json!({"worktree_id": id}));
+        assert_eq!(
+            seen["worktree"]["cleanup"]["group"] == "ready_to_remove",
+            ready,
+            "{seen}"
+        );
+        // The list and candidates show the last look: the one `inspect` just made.
+        let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+        assert_eq!(c["candidates"][0]["selectable"], ready, "{c}");
+        let list = ok(&server, "worktrees.list", json!({"repo_id": repo}));
+        let row = list["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == id.as_str())
+            .unwrap();
+        assert_eq!(
+            row["cleanup"]["group"] == "ready_to_remove",
+            ready,
+            "{list}"
+        );
+    }
+    assert!(wt.join("config").is_file());
+}
+
 #[test]
 fn normal_removal_refuses_what_it_should_and_changes_nothing() {
     let sb = Sandbox::new();

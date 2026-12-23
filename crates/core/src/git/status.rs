@@ -126,6 +126,9 @@ impl Git {
     /// Status of the worktree at `cwd`. Runs with `core.fsmonitor=false` so it
     /// never starts a file-system monitor daemon, and with
     /// `--no-optional-locks` so it never refreshes the index on disk.
+    ///
+    /// Always runs the pinned Git, never [`Git::spawn_path`]: status runs clean
+    /// filters, and they must answer as they do under plain Git (#949).
     pub fn status(&self, cwd: &Path, opts: StatusOptions) -> Result<Status, GitError> {
         let untracked = match opts.untracked {
             UntrackedMode::No => "--untracked-files=no",
@@ -149,7 +152,10 @@ impl Git {
                 OsStr::new(untracked),
                 OsStr::new(ignored),
             ],
-            RunOpts::default(),
+            RunOpts {
+                pinned: true,
+                ..RunOpts::default()
+            },
         )?;
         parse_status(&out)
     }
@@ -692,5 +698,104 @@ mod tests {
         let before = std::fs::read(r.dir.join(".git/index")).unwrap();
         r.git().status(&r.dir, StatusOptions::default()).unwrap();
         assert_eq!(std::fs::read(r.dir.join(".git/index")).unwrap(), before);
+    }
+
+    /// A committed `config` behind a clean filter that drops the line naming the current
+    /// `SDKROOT`. Apple's launcher sets that variable for filters; the real Git does not
+    /// (#630, #949). Returns the repository and the SDK path plain Git sees.
+    #[cfg(target_os = "macos")]
+    fn sdk_filtered(label: &str) -> (TestRepo, String) {
+        let r = TestRepo::with_commit(label);
+        r.g(&[
+            "config",
+            "filter.sdk.clean",
+            "grep -vF \"SDKROOT=$SDKROOT\"",
+        ]);
+        r.write(".gitattributes", "config filter=sdk\n");
+        r.write("config", "name=demo\n");
+        r.commit_all("filtered");
+        let sdk = r.g(&["-c", "alias.e=!printf %s \"$SDKROOT\"", "e"]);
+        assert!(!sdk.is_empty(), "plain Git sets SDKROOT on this host");
+        r.write("config", &format!("name=demo\nSDKROOT={sdk}\n"));
+        r.g(&["add", "config"]);
+        (r, sdk)
+    }
+
+    /// Sets a fixed old mtime, so Git has to run the filter again without the test
+    /// waiting on the clock.
+    #[cfg(target_os = "macos")]
+    fn age(r: &TestRepo, rel: &str) {
+        std::fs::File::options()
+            .write(true)
+            .open(r.dir.join(rel))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+    }
+
+    /// #949: a same-size edit that only plain Git's filter run keeps must not read as clean.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_filtered_edit_plain_git_sees_is_not_reported_clean() {
+        let (r, sdk) = sdk_filtered("st-sdk-dirty");
+        r.write(
+            "config",
+            &format!("name=demo\nSDKROOT={}\n", "x".repeat(sdk.len())),
+        );
+        age(&r, "config");
+        assert_eq!(
+            r.g(&["--no-optional-locks", "status", "--porcelain"]),
+            " M config"
+        );
+        let s = r.git().status(&r.dir, StatusOptions::default()).unwrap();
+        assert_eq!(
+            s.entries,
+            vec![StatusEntry::Changed {
+                index: StatusCode::Unmodified,
+                worktree: StatusCode::Modified,
+                submodule: None,
+                path: "config".into(),
+            }]
+        );
+    }
+
+    /// The control: content the filter drops under plain Git stays clean.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_filtered_line_plain_git_drops_is_reported_clean() {
+        let (r, _) = sdk_filtered("st-sdk-clean");
+        age(&r, "config");
+        assert_eq!(r.g(&["--no-optional-locks", "status", "--porcelain"]), "");
+        let s = r.git().status(&r.dir, StatusOptions::default()).unwrap();
+        assert!(s.is_clean(), "{:?}", s.entries);
+    }
+
+    /// A pinned Git other than the default is the one that runs, never swapped for the
+    /// launcher.
+    #[test]
+    fn a_custom_git_runs_status_itself() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = TestRepo::with_commit("st-custom");
+        let log = r.scratch.path().join("calls");
+        let wrapper = r.scratch.path().join("custom-git");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec /usr/bin/git \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        r.write("README", "changed\n");
+        let s = r
+            .git()
+            .program(&wrapper)
+            .status(&r.dir, StatusOptions::default())
+            .unwrap();
+        assert!(!s.is_clean());
+        let calls = std::fs::read_to_string(log).unwrap();
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        assert!(calls.contains("status --porcelain=v2"), "{calls}");
     }
 }
