@@ -555,7 +555,7 @@ impl<'a> ForceRemover<'a> {
     fn git_force_remove(&self, repo_dir: &Path, path: &Path) -> Result<(), String> {
         let out = self
             .remover
-            .git_command(repo_dir)
+            .forced_git_command(repo_dir)
             .args(force_args(path))
             .stdin(Stdio::null())
             .output()
@@ -921,6 +921,86 @@ mod tests {
             Err(Refused::Blocked(reasons)) => reasons,
             other => panic!("expected a hard block, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn only_the_forced_call_uses_spawn_path() {
+        let fx = Fx::new();
+        let clk = clock();
+        let remover = fx.remover(&clk);
+        assert_eq!(
+            remover.remover.forced_git_command(&fx.root).get_program(),
+            remover.git.spawn_path().as_os_str()
+        );
+        assert_eq!(
+            remover.remover.git_command(&fx.root).get_program(),
+            remover.git.program_path().as_os_str()
+        );
+
+        let custom = fx.root.join("custom-git");
+        let remover = remover.with_git_program(&custom);
+        assert_eq!(
+            remover.remover.forced_git_command(&fx.root).get_program(),
+            custom.as_os_str()
+        );
+        assert_eq!(
+            remover.remover.git_command(&fx.root).get_program(),
+            custom.as_os_str()
+        );
+    }
+
+    /// Writes `config` with one local `SDKROOT=` line of a fixed length, and a fixed old
+    /// mtime so Git has to look at it again without the test waiting on the clock.
+    #[cfg(target_os = "macos")]
+    fn write_sdk_line(wt: &Path, sdk: &str, fill: char, mtime: u64) {
+        let value: String = std::iter::repeat_n(fill, sdk.len()).collect();
+        let path = wt.join("config");
+        fs::write(&path, format!("name=demo\nSDKROOT={value}\n")).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime))
+            .unwrap();
+    }
+
+    /// #630: an edit made after the review, visible to plain Git's filter run only, still
+    /// withdraws the confirmation.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_edit_only_plain_git_sees_through_a_filter_withdraws_the_confirmation() {
+        let fx = Fx::new();
+        let main = fx.repo("main-repo");
+        fx.git(
+            &main,
+            &[
+                "config",
+                "filter.sdk.clean",
+                "grep -vF \"SDKROOT=$SDKROOT\"",
+            ],
+        );
+        fs::write(main.join(".gitattributes"), "config filter=sdk\n").unwrap();
+        fx.commit_file(&main, "config", "name=demo\n");
+        let wt = fx.linked(&main, "wt-feat", "feat");
+        fx.commit_file(&wt, "feature.txt", "work\n");
+        let sdk = fx.git(&wt, &["-c", "alias.e=!printf %s \"$SDKROOT\"", "e"]);
+        assert!(!sdk.is_empty(), "plain Git sets SDKROOT on this host");
+        fs::write(wt.join("config"), format!("name=demo\nSDKROOT={sdk}\n")).unwrap();
+        fx.git(&wt, &["add", "config"]);
+        write_sdk_line(&wt, &sdk, 'x', 1_000_000);
+
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let review = r.review(&rq).unwrap();
+        write_sdk_line(&wt, &sdk, 'y', 2_000_000);
+
+        let outcome = r.force_remove(&rq, &typed(&review));
+        assert!(
+            matches!(&outcome, Outcome::Withdrawn(c) if c == &[Changed::LocalContent]),
+            "{outcome:?}"
+        );
+        assert!(wt.join("config").exists() && fx.registered(&main, &wt));
     }
 
     // ---- confirmation ----------------------------------------------------------

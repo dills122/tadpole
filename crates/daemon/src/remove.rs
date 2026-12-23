@@ -915,9 +915,23 @@ impl<'a> Remover<'a> {
         }
     }
 
-    /// The one place a Git command for this remover is built; `force` reuses it.
+    /// The one place a Git command for this remover is built; `force` reuses it. It runs the
+    /// pinned Git, not [`Git::spawn_path`], for removal and for force's content checks: clean
+    /// filters see variables that only Apple's launcher sets (#630), so skipping it can turn
+    /// an edit into "clean" and delete it. The preview's status is core's and differs (#949).
     pub(crate) fn git_command(&self, cwd: &Path) -> Command {
-        let mut cmd = Command::new(self.git.program_path());
+        self.command_with(self.git.program_path(), cwd)
+    }
+
+    /// The same command on [`Git::spawn_path`], only for `worktree remove --force`, which
+    /// reads no worktree content and starts no filter or hook. When in doubt use
+    /// [`Remover::git_command`].
+    pub(crate) fn forced_git_command(&self, cwd: &Path) -> Command {
+        self.command_with(self.git.spawn_path(), cwd)
+    }
+
+    fn command_with(&self, program: &Path, cwd: &Path) -> Command {
+        let mut cmd = Command::new(program);
         cmd.current_dir(cwd).env_clear();
         match &self.git_home {
             Some(home) => {
@@ -1299,6 +1313,84 @@ mod tests {
         let p = r.preview(rq).unwrap();
         assert_eq!(p.classification.group, Group::ReadyToRemove, "{p:?}");
         Confirmation::from_preview(&p).unwrap()
+    }
+
+    #[test]
+    fn content_checks_stay_on_the_pinned_git() {
+        let fx = Fx::new();
+        let clk = clock();
+        let remover = fx.remover(&clk);
+        assert_eq!(
+            remover.git_command(&fx.root).get_program(),
+            remover.git.program_path().as_os_str()
+        );
+
+        let custom = fx.root.join("custom-git");
+        let remover = remover.with_git_program(&custom);
+        assert_eq!(
+            remover.git_command(&fx.root).get_program(),
+            custom.as_os_str()
+        );
+    }
+
+    /// Writes `config` with one local `SDKROOT=` line of a fixed length, and a fixed old
+    /// mtime so Git has to look at it again without the test waiting on the clock.
+    #[cfg(target_os = "macos")]
+    fn write_sdk_line(wt: &Path, sdk: &str, fill: char, mtime: u64) {
+        let value: String = std::iter::repeat_n(fill, sdk.len()).collect();
+        let path = wt.join("config");
+        fs::write(&path, format!("name=demo\nSDKROOT={value}\n")).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime))
+            .unwrap();
+    }
+
+    /// #630: the launcher sets `SDKROOT` for filters and the real Git does not, so only
+    /// the launcher still calls this edit a change. Removal must answer like plain Git.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_edit_only_plain_git_sees_through_a_filter_is_not_removed() {
+        let fx = Fx::new();
+        let main = fx.repo("main-repo");
+        fx.git(
+            &main,
+            &[
+                "config",
+                "filter.sdk.clean",
+                "grep -vF \"SDKROOT=$SDKROOT\"",
+            ],
+        );
+        fs::write(main.join(".gitattributes"), "config filter=sdk\n").unwrap();
+        fx.commit_file(&main, "config", "name=demo\n");
+        let wt = fx.linked(&main, "wt-feat", "feat");
+        fx.commit_file(&wt, "feature.txt", "work\n");
+        fx.git(&main, &["merge", "-q", "--no-ff", "-m", "merge", "feat"]);
+        // The filter drops the line for the real SDK path, so recording it stages nothing
+        // but leaves the index holding this file's size.
+        let sdk = fx.git(&wt, &["-c", "alias.e=!printf %s \"$SDKROOT\"", "e"]);
+        assert!(!sdk.is_empty(), "plain Git sets SDKROOT on this host");
+        fs::write(wt.join("config"), format!("name=demo\nSDKROOT={sdk}\n")).unwrap();
+        fx.git(&wt, &["add", "config"]);
+
+        // Confirm while every Git calls it clean, then edit. Whether the preview sees the
+        // edit depends on the host (`DEVELOPER_DIR` keeps it on the launcher): either the
+        // recheck or Git's own removal check must refuse.
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let confirm = ready_confirmation(&r, &rq);
+        write_sdk_line(&wt, &sdk, 'x', 1_000_000);
+        assert_eq!(
+            fx.git(&wt, &["--no-optional-locks", "status", "--porcelain"]),
+            " M config"
+        );
+
+        let outcome = r.remove(&rq, &confirm);
+        assert!(!matches!(outcome, Outcome::Removed(_)), "{outcome:?}");
+        assert!(wt.join("config").exists() && fx.registered(&main, &wt));
     }
 
     // ---- refusals --------------------------------------------------------------

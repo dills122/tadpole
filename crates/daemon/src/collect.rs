@@ -366,7 +366,7 @@ impl Collector {
 
     #[allow(dead_code)] // Lock half: tests only (see the note above).
     fn git_command(&self, cwd: &Path) -> Command {
-        let mut cmd = Command::new(self.git.program_path());
+        let mut cmd = Command::new(self.git.spawn_path());
         cmd.current_dir(cwd).env_clear();
         match &self.git_home {
             Some(home) => {
@@ -535,6 +535,26 @@ mod tests {
 
     fn branch_tip(fx: &Fx, main: &Path) -> String {
         fx.git(main, &["rev-parse", "refs/heads/feat"])
+    }
+
+    #[test]
+    fn git_command_uses_spawn_path_and_preserves_custom_program_fallback() {
+        let fx = Fx::new();
+        let collector = fx.collector();
+        assert_eq!(
+            collector.git_command(&fx.root).get_program(),
+            collector.git.spawn_path().as_os_str()
+        );
+
+        let custom = fx.root.join("custom-git");
+        let collector = Collector {
+            git: Git::new().program(&custom),
+            git_home: None,
+        };
+        assert_eq!(
+            collector.git_command(&fx.root).get_program(),
+            custom.as_os_str()
+        );
     }
 
     // ---- nothing is collected -------------------------------------------------------
