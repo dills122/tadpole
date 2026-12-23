@@ -80,7 +80,12 @@ table_targets() {
 # Prints "<package> <selector>" for each tests/*.rs target (and tests/*/main.rs)
 # that has no entry in the table.
 unlisted_targets() {
-    local f dir pkg n
+    local f dir pkg n listed
+    # Read the table once and match the string. Piping table_targets into `grep -q` failed for a
+    # listed target under pipefail: grep exits at the first match and SIGPIPE kills awk while it
+    # is still writing (#950). If the table cannot be read, every file counts as unlisted and
+    # runs in the fast tier (the safe direction).
+    listed="$(table_targets)" || listed=""
     for f in crates/*/tests/*.rs crates/*/tests/*/main.rs; do
         [ -e "$f" ] || continue
         dir="${f#crates/}"
@@ -90,7 +95,7 @@ unlisted_targets() {
         */tests/*/main.rs) n="$(basename "$(dirname "$f")")" ;;
         *) n="$(basename "$f" .rs)" ;;
         esac
-        if ! table_targets | grep -qx "$pkg test:$n [a-z]*"; then
+        if ! grep -qx "$pkg test:$n [a-z]*" <<<"$listed"; then
             echo "$pkg test:$n"
         fi
     done
@@ -198,12 +203,18 @@ artifact_map() {
 #     its default tier minus its overrides, and each override runs in one tier).
 # Needs the test binaries built (`cargo test --workspace --no-run`).
 check_tiers() {
-    local tmp bad=0 pkg sel def n t dir exe
+    local tmp bad=0 pkg sel def n t dir exe listed
     tmp="$(safe_tmp_dir check-tiers)" || return 1
     # cargo lists some binaries twice; one line per target is enough.
     artifact_map | awk 'NF >= 2' | sort -u >"$tmp/artifacts"
     if [ ! -s "$tmp/artifacts" ]; then
         echo "could not read the test binaries from cargo" >&2
+        safe_rm_rf "$tmp"
+        return 1
+    fi
+    # The listed targets, read once (#950, see unlisted_targets). A failed read fails the gate.
+    if ! listed="$(table_targets)"; then
+        echo "could not read the targets from $TIERS_FILE" >&2
         safe_rm_rf "$tmp"
         return 1
     fi
@@ -236,7 +247,7 @@ check_tiers() {
     # tier until someone places it. Say so, so it gets placed.
     while read -r pkg sel dir exe; do
         [ -n "${sel:-}" ] || continue
-        if table_targets | grep -qx "$pkg $sel [a-z]*"; then continue; fi
+        if grep -qx "$pkg $sel [a-z]*" <<<"$listed"; then continue; fi
         case "$sel" in
         test:*)
             echo "::warning::$pkg $sel is not in scripts/ci-tiers.txt; it runs in the fast tier until it is placed"

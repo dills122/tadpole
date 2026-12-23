@@ -146,6 +146,108 @@ tiers_gate "an unlisted library" fail "pkg-b lib" \
     "pkg-a lib /x /x/lib" "pkg-a bin:tool /x /x/tool" "pkg-b lib /y /y/lib"
 tiers_gate "no targets at all (cargo gave nothing)" fail "" ""
 
+echo "-- a listed target is found wherever it is in the table (#950)"
+# check.sh matched with `table_targets | grep -qx` under pipefail: grep exits at the first match,
+# awk dies of SIGPIPE while still writing, and a listed target read as unlisted. It showed only
+# when the pipe was smaller than the table (512 bytes on a busy Mac). The padding here is larger
+# than any pipe, so a producer piped into an early-exit reader is always still writing: no timing.
+PAD="$(printf '%060000d' 0)"
+PADDING="$SCRATCH/padding.txt"
+i=0
+while [ "$i" -lt 20 ]; do
+    echo "target pad-$i-$PAD lib clone"
+    i=$((i + 1))
+done >"$PADDING"
+# listed_gate <name> <want: pass|fail> <must-mention> <must-not-mention> <target lines...>:
+# runs `tiers` with $TIERS_FIXTURE; an empty mention is not checked.
+listed_gate() {
+    local name="$1" want="$2" mention="$3" absent="$4" out status got=pass
+    shift 4
+    printf '%s\n' "$@" >"$ARTIFACTS_FIXTURE"
+    out="$(cd "$ROOT" && CHECK_TIERS_FILE="$TIERS_FIXTURE" CHECK_TIERS_ARTIFACTS="$ARTIFACTS_FIXTURE" "$CHECK" tiers 2>&1)"
+    status=$?
+    [ "$status" -eq 0 ] || got=fail
+    if [ "$got" = "$want" ] &&
+        { [ -z "$mention" ] || printf '%s' "$out" | grep -F -- "$mention" >/dev/null; } &&
+        { [ -z "$absent" ] || ! printf '%s' "$out" | grep -F -- "$absent" >/dev/null; }; then
+        echo "ok   $name => $got"
+    else
+        echo "FAIL $name => exit $status, want $want, mention '$mention', not '$absent': $(printf '%s' "$out" | tail -n 3 | cut -c 1-200 | tr '\n' ' ')"
+        FAILS=$((FAILS + 1))
+    fi
+}
+EARLY=("target pkg-a lib fast" "target pkg-a test:suite clone")
+{ printf '%s\n' "${EARLY[@]}"; cat "$PADDING"; } >"$TIERS_FIXTURE"
+listed_gate "an early match: a library" pass "tiers OK" "is built by cargo but is not" "pkg-a lib /x /x/lib"
+listed_gate "an early match: a test target" pass "tiers OK" "::warning::" "pkg-a test:suite /x /x/suite"
+listed_gate "a binary that is really missing" fail "pkg-a bin:extra is built by cargo" "" "pkg-a bin:extra /x /x/extra"
+listed_gate "a test target that is really missing only warns" pass "::warning::pkg-a test:new " "" "pkg-a test:new /x /x/new"
+{ cat "$PADDING"; printf '%s\n' "${EARLY[@]}"; } >"$TIERS_FIXTURE"
+listed_gate "a late match" pass "tiers OK" "::warning::" "pkg-a lib /x /x/lib" "pkg-a test:suite /x /x/suite"
+
+# A producer error. This awk is the real one, but the table-listing program fails after it has
+# printed every line, when $TABLE_FAIL_FLAG exists.
+mkdir "$SCRATCH/awk-stub" || exit 2
+cat >"$SCRATCH/awk-stub/awk" <<'STUB'
+#!/usr/bin/env bash
+"$REAL_AWK" "$@" || exit
+case "$1" in
+*'print $2, $3, $4'*) [ ! -e "$TABLE_FAIL_FLAG" ] || exit 3 ;;
+esac
+STUB
+chmod +x "$SCRATCH/awk-stub/awk" || exit 2
+REAL_AWK="$(command -v awk)"
+export REAL_AWK
+: >"$SCRATCH/table-fails"
+# Only test targets built: before #950 an unreadable table gave warnings and "tiers OK".
+PATH="$SCRATCH/awk-stub:$PATH" TABLE_FAIL_FLAG="$SCRATCH/table-fails" \
+    listed_gate "the table listing fails" fail "could not read the targets" "tiers OK" "pkg-a test:suite /x /x/suite"
+
+# The other place that looks a target up: the fast tier also runs every tests/*.rs file that is
+# not in the table. A made-up repository root and a cargo stub, so nothing is built.
+R="$SCRATCH/root"
+mkdir -p "$R/scripts" "$R/crates/pkg-a/tests" "$SCRATCH/cargo-stub" || exit 2
+cp "$CHECK" "$ROOT/scripts/lib-safe-tmp.sh" "$ROOT/scripts/lib-swift-warnings.sh" \
+    "$ROOT/scripts/check-children.py" "$R/scripts/" || exit 2
+echo 'name = "pkg-a"' >"$R/crates/pkg-a/Cargo.toml"
+: >"$R/crates/pkg-a/tests/early.rs"
+: >"$R/crates/pkg-a/tests/late.rs"
+: >"$R/crates/pkg-a/tests/unplaced.rs"
+{
+    echo "target pkg-a test:early fast"
+    cat "$PADDING"
+    echo "target pkg-a test:late fast"
+} >"$R/scripts/ci-tiers.txt"
+echo "pkg-a test:early /x /x/early" >"$ARTIFACTS_FIXTURE"
+cat >"$SCRATCH/cargo-stub/cargo" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$CARGO_LOG"
+# From the first test run on, the table listing fails (the fallback case below).
+[ -z "${FAIL_FROM_FIRST_TEST:-}" ] || [[ "$*" != "test -p "* ]] || : >"$TABLE_FAIL_FLAG"
+STUB
+chmod +x "$SCRATCH/cargo-stub/cargo" || exit 2
+# fast_runs <name> <want runs of early late unplaced> [env...]
+fast_runs() {
+    local name="$1" want="$2" got="" t out status
+    shift 2
+    : >"$SCRATCH/cargo.log"
+    rm -f "$SCRATCH/flag"
+    out="$(env "$@" PATH="$SCRATCH/cargo-stub:$SCRATCH/awk-stub:$PATH" CARGO_LOG="$SCRATCH/cargo.log" \
+        TABLE_FAIL_FLAG="$SCRATCH/flag" CHECK_TIERS_ARTIFACTS="$ARTIFACTS_FIXTURE" "$R/scripts/check.sh" rust fast 2>&1)"
+    status=$?
+    for t in early late unplaced; do
+        got="$got$(grep -c -- "^test -p pkg-a --test $t\$" "$SCRATCH/cargo.log") "
+    done
+    if [ "$status" -eq 0 ] && [ "$got" = "$want " ]; then
+        echo "ok   $name => runs $want"
+    else
+        echo "FAIL $name => exit $status, runs $got(want $want): $(printf '%s' "$out" | tail -n 3 | cut -c 1-200 | tr '\n' ' ')"
+        FAILS=$((FAILS + 1))
+    fi
+}
+fast_runs "rust fast runs each listed target once, and the unlisted one" "1 1 1"
+fast_runs "an unreadable table in the fallback still runs every test file" "2 2 1" FAIL_FROM_FIRST_TEST=1
+
 # Check the manual scroll command without running Swift or measuring performance in CI (#711).
 # A distinct exit code proves the command both enabled the budgets and surfaced a failing test.
 cat >"$SCRATCH/swift" <<'STUB'
