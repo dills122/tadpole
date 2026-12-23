@@ -86,6 +86,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -93,10 +94,11 @@ use serde_json::{json, Map, Value};
 use tadpole_core::classify::activity::{InactivityPolicy, SystemClock};
 use tadpole_core::classify::groups::{Classification, Group, LocalItem, Protection, Reason};
 use tadpole_core::classify::merge::{MergeAssessment, Note, TargetSpec};
-use tadpole_core::clone::idle::{Busy, Idle, IdleBatch, IdlePolicy};
+use tadpole_core::clone::idle::{Busy, Idle, IdleBatch, IdleLook, IdlePolicy};
 use tadpole_core::git::{Git, StatusCode, StatusEntry, StatusOptions, UntrackedMode};
 use tadpole_core::types::RepoId;
 
+use super::look_pace::{pacer, Entry, Lane, LANE_WAIT};
 use super::repos::{now_secs, rfc3339};
 use super::{
     id_with_prefix, lock, unknown_keys, Call, ErrorKind, Hub, Reply, RpcError, Server, Topic,
@@ -149,6 +151,8 @@ pub(super) struct RemovalState {
     looks: Arc<Mutex<Looks>>,
     /// The looks running inside each worktree now, and the removals holding them off.
     own: Arc<OwnLooks>,
+    /// Where the refreshes of shown looks take turns ([`super::look_pace`]).
+    lane: Arc<Lane>,
     /// How long a removal waits for them ([`OWN_LOOK_WAIT`]; tests change it).
     own_wait: Duration,
     /// Counts finished background looks; waiters sleep on it.
@@ -174,6 +178,7 @@ impl Default for RemovalState {
             served: Arc::default(),
             looks: Arc::default(),
             own: Arc::default(),
+            lane: Arc::default(),
             own_wait: OWN_LOOK_WAIT,
             settled: Arc::default(),
             retry_failed: FAILED_LOOK_RETRY,
@@ -193,19 +198,22 @@ impl Default for RemovalState {
 #[derive(Default)]
 struct Looks {
     repos: HashMap<String, LookQueue>,
-    #[cfg(test)]
-    batches: usize,
 }
 
 /// One repository's background looks: the pending jobs, the paths queued or running (one
 /// look per worktree at a time), and whether its worker thread is alive. One worker per
 /// repository means at most one worktree of a repository is walked at a time, however many
-/// screens ask, and a slow repository never holds up the looks of another.
+/// screens ask, and a slow repository never holds up the first looks of another.
 #[derive(Default)]
 struct LookQueue {
     pending: Vec<LookJob>,
     queued: HashSet<PathBuf>,
     running: bool,
+    /// Queued paths somebody has come to wait for since they were queued, whether their
+    /// job is still pending or already taken.
+    wanted: HashSet<PathBuf>,
+    /// A look somebody waits for is pending, so the worker does not dawdle.
+    urgent: Arc<AtomicBool>,
     /// Looks ever queued here (tests).
     #[cfg(test)]
     queued_total: usize,
@@ -215,6 +223,21 @@ pub(super) struct LookJob {
     pub(super) repo: RepoRecord,
     pub(super) w: WorktreeRecord,
     pub(super) settings: Settings,
+    /// A refresh of a look already shown, which nobody waits for.
+    background: bool,
+}
+
+impl LookJob {
+    /// A look somebody waits for (tests call `finish` with one directly).
+    #[cfg(test)]
+    pub(super) fn awaited(repo: RepoRecord, w: WorktreeRecord, settings: Settings) -> Self {
+        Self {
+            repo,
+            w,
+            settings,
+            background: false,
+        }
+    }
 }
 
 /// The service's own looks running inside each worktree now, and the removals that hold
@@ -239,6 +262,17 @@ pub(super) struct LookJob {
 pub(super) struct OwnLooks {
     state: Mutex<OwnUse>,
     changed: Condvar,
+    /// Previews somebody is waiting for now (`worktrees.inspect`, `cleanup.candidates`).
+    previews: AtomicUsize,
+}
+
+/// A foreground preview; see [`OwnLooks::preview`].
+struct OwnPreview<'a>(&'a AtomicUsize);
+
+impl Drop for OwnPreview<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[derive(Default)]
@@ -311,6 +345,20 @@ impl OwnLooks {
             own: Arc::clone(self),
             paths: paths.to_vec(),
         }
+    }
+
+    /// A foreground preview starts. It does not hold looks off, but its idle check sees a
+    /// running look as a process inside the worktree, so looks must not linger meanwhile.
+    fn preview(&self) -> OwnPreview<'_> {
+        self.previews.fetch_add(1, Ordering::Relaxed);
+        OwnPreview(&self.previews)
+    }
+
+    /// Whether a removal of `path` or any preview is under way, so a look of it should
+    /// finish quickly.
+    fn wanted(&self, path: &Path) -> bool {
+        self.previews.load(Ordering::Relaxed) > 0
+            || lock(&self.state).removals.get(path).is_some_and(|n| *n > 0)
     }
 
     #[cfg(test)]
@@ -904,6 +952,7 @@ pub(super) struct LookWorker {
     served: Arc<Mutex<HashMap<PathBuf, Value>>>,
     looks: Arc<Mutex<Looks>>,
     own: Arc<OwnLooks>,
+    lane: Arc<Lane>,
     settled: Arc<(Mutex<u64>, Condvar)>,
     hub: Arc<Mutex<Hub>>,
 }
@@ -918,6 +967,7 @@ pub(super) struct Looker {
     served: Arc<Mutex<HashMap<PathBuf, Value>>>,
     looks: Arc<Mutex<Looks>>,
     own: Arc<OwnLooks>,
+    lane: Arc<Lane>,
     settled: Arc<(Mutex<u64>, Condvar)>,
     hub: Arc<Mutex<Hub>>,
     refresh: Duration,
@@ -935,6 +985,7 @@ impl Looker {
             served: Arc::clone(&self.served),
             looks: Arc::clone(&self.looks),
             own: Arc::clone(&self.own),
+            lane: Arc::clone(&self.lane),
             settled: Arc::clone(&self.settled),
             hub: Arc::clone(&self.hub),
         }
@@ -942,10 +993,26 @@ impl Looker {
 
     /// Enqueue a repository's rows together so the worker sees the whole batch.
     /// Skip any path that is already waiting or running.
+    ///
+    /// A row with a look made with its recorded activity (or whose last look failed) is
+    /// on screen already, so its new look is a background one. Any other is waited for,
+    /// and goes first.
     fn queue(&self, repo: &RepoRecord, rows: &[WorktreeRecord], settings: &Settings) {
+        let background: Vec<bool> = {
+            let glances = lock(&self.glances);
+            let failed = lock(&self.failed);
+            rows.iter()
+                .map(|w| {
+                    failed.contains_key(&w.path)
+                        || glances
+                            .get(&w.path)
+                            .is_some_and(|g| g.last_activity == w.last_activity)
+                })
+                .collect()
+        };
         let mut looks = lock(&self.looks);
         let q = looks.repos.entry(repo.id.as_str().to_owned()).or_default();
-        for w in rows {
+        for (w, background) in rows.iter().zip(background) {
             if q.queued.insert(w.path.clone()) {
                 #[cfg(test)]
                 {
@@ -955,7 +1022,12 @@ impl Looker {
                     repo: repo.clone(),
                     w: w.clone(),
                     settings: settings.clone(),
+                    background,
                 });
+            }
+            if !background {
+                q.wanted.insert(w.path.clone());
+                q.urgent.store(true, Ordering::Relaxed);
             }
         }
         if q.running || q.pending.is_empty() {
@@ -970,6 +1042,7 @@ impl Looker {
             q.running = false;
             q.pending.clear();
             q.queued.clear();
+            q.wanted.clear();
         }
     }
 
@@ -1072,39 +1145,69 @@ impl Looker {
 impl LookWorker {
     fn run(self) {
         let _alive = Alive(Arc::clone(&self.looks), self.repo.clone());
+        // The process table is shared by the looks of this run, for a bounded time.
+        let processes = Arc::new(IdleBatch::default());
         loop {
-            // Bound the snapshot's lifetime even when new jobs keep arriving.
-            // Paths stay in queued until finish, including while in this batch.
-            let jobs = {
+            // Looks somebody waits for go first. Paths stay in queued until finish.
+            let (job, urgent) = {
                 let mut looks = lock(&self.looks);
                 let q = looks.repos.entry(self.repo.clone()).or_default();
                 if q.pending.is_empty() {
                     q.running = false;
                     return;
                 }
-                std::mem::take(&mut q.pending)
+                let waited = |j: &LookJob| !j.background || q.wanted.contains(&j.w.path);
+                let next = q.pending.iter().position(waited).unwrap_or(0);
+                let mut job = q.pending.remove(next);
+                if q.wanted.remove(&job.w.path) {
+                    job.background = false;
+                }
+                let waited = |j: &LookJob| !j.background || q.wanted.contains(&j.w.path);
+                q.urgent
+                    .store(q.pending.iter().any(waited), Ordering::Relaxed);
+                (job, Arc::clone(&q.urgent))
             };
-            #[cfg(test)]
-            {
-                lock(&self.looks).batches += 1;
-            }
+            let _turn = if job.background {
+                let waited_for = || urgent.load(Ordering::Relaxed);
+                match self.lane.enter(waited_for, LANE_WAIT) {
+                    Entry::Turn(turn) => Some(turn),
+                    Entry::Stuck => None,
+                    Entry::Wanted => {
+                        lock(&self.looks)
+                            .repos
+                            .entry(self.repo.clone())
+                            .or_default()
+                            .pending
+                            .insert(0, job);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let mut env = self.env.clone();
             env.idle.get_or_insert_with(|| {
-                let batch = IdleBatch::default();
-                Arc::new(move |path, settle, policy| batch.check(path, settle, policy))
+                let pause: Box<dyn Fn() + Send + Sync> = if job.background {
+                    let (own, path) = (Arc::clone(&self.own), job.w.path.clone());
+                    Box::new(pacer(move || {
+                        urgent.load(Ordering::Relaxed) || own.wanted(&path)
+                    }))
+                } else {
+                    Box::new(|| {})
+                };
+                let look = IdleLook::new(Arc::clone(&processes), pause);
+                Arc::new(move |path, settle, policy| look.check(path, settle, policy))
             });
-            for job in jobs {
-                let after = take_look(
-                    &env,
-                    &self.own,
-                    &job.repo,
-                    &job.w,
-                    &job.settings,
-                    now_secs(),
-                    Depth::Glance,
-                );
-                self.finish(&job, after);
-            }
+            let after = take_look(
+                &env,
+                &self.own,
+                &job.repo,
+                &job.w,
+                &job.settings,
+                now_secs(),
+                Depth::Glance,
+            );
+            self.finish(&job, after);
         }
     }
 
@@ -1142,6 +1245,7 @@ impl LookWorker {
         };
         if let Some(q) = lock(&self.looks).repos.get_mut(&self.repo) {
             q.queued.remove(&job.w.path);
+            q.wanted.remove(&job.w.path);
         }
         let (counter, wake) = &*self.settled;
         *lock(counter) += 1;
@@ -1179,6 +1283,7 @@ impl Drop for Alive {
                 q.running = false;
                 q.pending.clear();
                 q.queued.clear();
+                q.wanted.clear();
             }
         }
     }
@@ -1392,6 +1497,7 @@ impl Server {
             return None;
         }
         let Look::Cached { wait_until } = how else {
+            let _preview = self.removal.own.preview();
             let glance = take_look(
                 &self.removal.env,
                 &self.removal.own,
@@ -1497,15 +1603,26 @@ impl Server {
         self.removal.own.waiting()
     }
 
+    /// Looks queued and not yet taken by a worker (tests).
+    #[cfg(test)]
+    pub(super) fn looks_pending(&self) -> usize {
+        lock(&self.removal.looks)
+            .repos
+            .values()
+            .map(|q| q.pending.len())
+            .sum()
+    }
+
+    /// The lane background refreshes take turns in. For tests.
+    #[cfg(test)]
+    pub(super) fn look_lane(&self) -> Arc<Lane> {
+        Arc::clone(&self.removal.lane)
+    }
+
     /// How many background looks have finished, whatever their outcome. For tests.
     #[cfg(test)]
     pub(super) fn looks_finished(&self) -> u64 {
         *lock(&self.removal.settled.0)
-    }
-
-    #[cfg(test)]
-    pub(super) fn look_batches(&self) -> usize {
-        lock(&self.removal.looks).batches
     }
 
     /// Looks ever queued, by any caller (tests).
@@ -1553,6 +1670,7 @@ impl Server {
             served: Arc::clone(&self.removal.served),
             looks: Arc::clone(&self.removal.looks),
             own: Arc::clone(&self.removal.own),
+            lane: Arc::clone(&self.removal.lane),
             settled: Arc::clone(&self.removal.settled),
             hub: Arc::clone(&self.hub),
             refresh: self.removal.refresh,
@@ -2001,6 +2119,7 @@ impl Server {
 
     pub(super) fn cleanup_candidates(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
         unknown_keys(call.params, &["repo_id", "groups"], "")?;
+        let _preview = self.removal.own.preview();
         let only = match call.params.get("repo_id") {
             None => None,
             Some(Value::String(s)) if id_with_prefix(s, "repo_") => Some(s.clone()),
@@ -2410,5 +2529,24 @@ mod own_looks_tests {
         );
         drop(look);
         assert!(own.hold(&[p], Duration::ZERO).drained);
+    }
+}
+
+#[cfg(test)]
+mod own_look_tests {
+    use super::*;
+
+    #[test]
+    fn a_removal_or_a_preview_hurries_a_look() {
+        let own = Arc::new(OwnLooks::default());
+        let (a, b) = (Path::new("/a"), Path::new("/b"));
+        assert!(!own.wanted(a));
+        let hold = own.hold(&[a.to_path_buf()], Duration::ZERO);
+        assert!(own.wanted(a) && !own.wanted(b));
+        drop(hold);
+        let preview = own.preview();
+        assert!(own.wanted(a) && own.wanted(b));
+        drop(preview);
+        assert!(!own.wanted(a));
     }
 }

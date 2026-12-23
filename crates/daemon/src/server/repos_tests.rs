@@ -1023,7 +1023,7 @@ fn a_look_that_fails_drops_the_old_look_and_says_so() {
             .unwrap();
         let repo = reg.repo(&w.repo).unwrap().unwrap();
         let settings = Server::removal_settings(&reg, &repo).unwrap();
-        removal::LookJob { repo, w, settings }
+        removal::LookJob::awaited(repo, w, settings)
     };
     server.look_worker(&job.repo.id).finish(&job, None);
     let after = row(&server);

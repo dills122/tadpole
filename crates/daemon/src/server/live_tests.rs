@@ -721,6 +721,112 @@ fn next_look_change(rx: &std::sync::mpsc::Receiver<String>, wid: &str, field: &s
     }
 }
 
+/// The timer refresh of two repositories walks one worktree at a time: their looks came of
+/// age together, and two walks at once are twice the burst.
+#[test]
+fn background_refreshes_of_two_repositories_do_not_run_together() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tadpole_core::clone::idle::Idle;
+    let sb = Sandbox::new();
+    let (one, two) = (sb.repo("one"), sb.repo("two"));
+    let armed = Arc::new(AtomicBool::new(false));
+    let running = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let (a, r, m) = (armed.clone(), running.clone(), most.clone());
+    let server = sb
+        .server_with_idle(Arc::new(move |_, _, _| {
+            if a.load(Ordering::SeqCst) {
+                m.fetch_max(r.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(100));
+                r.fetch_sub(1, Ordering::SeqCst);
+            }
+            Idle::Yes
+        }))
+        .with_look_refresh(Duration::ZERO);
+    server.start_live(manual(), sb.scrubbed_git());
+    let ids = [enroll(&server, &one), enroll(&server, &two)];
+    server.reconcile_now();
+    for id in &ids {
+        ok(&server, "worktrees.list", json!({"repo_id": id}));
+    }
+    let _listening = subscribe(&server, json!(["worktrees"]));
+
+    armed.store(true, Ordering::SeqCst);
+    let done = server.looks_finished();
+    server.reconcile_now();
+    server.wait_for_looks_finished(done + 2);
+    assert_eq!(
+        most.load(Ordering::SeqCst),
+        1,
+        "two repositories walked at once"
+    );
+}
+
+/// A refresh waiting for its turn lets a look somebody waits for go first, without a turn.
+#[test]
+fn a_first_look_does_not_wait_behind_a_refresh_waiting_its_turn() {
+    use super::look_pace::Entry;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = refreshing_server(&sb, Duration::ZERO);
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    ok(&server, "worktrees.list", json!({"repo_id": id}));
+    let _listening = subscribe(&server, json!(["worktrees"]));
+    let lane = server.look_lane();
+    let Entry::Turn(turn) = lane.enter(|| false, Duration::ZERO) else {
+        panic!("the lane was not free");
+    };
+
+    let new = sb.linked(&main, "wts/new", "new");
+    let done = server.looks_finished();
+    server.reconcile_now();
+    let row = row_for(&server, &id, &new).unwrap();
+    assert_eq!(row["local_changes"]["state"], "clean", "{row}");
+    server.wait_for_looks_finished(done + 1);
+    assert_eq!(
+        server.looks_finished(),
+        done + 1,
+        "the refresh did not wait for its turn"
+    );
+    drop(turn);
+    server.wait_for_looks_finished(done + 2);
+}
+
+/// A row whose recorded activity moves while its refresh waits for a turn is waited for
+/// from then on: nothing on screen fits it any more.
+#[test]
+fn a_refresh_that_becomes_waited_for_stops_waiting_for_its_turn() {
+    use super::look_pace::{Entry, LANE_WAIT};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = refreshing_server(&sb, Duration::ZERO);
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let row = row_for(&server, &id, &main).unwrap();
+    let wid = crate::registry::WorktreeId::new(row["id"].as_str().unwrap());
+    let _listening = subscribe(&server, json!(["worktrees"]));
+    let lane = server.look_lane();
+    let Entry::Turn(_turn) = lane.enter(|| false, Duration::ZERO) else {
+        panic!("the lane was not free");
+    };
+    let done = server.looks_finished();
+    server.reconcile_now();
+    while server.looks_pending() > 0 {
+        std::thread::yield_now();
+    }
+
+    let started = std::time::Instant::now();
+    server
+        .registry()
+        .set_last_activity(&wid, Some(123))
+        .unwrap();
+    row_for(&server, &id, &main).unwrap();
+    server.wait_for_looks_finished(done + 1);
+    assert!(started.elapsed() < LANE_WAIT, "it waited for the lane");
+}
+
 /// An uncommitted edit changes no path, HEAD or presence, so no pass announces it. Once
 /// the shown look is old enough, the pass after it looks again and the open screen hears.
 #[test]
@@ -871,7 +977,7 @@ fn a_shown_worktree_whose_look_failed_is_looked_at_again_by_the_next_pass() {
             .unwrap();
         let repo = reg.repo(&w.repo).unwrap().unwrap();
         let settings = Server::removal_settings(&reg, &repo).unwrap();
-        super::removal::LookJob { repo, w, settings }
+        super::removal::LookJob::awaited(repo, w, settings)
     };
     server.look_worker(&job.repo.id).finish(&job, None);
     next_look_change(&rx, &wid, "local_changes"); // the failure itself

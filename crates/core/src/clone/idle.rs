@@ -63,8 +63,8 @@ use std::mem::{size_of, zeroed};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Whether a worktree is idle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,12 +161,20 @@ pub fn is_idle_with_policy(worktree: &Path, settle: Duration, policy: IdlePolicy
     is_idle_with(worktree, settle, &LibprocSource, SystemTime::now(), policy)
 }
 
+/// How old a batch's process table may get before it is captured again. A paced batch of
+/// looks can take far longer than this, and must not answer from a table that old.
+const SNAPSHOT_MAX_AGE: Duration = Duration::from_secs(2);
+
+/// How many entries a walk examines between two calls of its `pause` (see [`IdleLook`]).
+const PAUSE_EVERY: usize = 64;
+
 /// One finite batch of background previews. The first check that gets past the
-/// settle window captures the process table. Later checks still walk their own
-/// worktree and apply their own policy. Never reuse this for a removal decision.
+/// settle window captures the process table, and later checks share it for at most
+/// [`SNAPSHOT_MAX_AGE`]. Each check still walks its own worktree and applies its own
+/// policy. Never reuse this for a removal decision.
 #[derive(Default)]
 pub struct IdleBatch {
-    snapshot: OnceLock<ProcessSnapshot>,
+    snapshot: Mutex<Option<(Instant, Arc<ProcessSnapshot>)>>,
 }
 
 impl IdleBatch {
@@ -181,10 +189,87 @@ impl IdleBatch {
         policy: IdlePolicy,
         source: &dyn ProcessSource,
     ) -> Idle {
-        assess(worktree, settle, SystemTime::now(), policy, || {
-            self.snapshot
-                .get_or_init(|| ProcessSnapshot::capture(source))
-        })
+        let walked = walk(worktree, settle, SystemTime::now(), &|| {});
+        self.judge(&walked, policy, source)
+    }
+
+    fn judge(
+        &self,
+        walked: &Result<Walked, Idle>,
+        policy: IdlePolicy,
+        source: &dyn ProcessSource,
+    ) -> Idle {
+        match walked {
+            Ok(walked) => judge(
+                walked,
+                policy,
+                self.processes(source, Instant::now()).as_ref(),
+            ),
+            Err(answer) => *answer,
+        }
+    }
+
+    fn processes(&self, source: &dyn ProcessSource, now: Instant) -> Arc<ProcessSnapshot> {
+        let mut held = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((taken, snapshot)) = held.as_ref() {
+            if now.saturating_duration_since(*taken) <= SNAPSHOT_MAX_AGE {
+                return Arc::clone(snapshot);
+            }
+        }
+        let snapshot = Arc::new(ProcessSnapshot::capture(source));
+        *held = Some((now, Arc::clone(&snapshot)));
+        snapshot
+    }
+}
+
+/// A completed walk, kept for the other questions of the same look.
+struct Kept {
+    worktree: PathBuf,
+    settle: Duration,
+    walked: Result<Walked, Idle>,
+}
+
+/// The idle checks of **one** background preview of one worktree. A preview may ask twice
+/// (strict, then lenient); the tree is walked for the first question only, and both are
+/// judged against that walk. `pause` is called every [`PAUSE_EVERY`] entries of the walk,
+/// so a background caller can spread it out. Make a new one for every preview, and never
+/// use it for a removal decision.
+pub struct IdleLook {
+    batch: Arc<IdleBatch>,
+    pause: Box<dyn Fn() + Send + Sync>,
+    kept: Mutex<Option<Kept>>,
+}
+
+impl IdleLook {
+    pub fn new(batch: Arc<IdleBatch>, pause: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            batch,
+            pause: Box::new(pause),
+            kept: Mutex::new(None),
+        }
+    }
+
+    pub fn check(&self, worktree: &Path, settle: Duration, policy: IdlePolicy) -> Idle {
+        self.check_with(worktree, settle, policy, &LibprocSource)
+    }
+
+    fn check_with(
+        &self,
+        worktree: &Path,
+        settle: Duration,
+        policy: IdlePolicy,
+        source: &dyn ProcessSource,
+    ) -> Idle {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = match &mut *kept {
+            Some(k) if k.worktree == worktree && k.settle == settle => k,
+            other => other.insert(Kept {
+                worktree: worktree.to_path_buf(),
+                settle,
+                walked: walk(worktree, settle, SystemTime::now(), &*self.pause),
+            }),
+        };
+        self.batch.judge(&kept.walked, policy, source)
     }
 }
 
@@ -299,42 +384,55 @@ fn is_idle_with(
     now: SystemTime,
     policy: IdlePolicy,
 ) -> Idle {
-    assess(worktree, settle, now, policy, || procs)
+    match walk(worktree, settle, now, &|| {}) {
+        Ok(walked) => judge(&walked, policy, procs),
+        Err(answer) => answer,
+    }
 }
 
-fn assess<'a>(
+/// What a walk of a worktree found, when the answer still depends on the processes.
+struct Walked {
+    root: PathBuf,
+    dev: u64,
+    ino: u64,
+    incomplete: Option<UnknownReason>,
+}
+
+/// The filesystem half of the check. `Err` is an answer no process can change.
+fn walk(
     worktree: &Path,
     settle: Duration,
     now: SystemTime,
-    policy: IdlePolicy,
-    processes: impl FnOnce() -> &'a dyn ProcessSource,
-) -> Idle {
-    let root = match fs::canonicalize(worktree) {
-        Ok(r) => r,
-        Err(e) => return Idle::Unknown(reason_of(&e)),
-    };
-    let root_meta = match fs::metadata(&root) {
-        Ok(m) => m,
-        Err(e) => return Idle::Unknown(reason_of(&e)),
-    };
+    pause: &dyn Fn(),
+) -> Result<Walked, Idle> {
+    let root = fs::canonicalize(worktree).map_err(|e| Idle::Unknown(reason_of(&e)))?;
+    let root_meta = fs::metadata(&root).map_err(|e| Idle::Unknown(reason_of(&e)))?;
     if !root_meta.is_dir() {
-        return Idle::Unknown(UnknownReason::Other);
+        return Err(Idle::Unknown(UnknownReason::Other));
     }
+    let incomplete = match scan_changes(&root, &root_meta, settle, now, pause) {
+        Scan::Busy => return Err(Idle::No(Busy::RecentChange)),
+        Scan::Incomplete(r) => Some(r),
+        Scan::Clear => None,
+    };
+    Ok(Walked {
+        dev: root_meta.dev(),
+        ino: root_meta.ino(),
+        root,
+        incomplete,
+    })
+}
 
-    let mut incomplete: Option<UnknownReason> = None;
-    match scan_changes(&root, &root_meta, settle, now) {
-        Scan::Busy => return Idle::No(Busy::RecentChange),
-        Scan::Incomplete(r) => note(&mut incomplete, r),
-        Scan::Clear => {}
-    }
-
+/// The process half of the check, for a tree already walked.
+fn judge(walked: &Walked, policy: IdlePolicy, procs: &dyn ProcessSource) -> Idle {
+    let mut incomplete = walked.incomplete;
     let mut matcher = Matcher {
-        root: &root,
-        root_dev: root_meta.dev() as u32,
-        root_id: (root_meta.dev(), root_meta.ino()),
+        root: &walked.root,
+        root_dev: walked.dev as u32,
+        root_id: (walked.dev, walked.ino),
         cache: HashMap::new(),
     };
-    match scan_processes(processes(), &mut matcher, policy) {
+    match scan_processes(procs, &mut matcher, policy) {
         Ok(Some(busy)) => return Idle::No(busy),
         Ok(None) => {}
         Err(r) => note(&mut incomplete, r),
@@ -369,12 +467,19 @@ enum Scan {
 
 /// Walks the worktree without following symlinks, looking for a recent mtime or ctime.
 /// An entry that vanishes mid-walk is itself a change.
-fn scan_changes(root: &Path, root_meta: &fs::Metadata, settle: Duration, now: SystemTime) -> Scan {
+fn scan_changes(
+    root: &Path,
+    root_meta: &fs::Metadata,
+    settle: Duration,
+    now: SystemTime,
+    pause: &dyn Fn(),
+) -> Scan {
     if recent(root_meta, settle, now) {
         return Scan::Busy;
     }
     let mut incomplete: Option<UnknownReason> = None;
     let mut stack = vec![root.to_path_buf()];
+    let mut seen = 0usize;
     while let Some(dir) = stack.pop() {
         let entries = match fs::read_dir(&dir) {
             Ok(e) => e,
@@ -385,6 +490,10 @@ fn scan_changes(root: &Path, root_meta: &fs::Metadata, settle: Duration, now: Sy
             }
         };
         for entry in entries {
+            seen += 1;
+            if seen.is_multiple_of(PAUSE_EVERY) {
+                pause();
+            }
             let entry = match entry {
                 Ok(e) => e,
                 Err(e) => {
@@ -1364,6 +1473,54 @@ mod tests {
             IdleBatch::default().check_with(&a, OLD, IdlePolicy::Strict, &f),
             Idle::Yes
         );
+        assert_eq!(f.lists.get(), 2);
+    }
+
+    #[test]
+    fn one_look_walks_once_for_both_policies() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (_tmp, wt, _file) = worktree();
+        for i in 0..3 * PAUSE_EVERY {
+            fs::write(wt.join(format!("f{i}")), "x").unwrap();
+        }
+        let f = table(vec![(2, proc_denied(), Ok(uid(0)))]);
+        let pauses = Arc::new(AtomicUsize::new(0));
+        let look = |pauses: &Arc<AtomicUsize>| {
+            let pauses = Arc::clone(pauses);
+            IdleLook::new(Arc::default(), move || {
+                pauses.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let first = look(&pauses);
+        assert_eq!(
+            first.check_with(&wt, OLD, IdlePolicy::Strict, &f),
+            Idle::Unknown(UnknownReason::Permission)
+        );
+        let one_walk = pauses.load(Ordering::SeqCst);
+        assert!(one_walk >= 3, "{one_walk}");
+        assert_eq!(first.check_with(&wt, OLD, LENIENT, &f), Idle::Yes);
+        assert_eq!(pauses.load(Ordering::SeqCst), one_walk, "walked again");
+
+        // Another question (a different settle period) is not answered from that walk,
+        // and neither is the next look.
+        let hour = Duration::from_secs(3600);
+        assert_eq!(
+            first.check_with(&wt, hour, LENIENT, &f),
+            Idle::No(Busy::RecentChange)
+        );
+        assert_eq!(look(&pauses).check_with(&wt, OLD, LENIENT, &f), Idle::Yes);
+        assert_eq!(pauses.load(Ordering::SeqCst), 2 * one_walk);
+    }
+
+    #[test]
+    fn a_batch_captures_the_process_table_again_once_it_is_old() {
+        let f = table(vec![]);
+        let batch = IdleBatch::default();
+        let start = Instant::now();
+        batch.processes(&f, start);
+        batch.processes(&f, start + SNAPSHOT_MAX_AGE);
+        assert_eq!(f.lists.get(), 1);
+        batch.processes(&f, start + SNAPSHOT_MAX_AGE + Duration::from_millis(1));
         assert_eq!(f.lists.get(), 2);
     }
 

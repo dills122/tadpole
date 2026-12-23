@@ -45,6 +45,7 @@ mod attention_tests;
 #[cfg(test)]
 mod legacy_names_tests;
 mod live;
+mod look_pace;
 pub use live::LiveConfig;
 mod removal;
 #[cfg(test)]
