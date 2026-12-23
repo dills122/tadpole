@@ -197,7 +197,7 @@ public struct CleanupPresentation: Equatable, Sendable {
             activity: w.activity, activityIsCurrent: current,
             state: StatusMapping.localChanges(w.localChanges.state),
             why: why(w),
-            reasonsText: w.cleanup.reasons.map { PlainWords.cleanupReason($0, mergeTarget: w.merge.target) }
+            reasonsText: evidence(w).map { PlainWords.cleanupReason($0, mergeTarget: w.merge.target) }
                 .joined(separator: ", "),
             reclaimText: PlainWords.isUnmeasured(s) ? (measuring && s.unmeasurable.files == 0 ? PlainWords.measuringWords : "unknown") : "about \(ByteFormat.string(s.estimatedReclaimableBytes)) (estimate)",
             selectable: c.selectable && !selectionOff,
@@ -212,7 +212,14 @@ public struct CleanupPresentation: Equatable, Sendable {
         return t.hasPrefix("origin/") ? String(t.dropFirst("origin/".count)) : t
     }
 
+    /// The service's reasons the Details line lists. "Idle beyond threshold" needs the service to call the worktree
+    /// idle: an old recorded time with no answered idle check is not evidence of it (issue #940).
+    private static func evidence(_ w: Worktree) -> [CleanupReason] {
+        w.cleanup.reasons.filter { $0 != .idleBeyondThreshold || w.activity.state == .idle }
+    }
+
     /// One line from the facts: whether it is merged, whether it has uncommitted changes, how long it has been idle.
+    /// It says "idle" only when the service does; any other age is history and stays out (issue #940).
     static func why(_ w: Worktree) -> String {
         var parts: [String] = []
         switch w.merge.state {
@@ -228,7 +235,13 @@ public struct CleanupPresentation: Equatable, Sendable {
         if w.cleanup.reasons.contains(.recentlyActive) {
             parts.append("used recently")
         } else if let d = w.activity.inactiveDays {
-            parts.append("idle \(d) day\(d == 1 ? "" : "s")")
+            switch w.activity.state {
+            case .idle: parts.append("idle \(d) day\(d == 1 ? "" : "s")")
+            case .active: parts.append("used recently")
+            // History, not a claim, and `d` counts elapsed days, not calendar ones: the Last active column on the
+            // same row words it by the row's clock, so the sentence adds no second age.
+            case .unknown: break
+            }
         }
         return parts.joined(separator: ", ")
     }

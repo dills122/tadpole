@@ -749,6 +749,157 @@ fn worktrees_list_and_repos_list_never_wait_for_a_slow_look() {
     assert_eq!(slow.calls.load(std::sync::atomic::Ordering::SeqCst), calls);
 }
 
+/// Issue #940: an old recorded time is history, not an idle check. While the first look is
+/// blocked (no idle probe has answered), the row shows `unknown` with the day count kept as
+/// "last used N days ago", and no idle wording or cleanup reason.
+#[test]
+fn an_old_record_with_a_blocked_first_probe_is_unknown_not_idle() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    let (slow, mut env) = slow_idle();
+    env.git_home = Some(sb.root.join("home"));
+    let server = sb
+        .server()
+        .with_removal_env(env)
+        .with_look_wait(std::time::Duration::ZERO);
+    let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    slow.entered
+        .recv_timeout(HANG_GUARD)
+        .expect("a look should have started");
+    let linked_id = {
+        let list = ok(&server, "worktrees.list", json!({"repo_id": id}));
+        list["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["path"] == s(&wt))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let now = repos::now_secs();
+    server
+        .registry()
+        .set_last_activity(
+            &crate::registry::WorktreeId::new(&linked_id),
+            Some(now - 46 * 86_400),
+        )
+        .unwrap();
+
+    for method in ["worktrees.list", "cleanup.candidates"] {
+        let reply = ok(&server, method, json!({"repo_id": id}));
+        let rows = reply
+            .get("worktrees")
+            .or_else(|| reply.get("candidates"))
+            .unwrap_or_else(|| panic!("{method}: {reply}"));
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.get("worktree").unwrap_or(r))
+            .find(|w| w["path"] == s(&wt))
+            .unwrap();
+        assert_eq!(row["activity"]["state"], "unknown", "{method}: {row}");
+        // The time stays as history, never as an idle claim.
+        assert_eq!(row["activity"]["inactive_days"], 46, "{method}");
+        assert_eq!(
+            row["activity"]["last_observed"],
+            repos::rfc3339(now - 46 * 86_400)
+        );
+        assert_eq!(row["cleanup"]["group"], "needs_review", "{method}");
+        let reasons = row["cleanup"]["reasons"].as_array().unwrap();
+        assert!(
+            !reasons.contains(&json!("idle_beyond_threshold")),
+            "{method}: {reasons:?}"
+        );
+    }
+    // Let the blocked look through so the worker ends cleanly.
+    let _ = slow.release.send(());
+}
+
+/// Issue #940: a look whose idle probe could not answer is no evidence either. The old record
+/// gives `unknown` with no idle cleanup reason, on the list, on inspect and on the cleanup list.
+#[test]
+fn an_old_record_with_an_unanswered_idle_check_is_unknown_not_idle() {
+    use tadpole_core::clone::idle::{Idle, UnknownReason};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    let server = sb.server_with_idle(Arc::new(|_, _, _| Idle::Unknown(UnknownReason::Permission)));
+    let (repo, ids) = enroll(&server, &main);
+    let linked_id = ids[&wt].clone();
+    server
+        .registry()
+        .set_last_activity(
+            &crate::registry::WorktreeId::new(&linked_id),
+            Some(repos::now_secs() - 46 * 86_400),
+        )
+        .unwrap();
+
+    let inspected = ok(
+        &server,
+        "worktrees.inspect",
+        json!({"worktree_id": linked_id}),
+    )["worktree"]
+        .clone();
+    let listed = ok(&server, "worktrees.list", json!({"repo_id": repo}))["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == linked_id.as_str())
+        .unwrap()
+        .clone();
+    let candidate =
+        ok(&server, "cleanup.candidates", json!({"repo_id": repo}))["candidates"][0].clone();
+    assert_eq!(candidate["selectable"], false);
+    for row in [&inspected, &listed, &candidate["worktree"]] {
+        assert_eq!(row["activity"]["state"], "unknown", "{row}");
+        assert_eq!(row["cleanup"]["group"], "needs_review", "{row}");
+        let reasons = row["cleanup"]["reasons"].as_array().unwrap();
+        assert!(reasons.contains(&json!("activity_unknown")), "{reasons:?}");
+        assert!(
+            !reasons.contains(&json!("idle_beyond_threshold")),
+            "{reasons:?}"
+        );
+    }
+}
+
+/// Issue #940: with a real idle answer behind it, the same old record is `idle`.
+#[test]
+fn an_old_record_with_an_idle_answer_is_idle() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+    let now = repos::now_secs();
+    let linked_id = ids[&wt].clone();
+    server
+        .registry()
+        .set_last_activity(
+            &crate::registry::WorktreeId::new(&linked_id),
+            Some(now - 46 * 86_400),
+        )
+        .unwrap();
+    let list = ok(&server, "worktrees.list", json!({}));
+    let row = list["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == linked_id.as_str())
+        .unwrap();
+    assert_eq!(row["activity"]["state"], "idle", "{row}");
+    assert_eq!(row["activity"]["inactive_days"], 46);
+    assert!(row["cleanup"]["reasons"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("idle_beyond_threshold")));
+}
+
 #[test]
 fn cleanup_candidates_never_waits_for_a_slow_look() {
     let sb = Sandbox::new();
