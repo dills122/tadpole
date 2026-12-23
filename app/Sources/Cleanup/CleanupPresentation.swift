@@ -218,8 +218,8 @@ public struct CleanupPresentation: Equatable, Sendable {
         w.cleanup.reasons.filter { $0 != .idleBeyondThreshold || w.activity.state == .idle }
     }
 
-    /// One line from the facts: whether it is merged, whether it has uncommitted changes, when it was last used.
-    /// It says "idle" only when the service does; any other age is history (issue #940).
+    /// One line from the facts: whether it is merged, whether it has uncommitted changes, how long it has been idle.
+    /// It says "idle" only when the service does; any other age is history and stays out (issue #940).
     static func why(_ w: Worktree) -> String {
         var parts: [String] = []
         switch w.merge.state {
@@ -238,7 +238,9 @@ public struct CleanupPresentation: Equatable, Sendable {
             switch w.activity.state {
             case .idle: parts.append("idle \(d) day\(d == 1 ? "" : "s")")
             case .active: parts.append("used recently")
-            case .unknown: parts.append(d == 0 ? "last used today" : d == 1 ? "last used yesterday" : "last used \(d) days ago")
+            // History, not a claim, and `d` counts elapsed days, not calendar ones: the Last active column on the
+            // same row words it by the row's clock, so the sentence adds no second age.
+            case .unknown: break
             }
         }
         return parts.joined(separator: ", ")

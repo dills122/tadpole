@@ -206,13 +206,14 @@ final class CleanupTableWordsTests: XCTestCase {
 
     /// The first row with its activity and cleanup reasons replaced.
     private func row(
-        activity state: String, days: Int?, reasons: [String] = ["unavailable"]
+        activity state: String, days: Int?, lastObserved: Date? = nil, reasons: [String] = ["unavailable"]
     ) throws -> CleanupPresentation.Row {
         try rows { r in
             var list = r["candidates"] as! [[String: Any]]
             var w = list[0]["worktree"] as! [String: Any]
             var a = w["activity"] as! [String: Any]
             a["state"] = state
+            if let lastObserved { a["last_observed"] = ISO8601DateFormatter().string(from: lastObserved) }
             if let days { a["inactive_days"] = days } else { a["inactive_days"] = NSNull() }
             w["activity"] = a
             var c = w["cleanup"] as! [String: Any]
@@ -223,14 +224,26 @@ final class CleanupTableWordsTests: XCTestCase {
         }[0]
     }
 
-    /// Issue #940: with no idle check behind it, an old time is history, never "idle".
-    func testUnknownActivityWithADayCountSaysWhenItWasLastUsedNeverIdle() throws {
-        for (days, words) in [(46, "last used 46 days ago"), (1, "last used yesterday"), (0, "last used today")] {
+    /// Issue #940: with no idle check behind it, an old time is history, never "idle". The Last active column says it,
+    /// so the sentence does not word a day count of its own.
+    func testUnknownActivityWithADayCountMakesNoIdleClaim() throws {
+        for days in [46, 1, 0] {
             let r = try row(activity: "unknown", days: days, reasons: ["activity_unknown", "idle_beyond_threshold"])
-            XCTAssertEqual(r.why, "Merged into main, clean, \(words)")
+            XCTAssertEqual(r.why, "Merged into main, clean")
             XCTAssertEqual(r.reasonsText, "activity unknown", "no idle evidence, so no idle reason")
             XCTAssertFalse(r.detailsText.contains("idle"), r.detailsText)
         }
+    }
+
+    /// Monday noon to Wednesday 11:00 is one whole day elapsed but two calendar days: only the row's clock may word it.
+    func testAnOldTimeIsWordedByTheRowsClockNotByTheDayCount() throws {
+        func local(_ day: Int, _ hour: Int) throws -> Date {
+            try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour)))
+        }
+        let seen = try local(7, 12), now = try local(9, 11)
+        let r = try row(activity: "unknown", days: 1, lastObserved: seen, reasons: ["activity_unknown"])
+        XCTAssertEqual(r.lastActive(now: now).text, "2 days ago")
+        XCTAssertEqual(r.why, "Merged into main, clean", "no second, different age beside it")
     }
 
     func testUnknownActivityWithNoDayCountSaysNothingAboutUse() throws {
