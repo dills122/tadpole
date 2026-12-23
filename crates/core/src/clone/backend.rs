@@ -500,13 +500,14 @@ impl CloneBackend {
         // The volume the final path's parent is on, so recovery can tell an
         // unmounted volume (whose mount point may stay behind) from a worktree
         // someone removed (#510). Git creates missing parents, which then sit on
-        // the nearest existing ancestor's volume.
-        let volume = req
+        // the nearest existing ancestor's volume. Named by UUID: a device number
+        // does not survive a remount (#935).
+        let volume_uuid = req
             .worktree_path
             .ancestors()
             .skip(1)
-            .find_map(|a| fs::metadata(a).ok())
-            .map(|m| m.dev());
+            .find(|a| fs::metadata(a).is_ok())
+            .and_then(recovery::volume_uuid);
         // The record names the caller's final path and the operation's own
         // directory, which holds the staging area and, when hidden, the tree.
         write_op_record(
@@ -517,7 +518,7 @@ impl CloneBackend {
             "create",
             &files,
             Anchors {
-                volume,
+                volume_uuid,
                 commit: Some(commit),
             },
         )?;

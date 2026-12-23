@@ -151,6 +151,7 @@ override clone clone::backend::tests::a_finished_worktree_is_unlocked_and_takes_
 override clone clone::backend::tests::a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state
 override clone clone::backend::tests::a_process_killed_between_or_inside_any_step_is_never_reported_complete
 override measure clone::backend::tests::a_really_full_volume_fails_the_append_cleanly
+override measure clone::recovery::tests::a_remounted_volume_is_known_by_its_uuid_not_its_device_number
 override clone clone::backend::tests::a_sibling_created_from_a_worktree_with_collisions_still_equals_plain_git
 override clone clone::backend::tests::a_source_side_clean_filter_is_seen_by_eligibility_and_delegated
 override clone clone::backend::tests::an_early_editor_save_is_never_overwritten

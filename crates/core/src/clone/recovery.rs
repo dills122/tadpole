@@ -31,8 +31,8 @@
 //! | what the disk shows | action |
 //! |---|---|
 //! | nothing registered, nothing on disk, `register` never `Done` | **rolled back**: our scaffolding and the record go; `register` is `Undone` |
-//! | registered or `register Done`, but the tree is gone and its parent exists on the volume the record names | **rolled back**: someone removed it outside the service; Git's registration is left for Git (never pruned here) |
-//! | the same, but the parent is gone, is on another volume (a mount point left by an unmounted volume), or the record names no volume | **left pending**: an offline volume is never a deletion cue |
+//! | registered or `register Done`, but the tree is gone and its parent exists on the volume whose UUID the record names | **rolled back**: someone removed it outside the service; Git's registration is left for Git (never pruned here) |
+//! | the same, but the parent is gone, is on another volume (a mount point left by an unmounted volume), or the record names no UUID (an older build's device number does not count, #935) or none can be read | **left pending**: an offline volume is never a deletion cue |
 //! | a directory at our name or hidden path that Git does not list | **reported** (`Unregistered`); nothing touched |
 //! | a hidden build moved but its links not yet repaired (`git worktree move` cut in half) | `git worktree repair`, then as below |
 //! | registered, tree present, `HEAD` not the commit it was registered at | **reported** (`HeadMoved`, #629): a commit made in the unfinished worktree is never finished over; nothing touched |
@@ -70,7 +70,9 @@
 //! **never settles one and never deletes a kept copy**: the file at the path and
 //! the kept original are both left on disk, and the files are **reported**
 //! (`BothCopies`). A record whose swap directory is empty or absent has nothing
-//! to keep and is closed. Reading the old record is all that remains of the lane.
+//! to keep and is closed, unless the worktree is missing too: such a record names
+//! no volume, so it is **left pending**. Reading the old record is all that
+//! remains of the lane.
 //!
 //! # Limits
 //!
@@ -92,12 +94,11 @@
 //!   adds no new durability claim. [unverified]: no test cuts power.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -635,7 +636,7 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
         // offline, which is never a deletion cue. A folder at the parent's path
         // alone proves nothing: a mount point stays behind when its volume is
         // unmounted (#510). A record that names no volume cannot tell.
-        return if parent_on_recorded_volume(final_path, rec.volume) {
+        return if parent_on_recorded_volume(final_path, rec.volume_uuid) {
             // Git's registration is left for Git, as plain Git leaves it: only
             // the locks this operation set go, so `git worktree prune` can take it.
             for p in [final_path, hidden_tree.as_path()] {
@@ -741,12 +742,56 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
     Ok(Action::Finished)
 }
 
-/// The final path's parent is a directory on the device the record names.
-fn parent_on_recorded_volume(final_path: &Path, volume: Option<u64>) -> bool {
-    let (Some(parent), Some(dev)) = (final_path.parent(), volume) else {
+/// The final path's parent is a directory on the volume the record names. A
+/// record that names none, or a volume whose UUID cannot be read now, is not
+/// proof. The device number is never consulted (#935).
+fn parent_on_recorded_volume(final_path: &Path, recorded: Option<u128>) -> bool {
+    let (Some(parent), Some(id)) = (final_path.parent(), recorded) else {
         return false;
     };
-    fs::metadata(parent).is_ok_and(|m| m.is_dir() && m.dev() == dev)
+    parent.is_dir() && volume_uuid(parent) == Some(id)
+}
+
+/// The UUID of the volume `path` is on (following links), which unlike `st_dev`
+/// stays the same across remounts and reboots. `None` when it cannot be read.
+pub(crate) fn volume_uuid(path: &Path) -> Option<u128> {
+    // Darwin packs the reply: length, returned attribute masks, then the bytes.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Reply {
+        length: u32,
+        returned: [u32; 5],
+        uuid: [u8; 16],
+    }
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut attrs = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_RETURNED_ATTRS,
+        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let mut reply = Reply::default();
+    let size = std::mem::size_of::<Reply>();
+    // SAFETY: `path` is NUL-terminated, `attrs` and `reply` are live, aligned C
+    // structures, and `size` bounds the writable buffer. No pointer escapes.
+    let rc = unsafe {
+        libc::getattrlist(
+            path.as_ptr(),
+            (&raw mut attrs).cast(),
+            (&raw mut reply).cast(),
+            size,
+            0,
+        )
+    };
+    let id = u128::from_be_bytes(reply.uuid);
+    (rc == 0
+        && reply.length as usize == size
+        && reply.returned[1] & libc::ATTR_VOL_UUID != 0
+        && id != 0)
+        .then_some(id)
 }
 
 fn remove_record(common: &Path, op: &OpId) -> Step<()> {
@@ -952,7 +997,9 @@ fn leftover_reshare_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) ->
         // A record that names a path outside the worktree is not one we wrote.
         return Err(Reason::UnreadableRecord.into());
     }
-    if lstat(wt).is_err() && !wt.parent().is_some_and(Path::is_dir) {
+    // A missing worktree may be on a volume that is away: only its identity says
+    // otherwise, and no build recorded one for a re-share (#935).
+    if lstat(wt).is_err() && !parent_on_recorded_volume(wt, rec.volume_uuid) {
         return Err(Stop::Pending(Pending::VolumeOffline));
     }
     let swap = state_dir(rx.env.common).join("swap").join(op.as_str());
@@ -1163,6 +1210,7 @@ mod tests {
     };
     use crate::types::{Coverage, JournalState, PendingReason};
     use std::fs;
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
     use std::sync::Arc;
@@ -2034,9 +2082,13 @@ mod tests {
         else {
             panic!("record unreadable");
         };
-        let here = fs::metadata(ctx.root.join("wts")).unwrap().dev();
-        assert_eq!(rec.volume, Some(here), "creation notes the parent's volume");
-        let rewrite = |volume: Option<u64>| {
+        let here = volume_uuid(&ctx.root.join("wts")).expect("the fixture volume has a UUID");
+        assert_eq!(
+            rec.volume_uuid,
+            Some(here),
+            "creation notes the parent's volume"
+        );
+        let rewrite = |volume_uuid: Option<u128>| {
             let files: Vec<&Path> = rec.files.iter().map(PathBuf::as_path).collect();
             write_op_record(
                 &common,
@@ -2046,7 +2098,7 @@ mod tests {
                 &rec.kind,
                 &files,
                 Anchors {
-                    volume,
+                    volume_uuid,
                     commit: rec.commit.as_ref(),
                 },
             )
@@ -2055,9 +2107,9 @@ mod tests {
         let path = ctx.wt("killed");
         let away = ctx.root.join("killed-away");
         fs::rename(&path, &away).unwrap();
-        // Another device, and a record that never noted one (an older build):
+        // Another volume, and a record that never noted one (an older build):
         // neither can tell the volume is online.
-        for volume in [Some(here.wrapping_add(1)), None] {
+        for volume in [Some(here ^ 1), None] {
             rewrite(volume);
             for _ in 0..2 {
                 let r = b.recover_repo(&ctx.repo_id()).unwrap();
@@ -2087,6 +2139,197 @@ mod tests {
             Coverage::Managed
         );
         no_scaffolding(&ctx);
+    }
+
+    /// Rewrites the volume fields of `op`'s record as raw bytes, so a test can
+    /// write what any build, old or new, could have left (#935).
+    fn set_volume_fields(ctx: &Fx, op: &OpId, fields: &[(&str, String)]) {
+        let path = state_dir(&ctx.common_dir()).join("ops").join(op.as_str());
+        let bytes = fs::read(&path).unwrap();
+        let parts: Vec<&[u8]> = bytes
+            .strip_suffix(&[0])
+            .unwrap()
+            .split(|b| *b == 0)
+            .collect();
+        let mut out = Vec::new();
+        let kept = parts
+            .chunks(2)
+            .filter(|p| p[0] != b"volume" && p[0] != b"volume_uuid")
+            .map(|p| (p[0], p[1]));
+        let added = fields.iter().map(|(k, v)| (k.as_bytes(), v.as_bytes()));
+        for (k, v) in kept.chain(added) {
+            out.extend_from_slice(k);
+            out.push(0);
+            out.extend_from_slice(v);
+            out.push(0);
+        }
+        fs::write(path, out).unwrap();
+    }
+
+    /// Git's `locked` file and the operation's index guard are both in place.
+    fn guards(ctx: &Fx, name: &str) -> (bool, bool) {
+        let admin = ctx.common_dir().join("worktrees").join(name);
+        (
+            admin.join("locked").exists(),
+            admin.join("index.lock").exists(),
+        )
+    }
+
+    fn left_offline(op: &OpId) -> Vec<Handled> {
+        vec![Handled {
+            op_id: op.clone(),
+            action: Action::LeftPending(Pending::VolumeOffline),
+        }]
+    }
+
+    #[test]
+    fn a_legacy_record_is_never_a_deletion_cue_even_when_its_device_number_matches() {
+        // #935: macOS gives a device number to whatever mounts next, so a match
+        // proves nothing. A record from an older build names only that number.
+        let fx = Fx::new("s8-legacy-dev");
+        let ctx = Fx::reopen(&fx.root);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let here = fs::metadata(ctx.root.join("wts")).unwrap().dev();
+        set_volume_fields(&ctx, &op, &[("volume", here.to_string())]);
+        fs::remove_dir_all(ctx.wt("killed")).unwrap();
+        let before = (ctx.records(), ctx.journal_lines(), guards(&ctx, "killed"));
+        assert_eq!(before.2, (true, true), "fixture holds both guards");
+        let staging = fs::read_dir(ctx.root.join("wts")).unwrap().count();
+        for _ in 0..2 {
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
+            assert_eq!(r.handled, left_offline(&op));
+        }
+        assert_eq!(
+            (ctx.records(), ctx.journal_lines(), guards(&ctx, "killed")),
+            before
+        );
+        assert_eq!(
+            fs::read_dir(ctx.root.join("wts")).unwrap().count(),
+            staging,
+            "scaffolding kept"
+        );
+    }
+
+    /// A disposable disk image attached at `mount`; detached on drop.
+    struct Image {
+        file: PathBuf,
+        mount: PathBuf,
+        attached: bool,
+    }
+
+    impl Image {
+        fn create(dir: &Path, name: &str, mount: &Path) -> Image {
+            let file = dir.join(format!("{name}.sparseimage"));
+            fs::create_dir_all(mount).unwrap();
+            tadpole_conformance::physical::create_and_attach_image(&file, mount, 32, name)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            Image {
+                file,
+                mount: mount.to_path_buf(),
+                attached: true,
+            }
+        }
+
+        fn attach(&mut self, mount: &Path) {
+            fs::create_dir_all(mount).unwrap();
+            tadpole_conformance::physical::attach_image(&self.file, mount).unwrap();
+            self.mount = mount.to_path_buf();
+            self.attached = true;
+        }
+
+        fn detach(&mut self) {
+            tadpole_conformance::physical::detach_and_confirm(&self.mount, &self.file).unwrap();
+            self.attached = false;
+        }
+    }
+
+    impl Drop for Image {
+        fn drop(&mut self) {
+            if self.attached {
+                let _ = tadpole_conformance::physical::detach_mount(&self.mount);
+            }
+        }
+    }
+
+    #[test]
+    fn a_remounted_volume_is_known_by_its_uuid_not_its_device_number() {
+        // #935, on two disposable images. The repository stays on the temp
+        // volume; the worktrees' parent is the mount point, which stays behind
+        // as an empty folder when the image is detached (#510).
+        let fx = Fx::new("s8-remount");
+        let ctx = Fx::reopen(&fx.root);
+        let images = tempfile::tempdir().unwrap();
+        let wts = ctx.root.join("wts");
+        let parking = ctx.root.join("parking");
+        let mut mine = Image::create(images.path(), "tp935mine", &wts);
+        let source = ctx.wt("source").to_string_lossy().into_owned();
+        ctx.g(
+            &ctx.main,
+            &["worktree", "add", "--detach", "-q", &source, "HEAD"],
+        );
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let dev = |p: &Path| fs::metadata(p).unwrap().dev();
+        let first = dev(&wts);
+        // Someone removed the unfinished tree, then the disk went away.
+        fs::remove_dir_all(ctx.wt("killed")).unwrap();
+        mine.detach();
+        let before = (ctx.records(), ctx.journal_lines(), guards(&ctx, "killed"));
+
+        // Another disk takes the mount point, and with it (usually) the number.
+        let mut other = Image::create(images.path(), "tp935other", &wts);
+        eprintln!(
+            "device: mine {first}, other at the same mount {}",
+            dev(&wts)
+        );
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
+        assert_eq!(r.handled, left_offline(&op), "another disk");
+        assert_eq!(
+            (ctx.records(), ctx.journal_lines(), guards(&ctx, "killed")),
+            before
+        );
+        other.detach();
+
+        // Mine comes back while the other holds a device number.
+        other.attach(&parking);
+        mine.attach(&wts);
+        eprintln!("device: mine {first} before, {} after", dev(&wts));
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
+        assert_eq!(r.report.rolled_back, vec![op], "{r:?}");
+        assert!(ctx.records().is_empty());
+        assert_eq!(guards(&ctx, "killed"), (false, false));
+        assert!(
+            ctx.common_dir().join("worktrees/killed").is_dir(),
+            "registration left for Git"
+        );
+        assert!(ctx.wt("source").join(A).is_file(), "other work untouched");
+    }
+
+    #[test]
+    fn a_changed_device_number_does_not_hide_a_removed_tree_on_the_recorded_volume() {
+        // #935: what a remount looks like to a record that names both.
+        let fx = Fx::new("s8-renumbered");
+        let ctx = Fx::reopen(&fx.root);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let wts = ctx.root.join("wts");
+        let other = fs::metadata(&wts).unwrap().dev().wrapping_add(1);
+        let id = format!("{:032x}", volume_uuid(&wts).unwrap());
+        set_volume_fields(
+            &ctx,
+            &op,
+            &[("volume", other.to_string()), ("volume_uuid", id)],
+        );
+        fs::remove_dir_all(ctx.wt("killed")).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
+        assert_eq!(r.report.rolled_back, vec![op], "{r:?}");
+        assert!(ctx.records().is_empty());
+        assert_eq!(guards(&ctx, "killed"), (false, false));
+        assert!(ctx.common_dir().join("worktrees/killed").is_dir());
     }
 
     #[test]
@@ -3141,6 +3384,32 @@ mod tests {
             before,
             "nothing was settled and nothing was written"
         );
+    }
+
+    #[test]
+    fn a_leftover_reshare_with_no_volume_identity_keeps_its_record_when_the_tree_is_gone() {
+        // #935: a parent folder alone does not prove the volume is the same one.
+        let s = batch("s8-reshare-mountpoint");
+        let common = s.ctx.common_dir();
+        crate::clone::journal::ensure_state_dirs(&common).unwrap();
+        let op = OpId::new(format!("{:x}-9-3", std::process::id()));
+        let gone = s.ctx.root.join("wts/never-there");
+        assert!(gone.parent().unwrap().is_dir());
+        write_op_record(
+            &common,
+            &op,
+            &gone,
+            &gone,
+            "reshare",
+            &[],
+            Anchors::default(),
+        )
+        .unwrap();
+        let b = s.ctx.backend_with(Publication::InPlace);
+        let before = (s.ctx.journal_lines(), s.ctx.records());
+        let r = b.recover_repo(&s.ctx.repo_id()).unwrap();
+        assert_eq!(r.handled, left_offline(&op));
+        assert_eq!((s.ctx.journal_lines(), s.ctx.records()), before);
     }
 
     #[test]

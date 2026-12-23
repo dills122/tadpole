@@ -271,15 +271,15 @@ pub(crate) fn op_record(common: &Path, op: &OpId) -> PathBuf {
 /// Both `None` in a record that does not need them.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Anchors<'a> {
-    /// Device number of the volume the worktree's parent is on.
-    pub volume: Option<u64>,
+    /// UUID of the volume the worktree's parent is on.
+    pub volume_uuid: Option<u128>,
     /// The commit the worktree is registered at.
     pub commit: Option<&'a CommitId>,
 }
 
 /// `worktree NUL <path> NUL staging NUL <path> NUL kind NUL create|reshare NUL`,
-/// then `volume NUL <decimal device number> NUL` when the caller knows the volume
-/// of the worktree's parent (#510), then any `file NUL <relative path> NUL` pairs
+/// then `volume_uuid NUL <32 hex digits> NUL` when the caller knows the volume
+/// of the worktree's parent (#510, #935), then any `file NUL <relative path> NUL` pairs
 /// a re-share batch adds. Written
 /// to a temporary name, synced and renamed into place, so a reader sees the old
 /// record or the new one and never half of one.
@@ -292,7 +292,10 @@ pub(crate) fn write_op_record(
     files: &[&Path],
     about: Anchors<'_>,
 ) -> Result<(), BackendError> {
-    let Anchors { volume, commit } = about;
+    let Anchors {
+        volume_uuid,
+        commit,
+    } = about;
     let mut bytes = Vec::new();
     let mut put = |k: &str, v: &[u8]| {
         bytes.extend_from_slice(k.as_bytes());
@@ -303,8 +306,8 @@ pub(crate) fn write_op_record(
     put("worktree", wt.as_os_str().as_bytes());
     put("staging", staging.as_os_str().as_bytes());
     put("kind", kind.as_bytes());
-    if let Some(dev) = volume {
-        put("volume", dev.to_string().as_bytes());
+    if let Some(id) = volume_uuid {
+        put("volume_uuid", format!("{id:032x}").as_bytes());
     }
     if let Some(c) = commit {
         put("commit", c.as_str().as_bytes());
@@ -420,10 +423,12 @@ pub(crate) struct OpRecord {
     pub kind: String,
     /// Relative paths of the files the operation works on.
     pub files: Vec<PathBuf>,
-    /// Device number of the volume the worktree's parent was on when the
-    /// operation started (its nearest existing ancestor's, when the parent did
-    /// not exist yet). `None` in a record an older build wrote.
-    pub volume: Option<u64>,
+    /// UUID of the volume the worktree's parent was on when the operation
+    /// started (its nearest existing ancestor's, when the parent did not exist
+    /// yet). `None` when it could not be read, and in a record an older build
+    /// wrote: those name at most a device number, which macOS does not keep
+    /// across a remount and hands to other volumes (#935), so it is dropped.
+    pub volume_uuid: Option<u128>,
     /// The commit a creation registers its worktree at, so recovery can tell
     /// that the worktree's `HEAD` moved since (a commit made in it, #629).
     /// `None` in a record an older build wrote.
@@ -468,7 +473,8 @@ pub(crate) fn parse_op_record(bytes: &[u8]) -> Option<OpRecord> {
     // `key NUL value NUL` pairs, nothing after the last NUL.
     let body = bytes.strip_suffix(&[0])?;
     let mut fields = body.split(|b| *b == 0);
-    let (mut wt, mut staging, mut kind, mut volume, mut commit) = (None, None, None, None, None);
+    let (mut wt, mut staging, mut kind, mut commit) = (None, None, None, None);
+    let (mut device, mut volume_uuid) = (None, None);
     let mut files = Vec::new();
     while let Some(k) = fields.next() {
         let v = fields.next()?;
@@ -477,8 +483,19 @@ pub(crate) fn parse_op_record(bytes: &[u8]) -> Option<OpRecord> {
             b"worktree" if wt.is_none() => wt = Some(p()),
             b"staging" if staging.is_none() => staging = Some(p()),
             b"kind" if kind.is_none() => kind = Some(String::from_utf8(v.to_vec()).ok()?),
-            b"volume" if volume.is_none() => {
-                volume = Some(std::str::from_utf8(v).ok()?.parse::<u64>().ok()?);
+            // An older build's device number: checked for shape, never used.
+            b"volume" if device.is_none() => {
+                device = Some(std::str::from_utf8(v).ok()?.parse::<u64>().ok()?);
+            }
+            b"volume_uuid" if volume_uuid.is_none() => {
+                if v.len() != 32 || !v.iter().all(u8::is_ascii_hexdigit) {
+                    return None;
+                }
+                let id = u128::from_str_radix(std::str::from_utf8(v).ok()?, 16).ok()?;
+                if id == 0 {
+                    return None;
+                }
+                volume_uuid = Some(id);
             }
             b"commit" if commit.is_none() => {
                 let hex = std::str::from_utf8(v).ok()?;
@@ -500,7 +517,7 @@ pub(crate) fn parse_op_record(bytes: &[u8]) -> Option<OpRecord> {
         staging,
         kind,
         files,
-        volume,
+        volume_uuid,
         commit,
     })
 }
@@ -778,8 +795,15 @@ mod tests {
         let ok = record(&[WT, STAGE, KIND, ("volume", b"7"), ("file", b"src/a")]);
         let r = parse_op_record(&ok).expect("the control parses");
         assert_eq!(r.worktree, PathBuf::from("/w/a"));
-        assert_eq!(r.volume, Some(7));
+        assert_eq!(r.volume_uuid, None, "a device number is no identity");
         assert_eq!(r.files, vec![PathBuf::from("src/a")]);
+        let id = "000102030405060708090a0b0c0d0e0f";
+        let r = parse_op_record(&record(&[WT, STAGE, KIND, ("volume_uuid", id.as_bytes())]))
+            .expect("a volume uuid");
+        assert_eq!(
+            r.volume_uuid,
+            Some(0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f)
+        );
         assert!(parse_op_record(&record(&[WT, STAGE, ("kind", b"reshare")])).is_some());
 
         let mut no_final_nul = record(&[WT, STAGE, KIND]);
@@ -810,6 +834,38 @@ mod tests {
             ("no worktree", record(&[STAGE, KIND])),
             ("no staging", record(&[WT, KIND])),
             ("no kind", record(&[WT, STAGE])),
+            (
+                "duplicate volume uuid",
+                record(&[
+                    WT,
+                    STAGE,
+                    KIND,
+                    ("volume_uuid", b"000102030405060708090a0b0c0d0e0f"),
+                    ("volume_uuid", b"000102030405060708090a0b0c0d0e0f"),
+                ]),
+            ),
+            (
+                "short volume uuid",
+                record(&[WT, STAGE, KIND, ("volume_uuid", b"1")]),
+            ),
+            (
+                "signed volume uuid",
+                record(&[
+                    WT,
+                    STAGE,
+                    KIND,
+                    ("volume_uuid", b"+00102030405060708090a0b0c0d0e0f"),
+                ]),
+            ),
+            (
+                "zero volume uuid",
+                record(&[
+                    WT,
+                    STAGE,
+                    KIND,
+                    ("volume_uuid", b"00000000000000000000000000000000"),
+                ]),
+            ),
             (
                 "volume not a number",
                 record(&[WT, STAGE, KIND, ("volume", b"sda")]),
