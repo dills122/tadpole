@@ -138,7 +138,7 @@ use crate::clone::journal::{
 };
 use crate::clone::post_checkout;
 use crate::clone::primitive::{
-    clone_file_walked, BlobExpect, CloneError, CloneOpts, Dir, DirWalk, Oid,
+    clone_batch, verify_threads, BatchError, BlobExpect, CloneOpts, Dir, Oid,
 };
 use crate::clone::probe;
 pub use crate::clone::publish::Publication;
@@ -1834,84 +1834,54 @@ impl Cx<'_> {
         }
         let sizes = self.blob_sizes(wt, clone_set)?;
         let dst = Dir::open(staging).map_err(io)?;
-        let mut dst_walk = DirWalk::new();
-        let mut srcs: Vec<Source> = sources
+        let srcs: Vec<Dir> = sources.iter().filter_map(|s| Dir::open(s).ok()).collect();
+        let wanted: Vec<(&Path, BlobExpect)> = clone_set
             .iter()
-            .filter_map(|s| {
-                Some(Source {
-                    dir: Dir::open(s).ok()?,
-                    walk: DirWalk::new(),
-                })
+            .filter_map(|entry| {
+                let (Some(oid), Some(size)) = (Oid::from_hex(&entry.blob), sizes.get(&entry.blob))
+                else {
+                    return None;
+                };
+                let expect = BlobExpect {
+                    oid,
+                    size: *size,
+                    executable: entry.mode == FileMode::Executable,
+                };
+                Some((entry.path.as_path(), expect))
             })
             .collect();
-        let mut cloned: Vec<PathBuf> = Vec::new();
         let mut withheld: HashSet<PathBuf> = HashSet::new();
         let mut bail = false;
-        'files: for (i, entry) in clone_set.iter().enumerate() {
-            if i % 64 == 0 {
-                self.check()?;
-            }
-            let (Some(oid), Some(size)) = (Oid::from_hex(&entry.blob), sizes.get(&entry.blob))
-            else {
-                continue;
-            };
-            let expect = BlobExpect {
-                oid,
-                size: *size,
-                executable: entry.mode == FileMode::Executable,
-            };
-            for src in &mut srcs {
-                let opts = CloneOpts {
-                    // Directories are made as Git makes them; staging itself
-                    // is private (0700) and is never published.
-                    dir_mode: 0o777,
-                };
-                match clone_file_walked(
-                    &mut src.walk,
-                    &src.dir,
-                    &entry.path,
-                    &mut dst_walk,
-                    &dst,
-                    &expect,
-                    &opts,
-                ) {
-                    Ok(_) => {
-                        cloned.push(entry.path.clone());
-                        continue 'files;
+        let batch = clone_batch(
+            &srcs,
+            &dst,
+            &wanted,
+            // Directories are made as Git makes them; staging itself is
+            // private (0700) and is never published.
+            &CloneOpts { dir_mode: 0o777 },
+            verify_threads(),
+            &mut || self.check(),
+            &mut |path| {
+                // The volume says this name is another spelling of one
+                // already staged. Withhold both: Git writes them in its own
+                // order, as plain Git would.
+                withheld.insert(path.to_path_buf());
+                match colliding_peer(staging, path) {
+                    Some(peer) => {
+                        withheld.insert(peer);
                     }
-                    // This source cannot supply the file: try the next, or let
-                    // Git write it.
-                    Err(
-                        CloneError::SourceMissing
-                        | CloneError::SymlinkRefused
-                        | CloneError::NotRegularFile
-                        | CloneError::ContentMismatch
-                        | CloneError::ModeMismatch
-                        | CloneError::CrossVolume,
-                    ) => {}
-                    Err(CloneError::NoSpace) => return Err(Fail::NoSpace),
-                    Err(CloneError::Collision(_)) => {
-                        // The volume says this name is another spelling of one
-                        // already staged. Withhold both: Git writes them in its
-                        // own order, as plain Git would.
-                        withheld.insert(entry.path.clone());
-                        if let Some(peer) = colliding_peer(staging, &entry.path) {
-                            withheld.insert(peer);
-                        } else {
-                            bail = true;
-                        }
-                        continue 'files;
-                    }
-                    // Anything else is unexpected: publish nothing, let Git
-                    // write the whole tree.
-                    Err(_) => {
-                        bail = true;
-                        continue 'files;
-                    }
+                    None => bail = true,
                 }
-            }
-        }
-        let (files, discard): (Vec<PathBuf>, Vec<PathBuf>) = cloned
+            },
+        )
+        .map_err(|e| match e {
+            BatchError::Stopped(fail) => fail,
+            BatchError::NoSpace => Fail::NoSpace,
+        })?;
+        // Anything unexpected: publish nothing, let Git write the whole tree.
+        let bail = bail || batch.refused;
+        let (files, discard): (Vec<PathBuf>, Vec<PathBuf>) = batch
+            .cloned
             .into_iter()
             .partition(|p| !bail && !p.ancestors().any(|a| withheld.contains(a)));
         let sizes = clone_set
@@ -1921,7 +1891,7 @@ impl Cx<'_> {
         Ok(Staged {
             files,
             discard,
-            created_dirs: dst_walk.created().to_vec(),
+            created_dirs: batch.created,
             sizes,
         })
     }
@@ -2207,12 +2177,6 @@ struct Staged {
     created_dirs: Vec<PathBuf>,
     /// Blob size of every file in the clone set, by path.
     sizes: HashMap<PathBuf, u64>,
-}
-
-/// One clone source with its kept directory walk.
-struct Source {
-    dir: Dir,
-    walk: DirWalk,
 }
 
 struct Located {
