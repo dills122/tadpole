@@ -197,7 +197,7 @@ public struct CleanupPresentation: Equatable, Sendable {
             activity: w.activity, activityIsCurrent: current,
             state: StatusMapping.localChanges(w.localChanges.state),
             why: why(w),
-            reasonsText: w.cleanup.reasons.map { PlainWords.cleanupReason($0, mergeTarget: w.merge.target) }
+            reasonsText: evidence(w).map { PlainWords.cleanupReason($0, mergeTarget: w.merge.target) }
                 .joined(separator: ", "),
             reclaimText: PlainWords.isUnmeasured(s) ? (measuring && s.unmeasurable.files == 0 ? PlainWords.measuringWords : "unknown") : "about \(ByteFormat.string(s.estimatedReclaimableBytes)) (estimate)",
             selectable: c.selectable && !selectionOff,
@@ -212,7 +212,14 @@ public struct CleanupPresentation: Equatable, Sendable {
         return t.hasPrefix("origin/") ? String(t.dropFirst("origin/".count)) : t
     }
 
-    /// One line from the facts: whether it is merged, whether it has uncommitted changes, how long it has been idle.
+    /// The service's reasons the Details line lists. "Idle beyond threshold" needs the service to call the worktree
+    /// idle: an old recorded time with no answered idle check is not evidence of it (issue #940).
+    private static func evidence(_ w: Worktree) -> [CleanupReason] {
+        w.cleanup.reasons.filter { $0 != .idleBeyondThreshold || w.activity.state == .idle }
+    }
+
+    /// One line from the facts: whether it is merged, whether it has uncommitted changes, when it was last used.
+    /// It says "idle" only when the service does; any other age is history (issue #940).
     static func why(_ w: Worktree) -> String {
         var parts: [String] = []
         switch w.merge.state {
@@ -228,7 +235,11 @@ public struct CleanupPresentation: Equatable, Sendable {
         if w.cleanup.reasons.contains(.recentlyActive) {
             parts.append("used recently")
         } else if let d = w.activity.inactiveDays {
-            parts.append("idle \(d) day\(d == 1 ? "" : "s")")
+            switch w.activity.state {
+            case .idle: parts.append("idle \(d) day\(d == 1 ? "" : "s")")
+            case .active: parts.append("used recently")
+            case .unknown: parts.append(d == 0 ? "last used today" : d == 1 ? "last used yesterday" : "last used \(d) days ago")
+            }
         }
         return parts.joined(separator: ", ")
     }

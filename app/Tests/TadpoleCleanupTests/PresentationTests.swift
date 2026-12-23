@@ -204,6 +204,50 @@ final class CleanupTableWordsTests: XCTestCase {
         XCTAssertEqual(try rows()[0].why, "Merged into main, clean, idle 46 days")
     }
 
+    /// The first row with its activity and cleanup reasons replaced.
+    private func row(
+        activity state: String, days: Int?, reasons: [String] = ["unavailable"]
+    ) throws -> CleanupPresentation.Row {
+        try rows { r in
+            var list = r["candidates"] as! [[String: Any]]
+            var w = list[0]["worktree"] as! [String: Any]
+            var a = w["activity"] as! [String: Any]
+            a["state"] = state
+            if let days { a["inactive_days"] = days } else { a["inactive_days"] = NSNull() }
+            w["activity"] = a
+            var c = w["cleanup"] as! [String: Any]
+            c["reasons"] = reasons
+            w["cleanup"] = c
+            list[0]["worktree"] = w
+            r["candidates"] = list
+        }[0]
+    }
+
+    /// Issue #940: with no idle check behind it, an old time is history, never "idle".
+    func testUnknownActivityWithADayCountSaysWhenItWasLastUsedNeverIdle() throws {
+        for (days, words) in [(46, "last used 46 days ago"), (1, "last used yesterday"), (0, "last used today")] {
+            let r = try row(activity: "unknown", days: days, reasons: ["activity_unknown", "idle_beyond_threshold"])
+            XCTAssertEqual(r.why, "Merged into main, clean, \(words)")
+            XCTAssertEqual(r.reasonsText, "activity unknown", "no idle evidence, so no idle reason")
+            XCTAssertFalse(r.detailsText.contains("idle"), r.detailsText)
+        }
+    }
+
+    func testUnknownActivityWithNoDayCountSaysNothingAboutUse() throws {
+        XCTAssertEqual(try row(activity: "unknown", days: nil).why, "Merged into main, clean")
+    }
+
+    /// Recent use shown before any look answered (no `recently_active` reason yet) is not "idle" either.
+    func testActiveWithADayCountIsUsedRecentlyNotIdle() throws {
+        XCTAssertEqual(try row(activity: "active", days: 3).why, "Merged into main, clean, used recently")
+    }
+
+    func testAGenuineIdleRowKeepsItsIdleWordsAndEvidence() throws {
+        let r = try row(activity: "idle", days: 46, reasons: ["idle_beyond_threshold"])
+        XCTAssertEqual(r.why, "Merged into main, clean, idle 46 days")
+        XCTAssertEqual(r.reasonsText, "idle beyond threshold")
+    }
+
     /// Issue #743: a squash or rebase merge leaves the branch "not confirmed", never "not merged". The words match the
     /// inspector's "merge not confirmed against ...".
     func testWhyForARowWhoseMergeIsNotConfirmedAndHasChanges() throws {

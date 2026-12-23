@@ -539,8 +539,12 @@ impl Clock for At {
 
 /// The wire `activity` of a worktree, from the core classifier (item 4.4): the
 /// repository's override, else the app default, else 30 days. The idle detector is not
-/// asked (it walks the directory); only the recorded last-activity time counts, so a
-/// worktree nobody has observed is `unknown`, never idle.
+/// asked (it walks the directory), so this is only a placeholder until a look answers
+/// ([`apply_classification`](super::removal::apply_classification) overwrites it). A
+/// recorded time can say "used within the threshold" (`active`), but never "idle": that
+/// needs the idle check. An old time stays as history (`unknown` with its day count, shown
+/// as "last used N days ago"), and a worktree nobody has observed is `unknown` with no
+/// count (issue #940).
 fn activity_value(
     reg: &Registry,
     repo: &RepoRecord,
@@ -561,7 +565,8 @@ fn activity_value(
         Activity::Active(ActiveReason::WithinThreshold { inactive_days, .. }) => {
             ("active", Some(inactive_days))
         }
-        Activity::Inactive { inactive_days, .. } => ("idle", Some(inactive_days)),
+        // Quiet by the record alone, with no idle check behind it: history, not a claim.
+        Activity::Inactive { inactive_days, .. } => ("unknown", Some(inactive_days)),
         Activity::Active(ActiveReason::InUse(_)) => ("active", None),
         Activity::Unknown(_) => ("unknown", None),
     };
