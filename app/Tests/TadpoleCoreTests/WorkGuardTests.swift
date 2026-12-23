@@ -33,6 +33,58 @@ final class WorkGuardTests: XCTestCase {
         init(busy: Bool, sheet: Bool) { self.busy = busy; self.sheet = sheet }
     }
 
+    /// The updater's side of the delegate contract: a false answer means it relaunches itself, a true answer means the
+    /// gate must invoke the same block later. This stands in for Sparkle without loading Sparkle or an update address.
+    @MainActor final class FakeUpdater {
+        private let gate: RelaunchGate
+        private(set) var relaunches = 0
+
+        init(gate: RelaunchGate) { self.gate = gate }
+
+        func installAndRelaunch() {
+            let proceed: () -> Void = { [weak self] in
+                guard let self else { return }
+                self.relaunches += 1
+            }
+            if !gate.postpone(until: proceed) { proceed() }
+        }
+    }
+
+    /// A wait that records cancellation, so a dropped gate cannot leave its polling operation asleep forever.
+    /// `@unchecked Sendable`: the continuation, cancellation and ended flag are all protected by `lock`.
+    final class CancellationWait: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var cancelled = false
+        private var ended = false
+
+        var isWaiting: Bool { lock.withLock { continuation != nil } }
+        var isEnded: Bool { lock.withLock { ended } }
+
+        func wait() async {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    let resumeNow = lock.withLock { () -> Bool in
+                        if cancelled { return true }
+                        self.continuation = continuation
+                        return false
+                    }
+                    if resumeNow { continuation.resume() }
+                }
+            } onCancel: { cancel() }
+        }
+
+        func cancel() {
+            let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                cancelled = true
+                ended = true
+                defer { self.continuation = nil }
+                return self.continuation
+            }
+            continuation?.resume()
+        }
+    }
+
     /// Yields to the main actor until `condition` holds (a bounded number of times, so a bug fails instead of hanging).
     func settle(_ condition: @escaping @MainActor () -> Bool) async {
         var tries = 0
@@ -170,6 +222,44 @@ final class WorkGuardTests: XCTestCase {
         await settle { second > 0 }
         XCTAssertEqual(first, 0)
         XCTAssertEqual(second, 1)
+    }
+
+    /// A second updater request that finds the app idle relaunches immediately. The replaced request must not stay asleep
+    /// and relaunch a second time when its old poll returns.
+    func testAnIdleSecondUpdaterRequestRelaunchesExactlyOnce() async {
+        var busy = true
+        let (gate, sleeper, _) = makeGate(busy: { busy })
+        let updater = FakeUpdater(gate: gate)
+        updater.installAndRelaunch()
+        await settle { sleeper.isWaiting }
+        XCTAssertEqual(updater.relaunches, 0)
+
+        busy = false
+        updater.installAndRelaunch()
+        XCTAssertEqual(updater.relaunches, 1, "the idle request goes ahead by itself")
+        XCTAssertFalse(gate.isWaiting, "the replaced request is no longer pending")
+
+        sleeper.release()
+        await settle { false }
+        XCTAssertEqual(updater.relaunches, 1, "the old poll cannot release a stale relaunch")
+    }
+
+    /// The gate owns its polling operation. Dropping the gate cancels that operation instead of leaving a continuation and
+    /// its task asleep with nobody that can release them (ADR-3's owner/dispose rule applied to the updater operation).
+    func testDroppedGateCancelsItsRelaunchWait() async {
+        let wait = CancellationWait()
+        defer { wait.cancel() }
+        let guardState = WorkGuard()
+        guardState.isBusy = { true }
+        var gate: RelaunchGate? = RelaunchGate(workGuard: guardState, sleeper: { _ in await wait.wait() })
+        weak var weakGate = gate
+        XCTAssertEqual(gate?.postpone {}, true)
+        // Drop the owner only once the wait is really parked: a poll cancelled before it starts never sleeps at all.
+        await settle { wait.isWaiting }
+        XCTAssertTrue(wait.isWaiting)
+        gate = nil
+        XCTAssertNil(weakGate)
+        XCTAssertTrue(wait.isEnded, "the wait was cancelled when its owner went away")
     }
 
     // MARK: the held-update notice and the quit answer (#546, #547)

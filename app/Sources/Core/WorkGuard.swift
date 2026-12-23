@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 /// The work that must not be cut off, one flag per kind. Reading lists, previews and setup's read-only looks are not on it.
 public struct WorkInFlight: Equatable, Sendable {
@@ -207,6 +208,29 @@ public final class WaitingUpdate {
     }
 }
 
+/// The one poll held by a `RelaunchGate`. The lock makes the handle `Sendable`; its `deinit` ends the wait even when
+/// the gate is dropped without `cancel()`, and replacement cannot leave an older poll running beside the new one.
+private final class RelaunchWait: Sendable {
+    private let task = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+
+    var isWaiting: Bool { task.withLock { $0 != nil } }
+
+    func replace(with newTask: Task<Void, Never>?) {
+        let old = task.withLock { state -> Task<Void, Never>? in
+            let old = state
+            state = newTask
+            return old
+        }
+        old?.cancel()
+    }
+
+    /// The current poll finished normally: forget it without cancelling the task that is still returning.
+    func clear() { task.withLock { $0 = nil } }
+    func cancel() { replace(with: nil) }
+
+    deinit { cancel() }
+}
+
 /// Holds an update's relaunch back while work is running or its outcome is on screen, then lets it go (Sparkle's
 /// "postpone relaunch" hook, with Sparkle itself kept out of this type so a fake can drive it). It polls with an injected
 /// sleeper, so a test needs no clock.
@@ -215,7 +239,7 @@ public final class RelaunchGate {
     private let workGuard: WorkGuard
     private let interval: Duration
     private let sleeper: @Sendable (Duration) async -> Void
-    private var waiting: Task<Void, Never>?
+    private let waiting = RelaunchWait()
     /// The held relaunch. Kept here, on the main actor, so the polling task captures only `self`.
     private var held: (() -> Void)?
 
@@ -233,31 +257,34 @@ public final class RelaunchGate {
     /// first. While it holds, `workGuard.update` is `.heldForWork`, so the app can say an update is waiting.
     public func postpone(until proceed: @escaping () -> Void) -> Bool {
         guard workGuard.holdsRelaunch else {
+            // An idle replacement goes ahead by itself. Its predecessor must not wake later and relaunch again.
+            waiting.cancel()
+            held = nil
             workGuard.update = .installing
             return false
         }
-        waiting?.cancel()
         held = proceed
         workGuard.update = .heldForWork
         let interval = self.interval, sleeper = self.sleeper
-        waiting = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 await sleeper(interval)
                 guard !Task.isCancelled, let self else { return }
                 if !self.workGuard.holdsRelaunch {
                     let go = self.held
                     self.held = nil
-                    self.waiting = nil
+                    self.waiting.clear()
                     self.workGuard.update = .installing
                     go?()
                     return
                 }
             }
         }
+        waiting.replace(with: task)
         return true
     }
 
-    public var isWaiting: Bool { waiting != nil }
+    public var isWaiting: Bool { waiting.isWaiting }
 
     /// The update's own quit was refused because work started after the first hold (Sparkle asks to hold only once).
     /// Hold again the same way, then ask the installer for its quit again (`WorkGuard.retryRelaunch`). Without a retry
@@ -269,8 +296,7 @@ public final class RelaunchGate {
 
     /// Forget a held relaunch (the update was cancelled).
     public func cancel() {
-        waiting?.cancel()
-        waiting = nil
+        waiting.cancel()
         held = nil
         workGuard.update = .none
         workGuard.retryRelaunch = nil
