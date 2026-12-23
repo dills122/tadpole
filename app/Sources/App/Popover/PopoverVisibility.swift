@@ -13,8 +13,10 @@ import SwiftUI
 /// `AppModel.popoverVisibilityChanged(_:)`.
 struct PopoverVisibilityReader: NSViewRepresentable {
     let changed: @MainActor (Bool) -> Void
+    /// The panel that hosts the popover, so the app can ask later whether it is still on screen.
+    var attached: @MainActor (NSWindow) -> Void = { _ in }
 
-    func makeNSView(context: Context) -> Probe { Probe(changed: changed) }
+    func makeNSView(context: Context) -> Probe { Probe(changed: changed, attached: attached) }
     func updateNSView(_ view: Probe, context: Context) { view.changed = changed }
     static func dismantleNSView(_ view: Probe, coordinator: ()) {
         NotificationCenter.default.removeObserver(view)
@@ -23,10 +25,12 @@ struct PopoverVisibilityReader: NSViewRepresentable {
 
     final class Probe: NSView {
         var changed: @MainActor (Bool) -> Void
+        private let attached: @MainActor (NSWindow) -> Void
         private var reported: Bool?
 
-        init(changed: @escaping @MainActor (Bool) -> Void) {
+        init(changed: @escaping @MainActor (Bool) -> Void, attached: @escaping @MainActor (NSWindow) -> Void = { _ in }) {
             self.changed = changed
+            self.attached = attached
             super.init(frame: .zero)
         }
 
@@ -36,6 +40,7 @@ struct PopoverVisibilityReader: NSViewRepresentable {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
             guard let window else { return report(false) }
+            attached(window)
             for name in [
                 NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
                 NSWindow.didResignKeyNotification, NSWindow.didMiniaturizeNotification,

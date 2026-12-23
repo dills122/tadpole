@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import TadpoleCleanup
@@ -87,6 +88,9 @@ public final class AppModel {
     /// When the service's events make the lists read (issue #929): nothing while the popover and the window are closed,
     /// once when the popover opens, spaced out while something is open, and the badge at most every few minutes.
     @ObservationIgnored public let refreshPolicy: RefreshPolicy
+    /// What is really on screen, and the timed reads of it (`VisibleRefresh`).
+    @ObservationIgnored private let screens: ScreenPresence
+    @ObservationIgnored private let visibleRefresh: VisibleRefresh
 
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let registrar: LaunchAgentRegistrar
@@ -130,6 +134,8 @@ public final class AppModel {
         self.client = client
         self.statusStore = environment.status
         self.refreshPolicy = environment.refreshPolicy
+        self.screens = environment.screens
+        self.visibleRefresh = VisibleRefresh(timing: environment.visibleRefreshTiming)
         self.registrar = registrar
         self.firstLaunch = firstLaunch
         self.firstLaunchDecided = firstLaunch.hasDecided
@@ -149,6 +155,10 @@ public final class AppModel {
         workGuard.isBusy = { [weak self] in self?.isBusyWithWork ?? false }
         // Only an update's relaunch asks this (#547): it also waits until the work's outcome sheet is closed.
         workGuard.outcomeOnScreen = { [weak self] in self?.workSheetOpen ?? false }
+        visibleRefresh.onScreen = { [weak self] in self?.readsOnScreen() ?? [] }
+        screens.changed = { [weak self] in self?.visibleRefresh.evaluate() }
+        workspace.didStartRead = { [weak self] target in self?.visibleRefresh.noteRead(target) }
+        workspace.didChangeScreens = { [weak self] in self?.visibleRefresh.evaluate() }
     }
 
     /// The quit guard and the update client's shared state (audit F4, #546, #547).
@@ -235,6 +245,8 @@ public final class AppModel {
     }
 
     public func stop() async {
+        visibleRefresh.stop()
+        screens.changed = nil
         statusStore.stop()
         for t in tasks { t.cancel() }
         tasks = []
@@ -331,6 +343,28 @@ public final class AppModel {
     public func windowVisibilityChanged(_ visible: Bool) {
         workspace.setVisible(visible)
         refreshPolicy.setWindowOpen(visible)
+        visibleRefresh.evaluate()
+    }
+
+    /// The main window and the popover, told to `ScreenPresence` as they appear.
+    public func sawMainWindow(_ window: NSWindow) { screens.saw(mainWindow: window) }
+    public func sawPopover(_ window: NSWindow) { screens.saw(popover: window) }
+
+    /// The lists a person can see now: what the popover and the window show, and only while the service answers.
+    private func readsOnScreen() -> [VisibleRefresh.Read] {
+        guard connection.isConnected else { return [] }
+        var reads: [VisibleRefresh.Read] = []
+        var listShown = refreshPolicy.popoverOpen && screens.popoverOnScreen
+        if workspace.isVisible && screens.windowOnScreen {
+            if let read = workspace.readOnShow { reads.append(read) }
+            if workspace.showsRepositoryList { listShown = true }
+        }
+        if listShown {
+            reads.append(.init(
+                target: .repositories, lastAnswer: repos.lastUpdated,
+                run: { [weak repos] in await repos?.refresh() }))
+        }
+        return reads
     }
 
     /// The read the popover's last opening started. Tests wait for it.
@@ -340,13 +374,16 @@ public final class AppModel {
     /// and the status once, side by side. Nothing is read while the service is away: the popover says so already, and the
     /// reconnect reads everything.
     public func popoverVisibilityChanged(_ visible: Bool) {
-        guard refreshPolicy.setPopoverOpen(visible), connection.isConnected else { return }
-        popoverRead = Task { [weak self] in
-            guard let self else { return }
-            async let list: Void = self.repos.refresh()
-            async let status: Void = self.refreshStatus()
-            _ = await (list, status)
+        if refreshPolicy.setPopoverOpen(visible), connection.isConnected {
+            visibleRefresh.noteRead(.repositories)
+            popoverRead = Task { [weak self] in
+                guard let self else { return }
+                async let list: Void = self.repos.refresh()
+                async let status: Void = self.refreshStatus()
+                _ = await (list, status)
+            }
         }
+        visibleRefresh.evaluate()
     }
 
     /// An attention item's deep link: the section that explains it.
@@ -555,8 +592,14 @@ public final class AppModel {
         // The store drops a status read asked for before this change and takes the state's own (`.connected` carries one).
         statusStore.connectionChanged(state)
         if registrationPhase(connection) != registrationPhase(state) { launchAgent = registrar.status() }
+        let wasConnected = connection.isConnected
         connection = state
         workspace.setConnected(state.isConnected)
+        // A new connection reads every open list by itself; a lost one ends the timer.
+        if state.isConnected != wasConnected {
+            if state.isConnected { visibleRefresh.noteReadsStarted() }
+            visibleRefresh.evaluate()
+        }
     }
 
     func refreshStatus() async { await statusStore.refresh() }
