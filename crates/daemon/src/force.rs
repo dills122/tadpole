@@ -993,6 +993,11 @@ mod tests {
         let r = fx.remover(&clk);
         let rq = req(&main, &wt);
         let review = r.review(&rq).unwrap();
+        // #949: the review names the edit among what force would delete.
+        assert_eq!(
+            review.preview().at_risk.tracked_changes.shown,
+            [PathBuf::from("config")]
+        );
         write_sdk_line(&wt, &sdk, 'y', 2_000_000);
 
         let outcome = r.force_remove(&rq, &typed(&review));

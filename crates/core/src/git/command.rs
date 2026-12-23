@@ -329,7 +329,12 @@ impl Git {
         if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
             return Ok(cancelled_before_start());
         }
-        let mut cmd = Command::new(self.spawn_path());
+        let program = if opts.pinned {
+            self.program_path()
+        } else {
+            self.spawn_path()
+        };
+        let mut cmd = Command::new(program);
         cmd.current_dir(cwd)
             .env_clear()
             .envs(self.child_env())
@@ -503,6 +508,10 @@ pub(crate) struct RunOpts<'a> {
     /// Set to `true` to stop the run. When present the child runs in its own
     /// process group and a cancel kills the whole group. See [`Git::run`].
     pub cancel: Option<&'a AtomicBool>,
+    /// Run [`Git::program_path`] itself, not [`Git::spawn_path`]. For calls that read
+    /// worktree content: clean filters see variables that only Apple's launcher sets
+    /// (#630), so skipping it can turn an edit into "clean" (#949).
+    pub pinned: bool,
 }
 
 /// Captured result of one Git run.
