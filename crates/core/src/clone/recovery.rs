@@ -33,6 +33,7 @@
 //! | nothing registered, nothing on disk, `register` never `Done` | **rolled back**: our scaffolding and the record go; `register` is `Undone` |
 //! | registered or `register Done`, but the tree is gone and its parent exists on the volume whose UUID the record names | **rolled back**: someone removed it outside the service; Git's registration is left for Git (never pruned here) |
 //! | the same, but the parent is gone, is on another volume (a mount point left by an unmounted volume), or the record names no UUID (an older build's device number does not count, #935) or none can be read | **left pending**: an offline volume is never a deletion cue |
+//! | the same, the volume matches, but either path cannot be looked at (permissions, I/O), or a tree has appeared | **reported** (`Failed`); nothing touched |
 //! | a directory at our name or hidden path that Git does not list | **reported** (`Unregistered`); nothing touched |
 //! | a hidden build moved but its links not yet repaired (`git worktree move` cut in half) | `git worktree repair`, then as below |
 //! | registered, tree present, `HEAD` not the commit it was registered at | **reported** (`HeadMoved`, #629): a commit made in the unfinished worktree is never finished over; nothing touched |
@@ -637,6 +638,11 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
         // alone proves nothing: a mount point stays behind when its volume is
         // unmounted (#510). A record that names no volume cannot tell.
         return if parent_on_recorded_volume(final_path, rec.volume_uuid) {
+            // `exists` above reads any error as "not there". Before a guard is
+            // released, the file system has to say so itself, on the volume
+            // just identified.
+            confirm_absent(final_path)?;
+            confirm_absent(&hidden_tree)?;
             // Git's registration is left for Git, as plain Git leaves it: only
             // the locks this operation set go, so `git worktree prune` can take it.
             for p in [final_path, hidden_tree.as_path()] {
@@ -740,6 +746,16 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
     remove_record(common, op)?;
     drop_scaffolding(op_dir, &hidden_tree).map_err(|e| io_fail("scaffolding", &e))?;
     Ok(Action::Finished)
+}
+
+/// Nothing is at `p`, as the file system says. Any other error, or something
+/// there after all, is not proof.
+fn confirm_absent(p: &Path) -> Step<()> {
+    match lstat(p) {
+        Ok(_) => Err(fail("the worktree appeared during recovery")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_fail("cannot confirm the worktree is gone", &e)),
+    }
 }
 
 /// The final path's parent is a directory on the volume the record names. A
@@ -2212,20 +2228,31 @@ mod tests {
         );
     }
 
-    /// A disposable disk image attached at `mount`; detached on drop.
+    /// A disposable disk image attached at `mount`; ejected on drop.
     struct Image {
+        /// Taken (and kept on disk) when ejection cannot be confirmed: deleting
+        /// the backing file of an image that is still a device strands it.
+        dir: Option<tempfile::TempDir>,
         file: PathBuf,
         mount: PathBuf,
         attached: bool,
     }
 
     impl Image {
-        fn create(dir: &Path, name: &str, mount: &Path) -> Image {
-            let file = dir.join(format!("{name}.sparseimage"));
+        fn create(name: &str, mount: &Path) -> Image {
+            use tadpole_conformance::physical;
+            // Named for this process, so a later run sweeps what a killed one left.
+            physical::sweep_orphaned_volumes();
+            let dir = tempfile::Builder::new()
+                .prefix(&physical::volume_dir_prefix(std::process::id()))
+                .tempdir()
+                .unwrap();
+            let file = dir.path().join("vol.sparseimage");
             fs::create_dir_all(mount).unwrap();
-            tadpole_conformance::physical::create_and_attach_image(&file, mount, 32, name)
+            physical::create_and_attach_image(&file, mount, 32, name)
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             Image {
+                dir: Some(dir),
                 file,
                 mount: mount.to_path_buf(),
                 attached: true,
@@ -2239,16 +2266,27 @@ mod tests {
             self.attached = true;
         }
 
-        fn detach(&mut self) {
-            tadpole_conformance::physical::detach_and_confirm(&self.mount, &self.file).unwrap();
+        fn detach(&mut self) -> Result<(), String> {
+            tadpole_conformance::physical::detach_and_confirm(&self.mount, &self.file)?;
             self.attached = false;
+            Ok(())
         }
     }
 
     impl Drop for Image {
         fn drop(&mut self) {
-            if self.attached {
-                let _ = tadpole_conformance::physical::detach_mount(&self.mount);
+            if !self.attached {
+                return;
+            }
+            if let Err(e) = self.detach() {
+                if let Some(dir) = self.dir.take() {
+                    eprintln!(
+                        "could not eject {} ({e}); leaving {}",
+                        self.mount.display(),
+                        dir.path().display()
+                    );
+                    let _ = dir.keep();
+                }
             }
         }
     }
@@ -2260,10 +2298,9 @@ mod tests {
         // as an empty folder when the image is detached (#510).
         let fx = Fx::new("s8-remount");
         let ctx = Fx::reopen(&fx.root);
-        let images = tempfile::tempdir().unwrap();
         let wts = ctx.root.join("wts");
         let parking = ctx.root.join("parking");
-        let mut mine = Image::create(images.path(), "tp935mine", &wts);
+        let mut mine = Image::create("tp935mine", &wts);
         let source = ctx.wt("source").to_string_lossy().into_owned();
         ctx.g(
             &ctx.main,
@@ -2276,11 +2313,11 @@ mod tests {
         let first = dev(&wts);
         // Someone removed the unfinished tree, then the disk went away.
         fs::remove_dir_all(ctx.wt("killed")).unwrap();
-        mine.detach();
+        mine.detach().unwrap();
         let before = (ctx.records(), ctx.journal_lines(), guards(&ctx, "killed"));
 
         // Another disk takes the mount point, and with it (usually) the number.
-        let mut other = Image::create(images.path(), "tp935other", &wts);
+        let mut other = Image::create("tp935other", &wts);
         eprintln!(
             "device: mine {first}, other at the same mount {}",
             dev(&wts)
@@ -2291,7 +2328,7 @@ mod tests {
             (ctx.records(), ctx.journal_lines(), guards(&ctx, "killed")),
             before
         );
-        other.detach();
+        other.detach().unwrap();
 
         // Mine comes back while the other holds a device number.
         other.attach(&parking);
@@ -2330,6 +2367,40 @@ mod tests {
         assert!(ctx.records().is_empty());
         assert_eq!(guards(&ctx, "killed"), (false, false));
         assert!(ctx.common_dir().join("worktrees/killed").is_dir());
+    }
+
+    #[test]
+    fn a_hidden_tree_that_cannot_be_looked_at_is_not_gone() {
+        // #935 review: the volume matches, but "permission denied" is no proof
+        // of absence. Guards, registration and record all stay.
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: reads our own user id.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root can search anything
+        }
+        let fx = Fx::new("s8-unsearchable");
+        let ctx = Fx::reopen(&fx.root);
+        kill_create(&ctx, "killed", "stage", "between", Publication::Hidden);
+        let b = ctx.backend_with(Publication::Hidden);
+        let op = last_op(&ctx, &b);
+        let tree = ctx.hidden_tree("killed").expect("a hidden tree");
+        let holder = tree.parent().unwrap().to_path_buf();
+        let mode = |m: u32| fs::set_permissions(&holder, fs::Permissions::from_mode(m)).unwrap();
+        let before = (ctx.records(), ctx.journal_lines(), guards(&ctx, "killed"));
+        assert_eq!(before.2, (true, true), "fixture holds both guards");
+        mode(0o000);
+        let r = b.recover_repo(&ctx.repo_id());
+        mode(0o700);
+        let r = r.unwrap();
+        assert!(matches!(reported(&r, &op), Reason::Failed(_)), "{r:?}");
+        assert_eq!(
+            (ctx.records(), ctx.journal_lines(), guards(&ctx, "killed")),
+            before
+        );
+        assert!(tree.exists(), "the tree is kept");
+        // Readable again: the creation is finished from the disk.
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
+        assert_eq!(r.report.completed, vec![op], "{r:?}");
     }
 
     #[test]

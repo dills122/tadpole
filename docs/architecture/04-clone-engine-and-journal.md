@@ -150,6 +150,7 @@ Rules (from `recovery.rs`):
 | a lone `register Intent` with no record and no marker (#512 F7) | closed as rolled back, journal only: `register Undone`; nothing deleted |
 | registered, but tree gone and its parent exists on the volume whose UUID the record names | rolled back (someone removed it); Git's registration left for Git, never pruned here; the operation's own locks are released so `git worktree prune` can take it |
 | same, but parent gone, on another volume, or the record names no volume UUID (an older build recorded a device number, which macOS renumbers and reuses, #935) | left pending: an offline volume is never a deletion cue |
+| same, volume matches, but the final or hidden path cannot be looked at, or a tree has appeared | reported; nothing touched |
 | a directory at our name that Git does not list | reported `Unregistered`, untouched |
 | hidden build moved but links not repaired | `git worktree repair`, then resume |
 | registered, tree present, `HEAD` not the commit it was registered at | reported `HeadMoved` (#629): a commit made in the unfinished worktree is never finished over; nothing touched |
