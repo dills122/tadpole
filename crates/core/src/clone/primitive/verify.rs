@@ -350,7 +350,8 @@ impl Drop for Run<'_, '_> {
 /// [`clone_file_walked`](super::clone_file_walked) for every file of `files`,
 /// each from the first of `sources` that can supply it, with verification on
 /// `threads` threads (at least one). Returns once every staged file has been
-/// judged; the threads are gone by then.
+/// judged; the threads are gone by then. If the OS starts none of them, nothing
+/// is cloned and the batch is refused.
 ///
 /// `check` runs every few files and may stop the batch. `collided` is called
 /// for a file whose name the volume already holds in staging, with staging as
@@ -373,7 +374,16 @@ pub fn clone_batch<E>(
         check,
         collided,
         &mut |_, _| {},
+        &std::thread::Builder::new,
     )
+}
+
+/// The batch that staged nothing because it could not be set up.
+fn not_started() -> Batch {
+    Batch {
+        refused: true,
+        ..Batch::default()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -386,23 +396,24 @@ fn clone_batch_hooked<E>(
     check: &mut dyn FnMut() -> Result<(), E>,
     collided: &mut dyn FnMut(&Path),
     hook: &mut dyn FnMut(Stage, &Path),
+    worker_thread: &dyn Fn() -> std::thread::Builder,
 ) -> Result<Batch, BatchError<E>> {
-    let threads = threads.max(1);
-    let root = match dst.fd.try_clone() {
-        Ok(fd) => Arc::new(fd),
-        Err(_) => {
-            return Ok(Batch {
-                refused: true,
-                ..Batch::default()
-            })
-        }
+    let Ok(root) = dst.fd.try_clone().map(Arc::new) else {
+        return Ok(not_started());
     };
     let abort = AtomicBool::new(false);
     let (jobs, queue) = mpsc::channel();
     let queue = Mutex::new(queue);
     std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| worker(&queue, &abort));
+        // Under a thread limit fewer may start; a panic here would be a new way
+        // for a creation to fail.
+        let mut started = 0;
+        for _ in 0..threads.max(1) {
+            let spawned = worker_thread().spawn_scoped(scope, || worker(&queue, &abort));
+            started += usize::from(spawned.is_ok());
+        }
+        if started == 0 {
+            return Ok(not_started());
         }
         let mut run = Run {
             sources,
@@ -414,7 +425,7 @@ fn clone_batch_hooked<E>(
             dst_walk: DirWalk::new(),
             jobs,
             abort: &abort,
-            window: threads * IN_FLIGHT_PER_THREAD,
+            window: started * IN_FLIGHT_PER_THREAD,
             pending: VecDeque::new(),
             verified: vec![false; files.len()],
             refused: false,

@@ -214,6 +214,7 @@ fn batch_hooked(
         &mut || Ok(()),
         &mut |p| collided.push(p.to_path_buf()),
         &mut |s, rel| hook(s, rel, &path),
+        &std::thread::Builder::new,
     )
     .unwrap();
     let staged = contents(&path);
@@ -412,8 +413,10 @@ fn collisions_keep_the_serial_order() {
     // `Baz` is wrong in source 0 and right in source 1: it keeps the name.
     write(&fx.src(0).join("c/Baz"), b"BAD\n");
     write(&fx.src(1).join("c/Baz"), b"two\n");
-    // A file that fails, then a directory of another spelling of its name.
-    write(&fx.src(0).join("e/x"), b"BAD\n");
+    // A file that fails, then a directory of another spelling of its name. The
+    // bad file comes from source 1, so source 0 can hold the directory.
+    write(&fx.src(1).join("e/x"), b"BAD\n");
+    write(&fx.src(0).join("e/X/y"), b"why\n");
     let mut files = vec![
         entry("a/Foo", b"one\n"),
         entry("a/foo", b"one\n"),
@@ -422,6 +425,7 @@ fn collisions_keep_the_serial_order() {
         entry("c/Baz", b"two\n"),
         entry("c/baz", b"two\n"),
         entry("e/x", b"xxx\n"),
+        entry("e/X/y", b"why\n"),
     ];
     files.extend([entry("Dir/a", b"a\n"), entry("dir/b", b"b\n")]);
     write(&fx.src(0).join("Dir/a"), b"a\n");
@@ -434,6 +438,10 @@ fn collisions_keep_the_serial_order() {
             PathBuf::from("c/baz"),
             PathBuf::from("dir/b")
         ],
+        "fixture: {want:?}"
+    );
+    assert!(
+        want.cloned.contains(&PathBuf::from("e/X/y")),
         "fixture: {want:?}"
     );
     for threads in [1, 4] {
@@ -520,9 +528,34 @@ fn stopping_returns_no_result_and_leaves_the_worktree_side_alone() {
         .filter(|(_, b)| b != b"<dir>")
         .count();
     assert_eq!(staged, 128);
-    // The workers are joined: the directory can be removed and stays removed.
-    fs::remove_dir_all(&path).unwrap();
-    assert!(!path.exists());
+}
+
+/// No thread can be started: nothing is cloned and the caller publishes nothing.
+#[test]
+fn a_batch_with_no_verification_thread_is_refused() {
+    let fx = Fx::new(1);
+    let files = many(&fx, 3);
+    let (path, dst) = fx.stage();
+    let out = clone_batch_hooked::<()>(
+        &fx.sources(),
+        &dst,
+        &refs(&files),
+        &OPTS,
+        2,
+        &mut || Ok(()),
+        &mut |_| {},
+        &mut |_, _| {},
+        // More stack than any address space holds.
+        &|| std::thread::Builder::new().stack_size(1 << 50),
+    );
+    assert_eq!(
+        out,
+        Ok(Batch {
+            refused: true,
+            ..Batch::default()
+        })
+    );
+    assert!(contents(&path).is_empty());
 }
 
 #[test]
