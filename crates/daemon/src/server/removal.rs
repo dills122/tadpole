@@ -163,6 +163,9 @@ pub(super) struct RemovalState {
     wait: Duration,
     /// How long after a failed look the next one is not started (see `failed`).
     retry_failed: Duration,
+    /// Rows a request has waited for although it had an older look to show (tests).
+    #[cfg(test)]
+    stale_waits: AtomicUsize,
     /// How long a shown look is served without asking for a new one ([`GLANCE_TTL`]).
     ttl: Duration,
     /// How old a shown look may be before a request waits for a new one ([`STALE_LOOK`];
@@ -184,6 +187,8 @@ impl Default for RemovalState {
             own_wait: OWN_LOOK_WAIT,
             settled: Arc::default(),
             retry_failed: FAILED_LOOK_RETRY,
+            #[cfg(test)]
+            stale_waits: AtomicUsize::new(0),
             ttl: GLANCE_TTL,
             stale_after: STALE_LOOK,
             // Tests drive small repositories and want each first call to be complete, so
@@ -1550,6 +1555,10 @@ impl Server {
         {
             return serve();
         }
+        #[cfg(test)]
+        if old.is_some() {
+            self.removal.stale_waits.fetch_add(1, Ordering::SeqCst);
+        }
         let (counter, wake) = &*self.removal.settled;
         let mut seen = lock(counter);
         loop {
@@ -1659,6 +1668,12 @@ impl Server {
             .values()
             .map(|q| q.pending.len())
             .sum()
+    }
+
+    /// Rows waited for although an older look was there to show (tests).
+    #[cfg(test)]
+    pub(super) fn stale_waits(&self) -> usize {
+        self.removal.stale_waits.load(Ordering::SeqCst)
     }
 
     /// Makes every kept look `by` older, as if that time had passed (tests).

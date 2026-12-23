@@ -13,6 +13,15 @@ use serde_json::Value;
 /// It is a guard against a hang, never a deadline for the behaviour (#557, #578).
 pub(super) const HANG_GUARD: Duration = Duration::from_secs(120);
 
+/// Block until `done` is true of some state another thread changes and gives no signal for.
+pub(super) fn until(what: &str, done: impl Fn() -> bool) {
+    let guard = std::time::Instant::now();
+    while !done() {
+        assert!(guard.elapsed() < HANG_GUARD, "never happened: {what}");
+        std::thread::yield_now();
+    }
+}
+
 /// Block until `done` is true of everything received so far, and return all of it in order.
 /// For a test that needs several announcements, in whatever order they arrive.
 pub(super) fn collect_until(

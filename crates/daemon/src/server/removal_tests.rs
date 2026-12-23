@@ -2389,15 +2389,15 @@ fn a_cached_ready_answer_never_lets_a_removal_through() {
     }
 }
 
-/// A look older than the stale age is waited for, within the request's one budget. When the
-/// new one is not done in time, the old one is shown.
+/// Every stale row of a request is queued before the request waits for any of them, so its
+/// one budget is waited once, and the reply carries what was found in time.
 #[test]
-fn a_stale_look_that_is_slow_to_replace_is_shown_as_it_was() {
+fn a_request_queues_every_stale_row_before_it_waits() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     let one = sb.merged(&main, "wts/one", "one");
-    let two = sb.merged(&main, "wts/two", "two");
+    sb.merged(&main, "wts/two", "two");
     {
         let first = sb.server();
         enroll(&first, &main);
@@ -2415,24 +2415,19 @@ fn a_stale_look_that_is_slow_to_replace_is_shown_as_it_was() {
     listed(&server, &one);
     server.wait_for_looks_finished(server.looks_queued() as u64);
 
-    let wait = Duration::from_millis(200);
-    let server = server.with_look_wait(wait);
     block.store(true, Ordering::SeqCst);
-    let started = std::time::Instant::now();
-    let list = ok(&server, "worktrees.list", json!({}));
-    let took = started.elapsed();
-    block.store(false, Ordering::SeqCst);
-    // One budget for the three rows, not one each.
-    assert!(took >= wait && took < wait * 3, "{took:?}");
-    for path in [&one, &two] {
-        let row = list["worktrees"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|w| w["path"] == path.to_str().unwrap())
-            .unwrap();
-        assert_eq!(row["cleanup"]["group"], "ready_to_remove", "{row}");
-    }
+    let queued = server.looks_queued();
+    let row = std::thread::scope(|scope| {
+        let list = scope.spawn(|| listed(&server, &one));
+        super::waits::until("all three rows queued", || {
+            server.looks_queued() == queued + 3
+        });
+        // The walk is held, so Git has not read the worktree yet.
+        std::fs::write(one.join("new.txt"), "work\n").unwrap();
+        block.store(false, Ordering::SeqCst);
+        list.join().unwrap()
+    });
+    assert_eq!(row["local_changes"]["state"], "changes", "{row}");
 }
 
 /// `repos.list` never counts a main checkout, so it does not walk one (it is often the
@@ -2461,7 +2456,8 @@ fn counting_does_not_walk_the_main_checkout() {
 
 /// Both ages, at the daemon's own values: a look under 30 s old is served as it is; up to
 /// 5 min old it is served at once while a new one is made; older, the request waits for
-/// the new one and shows the old one if that is not done in time.
+/// the new one and shows the old one if that is not done in time. The budget is none here,
+/// so what tells the cases apart is what is queued and what would be waited for.
 #[test]
 fn a_list_looks_again_after_thirty_seconds_and_waits_only_after_five_minutes() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2481,8 +2477,8 @@ fn a_list_looks_again_after_thirty_seconds_and_waits_only_after_five_minutes() {
         tadpole_core::clone::idle::Idle::Yes
     }));
     listed(&server, &one);
-    let wait = Duration::from_secs(2);
-    let server = server.with_look_wait(wait);
+    let server = server.with_look_wait(Duration::ZERO);
+    let quiet = || server.wait_for_looks_finished(server.looks_queued() as u64);
 
     for (age, looks_again, waits) in [
         (25, false, false),
@@ -2491,20 +2487,18 @@ fn a_list_looks_again_after_thirty_seconds_and_waits_only_after_five_minutes() {
         (5 * 60 + 10, true, true),
     ] {
         // Every look is new again, then `age` seconds old, and no new one can finish.
-        server.wait_for_looks_finished(server.looks_queued() as u64);
+        quiet();
         server.age_looks(Duration::from_secs(10 * 60));
         listed(&server, &one);
-        server.wait_for_looks_finished(server.looks_queued() as u64);
+        quiet();
         server.age_looks(Duration::from_secs(age));
         block.store(true, Ordering::SeqCst);
-        let queued = server.looks_queued();
-        let started = std::time::Instant::now();
+        let (queued, waited) = (server.looks_queued(), server.stale_waits());
         let row = listed(&server, &one);
-        let took = started.elapsed();
         block.store(false, Ordering::SeqCst);
 
         assert_eq!(server.looks_queued() > queued, looks_again, "{age} s");
-        assert_eq!(took >= wait, waits, "{age} s took {took:?}");
+        assert_eq!(server.stale_waits() > waited, waits, "{age} s");
         assert_eq!(row["cleanup"]["group"], "ready_to_remove", "{age} s: {row}");
     }
 }

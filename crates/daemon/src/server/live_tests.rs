@@ -738,17 +738,16 @@ fn background_refreshes_of_two_repositories_do_not_run_together() {
     use tadpole_core::clone::idle::Idle;
     let sb = Sandbox::new();
     let (one, two) = (sb.repo("one"), sb.repo("two"));
-    let armed = Arc::new(AtomicBool::new(false));
-    let running = Arc::new(AtomicUsize::new(0));
-    let most = Arc::new(AtomicUsize::new(0));
-    let (a, r, m) = (armed.clone(), running.clone(), most.clone());
+    let held = Arc::new(AtomicBool::new(false));
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (gate, count) = (held.clone(), inside.clone());
     let server = sb
         .server_with_idle(Arc::new(move |_, _, _| {
-            if a.load(Ordering::SeqCst) {
-                m.fetch_max(r.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(100));
-                r.fetch_sub(1, Ordering::SeqCst);
+            count.fetch_add(1, Ordering::SeqCst);
+            while gate.load(Ordering::SeqCst) {
+                std::thread::yield_now();
             }
+            count.fetch_sub(1, Ordering::SeqCst);
             Idle::Yes
         }))
         .with_look_age(Duration::ZERO, Duration::from_secs(3600));
@@ -758,14 +757,14 @@ fn background_refreshes_of_two_repositories_do_not_run_together() {
     }
     looks_quiet(&server);
 
-    armed.store(true, Ordering::SeqCst);
+    held.store(true, Ordering::SeqCst);
     ok(&server, "worktrees.list", json!({}));
+    let lane = server.look_lane();
+    super::waits::until("one refresh looking and the other waiting its turn", || {
+        inside.load(Ordering::SeqCst) == 1 && lane.waiting() == 1
+    });
+    held.store(false, Ordering::SeqCst);
     looks_quiet(&server);
-    assert_eq!(
-        most.load(Ordering::SeqCst),
-        1,
-        "two repositories walked at once"
-    );
 }
 
 /// A refresh waiting for its turn lets a look somebody waits for go first, without a turn.
@@ -803,7 +802,7 @@ fn a_first_look_does_not_wait_behind_a_refresh_waiting_its_turn() {
 /// from then on: nothing on screen fits it any more.
 #[test]
 fn a_refresh_that_becomes_waited_for_stops_waiting_for_its_turn() {
-    use super::look_pace::{Entry, LANE_WAIT};
+    use super::look_pace::Entry;
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     let server = background_server(&sb);
@@ -818,18 +817,15 @@ fn a_refresh_that_becomes_waited_for_stops_waiting_for_its_turn() {
     };
     let done = server.looks_finished();
     row_for(&server, &id, &main).unwrap(); // queues a refresh, which waits
-    while server.looks_pending() > 0 {
-        std::thread::yield_now();
-    }
+    super::waits::until("the refresh was taken", || server.looks_pending() == 0);
 
-    let started = std::time::Instant::now();
     server
         .registry()
         .set_last_activity(&wid, Some(123))
         .unwrap();
     row_for(&server, &id, &main).unwrap();
+    // The lane stays taken: a refresh still waiting for it would never finish.
     server.wait_for_looks_finished(done + 1);
-    assert!(started.elapsed() < LANE_WAIT, "it waited for the lane");
 }
 
 /// A menu bar app subscribes and is then hidden: it asks for nothing. However old the looks
