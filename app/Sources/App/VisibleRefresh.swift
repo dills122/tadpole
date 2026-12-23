@@ -2,15 +2,16 @@ import AppKit
 import TadpoleCore
 
 /// What of the app is really on screen, asked at the moment it matters. The window lifecycle only knows that a window
-/// was opened and not closed: a minimised, covered or hidden one still counts there.
+/// was opened and not closed; this says whether that window is minimised, covered or hidden.
 @MainActor
 public protocol ScreenPresence: AnyObject {
-    /// A main window a person can see.
-    var windowOnScreen: Bool { get }
+    /// A main window a person can see. nil before any main window was seen: the lifecycle's word then stands.
+    var windowOnScreen: Bool? { get }
     /// The menu bar popover is ordered in and not fully covered.
     var popoverOnScreen: Bool { get }
-    /// Called when either answer may have changed.
-    var changed: (@MainActor () -> Void)? { get set }
+    /// Called when either answer may have changed. `mainWindow` is true when the main window's may have: the popover's
+    /// and other panels' changes say nothing about a window AppKit has not drawn yet.
+    var changed: (@MainActor (_ mainWindow: Bool) -> Void)? { get set }
     func saw(mainWindow: NSWindow)
     func saw(popover: NSWindow)
 }
@@ -19,7 +20,7 @@ public protocol ScreenPresence: AnyObject {
 /// use a fake `ScreenPresence` for the rest.
 @MainActor
 public final class AppKitScreenPresence: NSObject, ScreenPresence {
-    public var changed: (@MainActor () -> Void)?
+    public var changed: (@MainActor (_ mainWindow: Bool) -> Void)?
     private let mainWindows = NSHashTable<NSWindow>.weakObjects()
     private weak var popover: NSWindow?
 
@@ -31,17 +32,22 @@ public final class AppKitScreenPresence: NSObject, ScreenPresence {
             NSWindow.didDeminiaturizeNotification, NSApplication.didHideNotification,
             NSApplication.didUnhideNotification,
         ] {
-            NotificationCenter.default.addObserver(self, selector: #selector(somethingChanged), name: name, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(somethingChanged(_:)), name: name, object: nil)
         }
     }
 
-    @objc private func somethingChanged() { changed?() }
+    @objc private func somethingChanged(_ note: Notification) {
+        // A notification about no window is the app's (hidden, unhidden).
+        changed?((note.object as? NSWindow).map { mainWindows.contains($0) } ?? true)
+    }
 
     public func saw(mainWindow: NSWindow) { mainWindows.add(mainWindow) }
     public func saw(popover: NSWindow) { self.popover = popover }
 
-    public var windowOnScreen: Bool {
-        mainWindows.allObjects.contains { window in
+    public var windowOnScreen: Bool? {
+        let windows = mainWindows.allObjects
+        guard !windows.isEmpty else { return nil }
+        return windows.contains { window in
             Self.isOnScreen(
                 visible: window.isVisible, miniaturized: window.isMiniaturized,
                 covered: !window.occlusionState.contains(.visible), appHidden: NSApplication.shared.isHidden)

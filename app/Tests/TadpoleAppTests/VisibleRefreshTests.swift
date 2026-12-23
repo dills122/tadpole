@@ -3,6 +3,8 @@ import XCTest
 import os
 import TadpoleClient
 import TadpoleCore
+import TadpoleSettings
+@testable import TadpoleCleanup
 @testable import TadpoleRepos
 @testable import TadpoleWorktrees
 import TadpoleTestSupport
@@ -18,9 +20,9 @@ private final class FakeClock: Sendable {
 /// What is on screen, said by the test. No window of the real machine is asked.
 @MainActor
 private final class FakeScreens: ScreenPresence {
-    var windowOnScreen = false
+    var windowOnScreen: Bool? = false
     var popoverOnScreen = false
-    var changed: (@MainActor () -> Void)?
+    var changed: (@MainActor (Bool) -> Void)?
     func saw(mainWindow: NSWindow) {}
     func saw(popover: NSWindow) {}
 }
@@ -42,6 +44,27 @@ private final class CountingWorktreesSource: WorktreesSource {
         let result: WorktreesListResult = try golden("worktrees.list")
         return result.worktrees
     }
+}
+
+private final class CountingCleanup: CleanupPerformer {
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    var loads: Int { count.withLock { $0 } }
+    func candidates(repoId: String?) async throws -> CandidatesResult {
+        count.withLock { $0 += 1 }
+        return try golden("cleanup.candidates")
+    }
+    func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult { try golden("cleanup.remove") }
+}
+
+private final class CountingSettingsPerformer: SettingsPerformer {
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    var loads: Int { count.withLock { $0 } }
+    func settings() async throws -> SettingsGetResult {
+        count.withLock { $0 += 1 }
+        return try golden("settings.get")
+    }
+    func repos() async throws -> [Repo] { (try golden("repos.list") as ReposListResult).repos }
+    func set(_ app: AppSettingsPatch) async throws -> SettingsView { try golden("settings.set") }
 }
 
 private let interval = Duration.seconds(360)
@@ -228,11 +251,13 @@ final class VisibleRefreshAppTests: XCTestCase {
     private lazy var polls = HeldSleeps()
     private let repos = CountingReposSource()
     private let worktrees = CountingWorktreesSource()
+    private let cleanup = CountingCleanup()
+    private let settings = CountingSettingsPerformer()
 
     private func model() -> AppModel {
         var environment = AppEnvironment.testing(
             client: DaemonClient(socketPath: "/tmp/fixture-not-started/s.sock"), reposSource: repos,
-            worktreesSource: worktrees)
+            cleanupPerformer: cleanup, spaceSource: worktrees, worktreesSource: worktrees, settingsPerformer: settings)
         let clock = self.clock
         environment.screens = screens
         environment.visibleRefreshTiming = VisibleRefreshTiming(now: { clock.now }, sleeper: waits.sleeper)
@@ -284,14 +309,49 @@ final class VisibleRefreshAppTests: XCTestCase {
         await settle()
         let table = worktrees.loads
         screens.windowOnScreen = false
-        screens.changed?()
+        screens.changed?(true)
+        XCTAssertEqual(model.workspace.worktrees?.clock.isRunning, false, "paused, as a closed window is")
         await tick()
         await tick()
         XCTAssertEqual(worktrees.loads, table)
         screens.windowOnScreen = true
-        screens.changed?()
+        screens.changed?(true)
         await settle()
         XCTAssertEqual(worktrees.loads, table + 1)
+        await finish(model)
+    }
+
+    func testAScreenOpenedWhileTheWindowIsHiddenReadsOnlyWhenItCanBeSeen() async throws {
+        let model = model()
+        screens.windowOnScreen = true
+        try await openRepository(model)
+        screens.windowOnScreen = false
+        screens.changed?(true)
+        await settle()
+        let table = worktrees.loads
+        // What the app does by itself while minimised: a popover link, or the page's own task.
+        model.navigate(to: .space)
+        model.navigate(to: .settings)
+        model.navigate(to: .cleanup)
+        await settle()
+        XCTAssertEqual(worktrees.loads, table, "space")
+        XCTAssertEqual(settings.loads, 0)
+        XCTAssertEqual(cleanup.loads, 0)
+        screens.windowOnScreen = true
+        screens.changed?(true)
+        await settle()
+        XCTAssertEqual(cleanup.loads, 1, "once, not once hidden and once shown")
+        await finish(model)
+    }
+
+    func testAPanelChangingWhileAWindowOpensDoesNotPauseIt() async throws {
+        let model = model()
+        // A person asked for the window and AppKit has not drawn it yet; the popover closes meanwhile.
+        try await openRepository(model)
+        screens.changed?(false)
+        XCTAssertTrue(model.workspace.isVisible)
+        screens.changed?(true)
+        XCTAssertFalse(model.workspace.isVisible, "the window's own change is believed")
         await finish(model)
     }
 

@@ -59,6 +59,8 @@ public final class RefreshPolicy {
     public private(set) var windowOpen = false
     /// Something the person can see is on screen.
     public var isOpen: Bool { popoverOpen || windowOpen }
+    /// An always-on list without a background read (the repository list) holds a change: opening the window reads it.
+    public var holdsListChange: Bool { channels.values.contains { $0.holdsListChange } }
 
     /// By a number that is never used twice: a removal that arrives late cannot hit a newer stream.
     private var channels: [Int: PolicyChannel] = [:]
@@ -189,6 +191,8 @@ private final class PolicyChannel {
         continuation.yield(event)
         startWindowIfIdle()
     }
+
+    var holdsListChange: Bool { gate == .whileOpen(background: false) && !held.isEmpty }
 
     /// The window opened: a list that held a change reads it now (or when its window ends).
     func opened() {

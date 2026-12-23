@@ -91,6 +91,8 @@ public final class AppModel {
     /// What is really on screen, and the timed reads of it (`VisibleRefresh`).
     @ObservationIgnored private let screens: ScreenPresence
     @ObservationIgnored private let visibleRefresh: VisibleRefresh
+    /// The lifecycle's word: a window was opened (or a person asked for one) and has not closed.
+    @ObservationIgnored private var windowOpen = false
 
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let registrar: LaunchAgentRegistrar
@@ -156,7 +158,7 @@ public final class AppModel {
         // Only an update's relaunch asks this (#547): it also waits until the work's outcome sheet is closed.
         workGuard.outcomeOnScreen = { [weak self] in self?.workSheetOpen ?? false }
         visibleRefresh.onScreen = { [weak self] in self?.readsOnScreen() ?? [] }
-        screens.changed = { [weak self] in self?.visibleRefresh.evaluate() }
+        screens.changed = { [weak self] mainWindow in self?.screensChanged(mainWindow: mainWindow) }
         workspace.didStartRead = { [weak self] target in self?.visibleRefresh.noteRead(target) }
         workspace.didChangeScreens = { [weak self] in self?.visibleRefresh.evaluate() }
     }
@@ -341,8 +343,27 @@ public final class AppModel {
     /// The window came on screen or its last one closed (`WindowLifecycle`). The window's screens pause while it is
     /// hidden; the always-on lists read what they held when it comes back.
     public func windowVisibilityChanged(_ visible: Bool) {
-        workspace.setVisible(visible)
-        refreshPolicy.setWindowOpen(visible)
+        // A window being opened is taken at its word: AppKit may not have drawn it yet. One already open may be
+        // minimised or covered, and asking for it again does not show it until AppKit says so.
+        let opening = visible && !windowOpen
+        windowOpen = visible
+        showWindow(visible && (opening || screens.windowOnScreen != false))
+    }
+
+    /// A minimised, covered or hidden window reads nothing, as a closed one does: no events, no polls, no timer.
+    private func screensChanged(mainWindow: Bool) {
+        if mainWindow && windowOpen {
+            showWindow(screens.windowOnScreen != false)
+        } else {
+            visibleRefresh.evaluate()
+        }
+    }
+
+    private func showWindow(_ shown: Bool) {
+        // Opening the policy reads a change it held for the list; the timed reads must not read the list as well.
+        if shown && refreshPolicy.holdsListChange { visibleRefresh.noteRead(.repositories) }
+        workspace.setVisible(shown)
+        refreshPolicy.setWindowOpen(shown)
         visibleRefresh.evaluate()
     }
 
@@ -355,7 +376,7 @@ public final class AppModel {
         guard connection.isConnected else { return [] }
         var reads: [VisibleRefresh.Read] = []
         var listShown = refreshPolicy.popoverOpen && screens.popoverOnScreen
-        if workspace.isVisible && screens.windowOnScreen {
+        if workspace.isVisible && screens.windowOnScreen == true {
             if let read = workspace.readOnShow { reads.append(read) }
             if workspace.showsRepositoryList { listShown = true }
         }

@@ -168,11 +168,7 @@ public final class WindowWorkspace {
                 let model = SpaceModel(
                     repoId: repoId, source: spaceSource, scanner: spaceScanner,
                     fromLastTimeNotice: fromLastTimeNotice)
-                // Subscribe before the first fetch so no event between the two is missed. A Space screen opened while the
-                // window is hidden listens and reads at once, as it always did; only a visible one is tracked as listening.
-                didStartRead(.space)
-                model.observe(screenEvents())
-                if isVisible { observing[.space] = model }
+                // `updateObservation` below subscribes and reads it, if the window is on screen.
                 if let last = spaceSnapshots[repoId] { model.seed(last) }
                 space = model
             }
@@ -184,12 +180,15 @@ public final class WindowWorkspace {
                     fromLastTimeNotice: fromLastTimeNotice)
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
-                if isVisible { startObserving(.cleanup, model, refreshNow: false) }
-                didStartRead(.cleanup)
-                // Leaving Cleanup in the turn it opened discards `model` before this runs: it must not read, or start its clock.
-                pendingLoad = Task { [weak self] in
-                    guard let self, self.cleanup === model else { return }
-                    await model.refresh()
+                // With the window hidden nothing is read now: `updateObservation` reads it when the window is shown.
+                if isVisible {
+                    startObserving(.cleanup, model, refreshNow: false)
+                    didStartRead(.cleanup)
+                    // Leaving Cleanup in the turn it opened discards `model` before this runs: it must not read, or start its clock.
+                    pendingLoad = Task { [weak self] in
+                        guard let self, self.cleanup === model else { return }
+                        await model.refresh()
+                    }
                 }
             }
         case .attention, .settings:
@@ -197,8 +196,11 @@ public final class WindowWorkspace {
                 let model = SettingsModel(performer: settingsPerformer, status: status, shim: shimProbe, login: loginItem)
                 settings = model
                 // Subscribe before the first fetch so no event between the two is missed; that fetch is the first read.
-                if isVisible { startObserving(.settings, model, refreshNow: false) }
-                pendingLoad = Task { await model.refresh() }
+                // With the window hidden, `updateObservation` does both when it is shown.
+                if isVisible {
+                    startObserving(.settings, model, refreshNow: false)
+                    pendingLoad = Task { await model.refresh() }
+                }
             }
         }
         updateObservation()
