@@ -669,26 +669,16 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// What a directory gives the files made in it: its group and its ACL text.
-type DirFacts = (u32, Option<Vec<u8>>);
-type ReferenceKey = (DirFacts, bool);
+type ReferenceKey = (u32, Option<Vec<u8>>, bool);
 
-fn dir_facts(dir: RawFd) -> Result<DirFacts, CloneError> {
+/// The metadata of a file plain Git would create in `dir`, from a recent probe
+/// of the same kind of directory when there is one.
+fn git_reference_meta(dir: RawFd, executable: bool) -> Result<FileMeta, CloneError> {
     let gid = stat_fd(dir)
         .map_err(|e| io_err(e, "stat staging directory"))?
         .st_gid;
     let acl = acl_text(dir).map_err(|e| io_err(e, "read staging directory ACL"))?;
-    Ok((gid, acl))
-}
-
-/// The metadata of a file plain Git would create in `dir`, from a recent probe
-/// of the same kind of directory when there is one. `facts` are `dir`'s.
-fn git_reference_meta(
-    dir: RawFd,
-    facts: &DirFacts,
-    executable: bool,
-) -> Result<FileMeta, CloneError> {
-    let key = (facts.clone(), executable);
+    let key = (gid, acl, executable);
     let hit = REFERENCES.with(|cache| {
         let mut cache = cache.borrow_mut();
         match cache.get_mut(&key) {
@@ -835,8 +825,7 @@ fn clone_file_with(
 ) -> Result<Cloned, CloneError> {
     let (dst_parent, name) =
         clone_unverified(src_walk, src, rel, dst_walk, dst, expect, opts, hook)?;
-    let mut reference =
-        || git_reference_meta(dst_parent, &dir_facts(dst_parent)?, expect.executable);
+    let mut reference = || git_reference_meta(dst_parent, expect.executable);
     verify::verify_staged(dst_parent, &name, expect, &mut reference, None).map_err(|r| {
         if r.remove {
             unlink(dst_parent, &name);

@@ -412,11 +412,11 @@ fn collisions_keep_the_serial_order() {
     }
 }
 
-/// An ACL that appears on a staging directory mid-run is not masked by the
-/// cached directory facts: later files are left for Git, never accepted with
-/// metadata Git would not write.
+/// An ACL that appears on a staging directory between a file's clone and its
+/// check. Git would give that file the ACL, so it is left for Git, as the serial
+/// loop leaves it. Later clones inherit the ACL and pass.
 #[test]
-fn a_directory_acl_added_mid_batch_never_lets_a_differing_file_through() {
+fn a_directory_acl_added_mid_batch_is_seen_by_the_next_check() {
     let fx = Fx::new(1);
     let files: Files = (0..40)
         .map(|i| {
@@ -425,8 +425,9 @@ fn a_directory_acl_added_mid_batch_never_lets_a_differing_file_through() {
             (rel, blob(b"data\n"))
         })
         .collect();
-    let (got, _) = batch_hooked(&fx, &files, 4, &mut |stage, at, staging| {
-        if stage == Stage::AfterClone && at == Path::new("d/f09") {
+    let changed = files[9].0.clone();
+    let (got, staging) = batch_hooked(&fx, &files, 2, &mut |stage, at, staging| {
+        if stage == Stage::AfterClone && at == changed {
             let ok = Command::new("/bin/chmod")
                 .args(["+a", "group:everyone allow read,file_inherit"])
                 .arg(staging.join("d"))
@@ -436,8 +437,29 @@ fn a_directory_acl_added_mid_batch_never_lets_a_differing_file_through() {
             assert!(ok, "chmod +a");
         }
     });
-    let want: Vec<PathBuf> = files[..10].iter().map(|(p, _)| p.clone()).collect();
+    let want: Vec<PathBuf> = files
+        .iter()
+        .map(|(p, _)| p.clone())
+        .filter(|p| *p != changed)
+        .collect();
     assert_eq!(got.cloned, want);
+    assert!(!staging.join(&changed).exists());
+    // A later file has what a file Git creates there now has.
+    fs::File::create_new(staging.join("d/git-made")).unwrap();
+    let acl = |name: &str| {
+        let out = Command::new("/bin/ls")
+            .arg("-le")
+            .arg(staging.join("d").join(name))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(acl("git-made").contains("inherited"));
+    assert_eq!(acl("f10"), acl("git-made"));
 }
 
 #[test]

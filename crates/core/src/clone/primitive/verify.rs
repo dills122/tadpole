@@ -23,9 +23,9 @@
 //!   replaced, or could not be read) refuses the whole batch.
 
 use super::{
-    clone_unverified, content_matches, dir_facts, file_meta, git_reference_meta, is_kind,
-    mode_matches, openat, stat_at, stat_fd, unlink, BlobExpect, CloneError, CloneOpts, Dir,
-    DirFacts, DirWalk, FileMeta, Stage,
+    clone_unverified, content_matches, file_meta, git_reference_meta, is_kind, mode_matches,
+    openat, stat_at, stat_fd, unlink, BlobExpect, CloneError, CloneOpts, Dir, DirWalk, FileMeta,
+    Stage,
 };
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
@@ -195,8 +195,6 @@ struct Run<'a, 'h> {
     opts: CloneOpts,
     walks: Vec<DirWalk>,
     dst_walk: DirWalk,
-    /// Facts of the staging directory used last.
-    facts: Option<(Arc<OwnedFd>, DirFacts)>,
     jobs: mpsc::Sender<Job>,
     abort: &'a AtomicBool,
     window: usize,
@@ -250,14 +248,9 @@ impl Run<'_, '_> {
             .dst_walk
             .held()
             .unwrap_or_else(|| Arc::clone(&self.root));
-        let facts = match &self.facts {
-            Some((held, facts)) if Arc::ptr_eq(held, &parent) => facts,
-            _ => {
-                let facts = dir_facts(dir)?;
-                &self.facts.insert((Arc::clone(&parent), facts)).1
-            }
-        };
-        let reference = git_reference_meta(dir, facts, expect.executable)?;
+        // Read now, as the serial path does: the directory's group and ACL at
+        // this file's check, never an earlier file's.
+        let reference = git_reference_meta(dir, expect.executable)?;
         let (answer, receive) = mpsc::sync_channel(1);
         let job = Job {
             parent: Arc::clone(&parent),
@@ -396,7 +389,6 @@ fn clone_batch_hooked<E>(
             opts: *opts,
             walks: sources.iter().map(|_| DirWalk::new()).collect(),
             dst_walk: DirWalk::new(),
-            facts: None,
             jobs,
             abort: &abort,
             window: threads * IN_FLIGHT_PER_THREAD,
