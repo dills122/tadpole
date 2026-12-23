@@ -513,10 +513,6 @@ impl Subject {
         }
     }
 
-    fn estimate(&self, space: &crate::space_report::SpaceReporter) -> u64 {
-        space.removal_estimate(&self.repo, &self.siblings, &self.wt)
-    }
-
     fn id(&self) -> &str {
         self.wt.id.as_str()
     }
@@ -1464,6 +1460,17 @@ impl Server {
         }
     }
 
+    /// The advisory estimate of what removing `s` would free; `0` is unknown. It never
+    /// scans on this thread and waits a bounded time (#638).
+    fn space_estimate(&self, s: &Subject) -> u64 {
+        self.space.removal_estimate(
+            &s.repo,
+            &s.siblings,
+            &s.wt,
+            super::repos::space_notify(&self.hub, &s.repo),
+        )
+    }
+
     /// Stops the service's own looks of `paths` and waits for the running ones to end, so
     /// a removal's idle check never sees the service's own Git (issue #541). Hold the guard
     /// until the removal is done.
@@ -1844,12 +1851,12 @@ impl Server {
             drop(kept);
             return Ok(Reply::ok(json!({
                 "dry_run": true,
-                "preview": self.preview_value(&s, &preview, review.as_ref(), s.estimate(self.space)),
+                "preview": self.preview_value(&s, &preview, review.as_ref(), self.space_estimate(&s)),
                 "result": null,
             })));
         }
 
-        let estimate = s.estimate(self.space);
+        let estimate = self.space_estimate(&s);
         let mut free_before = None;
         let (status, reason) = if preview.removable() {
             // Only what was shown is confirmed, never what is found now. The kept
@@ -1919,7 +1926,7 @@ impl Server {
         let clock = SystemClock;
         let forcer = self.force_remover(&clock, s.settings.clone());
         let req = s.request();
-        let estimate = s.estimate(self.space);
+        let estimate = self.space_estimate(&s);
         let skipped = |status: &str, reason: &str| {
             Reply::ok(json!({
                 "result": result_value(s.id(), &s.wt.path, status, Some(reason), 0),
@@ -2227,7 +2234,7 @@ impl Server {
                             &s.wt.path,
                             "removed",
                             None,
-                            s.estimate(self.space),
+                            self.space_estimate(s),
                         ));
                     }
                 }
@@ -2287,7 +2294,7 @@ impl Server {
                         &s.wt.path,
                         "removed",
                         None,
-                        s.estimate(self.space),
+                        self.space_estimate(s),
                     ));
                 }
             }
