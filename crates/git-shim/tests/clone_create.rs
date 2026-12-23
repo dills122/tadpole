@@ -910,7 +910,7 @@ fn check_forwarded_config<'a>(
             value.to_str().unwrap()
         ));
     }
-    script.push_str(&format!("exec {} \"$@\"\n", direct_git()));
+    script.push_str(&format!("exec {} \"$@\"\n", common::sh_word(direct_git())));
     fs::write(wrapper, script).unwrap();
     vars.iter().map(|(k, v)| (k.as_str(), v)).collect()
 }
@@ -1338,6 +1338,21 @@ fn the_runner_s1_worktree_is_really_created_by_clones() {
 // Failure after the work began, and kills at every Git call
 // ---------------------------------------------------------------------------
 
+#[test]
+fn a_git_path_with_a_space_or_quote_stays_one_shell_word() {
+    let tmp = TempDir::new().unwrap();
+    let git = tmp.path().join("Xcode Beta's.app/git");
+    fs::create_dir_all(git.parent().unwrap()).unwrap();
+    fs::write(&git, "#!/bin/sh\necho ran \"$@\"\n").unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let script = format!("exec {} \"$@\"", common::sh_word(git.to_str().unwrap()));
+    let out = Command::new("/bin/sh")
+        .args(["-c", &script, "sh", "ok"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ran ok\n");
+}
+
 /// A pinned Git that counts its calls and can stall or fail one of them.
 fn wrapper_git(side: &Side, stall: Option<(u32, libc::c_int)>, fail_on: &str) -> PathBuf {
     let (stall_at, signal) = stall.unwrap_or_default();
@@ -1371,7 +1386,7 @@ esac
 exec {git} "$@"
 "#,
         d = d.display(),
-        git = direct_git()
+        git = common::sh_word(direct_git())
     );
     let path = d.join("git.sh");
     fs::write(&path, script).unwrap();
@@ -1566,7 +1581,7 @@ check_flags "$@" || echo missed >> '{root}/missing-flags'
 exec {git} "$@"
 "#,
             root = side.root.display(),
-            git = direct_git()
+            git = common::sh_word(direct_git())
         ),
     )
     .unwrap();

@@ -20,6 +20,13 @@ pub fn direct_git() -> &'static str {
         .expect("the developer directory is UTF-8")
 }
 
+/// `path` as one POSIX shell word, for Git paths spliced into wrapper scripts:
+/// the developer directory may be `/Applications/Xcode Beta.app`.
+#[allow(dead_code)] // Not every test binary that shares this module uses it.
+pub fn sh_word(path: &str) -> String {
+    format!("'{}'", path.replace('\'', r"'\''"))
+}
+
 pub const IDENTITY: (&str, &str) = ("Shim Test", "shim@example.invalid");
 
 #[derive(Debug, PartialEq, Eq, Clone)]
