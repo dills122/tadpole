@@ -932,3 +932,22 @@ The owner approved archiving the closed research scripts and their tests, the E0
 ## 2026-12-17 Adoption report retired [S139]
 
 The owner approved retiring the daemon's adoption report (backlog v2 item 2.7r; refactor plan item C3, daemon audit D1) by annotated tag `archive/adoption-report-2026-12-17`, as was done for re-share on 2026-12-09. While re-share is off its only production output was one log line of counts, and no RPC returned it. Keep the registry's `pending_adoption` table and `resolve_pending_adoption`: collection uses them. Adoption of existing worktrees still waits on re-share (2026-12-06, decision 1). This closes the adopt half of [#854](https://github.com/dills122/tadpole/issues/854) and changes no frozen contract.
+
+## 2026-12-23 Owner decisions: visible-only refresh and command-line freshness [S140]
+
+The installed service used CPU in bursts about every five minutes with no Tadpole screen open: it walked every worktree it had shown again, on a timer. Two read-only designs followed (worker session treepool-625, kept outside Git), and on 2026-12-23 the owner **approved both recommendations**, relayed by the coordinating orchestrator ([S140](sources.md)).
+
+1. **Only a screen a person can see keeps itself current.** Nothing is walked or scanned merely because time passed. A screen on view refreshes itself; a minimised, covered, hidden or closed one does not, and catches up when it is seen again.
+2. **The command line gets a fresh answer within 1 s, else the cached one.** Where a fresh look takes longer than the one-second budget, the first answer may be old.
+3. **Removal checks live.** A cached look is for display. Removing a worktree, force removal and cleanup each check it again at the time of the action.
+
+### Implementation choices and assumptions (not owner decisions)
+
+These carry out the decisions above and may change without a new one. None of the values is measured.
+
+- **App** ([10 · The app](architecture/10-app.md)): a visible screen is read again about every 6 min, longer than the 5 min the service keeps disk space numbers. The repository list catches up when it returns and its answer is over 30 s old. Attention, Launchers, Settings and the status have no timed read. The menu bar badge still reads the status after a change, and the app still reads once at launch and on each connection. A window being opened is taken at its word until AppKit next reports on it.
+- **Service** (worker session treepool-626): a look under 30 s old is served as it is. One between 30 s and 5 min old is served at once while a new one is made, and a change event follows if it differs. Only a look over 5 min old is waited for, within the 1 s budget, so decision 2's wait does not apply to younger ones. `worktrees.list` asks for a space scan once the numbers are 5 min old, or 30 min for a repository over the scan budget. `repos.list` skips the main checkout in its counts and starts no space scan. The main checkout is still looked at when its repository's worktrees are listed.
+- **Not chosen:** invalidating cached looks from file system events. It needs a watcher for each tree and handling for dropped events and restarts, and it sees neither a process working in a tree nor time passing the idle threshold.
+- **Status on 2026-12-23:** the app and service changes are on worker branches and have not been built or tested. AppKit's covered, minimised and hidden behaviour is unverified on a real Mac, and the effect on CPU use is not measured.
+
+This replaces the five-minute timer refresh of [#929](https://github.com/dills122/tadpole/issues/929). It changes no frozen contract: the app and the command line use the same methods and events.
