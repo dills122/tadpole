@@ -2310,7 +2310,10 @@ fn cleanup_over_several_repositories_deletes_nothing_while_its_own_looks_run_and
 }
 
 /// The idle answer a test can change while the daemon runs, for one worktree.
-fn switchable_idle(of: &Path, answer: &Arc<std::sync::Mutex<tadpole_core::clone::idle::Idle>>) -> IdleFn {
+fn switchable_idle(
+    of: &Path,
+    answer: &Arc<std::sync::Mutex<tadpole_core::clone::idle::Idle>>,
+) -> IdleFn {
     let (of, answer) = (of.to_path_buf(), answer.clone());
     Arc::new(move |path, _, _| {
         if path == of {
@@ -2348,7 +2351,10 @@ fn a_cached_ready_answer_never_lets_a_removal_through() {
         }
         let server = sb.server_with_idle(switchable_idle(&one, &answer));
         let row = listed(&server, &one);
-        assert_eq!(row["cleanup"]["group"], "ready_to_remove", "{change}: {row}");
+        assert_eq!(
+            row["cleanup"]["group"], "ready_to_remove",
+            "{change}: {row}"
+        );
         let id = row["id"].as_str().unwrap().to_owned();
         ok(
             &server,
@@ -2451,4 +2457,54 @@ fn counting_does_not_walk_the_main_checkout() {
     assert!(!walked.lock().unwrap().contains(&main), "{walked:?}");
     listed(&server, &main);
     assert!(walked.lock().unwrap().contains(&main), "{walked:?}");
+}
+
+/// Both ages, at the daemon's own values: a look under 30 s old is served as it is; up to
+/// 5 min old it is served at once while a new one is made; older, the request waits for
+/// the new one and shows the old one if that is not done in time.
+#[test]
+fn a_list_looks_again_after_thirty_seconds_and_waits_only_after_five_minutes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let one = sb.merged(&main, "wts/one", "one");
+    {
+        let first = sb.server();
+        enroll(&first, &main);
+    }
+    let block = Arc::new(AtomicBool::new(false));
+    let gate = block.clone();
+    let server = sb.server_with_idle(Arc::new(move |_, _, _| {
+        while gate.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        tadpole_core::clone::idle::Idle::Yes
+    }));
+    listed(&server, &one);
+    let wait = Duration::from_secs(2);
+    let server = server.with_look_wait(wait);
+
+    for (age, looks_again, waits) in [
+        (25, false, false),
+        (35, true, false),
+        (4 * 60 + 50, true, false),
+        (5 * 60 + 10, true, true),
+    ] {
+        // Every look is new again, then `age` seconds old, and no new one can finish.
+        server.wait_for_looks_finished(server.looks_queued() as u64);
+        server.age_looks(Duration::from_secs(10 * 60));
+        listed(&server, &one);
+        server.wait_for_looks_finished(server.looks_queued() as u64);
+        server.age_looks(Duration::from_secs(age));
+        block.store(true, Ordering::SeqCst);
+        let queued = server.looks_queued();
+        let started = std::time::Instant::now();
+        let row = listed(&server, &one);
+        let took = started.elapsed();
+        block.store(false, Ordering::SeqCst);
+
+        assert_eq!(server.looks_queued() > queued, looks_again, "{age} s");
+        assert_eq!(took >= wait, waits, "{age} s took {took:?}");
+        assert_eq!(row["cleanup"]["group"], "ready_to_remove", "{age} s: {row}");
+    }
 }

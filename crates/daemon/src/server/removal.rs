@@ -1661,6 +1661,16 @@ impl Server {
             .sum()
     }
 
+    /// Makes every kept look `by` older, as if that time had passed (tests).
+    #[cfg(test)]
+    pub(super) fn age_looks(&self, by: Duration) {
+        for g in lock(&self.removal.glances).values_mut() {
+            g.at =
+                g.at.checked_sub(by)
+                    .expect("the clock reaches that far back");
+        }
+    }
+
     /// The lane background refreshes take turns in. For tests.
     #[cfg(test)]
     pub(super) fn look_lane(&self) -> Arc<Lane> {
@@ -2593,6 +2603,13 @@ mod own_looks_tests {
 #[cfg(test)]
 mod own_look_tests {
     use super::*;
+
+    #[test]
+    fn a_request_waits_one_second_and_the_ages_are_thirty_seconds_and_five_minutes() {
+        assert_eq!(FIRST_LOOK_WAIT, Duration::from_secs(1));
+        assert_eq!(GLANCE_TTL, Duration::from_secs(30));
+        assert_eq!(STALE_LOOK, Duration::from_secs(5 * 60));
+    }
 
     #[test]
     fn a_removal_or_a_preview_hurries_a_look() {
