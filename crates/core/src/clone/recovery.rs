@@ -642,7 +642,15 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
             // released, the file system has to say so itself, on the volume
             // just identified.
             confirm_absent(final_path)?;
-            confirm_absent(&hidden_tree)?;
+            // In place, staging writes straight into the operation directory,
+            // so a tracked top-level file named `tree` sits where a hidden
+            // build keeps its holder. Nothing can be under a regular file.
+            let holder_is_file = hidden_tree
+                .parent()
+                .is_some_and(|h| lstat(h).is_ok_and(|m| m.is_file()));
+            if reg_hidden || !holder_is_file {
+                confirm_absent(&hidden_tree)?;
+            }
             // Git's registration is left for Git, as plain Git leaves it: only
             // the locks this operation set go, so `git worktree prune` can take it.
             for p in [final_path, hidden_tree.as_path()] {
@@ -2361,6 +2369,26 @@ mod tests {
             &op,
             &[("volume", other.to_string()), ("volume_uuid", id)],
         );
+        fs::remove_dir_all(ctx.wt("killed")).unwrap();
+        let r = b.recover_repo(&ctx.repo_id()).unwrap();
+        assert_eq!(r.report.rolled_back, vec![op], "{r:?}");
+        assert!(ctx.records().is_empty());
+        assert_eq!(guards(&ctx, "killed"), (false, false));
+        assert!(ctx.common_dir().join("worktrees/killed").is_dir());
+    }
+
+    #[test]
+    fn a_tracked_file_named_tree_in_the_staging_does_not_block_a_removed_tree() {
+        // #935 review: in place, staged files sit directly in the operation
+        // directory, so this one is where a hidden build keeps its holder.
+        let dir = tempfile::tempdir().unwrap();
+        let fx = Fx::on(dir.path(), &[("tree", b"a file\n".to_vec())]);
+        let ctx = Fx::reopen(&fx.root);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let b = ctx.backend_with(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let staged = ctx.root.join(format!("wts/.tadpole-stage-{op}/tree"));
+        assert!(fs::symlink_metadata(&staged).unwrap().is_file());
         fs::remove_dir_all(ctx.wt("killed")).unwrap();
         let r = b.recover_repo(&ctx.repo_id()).unwrap();
         assert_eq!(r.report.rolled_back, vec![op], "{r:?}");
