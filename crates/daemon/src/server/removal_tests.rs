@@ -2903,15 +2903,39 @@ fn a_first_check_overtaken_by_a_change_is_asked_again_for_the_waiting_request() 
         let list = scope.spawn(|| ok(&server, "cleanup.candidates", json!({})));
         started_rx.recv().unwrap(); // the check under 14 days is under way
         super::waits::until("the request to wait", || server.waits_begun() > 0);
+        assert_eq!(server.looks_queued(), 1);
         // Still quiet long enough: the row qualifies under the new period too.
         set_days(&server, 30);
         release_tx.send(()).unwrap();
         list.join().unwrap()
     });
+    assert_eq!(server.looks_queued(), 2, "asked once more");
     let row = &reply["candidates"][0];
     assert_eq!(
         row["worktree"]["cleanup"]["group"], "ready_to_remove",
         "{reply}"
     );
     assert_eq!(row["selectable"], true, "{reply}");
+}
+
+/// Queuing one row's look reads that row, not the repository: a refresh of N rows reads N
+/// records, not N squared (review of #987).
+#[test]
+fn refreshing_a_list_reads_one_row_to_queue_one_look() {
+    for n in [2_usize, 6] {
+        let sb = Sandbox::new();
+        let main = sb.repo("proj");
+        for i in 0..n {
+            sb.merged(&main, &format!("wts/w{i}"), &format!("w{i}"));
+        }
+        let (server, _repo, _ids) = sb.enrolled_server(&main);
+        ok(&server, "cleanup.candidates", json!({}));
+        server.wait_for_looks_finished(server.looks_queued() as u64);
+        // Old enough to be refreshed, young enough to be shown at once.
+        server.age_looks(Duration::from_secs(60));
+        let before = server.rows_read_to_queue();
+        ok(&server, "cleanup.candidates", json!({}));
+        assert_eq!(server.rows_read_to_queue() - before, n, "{n} rows");
+        server.wait_for_looks_finished(server.looks_queued() as u64);
+    }
 }

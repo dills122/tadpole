@@ -174,6 +174,9 @@ pub(super) struct RemovalState {
     /// Requests that reached the wait for a look (tests).
     #[cfg(test)]
     waits_begun: AtomicUsize,
+    /// Worktree rows read from the registry to queue looks (tests).
+    #[cfg(test)]
+    rows_read: AtomicUsize,
     /// How long a shown look is served without asking for a new one ([`GLANCE_TTL`]).
     ttl: Duration,
     /// How old a shown look may be before a request waits for a new one ([`STALE_LOOK`];
@@ -202,6 +205,8 @@ impl Default for RemovalState {
             stale_waits: AtomicUsize::new(0),
             #[cfg(test)]
             waits_begun: AtomicUsize::new(0),
+            #[cfg(test)]
+            rows_read: AtomicUsize::new(0),
             ttl: GLANCE_TTL,
             stale_after: STALE_LOOK,
             // Tests drive small repositories and want each first call to be complete, so
@@ -1913,6 +1918,12 @@ impl Server {
             .sum()
     }
 
+    /// Worktree rows read from the registry to queue looks (tests).
+    #[cfg(test)]
+    pub(super) fn rows_read_to_queue(&self) -> usize {
+        self.removal.rows_read.load(Ordering::SeqCst)
+    }
+
     /// Requests that reached the wait for a look (tests).
     #[cfg(test)]
     pub(super) fn waits_begun(&self) -> usize {
@@ -2041,6 +2052,10 @@ impl Server {
             let Ok(found) = reg.worktree(&one.id) else {
                 return;
             };
+            #[cfg(test)]
+            self.removal
+                .rows_read
+                .fetch_add(usize::from(found.is_some()), Ordering::SeqCst);
             found
                 .filter(|w| w.repo == repo.id && w.path == one.path)
                 .into_iter()
@@ -2049,6 +2064,10 @@ impl Server {
             let Ok(mut all) = reg.worktrees(&repo.id) else {
                 return;
             };
+            #[cfg(test)]
+            self.removal
+                .rows_read
+                .fetch_add(all.len(), Ordering::SeqCst);
             let wanted: HashSet<&Path> = rows.iter().map(|r| r.path.as_path()).collect();
             all.retain(|w| wanted.contains(w.path.as_path()));
             // Linked worktrees first, as [`Server::queue_stale`] asks.
