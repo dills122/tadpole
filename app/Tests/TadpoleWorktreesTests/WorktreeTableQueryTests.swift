@@ -257,6 +257,14 @@ final class WorktreeTableQueryTests: XCTestCase {
 
     // MARK: Missing and offline rows
 
+    /// #967: the main checkout is never removable, so no Remove control offers it.
+    func testTheMainCheckoutCannotBeRemovedFromHere() throws {
+        let main = WorktreeTableRow.make(try worktree("m", kind: "main", protections: ["main"]), home: "/")
+        XCTAssertEqual(main.removeBlockedReason, "This is the main checkout. It cannot be removed.")
+        // A lock can be lifted outside Tadpole after the list was read: the review sheet decides that one.
+        XCTAssertNil(WorktreeTableRow.make(try worktree("l", protections: ["locked"]), home: "/").removeBlockedReason)
+    }
+
     func testMissingAndOfflineRowsAreDimmedAndCannotBeRemovedFromHere() throws {
         let missing = WorktreeTableRow.make(try worktree("a", presence: "missing"), home: "/")
         let offline = WorktreeTableRow.make(try worktree("b", presence: "volume_offline"), home: "/")
