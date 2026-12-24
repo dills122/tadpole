@@ -3,6 +3,12 @@ import Observation
 import TadpoleClient
 import TadpoleCore
 
+/// A finished ignored-folder scan and the folder it walked: what outlives the Space screen (issue #974).
+public struct KeptScan: Equatable, Sendable {
+    let path: String
+    let result: IgnoredScan
+}
+
 /// The space screen of one repository. The service's numbers refresh on events; the
 /// ignored-folder scan walks the disk, so it runs only when the person asks, one worktree
 /// at a time.
@@ -27,6 +33,8 @@ public final class SpaceModel: SectionHost {
     @ObservationIgnored private let scanner: IgnoredScanner
     private var worktrees: [Worktree] { feed.state.value ?? [] }
     @ObservationIgnored private var scans: [String: ScanState] = [:]
+    /// The folder each scan walked. A worktree that moved or went takes its scan with it.
+    @ObservationIgnored private var scannedPaths: [String: String] = [:]
     /// The scans that are running now, with what each worktree showed before, so Stop can put it back.
     @ObservationIgnored private var running: [String: RunningScan] = [:]
     /// Bumped by Stop, so a "Scan all" that is between two worktrees knows to end.
@@ -97,9 +105,13 @@ public final class SpaceModel: SectionHost {
             let loaded = try await source.load(repoId: repoId)
             guard feed.accepts(ticket) else { return }
             feed.succeeded(loaded, at: refreshDate())
-            // A worktree that is gone takes its scan with it.
-            let live = Set(loaded.map(\.id))
-            scans = scans.filter { live.contains($0.key) }
+            // A worktree that is gone or elsewhere takes its scan with it, and a walk of the old folder ends.
+            let paths = Dictionary(loaded.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
+            for (id, path) in scannedPaths where paths[id] != path {
+                running.removeValue(forKey: id)?.task.cancel()
+                scans[id] = nil
+                scannedPaths[id] = nil
+            }
             endNoticeWait(show: false)
             rebuild()
             scheduleMeasuringPoll()
@@ -123,6 +135,7 @@ public final class SpaceModel: SectionHost {
               scans[worktreeId] != .scanning else { return }
         let before = scans[worktreeId]
         scans[worktreeId] = .scanning
+        scannedPaths[worktreeId] = w.path
         rebuild()
         let scanner = self.scanner
         let path = w.path
@@ -163,6 +176,26 @@ public final class SpaceModel: SectionHost {
             scans[id] = r.before
         }
         running = [:]
+        rebuild()
+    }
+
+    /// The scans that are complete. A worktree being walked again keeps what it showed before.
+    public var finishedScans: [String: KeptScan] {
+        var states = scans
+        for (id, r) in running { states[id] = r.before }
+        var kept: [String: KeptScan] = [:]
+        for (id, state) in states {
+            if case .done(let result) = state, let path = scannedPaths[id] { kept[id] = KeptScan(path: path, result: result) }
+        }
+        return kept
+    }
+
+    /// Shows the scans an earlier screen of the same repository finished. Walks nothing.
+    public func restore(_ kept: [String: KeptScan]) {
+        for (id, scan) in kept {
+            scans[id] = .done(scan.result)
+            scannedPaths[id] = scan.path
+        }
         rebuild()
     }
 
