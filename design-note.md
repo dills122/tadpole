@@ -42,6 +42,15 @@ not been walked through (issue #351 is open), dependency sharing is "still being
 part of the alpha path" (`docs/how-it-works.md`), only Apple Git 2.50.1 was compared, and
 `docs/trust.md` itself is still the 2026-12-09 check of 0.1.0-alpha.1.
 
+**Content brought up to date on 2026-12-24** for 0.1.0-alpha.6 (tag `v0.1.0-alpha.6`, commit
+`1784bfa7`). The 2026-12-19 table above stays as the record of that day.
+
+| What the site now says | Source |
+|---|---|
+| The newest release is 0.1.0-alpha.6, published 24 December 2026 as a signed and notarized disk image | GitHub release `v0.1.0-alpha.6`, read with `gh release view` on 2026-12-24 [measured] |
+| The checks table on `/trust/` is for 0.1.0-alpha.6 | Run on one Mac on 2026-12-24 on the three files, downloaded without signing in, without opening the image: `shasum -a 256 -c SHA256SUMS` (both `OK`), `xcrun stapler validate`, `codesign --verify --strict`, `spctl -a -t open --context context:primary-signature` (`accepted`, `source=Notarized Developer ID`), and `gh attestation verify` for each file (from `release.yml` at the tag, commit `1784bfa7`) [measured]. The bill of materials was not compared with `Cargo.lock` again |
+| Creating a worktree takes about two to three times as long as with plain Git in tests with small files; large worktrees are created a little faster than before | `docs/release-notes/0.1.0-alpha.6.md`. The Gate 1 times on `/how-it-works/` are kept and marked as older. `docs/how-it-works.md` and `docs/install.md` on `main` still say about three times |
+
 ## Audience
 
 Developers on Apple silicon Macs who keep many Git worktrees of one repository open, above all
