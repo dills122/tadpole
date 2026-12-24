@@ -7,7 +7,7 @@ import TadpoleCore
 /// checkout made again at the same path the same ids, and its events can be merged or lost, so only the disk can tell
 /// (issue #974). `lstat` of those two only: no contents, no walk.
 struct CheckoutStamp: Equatable, Sendable {
-    private struct Entry: Equatable, Sendable {
+    struct Entry: Equatable, Sendable {
         let number: UInt64
         let bornSeconds, bornNanoseconds: Int
 
@@ -20,17 +20,19 @@ struct CheckoutStamp: Equatable, Sendable {
     private let folder, git: Entry
 
     /// Nil when either cannot be read: such a checkout is never taken to be the same one later.
-    init?(path: String) {
-        guard let folder = Entry(path: path), let git = Entry(path: path + "/.git") else { return nil }
+    init?(path: String, lookUp: (String) -> Entry?) {
+        guard let folder = lookUp(path), let git = lookUp(path + "/.git") else { return nil }
         (self.folder, self.git) = (folder, git)
     }
 
     /// The stamps of those paths that can be read. Never on the main actor: a volume that does not answer would stop
     /// the window (ADR-4).
-    static func read(_ paths: [String]) async -> [String: CheckoutStamp] {
+    static func read(
+        _ paths: [String], lookUp: @escaping @Sendable (String) -> Entry? = { Entry(path: $0) }
+    ) async -> [String: CheckoutStamp] {
         await BlockingWork.run {
             Dictionary(
-                paths.compactMap { path in CheckoutStamp(path: path).map { (path, $0) } },
+                paths.compactMap { path in CheckoutStamp(path: path, lookUp: lookUp).map { (path, $0) } },
                 uniquingKeysWith: { first, _ in first })
         }
     }

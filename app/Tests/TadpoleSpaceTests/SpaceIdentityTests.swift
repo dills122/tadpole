@@ -1,4 +1,5 @@
 import XCTest
+import os
 import TadpoleClient
 import TadpoleCore
 import TadpoleTestSupport
@@ -354,6 +355,42 @@ final class SpaceReplacedCheckoutTests: XCTestCase {
         XCTAssertEqual(disk.reads, 1, "only the one before the walk")
     }
 
+    /// Owner decision S142: not one more lookup once the screen is left, also inside a read already running.
+    func testLeavingDuringALookUpAsksForNothingMore() async throws {
+        for leave in Self.leaving {
+            let (screen, _, kept) = try await waitingScreen()
+            let disk = SlowLookUp()
+            screen.readStamps = { await CheckoutStamp.read($0, lookUp: disk.lookUp) }
+            screen.isOnScreen = true
+            await disk.reached()
+
+            leave(screen)
+            disk.release()
+            await screen.checking?.value
+
+            XCTAssertEqual(disk.lookUps, 1)
+            XCTAssertFalse(isScanned(screen))
+            XCTAssertEqual(screen.finishedScans, kept)
+        }
+    }
+
+    func testStopDuringALookUpAsksForNothingMore() async throws {
+        let log = ScanLog()
+        let model = try await model(log: log)
+        let disk = SlowLookUp()
+        model.readStamps = { await CheckoutStamp.read($0, lookUp: disk.lookUp) }
+        let walk = Task { await model.scan(worktreeId: "wt_0") }
+        await disk.reached()
+
+        model.stopScans()
+        disk.release()
+        await walk.value
+
+        XCTAssertEqual(disk.lookUps, 1)
+        let walks = await log.paths.count
+        XCTAssertEqual(walks, 0)
+    }
+
     func testRestoringAndRefreshingWalkNothing() async throws {
         let log = ScanLog()
         let first = try await model(log: log)
@@ -435,4 +472,31 @@ private final class Disk: @unchecked Sendable {
         if mine == held { await gate.pass() }
         return await CheckoutStamp.read(paths)
     }
+}
+
+/// Counts single lookups and holds the first one, as a volume that does not answer would.
+private final class SlowLookUp: Sendable {
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    private let first = DispatchSemaphore(value: 0)
+    private let arrivals = AsyncStream.makeStream(of: Void.self)
+    var lookUps: Int { count.withLock { $0 } }
+
+    @Sendable func lookUp(_ path: String) -> CheckoutStamp.Entry? {
+        let mine = count.withLock { number -> Int in
+            number += 1
+            return number
+        }
+        if mine == 1 {
+            arrivals.continuation.yield()
+            first.wait()
+        }
+        return CheckoutStamp.Entry(path: path)
+    }
+
+    /// Returns once the first lookup is waiting.
+    func reached() async {
+        for await _ in arrivals.stream { return }
+    }
+
+    func release() { first.signal() }
 }
