@@ -85,6 +85,18 @@ final class CleanupSectionMoveTests: XCTestCase {
         ScrollCostProbe(Screen(model: model).environment(\.uiListProbe, keys), height: 1_000)
     }
 
+    /// A page built just now can still hold the lazy list's first height estimate, which a later layout pass corrects
+    /// (seen on the hosted runner, legacy scrollers at 1x: the page under the list sat 6 pt lower). Both pages are laid
+    /// out at another height and back, so a settled layout is compared with a settled one. No data changes, so no row is
+    /// drawn again and a row kept from the section it left stays wrong.
+    private static func layOutAgain(_ page: ScrollCostProbe) {
+        let size = page.host.frame.size
+        page.host.setFrameSize(NSSize(width: size.width, height: size.height + 1))
+        page.settle()
+        page.host.setFrameSize(size)
+        page.settle()
+    }
+
     private func refresh(
         _ model: CleanupModel, _ performer: FakePerformer, _ listing: Listing, _ page: ScrollCostProbe
     ) async throws {
@@ -128,62 +140,33 @@ final class CleanupSectionMoveTests: XCTestCase {
         let fresh = host(model)
         defer { fresh.close() }
         fresh.settle(0.2)
+        let before = try Self.differingBytes(
+            try XCTUnwrap(page.image(appearance: .aqua)), try XCTUnwrap(fresh.image(appearance: .aqua)))
+        Self.layOutAgain(page)
+        Self.layOutAgain(fresh)
         let differing = try Self.differingBytes(
             try XCTUnwrap(page.image(appearance: .aqua)), try XCTUnwrap(fresh.image(appearance: .aqua)))
+        if before != 0 { print("DIAG \(step): bytes before layOutAgain=\(before) after=\(differing)") }
         if differing != 0 { try diagnose(model, page, fresh, step) }
         XCTAssertEqual(differing, 0, "\(step): the rows on screen are not the rows a new page draws", file: file, line: line)
     }
 
     /// TEMPORARY, not to be merged: says on the hosted runner what differs, since it does not happen locally.
-    private static var dumped = Set<Int>()
-
     private func diagnose(_ model: CleanupModel, _ page: ScrollCostProbe, _ fresh: ScrollCostProbe, _ step: String) throws {
-        func facts(_ p: ScrollCostProbe) -> String {
-            let sv = p.listScrollView
-            return "window=\(p.host.window?.frame ?? .zero) scale=\(p.host.window?.backingScaleFactor ?? 0) host=\(p.host.bounds) "
-                + "scroller style=\(sv?.scrollerStyle.rawValue ?? -1) has=\(sv?.hasVerticalScroller ?? false) "
-                + "hidden=\(sv?.verticalScroller?.isHidden ?? true) clip=\(sv?.contentView.bounds ?? .zero) doc=\(sv?.documentView?.frame ?? .zero)"
+        func count() throws -> Int {
+            try Self.differingBytes(
+                try XCTUnwrap(page.image(appearance: .aqua)), try XCTUnwrap(fresh.image(appearance: .aqua)))
         }
-        func box(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) throws -> String {
-            let x = try XCTUnwrap(a.bitmapData), y = try XCTUnwrap(b.bitmapData)
-            var minX = Int.max, minY = Int.max, maxX = -1, maxY = -1, pixels = 0, largest = 0
-            for row in 0..<a.pixelsHigh {
-                for col in 0..<a.pixelsWide {
-                    let i = row * a.bytesPerRow + col * 4
-                    let d = (0..<4).map { abs(Int(x[i + $0]) - Int(y[i + $0])) }.max()!
-                    if d > 0 {
-                        pixels += 1; largest = max(largest, d)
-                        minX = min(minX, col); maxX = max(maxX, col); minY = min(minY, row); maxY = max(maxY, row)
-                    }
-                }
-            }
-            return "pixels=\(pixels) largest=\(largest) x=\(minX)...\(maxX) y=\(minY)...\(maxY) of \(a.pixelsWide)x\(a.pixelsHigh)"
+        func both(_ change: (ScrollCostProbe) -> Void) { change(page); change(fresh) }
+        both { p in
+            let size = p.host.frame.size
+            p.host.setFrameSize(NSSize(width: size.width - 20, height: 600)); p.settle(0.2)
+            p.host.setFrameSize(size); p.settle(0.2)
         }
-        let pageImage = try XCTUnwrap(page.image(appearance: .aqua))
-        let freshImage = try XCTUnwrap(fresh.image(appearance: .aqua))
-        let second = host(model)
-        defer { second.close() }
-        second.settle(0.2)
-        let secondImage = try XCTUnwrap(second.image(appearance: .aqua))
-        print("DIAG \(step): screen=\(NSScreen.main?.frame ?? .zero) page-fresh {\(try box(pageImage, freshImage))}")
-        print("DIAG \(step): fresh-fresh {\(try box(freshImage, secondImage))}")
-        page.settle(1); fresh.settle(1)
-        let pageLater = try XCTUnwrap(page.image(appearance: .aqua)), freshLater = try XCTUnwrap(fresh.image(appearance: .aqua))
-        print("DIAG \(step): after 1 s page-fresh {\(try box(pageLater, freshLater))} "
-            + "page-page {\(try box(pageImage, pageLater))} fresh-fresh {\(try box(freshImage, freshLater))}")
-        print("DIAG \(step): page {\(facts(page))}")
-        print("DIAG \(step): fresh {\(facts(fresh))}")
-        guard Self.dumped.insert(NSScroller.preferredScrollerStyle.rawValue).inserted else { return }
-        for (name, image) in [("page", pageImage), ("fresh", freshImage)] {
-            let text = try XCTUnwrap(image.representation(using: .png, properties: [:])).base64EncodedString()
-            let key = "PNG-\(NSScroller.preferredScrollerStyle.rawValue)-\(name)"
-            var at = text.startIndex, n = 0
-            while at < text.endIndex {
-                let end = text.index(at, offsetBy: 4_000, limitedBy: text.endIndex) ?? text.endIndex
-                print("\(key) \(n) \(text[at..<end])")
-                at = end; n += 1
-            }
-        }
+        print("DIAG \(step): after a large resize=\(try count())")
+        model.setShowCurrent(!model.showCurrent); both { $0.settle(0.2) }
+        model.setShowCurrent(!model.showCurrent); both { $0.settle(0.2) }
+        print("DIAG \(step): after hiding and showing current=\(try count())")
     }
 
     private static func differingBytes(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) throws -> Int {
