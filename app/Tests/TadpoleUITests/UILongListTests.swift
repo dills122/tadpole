@@ -274,7 +274,8 @@ final class UILongListTests: XCTestCase {
         XCTAssertGreaterThan(p.scrollOffset, 10_000, "the last row was scrolled into view")
         keys.send(.expand)
         p.settle()
-        let moved = model.sections[1].rows.last!
+        // Its title changes with the move, so it has to be drawn again.
+        let moved = Item(id: "r599", title: "Row 599, moved")
         model.drawn = []
         model.sections = [
             UIListSection(id: "first", rows: [moved] + model.sections[0].rows),

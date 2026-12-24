@@ -66,6 +66,15 @@ final class CleanupSectionMoveTests: XCTestCase {
         }
     }
 
+    override func setUp() async throws { Self.buildAccessibilityTree(true) }
+    override func tearDown() async throws { Self.buildAccessibilityTree(false) }
+
+    /// SwiftUI builds its accessibility tree only when a client asks. This asks for this test process alone, as an
+    /// assistive app would; no system setting changes.
+    private static func buildAccessibilityTree(_ on: Bool) {
+        NSApplication.shared.accessibilitySetValue(on, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+    }
+
     private func host(_ model: CleanupModel, _ keys: UIListProbe? = nil) -> ScrollCostProbe {
         ScrollCostProbe(Screen(model: model).environment(\.uiListProbe, keys))
     }
