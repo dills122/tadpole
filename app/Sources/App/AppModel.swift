@@ -162,6 +162,7 @@ public final class AppModel {
         workspace.didStartRead = { [weak self] target in self?.visibleRefresh.noteRead(target) }
         workspace.didChangeScreens = { [weak self] in self?.visibleRefresh.evaluate() }
         repos.onListed = { [weak self] ids in self?.workspace.repositoriesListed(ids) }
+        workspace.readRepositoryList = { [weak self] in self?.repos.startRefresh() }
     }
 
     /// The quit guard and the update client's shared state (audit F4, #546, #547).
