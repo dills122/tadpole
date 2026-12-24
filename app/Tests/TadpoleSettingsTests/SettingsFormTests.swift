@@ -12,6 +12,8 @@ final class FakeLoginItem: LoginItemControl, @unchecked Sendable {
     init(_ state: LoginItemState) { _state = state }
     var calls: [Bool] { lock.withLock { _calls } }
     func state() -> LoginItemState { lock.withLock { _state } }
+    /// The login item changed after the app stopped waiting for the command.
+    func becomes(_ state: LoginItemState) { lock.withLock { _state = state } }
     func setEnabled(_ on: Bool) async throws {
         lock.withLock { _calls.append(on) }
         if let error { throw error }

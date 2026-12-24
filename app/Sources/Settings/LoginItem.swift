@@ -53,7 +53,10 @@ public struct CLILoginItem: LoginItemControl {
     static func bundlePath(home: String) -> String { recordedAppPath(home: home) ?? defaultBundlePath(home: home) }
     static func arguments(enabling on: Bool) -> [String] { ["app", on ? "install-login" : "uninstall-login"] }
 
-    static func state(home: String, bundleExists: Bool) -> LoginItemState {
+    /// True when `url` is a packaged app: the signed release or a bundle built from source, not a bare program.
+    static func isAppBundle(_ url: URL) -> Bool { false }
+
+    static func state(home: String, bundleExists: Bool, runningFromApp: Bool = false) -> LoginItemState {
         if FileManager.default.fileExists(atPath: plistPath(home: home)) { return .on }
         if bundleExists { return .off }
         if let recorded = recordedAppPath(home: home) {

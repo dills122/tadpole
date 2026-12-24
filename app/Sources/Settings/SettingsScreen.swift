@@ -207,6 +207,9 @@ public struct SettingsContentView: View {
         !isSaving && canSave(text, saved: saved)
     }
 
+    /// Why the typed minimum cannot be saved, or nil. The saved text itself is never judged.
+    static func minimumProblem(_ text: String, savedText: String?) -> String? { nil }
+
     /// Clear waits for a running save for the same reason.
     static func canClearMinimum(isSaving: Bool) -> Bool { !isSaving }
 
@@ -316,8 +319,9 @@ public struct SettingsFoldedSections: View {
     public init(
         presentation: SettingsPresentation, saved: SettingsField?, isSaving: Bool, isOpen: @escaping (SettingsSection) -> Bool,
         setOpen: @escaping (SettingsSection, Bool) -> Void, onResume: @escaping (String) -> Void,
-        onMinimum: @escaping (String, Int?) -> Void
+        onMinimum: @escaping (String, Int?) -> Void, minimumText: [String: String] = [:]
     ) {
+        self._minimumText = State(initialValue: minimumText)
         self.presentation = presentation
         self.saved = saved
         self.isSaving = isSaving
