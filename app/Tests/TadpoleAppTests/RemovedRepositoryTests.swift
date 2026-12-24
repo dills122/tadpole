@@ -3,8 +3,10 @@ import TadpoleCleanup
 import TadpoleClient
 import TadpoleCore
 import TadpoleRepos
+import TadpoleSettings
 import TadpoleSpace
 import TadpoleTestSupport
+import TadpoleWorktrees
 @testable import TadpoleApp
 
 /// The repositories of the golden list, minus what the test has removed or the service fails to answer.
@@ -13,6 +15,12 @@ private final class EditableRepos: ReposSource, @unchecked Sendable {
     private let lock = NSLock()
     private var _removed: Set<String> = []
     private var _fails = false
+    private var _hold: Gate?
+    /// The next read waits here, and answers what was removed when it was asked.
+    var hold: Gate? {
+        get { lock.withLock { _hold } }
+        set { lock.withLock { _hold = newValue } }
+    }
     var removed: Set<String> {
         get { lock.withLock { _removed } }
         set { lock.withLock { _removed = newValue } }
@@ -25,6 +33,11 @@ private final class EditableRepos: ReposSource, @unchecked Sendable {
     func load() async throws -> ReposListResult {
         if fails { throw ClientError.notConnected }
         let gone = removed
+        let held = lock.withLock { () -> Gate? in
+            defer { _hold = nil }
+            return _hold
+        }
+        await held?.pass()
         return try golden("repos.list") { r in
             r["repos"] = (r["repos"] as? [[String: Any]] ?? []).filter { !gone.contains($0["id"] as? String ?? "") }
         }
@@ -172,8 +185,73 @@ final class RemovedRepositoryTests: XCTestCase {
         await model.repos.refresh()
 
         await model.openRepository(first, section: .space)  // a stale deep link
+        await Wait.until("the fresh list closes it") { model.workspace.worktrees == nil }
 
         assertChooser(model, .space)
+        await model.stop()
+    }
+
+    private func isListed(_ model: AppModel, _ id: String) -> Bool {
+        model.repos.presentation.groups.flatMap(\.rows).contains { $0.id == id }
+    }
+
+    /// The same path enrolled again gets the same id, and Attention can offer it before the list has read it.
+    func testALinkToAReEnrolledRepositoryKeepsItsScreenAndItsFilter() async {
+        let repos = EditableRepos()
+        let model = makeModel(repos: repos)
+        await model.repos.refresh()
+        repos.removed = [first]
+        await model.repos.refresh()
+
+        repos.removed = []
+        model.perform(.showWorktrees(repoId: first))
+        XCTAssertEqual(model.workspace.worktrees?.repoId, first)
+        XCTAssertEqual(model.workspace.worktrees?.table.chips, [.notCovered])
+
+        await Wait.until("the fresh list has it") { self.isListed(model, self.first) }
+        XCTAssertEqual(model.workspace.worktrees?.repoId, first)
+        XCTAssertEqual(model.workspace.worktrees?.table.chips, [.notCovered])
+
+        repos.removed = [first]  // removed again: it closes again
+        await model.repos.refresh()
+        XCTAssertNil(model.workspace.worktrees)
+        await model.stop()
+    }
+
+    func testAReadOlderThanTheLinkDoesNotCloseIt() async {
+        let repos = EditableRepos()
+        let model = makeModel(repos: repos)
+        await model.repos.refresh()
+        repos.removed = [first]
+        await model.repos.refresh()
+        let gate = Gate()
+        repos.hold = gate
+        let older = Task { await model.repos.refresh() }
+        await gate.reached()
+
+        repos.removed = []
+        model.perform(.showWorktrees(repoId: first))
+        gate.open()
+        await older.value
+        for _ in 0..<200 { await Task.yield() }
+
+        XCTAssertEqual(model.workspace.worktrees?.repoId, first)
+        XCTAssertEqual(model.workspace.worktrees?.table.chips, [.notCovered])
+        await model.stop()
+    }
+
+    func testALinkStaysWhileTheListCannotBeRead() async {
+        let repos = EditableRepos()
+        let model = makeModel(repos: repos)
+        await model.repos.refresh()
+        repos.removed = [first]
+        await model.repos.refresh()
+
+        repos.fails = true
+        model.perform(.showWorktrees(repoId: first))
+        await Wait.until("the read failed") { model.repos.loadError != nil }
+
+        XCTAssertEqual(model.workspace.worktrees?.repoId, first)
         await model.stop()
     }
 
