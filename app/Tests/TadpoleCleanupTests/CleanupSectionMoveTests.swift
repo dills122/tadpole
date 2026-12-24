@@ -130,7 +130,60 @@ final class CleanupSectionMoveTests: XCTestCase {
         fresh.settle(0.2)
         let differing = try Self.differingBytes(
             try XCTUnwrap(page.image(appearance: .aqua)), try XCTUnwrap(fresh.image(appearance: .aqua)))
+        if differing != 0 { try diagnose(model, page, fresh, step) }
         XCTAssertEqual(differing, 0, "\(step): the rows on screen are not the rows a new page draws", file: file, line: line)
+    }
+
+    /// TEMPORARY, not to be merged: says on the hosted runner what differs, since it does not happen locally.
+    private static var dumped = Set<Int>()
+
+    private func diagnose(_ model: CleanupModel, _ page: ScrollCostProbe, _ fresh: ScrollCostProbe, _ step: String) throws {
+        func facts(_ p: ScrollCostProbe) -> String {
+            let sv = p.listScrollView
+            return "window=\(p.host.window?.frame ?? .zero) scale=\(p.host.window?.backingScaleFactor ?? 0) host=\(p.host.bounds) "
+                + "scroller style=\(sv?.scrollerStyle.rawValue ?? -1) has=\(sv?.hasVerticalScroller ?? false) "
+                + "hidden=\(sv?.verticalScroller?.isHidden ?? true) clip=\(sv?.contentView.bounds ?? .zero) doc=\(sv?.documentView?.frame ?? .zero)"
+        }
+        func box(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) throws -> String {
+            let x = try XCTUnwrap(a.bitmapData), y = try XCTUnwrap(b.bitmapData)
+            var minX = Int.max, minY = Int.max, maxX = -1, maxY = -1, pixels = 0, largest = 0
+            for row in 0..<a.pixelsHigh {
+                for col in 0..<a.pixelsWide {
+                    let i = row * a.bytesPerRow + col * 4
+                    let d = (0..<4).map { abs(Int(x[i + $0]) - Int(y[i + $0])) }.max()!
+                    if d > 0 {
+                        pixels += 1; largest = max(largest, d)
+                        minX = min(minX, col); maxX = max(maxX, col); minY = min(minY, row); maxY = max(maxY, row)
+                    }
+                }
+            }
+            return "pixels=\(pixels) largest=\(largest) x=\(minX)...\(maxX) y=\(minY)...\(maxY) of \(a.pixelsWide)x\(a.pixelsHigh)"
+        }
+        let pageImage = try XCTUnwrap(page.image(appearance: .aqua))
+        let freshImage = try XCTUnwrap(fresh.image(appearance: .aqua))
+        let second = host(model)
+        defer { second.close() }
+        second.settle(0.2)
+        let secondImage = try XCTUnwrap(second.image(appearance: .aqua))
+        print("DIAG \(step): screen=\(NSScreen.main?.frame ?? .zero) page-fresh {\(try box(pageImage, freshImage))}")
+        print("DIAG \(step): fresh-fresh {\(try box(freshImage, secondImage))}")
+        page.settle(1); fresh.settle(1)
+        let pageLater = try XCTUnwrap(page.image(appearance: .aqua)), freshLater = try XCTUnwrap(fresh.image(appearance: .aqua))
+        print("DIAG \(step): after 1 s page-fresh {\(try box(pageLater, freshLater))} "
+            + "page-page {\(try box(pageImage, pageLater))} fresh-fresh {\(try box(freshImage, freshLater))}")
+        print("DIAG \(step): page {\(facts(page))}")
+        print("DIAG \(step): fresh {\(facts(fresh))}")
+        guard Self.dumped.insert(NSScroller.preferredScrollerStyle.rawValue).inserted else { return }
+        for (name, image) in [("page", pageImage), ("fresh", freshImage)] {
+            let text = try XCTUnwrap(image.representation(using: .png, properties: [:])).base64EncodedString()
+            let key = "PNG-\(NSScroller.preferredScrollerStyle.rawValue)-\(name)"
+            var at = text.startIndex, n = 0
+            while at < text.endIndex {
+                let end = text.index(at, offsetBy: 4_000, limitedBy: text.endIndex) ?? text.endIndex
+                print("\(key) \(n) \(text[at..<end])")
+                at = end; n += 1
+            }
+        }
     }
 
     private static func differingBytes(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) throws -> Int {
@@ -147,7 +200,18 @@ final class CleanupSectionMoveTests: XCTestCase {
         page.settle()
     }
 
+    /// The hosted runner draws legacy scrollers and a Mac with a trackpad overlay ones, so both are run everywhere.
+    private func underBothScrollerStyles(_ body: (String) async throws -> Void) async throws {
+        for (style, name) in [(NSScroller.Style.overlay, "overlay"), (.legacy, "legacy")] {
+            try await ScrollerStyle.with(style) { try await body("\(name) scrollers") }
+        }
+    }
+
     func testRowsMovedBetweenSectionsBothWaysAreDrawnReadAndSubmittedAsTheyAreNow() async throws {
+        try await underBothScrollerStyles { try await rowsMovedBothWays($0) }
+    }
+
+    private func rowsMovedBothWays(_ scrollers: String) async throws {
         let performer = try FakePerformer(candidates: .success(try answer(Self.before)))
         let model = CleanupModel(performer: performer)
         await model.refresh()
@@ -157,44 +221,44 @@ final class CleanupSectionMoveTests: XCTestCase {
 
         try press("Select stays", page)
         try press("Select leaves", page)
-        try assertShows(Self.before, selected: ["stays", "leaves"], model, page, "first list")
+        try assertShows(Self.before, selected: ["stays", "leaves"], model, page, "first list, \(scrollers)")
 
         // One row each way in one answer: the checked one stops being eligible, a blocked one becomes eligible.
         try await refresh(model, performer, Self.after, page)
-        try assertShows(Self.after, selected: ["stays"], model, page, "after the move")
+        try assertShows(Self.after, selected: ["stays"], model, page, "after the move, \(scrollers)")
         // The reverse case as seen: with the other checked row unticked, nothing may still look checked.
         try press("Select stays", page)
-        try assertShows(Self.after, selected: [], model, page, "the last eligible row unticked")
+        try assertShows(Self.after, selected: [], model, page, "the last eligible row unticked, \(scrollers)")
         try press("Select stays", page)
 
         try press("Select arrives", page)
-        try assertShows(Self.after, selected: ["stays", "arrives"], model, page, "arrived row checked")
+        try assertShows(Self.after, selected: ["stays", "arrives"], model, page, "arrived row checked, \(scrollers)")
         try press("Select leaves", page)
-        try assertShows(Self.after, selected: ["stays", "arrives"], model, page, "blocked row ignores a press")
+        try assertShows(Self.after, selected: ["stays", "arrives"], model, page, "blocked row ignores a press, \(scrollers)")
         try press("Select arrives", page)
-        try assertShows(Self.after, selected: ["stays"], model, page, "arrived row unchecked")
+        try assertShows(Self.after, selected: ["stays"], model, page, "arrived row unchecked, \(scrollers)")
 
         model.clearSelection()
-        try assertShows(Self.after, selected: [], model, page, "cleared")
+        try assertShows(Self.after, selected: [], model, page, "cleared, \(scrollers)")
         model.selectGroup(.readyToRemove)
-        try assertShows(Self.after, selected: ["stays", "arrives"], model, page, "select all ready")
+        try assertShows(Self.after, selected: ["stays", "arrives"], model, page, "select all ready, \(scrollers)")
 
         await model.review()
         XCTAssertEqual(performer.calls.last, "remove wt_arrives,wt_stays dry=true", "only eligible rows are submitted")
         model.cancel()
-        try assertShows(Self.after, selected: ["stays", "arrives"], model, page, "review cancelled")
+        try assertShows(Self.after, selected: ["stays", "arrives"], model, page, "review cancelled, \(scrollers)")
 
         // Back again: a section the row has been in before must not bring its old drawing back.
         try await refresh(model, performer, Self.before, page)
-        try assertShows(Self.before, selected: ["stays"], model, page, "moved back")
+        try assertShows(Self.before, selected: ["stays"], model, page, "moved back, \(scrollers)")
         try press("Select leaves", page)
-        try assertShows(Self.before, selected: ["stays", "leaves"], model, page, "returned row checked")
+        try assertShows(Self.before, selected: ["stays", "leaves"], model, page, "returned row checked, \(scrollers)")
         try press("Select arrives", page)
-        try assertShows(Self.before, selected: ["stays", "leaves"], model, page, "returned blocked row ignores a press")
+        try assertShows(Self.before, selected: ["stays", "leaves"], model, page, "returned blocked row ignores a press, \(scrollers)")
 
         // And a second time round, still the same page.
         try await refresh(model, performer, Self.after, page)
-        try assertShows(Self.after, selected: ["stays"], model, page, "moved again")
+        try assertShows(Self.after, selected: ["stays"], model, page, "moved again, \(scrollers)")
         await model.review()
         XCTAssertEqual(performer.calls.last, "remove wt_stays dry=true")
         model.cancel()
@@ -203,6 +267,10 @@ final class CleanupSectionMoveTests: XCTestCase {
 
     /// Issue #968 lists current rows, so a worktree in use again moves to a section where it used to disappear.
     func testARowThatBecomesCurrentWhileShownIsDrawnUncheckedAndIsNotSubmitted() async throws {
+        try await underBothScrollerStyles { try await aRowBecomesCurrent($0) }
+    }
+
+    private func aRowBecomesCurrent(_ scrollers: String) async throws {
         let before = Listing(ready: ["stays", "leaves"], review: ["blocked"], current: ["recent"])
         let after = Listing(ready: ["stays"], review: ["blocked"], current: ["leaves", "recent"])
         let performer = try FakePerformer(candidates: .success(try answer(before)))
@@ -213,20 +281,20 @@ final class CleanupSectionMoveTests: XCTestCase {
         defer { page.close() }
         try press("Select stays", page)
         try press("Select leaves", page)
-        try assertShows(before, selected: ["stays", "leaves"], model, page, "both checked")
+        try assertShows(before, selected: ["stays", "leaves"], model, page, "both checked, \(scrollers)")
 
         try await refresh(model, performer, after, page)
-        try assertShows(after, selected: ["stays"], model, page, "one is in use again")
+        try assertShows(after, selected: ["stays"], model, page, "one is in use again, \(scrollers)")
         try press("Select leaves", page)
-        try assertShows(after, selected: ["stays"], model, page, "a current row ignores a press")
+        try assertShows(after, selected: ["stays"], model, page, "a current row ignores a press, \(scrollers)")
         await model.review()
         XCTAssertEqual(performer.calls.last, "remove wt_stays dry=true")
         model.cancel()
 
         try await refresh(model, performer, before, page)
-        try assertShows(before, selected: ["stays"], model, page, "idle again")
+        try assertShows(before, selected: ["stays"], model, page, "idle again, \(scrollers)")
         try press("Select leaves", page)
-        try assertShows(before, selected: ["stays", "leaves"], model, page, "can be checked again")
+        try assertShows(before, selected: ["stays", "leaves"], model, page, "can be checked again, \(scrollers)")
     }
 
     func testSpaceOnARowThatChangedSectionActsOnWhatTheRowIsNow() async throws {
