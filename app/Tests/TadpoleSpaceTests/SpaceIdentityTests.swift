@@ -153,10 +153,12 @@ final class SpaceReplacedCheckoutTests: XCTestCase {
         try makeCheckout()
     }
 
-    private func model(gate: Gate? = nil) async throws -> SpaceModel {
+    private func model(
+        gate: Gate? = nil, log: ScanLog = ScanLog(), scanner: IgnoredScanner? = nil
+    ) async throws -> SpaceModel {
         let model = SpaceModel(
             repoId: "r", source: FakeSource(list: try trees([(checkout.path, head, "a")])),
-            scanner: FakeScanner(log: ScanLog(), result: result, gate: gate))
+            scanner: scanner ?? FakeScanner(log: log, result: result, gate: gate))
         await model.refresh()
         return model
     }
@@ -170,7 +172,7 @@ final class SpaceReplacedCheckoutTests: XCTestCase {
         XCTAssertTrue(isScanned(first))
 
         let second = try await model()
-        second.restore(first.finishedScans)
+        await second.restore(first.finishedScans).value
         XCTAssertTrue(isScanned(second))
     }
 
@@ -203,9 +205,75 @@ final class SpaceReplacedCheckoutTests: XCTestCase {
 
         try replaceFolder()
         let second = try await model()
-        second.restore(kept)
+        await second.restore(kept).value
 
         XCTAssertFalse(isScanned(second))
+    }
+
+    /// A checkout that cannot be identified (here: no `.git` to read) may be shown, but nothing vouches for it later.
+    func testAnUnreadableCheckoutIsShownButNeverKept() async throws {
+        try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git"))
+        let model = try await model()
+
+        await model.scan(worktreeId: "wt_0")
+
+        XCTAssertTrue(isScanned(model))
+        XCTAssertTrue(model.finishedScans.isEmpty)
+    }
+
+    /// The disk is read off the caller's turn: a volume that does not answer must not stop the window.
+    func testRestoreShowsAResultOnlyAfterTheDiskAnswered() async throws {
+        let first = try await model()
+        await first.scan(worktreeId: "wt_0")
+        let second = try await model()
+
+        let checked = second.restore(first.finishedScans)
+
+        XCTAssertFalse(isScanned(second))
+        XCTAssertEqual(second.finishedScans, first.finishedScans, "not lost if the screen goes now")
+        await checked.value
+        XCTAssertTrue(isScanned(second))
+    }
+
+    func testForgettingDropsAResultStillBeingChecked() async throws {
+        let first = try await model()
+        await first.scan(worktreeId: "wt_0")
+        let second = try await model()
+
+        let checked = second.restore(first.finishedScans)
+        second.forgetScans()
+        await checked.value
+
+        XCTAssertFalse(isScanned(second))
+        XCTAssertTrue(second.finishedScans.isEmpty)
+    }
+
+    func testRestoringAndRefreshingWalkNothing() async throws {
+        let log = ScanLog()
+        let first = try await model(log: log)
+        await first.scan(worktreeId: "wt_0")
+        let second = try await model(log: log)
+        await second.restore(first.finishedScans).value
+        await second.refresh()
+
+        let walks = await log.paths.count
+        XCTAssertEqual(walks, 1, "only the walk that was asked for")
+    }
+
+    func testStopAfterAReplacementBringsNothingBack() async throws {
+        let scanner = HoldSecondScanner(result: result)
+        let model = try await model(scanner: scanner)
+        await model.scan(worktreeId: "wt_0")
+        try replaceFolder()
+        let walk = Task { await model.scan(worktreeId: "wt_0") }
+        await scanner.gate.reached()
+
+        model.stopScans()
+        XCTAssertFalse(isScanned(model))
+        scanner.gate.open()
+        await walk.value
+
+        XCTAssertFalse(isScanned(model))
     }
 
     func testAWalkThatSpansTheReplacementShowsNothing() async throws {
@@ -221,5 +289,24 @@ final class SpaceReplacedCheckoutTests: XCTestCase {
         XCTAssertFalse(isScanned(model))
         XCTAssertTrue(model.finishedScans.isEmpty)
         XCTAssertFalse(model.presentation.canStop, "nothing is left scanning")
+    }
+}
+
+/// Answers the first walk at once and holds every later one at `gate`.
+private final class HoldSecondScanner: IgnoredScanner, @unchecked Sendable {
+    // Protected by `lock`.
+    private let lock = NSLock()
+    private var count = 0
+    let gate = Gate()
+    let result: IgnoredScan
+    init(result: IgnoredScan) { self.result = result }
+
+    func scan(worktreePath: String) async -> IgnoredScan {
+        let mine = lock.withLock { () -> Int in
+            count += 1
+            return count
+        }
+        if mine > 1 { await gate.pass() }
+        return result
     }
 }

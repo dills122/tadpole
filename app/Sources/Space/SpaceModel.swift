@@ -232,12 +232,14 @@ public final class SpaceModel: SectionHost {
 
     /// Shows the scans an earlier screen of the same repository finished, where the same checkout is still there.
     /// Walks nothing.
-    public func restore(_ kept: [String: KeptScan]) {
+    @discardableResult
+    public func restore(_ kept: [String: KeptScan]) -> Task<Void, Never> {
         for (id, scan) in kept where scan.checkout.isStillThere {
             scans[id] = .done(scan.result)
             walked[id] = scan.checkout
         }
         rebuild()
+        return Task {}
     }
 
     /// Ends every walk and drops every result: the repository was removed.

@@ -29,11 +29,37 @@ private final class Walks: IgnoredScanner, @unchecked Sendable {
 /// Issue #974: completed scans stay with their repository across ordinary navigation, and never reach another one.
 @MainActor
 final class KeptSpaceScanTests: XCTestCase {
+    private var root = URL(fileURLWithPath: "/")
+
+    override func setUp() async throws {
+        let made = FileManager.default.temporaryDirectory.appendingPathComponent("tp-974-\(UUID().uuidString)")
+        root = made
+        addTeardownBlock { try? FileManager.default.removeItem(at: made) }
+    }
+
+    /// The golden list with every checkout made on disk: results are kept only for a checkout that can be identified.
+    private func checkouts() throws -> [Worktree] {
+        var paths: [String] = []
+        let list: WorktreesListResult = try golden("worktrees.list") { result in
+            result["worktrees"] = (result["worktrees"] as! [[String: Any]]).enumerated().map { i, entry -> [String: Any] in
+                var w = entry
+                let path = root.appendingPathComponent("checkout-\(i)").path
+                paths.append(path)
+                w["path"] = path
+                return w
+            }
+        }
+        for path in paths {
+            try FileManager.default.createDirectory(atPath: path + "/.git", withIntermediateDirectories: true)
+        }
+        return list.worktrees
+    }
+
     private func makeWorkspace(_ walks: Walks) throws -> WindowWorkspace {
-        let list: WorktreesListResult = try golden("worktrees.list")
+        let worktrees = try checkouts()
         let workspace = WindowWorkspace(
             client: absentClient("tp-974"), cleanupPerformer: ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")]),
-            spaceSource: ScriptedSpaceSource(lists: [list.worktrees]), worktreesSource: ScriptedSpaceSource(lists: [list.worktrees]))
+            spaceSource: ScriptedSpaceSource(lists: [worktrees]), worktreesSource: ScriptedSpaceSource(lists: [worktrees]))
         workspace.spaceScanner = walks
         return workspace
     }
@@ -69,7 +95,7 @@ final class KeptSpaceScanTests: XCTestCase {
             XCTAssertTrue(workspace.navigate(to: .space))
 
             let model = try await space(workspace)
-            XCTAssertEqual(scanned(model), done, "\(away)")
+            await Wait.until("the kept results are shown") { self.scanned(model) == done }
             XCTAssertEqual(walks.count, count, "nothing is walked again by itself")
             workspace.stop()
         }
@@ -83,7 +109,7 @@ final class KeptSpaceScanTests: XCTestCase {
         XCTAssertTrue(workspace.navigate(to: .space))
 
         let model = try await space(workspace)
-        XCTAssertEqual(scanned(model), done)
+        await Wait.until("the kept results are shown") { self.scanned(model) == done }
         workspace.stop()
     }
 
@@ -165,7 +191,7 @@ final class KeptSpaceScanTests: XCTestCase {
         XCTAssertTrue(workspace.navigate(to: .space))
 
         let model = try await space(workspace)
-        XCTAssertEqual(scanned(model), finished)
+        await Wait.until("the finished result is shown") { self.scanned(model) == finished }
         XCTAssertFalse(model.presentation.canStop, "nothing is left scanning")
         XCTAssertEqual(model.presentation.sections.filter { $0.foldersText == notScanned }.count,
                        model.presentation.sections.filter(\.canScan).count - 1)
