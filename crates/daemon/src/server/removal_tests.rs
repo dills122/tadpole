@@ -2282,28 +2282,38 @@ fn cleanup_over_several_repositories_deletes_nothing_while_its_own_looks_run_and
     assert_eq!(dry["removed"].as_array().unwrap().len(), 2, "{dry}");
 
     armed.store(true, SeqCst);
-    server.prewarm_looks();
-    // One look of each repository is under way (one worker per repository).
-    started_rx.recv().unwrap();
-    started_rx.recv().unwrap();
-    armed.store(false, SeqCst);
-    let r = ok(&server, "cleanup.remove", json!({"worktree_ids": ids}));
-    assert_eq!(r["removed"], json!([]), "{r}");
-    let reasons: Vec<&Value> = r["skipped"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| &v["reason"])
-        .collect();
-    assert_eq!(reasons, [&json!("busy"), &json!("busy")], "{r}");
-    assert!(wa.join("adone.txt").is_file() && wb.join("bdone.txt").is_file());
+    // Looks this old make a list wait, and a waited-for look takes no background turn, so
+    // one look of each repository can be under way at once. Background refreshes cannot:
+    // they run one at a time across repositories.
+    server.age_looks(Duration::from_secs(6 * 60));
+    std::thread::scope(|scope| {
+        let list = scope.spawn(|| ok(&server, "worktrees.list", json!({})));
+        for _ in 0..2 {
+            started_rx
+                .recv_timeout(super::waits::HANG_GUARD)
+                .expect("a look of each repository is under way");
+        }
+        armed.store(false, SeqCst);
+        let r = ok(&server, "cleanup.remove", json!({"worktree_ids": ids}));
+        assert_eq!(r["removed"], json!([]), "{r}");
+        let reasons: Vec<&Value> = r["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| &v["reason"])
+            .collect();
+        assert_eq!(reasons, [&json!("busy"), &json!("busy")], "{r}");
+        assert!(wa.join("adone.txt").is_file() && wb.join("bdone.txt").is_file());
 
-    // Let both looks end, then wait until none of the service's looks is running.
-    release_tx.send(()).unwrap();
-    release_tx.send(()).unwrap();
-    while server.own_looks_running() > 0 {
-        std::thread::yield_now();
-    }
+        // Let both looks end; the list then returns.
+        release_tx.send(()).unwrap();
+        release_tx.send(()).unwrap();
+        list.join().unwrap();
+    });
+    // Wait until none of the service's looks is running.
+    super::waits::until("the service's looks to end", || {
+        server.own_looks_running() == 0
+    });
     let r = ok(&server, "cleanup.remove", json!({"worktree_ids": ids}));
     assert_eq!(r["removed"].as_array().unwrap().len(), 2, "{r}");
     assert!(!wa.exists() && !wb.exists());
