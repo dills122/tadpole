@@ -306,6 +306,48 @@ final class CleanupScreenModelTests: XCTestCase {
         XCTAssertEqual(m.selection, ["wt_feat01"])
     }
 
+    /// Issue #968: the current rows of an answer (recently used, locked) are counted while hidden, listed when asked
+    /// for, kept across a refresh, and never selected, by a checkbox or by a group.
+    func testCurrentRowsAreCountedShownBothWaysAndNeverSelected() async throws {
+        let answer: CandidatesResult = try golden("cleanup.candidates") { r in
+            var list = r["candidates"] as! [[String: Any]]
+            func current(_ id: String, _ reasons: [String], _ protections: [String]) -> [String: Any] {
+                var row = list[0]
+                var w = row["worktree"] as! [String: Any]
+                w["id"] = id
+                w["path"] = "/w/\(id)"
+                w["protections"] = protections
+                w["cleanup"] = ["group": "current", "reasons": reasons]
+                row["worktree"] = w
+                row["selectable"] = false
+                return row
+            }
+            list += [current("wt_recent", ["recently_active"], []), current("wt_locked", ["protected"], ["locked"])]
+            r["candidates"] = list
+        }
+        let m = CleanupModel(repoId: nil, performer: try FakePerformer(candidates: .success(answer)), maxPolls: 0)
+        func current() -> [CleanupPresentation.Row] { m.presentation.groups.first { $0.group == .current }?.rows ?? [] }
+        await m.refresh()
+        XCTAssertEqual(m.presentation.hiddenCurrentCount, 2)
+        XCTAssertTrue(current().isEmpty)
+
+        m.setShowCurrent(true)
+        XCTAssertEqual(Set(current().map(\.id)), ["wt_recent", "wt_locked"])
+        XCTAssertEqual(m.presentation.hiddenCurrentCount, 0)
+        XCTAssertTrue(current().allSatisfy { !$0.selectable })
+        XCTAssertEqual(Set(current().compactMap(\.selectionNote)), ["Used recently", "Locked"])
+        m.toggle("wt_recent")
+        m.toggle("wt_locked")
+        m.selectGroup(.current)
+        XCTAssertTrue(m.selection.isEmpty)
+
+        await m.refresh()
+        XCTAssertEqual(current().count, 2, "still shown after a refresh")
+        m.setShowCurrent(false)
+        XCTAssertTrue(current().isEmpty)
+        XCTAssertEqual(m.presentation.hiddenCurrentCount, 2)
+    }
+
     func testIdleDaysAreReadForARepositoryAndShownAsTheServiceSaidThem() async throws {
         let p = try FakePerformer()
         p.idleDaysValue = 14

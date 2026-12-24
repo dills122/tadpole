@@ -15,22 +15,26 @@ final class CleanupSectionMoveTests: XCTestCase {
     struct Listing {
         let ready: [String]
         let review: [String]
+        var current: [String] = []
+        var names: [String] { CleanupSectionMoveTests.order.filter { (ready + review + current).contains($0) } }
     }
 
     /// "leaves" and "arrives" swap sections between the two; "stays" and "blocked" never move.
     static let before = Listing(ready: ["stays", "leaves"], review: ["arrives", "blocked"])
     static let after = Listing(ready: ["stays", "arrives"], review: ["leaves", "blocked"])
-    static let order = ["stays", "leaves", "arrives", "blocked"]
+    nonisolated static let order = ["stays", "leaves", "arrives", "blocked", "recent"]
     static let readyWhy = "Merged into main, clean, idle 46 days"
     static let reviewNote = "Merge not confirmed against main"
+    static let currentNote = "Used recently"
 
     static func id(_ name: String) -> String { "wt_\(name)" }
 
     func answer(_ listing: Listing) throws -> CandidatesResult {
         try golden("cleanup.candidates") { r in
             let base = (r["candidates"] as! [[String: Any]])[0]
-            r["candidates"] = Self.order.enumerated().map { i, name -> [String: Any] in
+            r["candidates"] = listing.names.enumerated().map { i, name -> [String: Any] in
                 let ready = listing.ready.contains(name)
+                let current = listing.current.contains(name)
                 var c = base
                 var w = c["worktree"] as! [String: Any]
                 w["id"] = Self.id(name)
@@ -43,8 +47,10 @@ final class CleanupSectionMoveTests: XCTestCase {
                 activity["last_observed"] = "2026-10-\(10 + i)T09:00:00Z"
                 w["activity"] = activity
                 w["cleanup"] = [
-                    "group": ready ? "ready_to_remove" : "needs_review",
-                    "reasons": ready ? ["idle_beyond_threshold", "integration_confirmed"] : ["integration_unconfirmed"],
+                    "group": current ? "current" : ready ? "ready_to_remove" : "needs_review",
+                    "reasons": current
+                        ? ["recently_active"]
+                        : ready ? ["idle_beyond_threshold", "integration_confirmed"] : ["integration_unconfirmed"],
                 ]
                 c["worktree"] = w
                 c["selectable"] = ready
@@ -76,7 +82,7 @@ final class CleanupSectionMoveTests: XCTestCase {
     }
 
     private func host(_ model: CleanupModel, _ keys: UIListProbe? = nil) -> ScrollCostProbe {
-        ScrollCostProbe(Screen(model: model).environment(\.uiListProbe, keys))
+        ScrollCostProbe(Screen(model: model).environment(\.uiListProbe, keys), height: 1_000)
     }
 
     private func refresh(
@@ -95,7 +101,7 @@ final class CleanupSectionMoveTests: XCTestCase {
         page.settle(0.2)
         XCTAssertEqual(model.selection, Set(selected.map(Self.id)), "\(step): model", file: file, line: line)
         let tree = AXNode.tree(page.host)
-        for name in Self.order {
+        for name in listing.names {
             let boxes = tree.filter { $0.label == "Select \(name)" }
             XCTAssertEqual(boxes.count, 1, "\(step): one checkbox for \(name)", file: file, line: line)
             guard let box = boxes.first else { continue }
@@ -104,10 +110,12 @@ final class CleanupSectionMoveTests: XCTestCase {
             XCTAssertTrue(["AXButton", "AXCheckBox"].contains(box.role ?? ""), "\(step): \(name) role \(box.role ?? "nil")", file: file, line: line)
             XCTAssertEqual(box.value, selected.contains(name) ? "checked" : "unchecked", "\(step): \(name)", file: file, line: line)
             XCTAssertEqual(box.isEnabled, ready, "\(step): \(name) enabled", file: file, line: line)
-            XCTAssertEqual(box.help ?? "", ready ? "" : "Cannot be selected: \(Self.reviewNote)", "\(step): \(name) help", file: file, line: line)
+            let note = listing.current.contains(name) ? Self.currentNote : Self.reviewNote
+            XCTAssertEqual(box.help ?? "", ready ? "" : "Cannot be selected: \(note)", "\(step): \(name) help", file: file, line: line)
         }
         XCTAssertEqual(tree.filter { $0.says(Self.readyWhy) }.count, listing.ready.count, "\(step): ready sentences", file: file, line: line)
         XCTAssertEqual(tree.filter { $0.says(Self.reviewNote) }.count, listing.review.count, "\(step): review reasons", file: file, line: line)
+        XCTAssertEqual(tree.filter { $0.says(Self.currentNote) }.count, listing.current.count, "\(step): current reasons", file: file, line: line)
         let count = selected.isEmpty ? "Nothing selected" : "\(selected.count) selected"
         XCTAssertTrue(tree.contains { $0.says(count) }, "\(step): the bar says \(count)", file: file, line: line)
         for button in ["Review removal…", "Clear"] {
@@ -191,6 +199,34 @@ final class CleanupSectionMoveTests: XCTestCase {
         XCTAssertEqual(performer.calls.last, "remove wt_stays dry=true")
         model.cancel()
         XCTAssertFalse(performer.calls.contains { $0.hasSuffix("dry=false") }, "nothing was removed")
+    }
+
+    /// Issue #968 lists current rows, so a worktree in use again moves to a section where it used to disappear.
+    func testARowThatBecomesCurrentWhileShownIsDrawnUncheckedAndIsNotSubmitted() async throws {
+        let before = Listing(ready: ["stays", "leaves"], review: ["blocked"], current: ["recent"])
+        let after = Listing(ready: ["stays"], review: ["blocked"], current: ["leaves", "recent"])
+        let performer = try FakePerformer(candidates: .success(try answer(before)))
+        let model = CleanupModel(performer: performer)
+        await model.refresh()
+        model.setShowCurrent(true)
+        let page = host(model)
+        defer { page.close() }
+        try press("Select stays", page)
+        try press("Select leaves", page)
+        try assertShows(before, selected: ["stays", "leaves"], model, page, "both checked")
+
+        try await refresh(model, performer, after, page)
+        try assertShows(after, selected: ["stays"], model, page, "one is in use again")
+        try press("Select leaves", page)
+        try assertShows(after, selected: ["stays"], model, page, "a current row ignores a press")
+        await model.review()
+        XCTAssertEqual(performer.calls.last, "remove wt_stays dry=true")
+        model.cancel()
+
+        try await refresh(model, performer, before, page)
+        try assertShows(before, selected: ["stays"], model, page, "idle again")
+        try press("Select leaves", page)
+        try assertShows(before, selected: ["stays", "leaves"], model, page, "can be checked again")
     }
 
     func testSpaceOnARowThatChangedSectionActsOnWhatTheRowIsNow() async throws {
