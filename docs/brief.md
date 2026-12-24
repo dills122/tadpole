@@ -951,3 +951,9 @@ These carry out the decisions above and may change without a new one. None of th
 - **Status on 2026-12-23:** the app and service changes are on one branch, not yet merged. `scripts/check.sh swift` passed on the app changes, and `scripts/check.sh rust fast clone` on the service. A paired daemon run with a simulated client found no walk or space scan while nothing was asked for, and no lower CPU peaks when a list is read again ([CPU-S140](gates/evidence/cpu-s140.md)). AppKit's covered, minimised and hidden behaviour is unverified on a real Mac.
 
 This replaces the five-minute timer refresh of [#929](https://github.com/dills122/tadpole/issues/929). It changes no frozen contract: the app and the command line use the same methods and events.
+
+## 2026-12-24 Owner decision: accept the S140 foreground cost for alpha.6 [S141]
+
+The three-round simulated run of the merged change ([#961](https://github.com/dills122/tadpole/pull/961)) found less CPU over the whole run and none for looks or space scans while nothing was on screen, but more on reopen and on a timed read: median CPU-seconds went from 6.7 to 12.4 and from 1.4 to 11.5, and the timed read's 5 s peak from 28% to 132% of one core. The owner **accepted that measured foreground trade-off for alpha.6**, relayed by the coordinating orchestrator ([S141](sources.md)). It does not set a standing performance rule. Research on progressive loading is for after alpha.6.
+
+The S140 "Status on 2026-12-23" line above is superseded: the app and service changes merged on 2026-12-24.
