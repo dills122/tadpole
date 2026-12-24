@@ -345,6 +345,8 @@ pub struct SelectionReport {
     pub external_reference_bytes: u64,
     /// Private as far as the scan can see; the kernel check is unavailable.
     pub uncertain_bytes: u64,
+    /// The part of `uncertain_bytes` held back because a folder is unseen (#979).
+    pub withheld_bytes: u64,
     /// Files in no total (see [`Unmeasurable`]), counted once per inode.
     pub unmeasurable_files: usize,
     /// Upper bound on what those files occupy; part of no total.
@@ -1304,7 +1306,8 @@ impl Inventory {
             .iter()
             .any(|u| matches!(u.reason, UnmeasurableReason::FolderUnreadable(_)));
         if unseen {
-            rep.uncertain_bytes += std::mem::take(&mut rep.shared_within_bytes);
+            rep.withheld_bytes = std::mem::take(&mut rep.shared_within_bytes);
+            rep.uncertain_bytes += rep.withheld_bytes;
         }
     }
 

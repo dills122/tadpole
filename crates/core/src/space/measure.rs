@@ -112,7 +112,8 @@ pub fn measure(trees: &[Tree], opts: &MeasureOptions) -> BTreeMap<String, SpaceS
 }
 
 /// [`measure`] for numbers that are only shown: a folder that may not be listed
-/// leaves the rest measured (#979) instead of failing the scan. Nothing that
+/// leaves the rest measured (#979) instead of failing the scan. A tree with bytes
+/// that folder makes uncertain is still [`SpaceState::NotMeasured`]. Nothing that
 /// decides what may be changed or removed should read these.
 pub fn measure_for_display(trees: &[Tree], opts: &MeasureOptions) -> BTreeMap<String, SpaceState> {
     measure_scan(trees, opts, true, true)
@@ -171,8 +172,10 @@ fn measure_scan(
                         })
                         .map(|u| u.path.as_path())
                         .collect();
-                    // The tree itself may not be listed: nothing about it is known.
-                    if folders.iter().any(|p| p.as_os_str().is_empty()) {
+                    // The tree itself may not be listed: nothing about it is known. Or
+                    // bytes of it were held back for an unseen folder: the numbers
+                    // shown have no field for that, so they would read as fact.
+                    if rep.withheld_bytes > 0 || folders.iter().any(|p| p.as_os_str().is_empty()) {
                         let why = std::io::ErrorKind::PermissionDenied.to_string();
                         out.insert(
                             id.clone(),
@@ -848,12 +851,11 @@ mod tests {
         );
         assert_eq!(seen.reclaimable_bytes, 8 * bs, "{seen:?}");
         let _guard = ModeGuard::new(&locked, 0o000, 0o755);
-        let m = measured(
-            &measure_for_display(&trees, &MeasureOptions::default()),
-            "twins",
+        let got = measure_for_display(&trees, &MeasureOptions::default());
+        assert_eq!(
+            got["twins"],
+            SpaceState::NotMeasured(NotMeasured::Failed("permission denied".to_owned()))
         );
-        assert_eq!((m.reclaimable_bytes, m.private_bytes), (0, 0), "{m:?}");
-        assert_eq!(m.uncertain_bytes, 8 * bs, "{m:?}");
     }
 
     #[test]
