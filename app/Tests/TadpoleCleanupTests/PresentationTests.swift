@@ -283,17 +283,17 @@ final class CleanupTableWordsTests: XCTestCase {
             })[1].selectionNote
         }
         XCTAssertEqual(try note(["protected"], protections: ["main"]), "Main checkout")
-        XCTAssertEqual(try note(["busy"]), "A program is using it")
+        XCTAssertEqual(try note(["busy"]), "In use or just changed")
         XCTAssertEqual(try note(["local_data"], changes: "changes"), "Has uncommitted changes")
         XCTAssertEqual(try note(["recently_active"]), "Used recently")
         XCTAssertEqual(try note(["integration_unconfirmed"], merge: "not_confirmed"), "Merge not confirmed against main")
         XCTAssertEqual(try note(["integration_unknown"], merge: "unknown"), "Can't tell if it is merged")
         XCTAssertEqual(try note(["activity_unknown"]), "Can't tell when it was last used")
         XCTAssertEqual(try note(["commits_at_risk"]), "Has commits that exist nowhere else")
-        XCTAssertEqual(try note(["unavailable"]), "Its folder cannot be reached")
+        XCTAssertEqual(try note(["unavailable"]), "A check could not finish")
         XCTAssertEqual(try note(["new_branch_at_old_commit"]), "New branch with no work of its own yet")
         XCTAssertEqual(try note([]), "Not ready to remove")
-        XCTAssertEqual(try note(["recently_active", "integration_unconfirmed", "busy"], merge: "not_confirmed"), "A program is using it, used recently", "at most two, most important first")
+        XCTAssertEqual(try note(["recently_active", "integration_unconfirmed", "busy"], merge: "not_confirmed"), "In use or just changed, used recently", "at most two, most important first")
     }
 
     func testNoJargonIsOnTheRowOnlyInDetails() throws {
