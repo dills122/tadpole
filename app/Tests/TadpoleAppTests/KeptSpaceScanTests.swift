@@ -1,6 +1,6 @@
 import XCTest
 import TadpoleClient
-import TadpoleSpace
+@testable import TadpoleSpace
 import TadpoleTestSupport
 @testable import TadpoleApp
 
@@ -158,6 +158,38 @@ final class KeptSpaceScanTests: XCTestCase {
 
         let model = try await space(workspace)
         XCTAssertEqual(scanned(model), [])
+        workspace.stop()
+    }
+
+    /// Space stays alive behind Overview and still hears events. It checks no disk until it is shown again.
+    func testAScreenBehindAnotherSectionChecksNoDiskUntilShown() async throws {
+        let workspace = try makeWorkspace(Walks())
+        let done = try await scanAll(workspace, "made-up-repo")
+        let model = try XCTUnwrap(workspace.space)
+        XCTAssertTrue(workspace.navigate(to: .overview))
+        try FileManager.default.removeItem(at: root)
+
+        await model.refresh()
+        XCTAssertEqual(scanned(model), done)
+
+        XCTAssertTrue(workspace.navigate(to: .space))
+        await Wait.until("checked on return") { self.scanned(model).isEmpty }
+        workspace.stop()
+    }
+
+    func testAHiddenWindowChecksNoDiskForKeptResults() async throws {
+        let workspace = try makeWorkspace(Walks())
+        let done = try await scanAll(workspace, "made-up-repo")
+        XCTAssertTrue(workspace.navigate(to: .worktrees))
+        workspace.setVisible(false)
+
+        XCTAssertTrue(workspace.navigate(to: .space))
+        let model = try XCTUnwrap(workspace.space)
+        await model.checking?.value  // a check started wrongly would be done by now
+        XCTAssertEqual(scanned(model), [])
+
+        workspace.setVisible(true)
+        await Wait.until("shown with the window") { self.scanned(model) == done }
         workspace.stop()
     }
 

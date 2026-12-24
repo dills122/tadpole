@@ -78,6 +78,10 @@ public final class SpaceModel: SectionHost {
     @ObservationIgnored private var walked: [String: WalkedCheckout] = [:]
     /// Restored results not shown until the disk has said the same checkout is there.
     @ObservationIgnored private var unverified: [String: KeptScan] = [:]
+    /// Whether the Space screen is the one being looked at.
+    @ObservationIgnored public var isOnScreen = true
+    /// The latest check of retained results, for tests to await.
+    @ObservationIgnored private(set) var checking: Task<Void, Never>?
     /// The scans that are running now, with what each worktree showed before, so Stop can put it back.
     @ObservationIgnored private var running: [String: RunningScan] = [:]
     /// Bumped by Stop, so a "Scan all" that is between two worktrees knows to end.
@@ -285,7 +289,7 @@ public final class SpaceModel: SectionHost {
     @discardableResult
     public func restore(_ kept: [String: KeptScan]) -> Task<Void, Never> {
         unverified.merge(kept) { _, new in new }
-        return Task {
+        let task = Task {
             let now = await CheckoutStamp.read(kept.values.map(\.path))
             // Only what is still waiting: a scan, a refresh or a removal may have overtaken it.
             for (id, scan) in kept where unverified[id] == scan {
@@ -296,6 +300,8 @@ public final class SpaceModel: SectionHost {
             }
             rebuild()
         }
+        checking = task
+        return task
     }
 
     /// Ends every walk and drops every result: the repository was removed.

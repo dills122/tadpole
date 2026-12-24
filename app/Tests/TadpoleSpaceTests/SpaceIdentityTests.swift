@@ -248,6 +248,36 @@ final class SpaceReplacedCheckoutTests: XCTestCase {
         XCTAssertTrue(second.finishedScans.isEmpty)
     }
 
+    /// Owner decision 2026-12-24: retained results are checked against the disk only for the screen being looked at.
+    func testAScreenNotLookedAtChecksNoDiskUntilItIs() async throws {
+        let model = try await model()
+        await model.scan(worktreeId: "wt_0")
+        model.isOnScreen = false
+        try replaceFolder()
+
+        await model.refresh()
+        XCTAssertTrue(isScanned(model), "no check while it is not looked at")
+
+        model.isOnScreen = true
+        await model.checking?.value
+        XCTAssertFalse(isScanned(model))
+    }
+
+    func testRestoringAScreenNotLookedAtReadsNothingYet() async throws {
+        let first = try await model()
+        await first.scan(worktreeId: "wt_0")
+        let second = try await model()
+        second.isOnScreen = false
+
+        await second.restore(first.finishedScans).value
+        XCTAssertFalse(isScanned(second))
+        XCTAssertEqual(second.finishedScans, first.finishedScans)
+
+        second.isOnScreen = true
+        await second.checking?.value
+        XCTAssertTrue(isScanned(second))
+    }
+
     func testRestoringAndRefreshingWalkNothing() async throws {
         let log = ScanLog()
         let first = try await model(log: log)
