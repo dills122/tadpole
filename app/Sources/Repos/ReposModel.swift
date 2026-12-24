@@ -49,6 +49,10 @@ public final class ReposModel {
     /// Which list and which status the last `presentation` was made from, so a redraw does not make it again.
     @ObservationIgnored private var presentationMemo: (list: Int, status: Int, value: ReposPresentation)?
     @ObservationIgnored private var listVersion = 0
+    /// The ticket of the newest read while it is still on the way.
+    @ObservationIgnored private var pendingRead: Int?
+    /// Told the ids of each list the service answers, so a screen of a repository that is gone can close.
+    @ObservationIgnored public var onListed: (@MainActor (Set<String>) -> Void)?
     /// How the window after a read is waited out; tests replace it.
     var refreshSleeper: RefreshCoalescer.Sleeper {
         get { feed.coalesceSleeper }
@@ -60,14 +64,33 @@ public final class ReposModel {
         self.status = status
     }
 
-    public func refresh() async {
+    public func refresh() async { await read(begin()) }
+
+    /// Starts a read without waiting for it. It is the newest from this call on, so an older one still on the way is
+    /// dropped even if it lands first. With `onlyIfPending`, only such a read is replaced: none on the way, none started.
+    public func startRefresh(onlyIfPending: Bool = false) {
+        if onlyIfPending && pendingRead == nil { return }
+        let ticket = begin()
+        Task { [weak self] in await self?.read(ticket) }
+    }
+
+    private func begin() -> Int {
         let ticket = feed.begin()
-        defer { feed.ended(ticket) }
+        pendingRead = ticket
+        return ticket
+    }
+
+    private func read(_ ticket: Int) async {
+        defer {
+            if pendingRead == ticket { pendingRead = nil }
+            feed.ended(ticket)
+        }
         do {
             let loaded = try await source.load()
             guard feed.accepts(ticket) else { return await feed.untilNewestReadEnds() }
             listVersion += 1
             feed.succeeded(loaded, at: refreshDate())
+            onListed?(Set(loaded.repos.map(\.id)))
         } catch is CancellationError {
             return  // a cancelled read is not a failure: nothing to show (ADR-4)
         } catch {

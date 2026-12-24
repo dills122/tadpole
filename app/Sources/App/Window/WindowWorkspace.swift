@@ -61,6 +61,8 @@ struct NeededModels: Hashable, Sendable {
     let section: MainSection
     let present: Set<SectionHostKey>
     let repoId: String?
+    /// The open repository was removed and its screens can close now (after a cleanup result that held them).
+    let closesRemovedRepository: Bool
 }
 
 /// What the main window shows: its selected section and its own models for the open
@@ -98,6 +100,12 @@ public final class WindowWorkspace {
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
     @ObservationIgnored private var cleanupSnapshots: [String: CandidatesResult] = [:]
+    /// The repositories of the last list the service answered, and those that were in one and are in none since.
+    @ObservationIgnored private var listedRepoIds: Set<String> = []
+    private var removedRepoIds: Set<String> = []
+    /// Starts a read of the repository list that replaces any read still on the way; with `onlyIfPending`, only when
+    /// there is one. Set by the app model.
+    @ObservationIgnored var readRepositoryList: @MainActor (_ onlyIfPending: Bool) -> Void = { _ in }
     /// The load started by the last `navigate(to:)`, so `open(section:)` can wait for it.
     @ObservationIgnored private var pendingLoad: Task<Void, Never>?
     /// When a Space or Cleanup list painted from the last time says so. Tests replace it, so that no clock is involved.
@@ -144,8 +152,12 @@ public final class WindowWorkspace {
 
     /// What `MainSectionContent` watches to build the models its section needs.
     var neededModels: NeededModels {
-        NeededModels(section: section, present: Set(hosts.map(\.key)), repoId: worktrees?.repoId)
+        NeededModels(
+            section: section, present: Set(hosts.map(\.key)), repoId: worktrees?.repoId,
+            closesRemovedRepository: isVisible && holdsRemovedRepository && !navigationLocked)
     }
+
+    private var holdsRemovedRepository: Bool { worktrees.map { removedRepoIds.contains($0.repoId) } ?? false }
 
     /// True while a cleanup removal in the window is running, or its result has not been
     /// dismissed. Same rule as `AppModel.navigationLocked`: the result must stay reachable.
@@ -162,6 +174,7 @@ public final class WindowWorkspace {
     @discardableResult
     public func navigate(to target: MainSection) -> Bool {
         guard !navigationLocked else { return false }
+        closeRemovedRepository()  // a cleanup result held the window until now
         section = target
         pendingLoad = nil
         // Leaving Cleanup drops a preview that is waiting for the daemon (it deletes nothing), so a
@@ -246,6 +259,7 @@ public final class WindowWorkspace {
     @discardableResult
     public func navigateToRepository(_ repoId: String, section target: MainSection = .worktrees) -> Bool {
         guard !navigationLocked else { return false }
+        recheck(repoId)
         worktrees?.dispose()
         closeRepoScreens()
         let detail = WorktreesModel(repoId: repoId, source: worktreesSource)
@@ -279,6 +293,7 @@ public final class WindowWorkspace {
     public func setVisible(_ visible: Bool) {
         guard isVisible != visible else { return }
         isVisible = visible
+        if visible { closeRemovedRepository() }  // before anything reads it
         updateObservation()
         didChangeScreens()
     }
@@ -354,6 +369,50 @@ public final class WindowWorkspace {
             }
         case .overview, .attention, .launcherCoverage, .settings: nil
         }
+    }
+
+    /// The service answered the repository list. A repository that was listed and is not now has been removed
+    /// (issue #972): its screens close and the chooser shows. Only "was there and is gone" counts, so a repository
+    /// enrolled a moment ago, opened before a list has it, is left alone. A hidden window is left as it is and drops
+    /// the screens when it is shown.
+    func repositoriesListed(_ ids: Set<String>) {
+        let gone = listedRepoIds.subtracting(ids)
+        listedRepoIds = ids
+        let removed = removedRepoIds.union(gone).subtracting(ids)
+        if removed != removedRepoIds { removedRepoIds = removed }
+        for id in gone {
+            spaceSnapshots[id] = nil
+            cleanupSnapshots[id] = nil
+        }
+        guard isVisible, closeRemovedRepository() else { return }
+        updateObservation()
+        didChangeScreens()
+    }
+
+    /// A repository being opened can be newer than the list: the same path enrolled again gets the same id. It opens
+    /// as asked, with whatever filter the caller then sets, and no read begun before now may close it. A read on the
+    /// way is replaced. One seen removed is read again in any case: listed, it stays; not listed, it closes.
+    private func recheck(_ repoId: String) {
+        let seenRemoved = removedRepoIds.contains(repoId)
+        if seenRemoved {
+            removedRepoIds.remove(repoId)
+            listedRepoIds.insert(repoId)
+        }
+        readRepositoryList(!seenRemoved)
+    }
+
+    /// Drops every screen of a removed repository. It waits while a cleanup removal or its result holds the window:
+    /// the outcome of a confirmed removal stays reachable.
+    @discardableResult
+    private func closeRemovedRepository() -> Bool {
+        guard !navigationLocked, holdsRemovedRepository, let repoId = worktrees?.repoId else { return false }
+        worktrees?.dispose()
+        worktrees = nil
+        closeRepoScreens()
+        // `closeRepoScreens` keeps the lists for the next open; there is none for a removed repository.
+        spaceSnapshots[repoId] = nil
+        cleanupSnapshots[repoId] = nil
+        return true
     }
 
     /// Forgets the kept lists: something may have changed (a removal, a pause, an unenroll), or the window is going.
