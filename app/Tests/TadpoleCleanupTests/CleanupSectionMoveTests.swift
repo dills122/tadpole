@@ -90,13 +90,21 @@ final class CleanupSectionMoveTests: XCTestCase {
             let boxes = tree.filter { $0.label == "Select \(name)" }
             XCTAssertEqual(boxes.count, 1, "\(step): one checkbox for \(name)", file: file, line: line)
             guard let box = boxes.first else { continue }
+            let ready = listing.ready.contains(name)
+            // The drawn checkbox is a toggle that VoiceOver reads as a button or a checkbox, never as plain text.
+            XCTAssertTrue(["AXButton", "AXCheckBox"].contains(box.role ?? ""), "\(step): \(name) role \(box.role ?? "nil")", file: file, line: line)
             XCTAssertEqual(box.value, selected.contains(name) ? "checked" : "unchecked", "\(step): \(name)", file: file, line: line)
-            XCTAssertEqual(box.isEnabled, listing.ready.contains(name), "\(step): \(name) enabled", file: file, line: line)
+            XCTAssertEqual(box.isEnabled, ready, "\(step): \(name) enabled", file: file, line: line)
+            XCTAssertEqual(box.help ?? "", ready ? "" : "Cannot be selected: \(Self.reviewNote)", "\(step): \(name) help", file: file, line: line)
         }
         XCTAssertEqual(tree.filter { $0.says(Self.readyWhy) }.count, listing.ready.count, "\(step): ready sentences", file: file, line: line)
         XCTAssertEqual(tree.filter { $0.says(Self.reviewNote) }.count, listing.review.count, "\(step): review reasons", file: file, line: line)
         let count = selected.isEmpty ? "Nothing selected" : "\(selected.count) selected"
         XCTAssertTrue(tree.contains { $0.says(count) }, "\(step): the bar says \(count)", file: file, line: line)
+        for button in ["Review removal…", "Clear"] {
+            let found = tree.first { $0.label == button }
+            XCTAssertEqual(found?.isEnabled, !selected.isEmpty, "\(step): \(button) enabled", file: file, line: line)
+        }
 
         // A page built now from the same model is what the screen should look like. A row kept from the section it
         // left draws the old sentence or the old box, and differs.
@@ -137,6 +145,10 @@ final class CleanupSectionMoveTests: XCTestCase {
         // One row each way in one answer: the checked one stops being eligible, a blocked one becomes eligible.
         try await refresh(model, performer, Self.after, page)
         try assertShows(Self.after, selected: ["stays"], model, page, "after the move")
+        // The reverse case as seen: with the other checked row unticked, nothing may still look checked.
+        try press("Select stays", page)
+        try assertShows(Self.after, selected: [], model, page, "the last eligible row unticked")
+        try press("Select stays", page)
 
         try press("Select arrives", page)
         try assertShows(Self.after, selected: ["stays", "arrives"], model, page, "arrived row checked")
@@ -230,6 +242,8 @@ private struct AXNode {
 
     var label: String? { ask("accessibilityLabel") as? String }
     var value: String? { ask("accessibilityValue") as? String }
+    var role: String? { ask("accessibilityRole") as? String }
+    var help: String? { ask("accessibilityHelp") as? String }
     var isEnabled: Bool { askBool("isAccessibilityEnabled") }
     func says(_ words: String) -> Bool { label == words || value == words }
     func press() { _ = askBool("accessibilityPerformPress") }
