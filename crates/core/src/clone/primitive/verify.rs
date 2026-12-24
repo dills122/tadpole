@@ -174,6 +174,11 @@ fn worker(jobs: &Mutex<mpsc::Receiver<Job>>, abort: &AtomicBool) {
         if abort.load(Ordering::Relaxed) {
             continue;
         }
+        #[cfg(test)]
+        assert!(
+            job.name.as_bytes() != tests::KILLS_ITS_VERIFIER.as_bytes(),
+            "verification thread killed by the test"
+        );
         let out = verify_staged(
             job.parent.as_raw_fd(),
             &job.name,
@@ -403,15 +408,19 @@ fn clone_batch_hooked<E>(
     };
     let abort = AtomicBool::new(false);
     let (jobs, queue) = mpsc::channel();
-    let queue = Mutex::new(queue);
+    let queue = Arc::new(Mutex::new(queue));
     std::thread::scope(|scope| {
         // Under a thread limit fewer may start; a panic here would be a new way
         // for a creation to fail.
         let mut started = 0;
         for _ in 0..threads.max(1) {
-            let spawned = worker_thread().spawn_scoped(scope, || worker(&queue, &abort));
+            let (queue, abort) = (Arc::clone(&queue), &abort);
+            let spawned = worker_thread().spawn_scoped(scope, move || worker(&queue, abort));
             started += usize::from(spawned.is_ok());
         }
+        // Only the workers hold the receiver now. If they all die, it goes with
+        // them, and so does every job still queued: no answer is waited for.
+        drop(queue);
         if started == 0 {
             return Ok(not_started());
         }

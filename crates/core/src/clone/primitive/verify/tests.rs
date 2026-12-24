@@ -530,6 +530,21 @@ fn stopping_returns_no_result_and_leaves_the_worktree_side_alone() {
     assert_eq!(staged, 128);
 }
 
+/// A staged file of this name panics the thread that is about to verify it.
+pub(super) const KILLS_ITS_VERIFIER: &str = "kills-its-verifier";
+
+/// The only verification thread dies with more files to come. The batch must
+/// unwind, as the serial loop would, and not wait for an answer nobody will send.
+#[test]
+#[should_panic(expected = "a scoped thread panicked")]
+fn a_dead_verification_thread_does_not_hang_the_batch() {
+    let fx = Fx::new(1);
+    write(&fx.src(0).join(KILLS_ITS_VERIFIER), b"data\n");
+    let mut files = vec![(PathBuf::from(KILLS_ITS_VERIFIER), blob(b"data\n"))];
+    files.extend(many(&fx, 40));
+    batch(&fx, &files, 1);
+}
+
 /// No thread can be started: nothing is cloned and the caller publishes nothing.
 #[test]
 fn a_batch_with_no_verification_thread_is_refused() {
