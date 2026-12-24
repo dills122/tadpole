@@ -199,6 +199,32 @@ final class SettingsStaleErrorTests: XCTestCase {
         XCTAssertNotNil(m.changeError)
     }
 
+    /// The service reads a volume listed twice by its last entry (`Policy::from_setting`), so the page does too.
+    func testAVolumeListedTwiceIsReadByItsLastEntry() async throws {
+        func listed(_ gigabytes: [Int]) throws -> Result<SettingsGetResult, Error> {
+            .success(try golden("settings.get") { r in
+                var app = r["app"] as! [String: Any]
+                var low = app["low_space"] as! [String: Any]
+                low["volume_minimums"] = gigabytes.map {
+                    ["volume_id": "vol_internal", "minimum_free_bytes": $0 * SettingsPresentation.bytesPerGB] as [String: Any]
+                }
+                app["low_space"] = low
+                r["app"] = app
+            })
+        }
+        for (entries, effective) in [([70, 20], 20), ([20, 70], 70)] {
+            let p = try FakePerformer(set: .failure(ClientError.timeout))
+            let m = SettingsModel(performer: p, status: try .seededFromGolden(), shim: shimOK)
+            await m.refresh()
+            await m.setMinimum(volumeId: "vol_internal", gigabytes: 70)
+            p.settingsResult = try listed(entries)
+            await m.refresh()
+            XCTAssertEqual(m.presentation.volumes.first { $0.id == "vol_internal" }?.minimumGB, effective, "\(entries)")
+            XCTAssertEqual(m.changeError == nil, effective == 70, "\(entries)")
+            XCTAssertEqual(m.saved, effective == 70 ? .minimum(volumeId: "vol_internal") : nil, "\(entries)")
+        }
+    }
+
     func testARefusalStaysEvenWhenTheValueLaterMatches() async throws {
         let (m, p) = try await loaded()
         p.fail(nextSet: .notConnected, applies: false)
