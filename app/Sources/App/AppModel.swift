@@ -240,11 +240,6 @@ public final class AppModel {
         repos.observe(
             refreshPolicy.events(from: client.eventUpdates(), scope: .repoList, gate: .whileOpen(background: false)),
             refreshNow: false)
-        // The window also hears the hints unmerged, to drop what a replaced repository would bring back. No reads.
-        let hints = client.eventUpdates()
-        tasks.append(Task { [weak self] in
-            for await event in hints { self?.workspace.heard(event) }
-        })
         tasks.append(Task { [weak self] in
             for await state in client.stateUpdates() { self?.apply(state) }
         })

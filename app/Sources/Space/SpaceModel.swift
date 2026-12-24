@@ -3,9 +3,45 @@ import Observation
 import TadpoleClient
 import TadpoleCore
 
-/// A finished ignored-folder scan and the folder it walked: what outlives the Space screen (issue #974).
-public struct KeptScan: Equatable, Sendable {
+/// Which checkout is at a path: the file numbers and birth times of its folder and of its `.git`. The service gives a
+/// checkout made again at the same path the same ids, and its events can be merged or lost, so only the disk can tell
+/// (issue #974). `lstat` only; reads no contents.
+struct CheckoutStamp: Equatable, Sendable {
+    private struct Entry: Equatable, Sendable {
+        let number: UInt64
+        let bornSeconds, bornNanoseconds: Int
+    }
+    private let folder, git: Entry?
+
+    init(path: String) {
+        func entry(_ path: String) -> Entry? {
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return nil }
+            return Entry(
+                number: info.st_ino, bornSeconds: info.st_birthtimespec.tv_sec, bornNanoseconds: info.st_birthtimespec.tv_nsec)
+        }
+        folder = entry(path)
+        git = entry(path + "/.git")
+    }
+}
+
+/// The checkout a scan walked.
+struct WalkedCheckout: Equatable, Sendable {
     let path: String
+    let stamp: CheckoutStamp
+
+    init(path: String) {
+        self.path = path
+        stamp = CheckoutStamp(path: path)
+    }
+
+    /// The same checkout is still at the path.
+    var isStillThere: Bool { CheckoutStamp(path: path) == stamp }
+}
+
+/// A finished ignored-folder scan and the checkout it walked: what outlives the Space screen (issue #974).
+public struct KeptScan: Equatable, Sendable {
+    let checkout: WalkedCheckout
     let result: IgnoredScan
 }
 
@@ -33,8 +69,8 @@ public final class SpaceModel: SectionHost {
     @ObservationIgnored private let scanner: IgnoredScanner
     private var worktrees: [Worktree] { feed.state.value ?? [] }
     @ObservationIgnored private var scans: [String: ScanState] = [:]
-    /// The folder each scan walked. A worktree that moved, went or is not there any more takes its scan with it.
-    @ObservationIgnored private var scannedPaths: [String: String] = [:]
+    /// The checkout each scan walked. A worktree that moved, went, is not there or was made again takes its scan with it.
+    @ObservationIgnored private var walked: [String: WalkedCheckout] = [:]
     /// The scans that are running now, with what each worktree showed before, so Stop can put it back.
     @ObservationIgnored private var running: [String: RunningScan] = [:]
     /// Bumped by Stop, so a "Scan all" that is between two worktrees knows to end.
@@ -105,13 +141,13 @@ public final class SpaceModel: SectionHost {
             let loaded = try await source.load(repoId: repoId)
             guard feed.accepts(ticket) else { return }
             feed.succeeded(loaded, at: refreshDate())
-            // A worktree that is gone, elsewhere or not present takes its scan with it, and a walk of the old folder ends.
+            // A worktree that is gone, elsewhere, not present or made again takes its scan with it, and its walk ends.
             let paths = Dictionary(
                 loaded.filter { $0.presence == .present }.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
-            for (id, path) in scannedPaths where paths[id] != path {
+            for (id, checkout) in walked where paths[id] != checkout.path || !checkout.isStillThere {
                 running.removeValue(forKey: id)?.task.cancel()
                 scans[id] = nil
-                scannedPaths[id] = nil
+                walked[id] = nil
             }
             endNoticeWait(show: false)
             rebuild()
@@ -134,9 +170,11 @@ public final class SpaceModel: SectionHost {
     public func scan(worktreeId: String) async {
         guard let w = worktrees.first(where: { $0.id == worktreeId }), w.presence == .present,
               scans[worktreeId] != .scanning else { return }
-        let before = scans[worktreeId]
+        let checkout = WalkedCheckout(path: w.path)
+        // What Stop would put back is only good for this same checkout.
+        let before = walked[worktreeId] == checkout ? scans[worktreeId] : nil
         scans[worktreeId] = .scanning
-        scannedPaths[worktreeId] = w.path
+        walked[worktreeId] = checkout
         rebuild()
         let scanner = self.scanner
         let path = w.path
@@ -146,9 +184,10 @@ public final class SpaceModel: SectionHost {
         // Stop already took this scan out of `running`: its answer is dropped, not shown.
         guard running[worktreeId]?.task == task else { return }
         running[worktreeId] = nil
-        // The list may have been refreshed while the walk ran; only keep it for a worktree still there.
+        // The list may have been refreshed while the walk ran; only keep it for a worktree still there, and only if the
+        // checkout was not replaced under the walk.
         guard worktrees.contains(where: { $0.id == worktreeId }) else { return }
-        scans[worktreeId] = .done(result)
+        scans[worktreeId] = checkout.isStillThere ? .done(result) : nil
         rebuild()
     }
 
@@ -186,26 +225,26 @@ public final class SpaceModel: SectionHost {
         for (id, r) in running { states[id] = r.before }
         var kept: [String: KeptScan] = [:]
         for (id, state) in states {
-            if case .done(let result) = state, let path = scannedPaths[id] { kept[id] = KeptScan(path: path, result: result) }
+            if case .done(let result) = state, let checkout = walked[id] { kept[id] = KeptScan(checkout: checkout, result: result) }
         }
         return kept
     }
 
-    /// Shows the scans an earlier screen of the same repository finished. Walks nothing.
+    /// Shows the scans an earlier screen of the same repository finished, where the same checkout is still there.
+    /// Walks nothing.
     public func restore(_ kept: [String: KeptScan]) {
-        for (id, scan) in kept {
+        for (id, scan) in kept where scan.checkout.isStillThere {
             scans[id] = .done(scan.result)
-            scannedPaths[id] = scan.path
+            walked[id] = scan.checkout
         }
         rebuild()
     }
 
-    /// Drops every finished result: what was walked may not be what is at these paths now. With `stoppingWalks` (the
-    /// repository was removed) every walk ends as well; without it a walk goes on, since what it reads is there now.
-    public func forgetScans(stoppingWalks: Bool) {
-        if stoppingWalks { stopScans() }
-        for (id, r) in running { running[id] = RunningScan(task: r.task, before: nil) }
-        for (id, state) in scans where state != .scanning { scans[id] = nil }
+    /// Ends every walk and drops every result: the repository was removed.
+    public func forgetScans() {
+        stopScans()
+        scans = [:]
+        walked = [:]
         rebuild()
     }
 
