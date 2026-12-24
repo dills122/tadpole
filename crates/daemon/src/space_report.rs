@@ -58,7 +58,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tadpole_core::space::measure::{measure, MeasureOptions, NotMeasured, SpaceState, Tree};
+use tadpole_core::space::measure::{
+    measure_for_display, MeasureOptions, NotMeasured, SpaceState, Tree,
+};
 
 use crate::deps_report;
 use crate::registry::{RepoRecord, WorktreeRecord};
@@ -145,7 +147,12 @@ pub struct SpaceReporter {
 
 impl SpaceReporter {
     pub fn new(ttl: Duration, opts: MeasureOptions) -> Self {
-        Self::build(ttl, opts, Box::new(Instant::now), Box::new(measure))
+        Self::build(
+            ttl,
+            opts,
+            Box::new(Instant::now),
+            Box::new(measure_for_display),
+        )
     }
 
     fn build(ttl: Duration, opts: MeasureOptions, clock: Clock, scanner: Scanner) -> Self {
@@ -605,7 +612,7 @@ pub(crate) mod controlled {
 mod tests {
     use super::*;
     use crate::registry::{Availability, Head, Management, Presence, WorktreeId};
-    use tadpole_core::space::measure::Measured;
+    use tadpole_core::space::measure::{measure, Measured};
     use tadpole_core::types::{BackendId, CommitId, Coverage, RepoId, VolumeId};
 
     fn wt(id: &str, path: &std::path::Path) -> WorktreeRecord {
@@ -901,6 +908,23 @@ mod tests {
             v["private_bytes"].as_u64().unwrap() + v["shared_bytes"].as_u64().unwrap() > 0,
             "{v}"
         );
+    }
+
+    #[test]
+    fn a_folder_that_may_not_be_listed_leaves_the_other_worktrees_measured() {
+        // #979: the daemon's numbers are only shown, so one locked folder must
+        // not make every worktree of the repository read "not measured".
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let closed = std::path::Path::new(&b.path).join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        let mode = |m| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        let r = SpaceReporter::new(CACHE_TTL, MeasureOptions::default());
+        let state = r.state_of(&repo, &[a.clone(), b.clone()], &a);
+        mode(0o755).unwrap();
+        assert!(matches!(state, SpaceState::Measured(_)), "{state:?}");
     }
 
     #[test]
