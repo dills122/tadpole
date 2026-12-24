@@ -82,7 +82,7 @@ final class InspectorWordsTests: XCTestCase {
         XCTAssertEqual(l["coverage"], "Checking. A program is still using it, so Tadpole is waiting. Not covered yet.")
         XCTAssertEqual(l["changes"], "Has changes: unstaged, untracked, ignored")
         XCTAssertEqual(l["merge"], "Not confirmed against origin/main")
-        XCTAssertEqual(l["cleanup"], "Current: used recently, a program is using it")
+        XCTAssertEqual(l["cleanup"], "Current: used recently, in use or just changed")
     }
 
     func testALockedWorktreeThatNeedsReview() throws {

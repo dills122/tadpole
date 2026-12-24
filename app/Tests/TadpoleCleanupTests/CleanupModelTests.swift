@@ -86,7 +86,7 @@ final class CleanupModelTests: XCTestCase {
         m.toggle("wt_feat01")
         await m.review()
         guard case .reviewing(let r) = m.phase else { return XCTFail("\(m.phase)") }
-        XCTAssertEqual(r.wontRemove.map(\.text), ["/w/wt_feat02: skipped. A program is using it."])
+        XCTAssertEqual(r.wontRemove.map(\.text), ["/w/wt_feat02: skipped. It is in use or changed recently."])
         await m.confirm()
         XCTAssertEqual(p.calls.last, "remove wt_feat01 dry=false")
     }
@@ -245,7 +245,7 @@ final class CleanupModelTests: XCTestCase {
         await m.confirm()
         guard case .finished(.done(let text)) = m.phase else { return XCTFail("\(m.phase)") }
         XCTAssertTrue(text.hasPrefix("Removed 1 worktree, skipped 1, failed 1."), text)
-        XCTAssertTrue(text.contains("/w/b: skipped. A program is using it."), text)
+        XCTAssertTrue(text.contains("/w/b: skipped. It is in use or changed recently."), text)
         XCTAssertTrue(text.contains("/w/c: failed. Git refused to remove it."), text)
     }
 
@@ -412,7 +412,7 @@ final class CleanupScreenModelTests: XCTestCase {
         await m.confirm()
         let lists = try XCTUnwrap(m.resultLists)
         XCTAssertEqual(lists.removed.map(\.text), ["/w/a"])
-        XCTAssertEqual(lists.skipped.map(\.text), ["/w/b: skipped. A program is using it."])
+        XCTAssertEqual(lists.skipped.map(\.text), ["/w/b: skipped. It is in use or changed recently."])
         XCTAssertEqual(lists.failed.map(\.text), ["/w/c: failed. Git refused to remove it."])
         XCTAssertTrue(lists.summary.hasPrefix("Removed 1 worktree, skipped 1, failed 1."), lists.summary)
         XCTAssertFalse(lists.summary.contains("/w/b"), "the lists carry the paths, the summary does not")

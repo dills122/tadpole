@@ -253,7 +253,7 @@ public struct CleanupPresentation: Equatable, Sendable {
         var out: [String] = []
         if w.protections.contains(.main) || w.kind == .main { out.append("Main checkout") }
         else if w.protections.contains(.locked) || r.contains(.protected) { out.append("Locked") }
-        if r.contains(.busy) { out.append("A program is using it") }
+        if r.contains(.busy) { out.append("In use or just changed") }
         if r.contains(.localData) || w.localChanges.state == .changes { out.append("Has uncommitted changes") }
         if r.contains(.commitsAtRisk) { out.append("Has commits that exist nowhere else") }
         if r.contains(.recentlyActive) { out.append("Used recently") }
@@ -264,7 +264,7 @@ public struct CleanupPresentation: Equatable, Sendable {
         if r.contains(.activityUnknown) {
             out.append(PlainWords.lastActive(w.activity).text == "Unknown" ? "Can't tell when it was last used" : "Can't tell if it is in use")
         }
-        if r.contains(.unavailable) { out.append("Its folder cannot be reached") }
+        if r.contains(.unavailable) { out.append("A check could not finish") }
         if r.contains(.newBranchAtOldCommit) { out.append("New branch with no work of its own yet") }
         guard !out.isEmpty else { return "Not ready to remove" }
         let first = out.prefix(2).map { $0 }

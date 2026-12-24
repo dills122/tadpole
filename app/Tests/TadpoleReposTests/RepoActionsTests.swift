@@ -188,10 +188,10 @@ final class RepoActionsTests: XCTestCase {
 final class RemovalReasonWordingTests: XCTestCase {
     func testEveryReasonKeepsItsSentence() {
         let expected: [(RemovalReason?, String)] = [
-            (.protected, "It is the main checkout or is locked."),
-            (.busy, "A program is using it."),
+            (.protected, "It is protected or needs review."),
+            (.busy, "It is in use or changed recently."),
             (.changed, "It changed since it was reviewed. Review it again."),
-            (.unavailable, "It could not be reached."),
+            (.unavailable, "Tadpole could not finish checking it."),
             (.gitRefused, "Git refused to remove it."),
             (.error, "Something went wrong."),
             (nil, "Something went wrong."),
