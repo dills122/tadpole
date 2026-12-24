@@ -200,12 +200,12 @@ public final class SpaceModel: SectionHost {
         rebuild()
     }
 
-    /// Ends every walk and drops every result: the repository was removed, so nothing walked before says anything
-    /// about one enrolled later under the same id.
-    public func forgetScans() {
-        stopScans()
-        scans = [:]
-        scannedPaths = [:]
+    /// Drops every finished result: what was walked may not be what is at these paths now. With `stoppingWalks` (the
+    /// repository was removed) every walk ends as well; without it a walk goes on, since what it reads is there now.
+    public func forgetScans(stoppingWalks: Bool) {
+        if stoppingWalks { stopScans() }
+        for (id, r) in running { running[id] = RunningScan(task: r.task, before: nil) }
+        for (id, state) in scans where state != .scanning { scans[id] = nil }
         rebuild()
     }
 

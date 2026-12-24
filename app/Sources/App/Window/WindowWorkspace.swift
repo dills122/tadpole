@@ -385,13 +385,7 @@ public final class WindowWorkspace {
         listedRepoIds = ids
         let removed = removedRepoIds.union(gone).subtracting(ids)
         if removed != removedRepoIds { removedRepoIds = removed }
-        for id in gone {
-            spaceSnapshots[id] = nil
-            cleanupSnapshots[id] = nil
-        }
-        if let repoId = keptScans?.repoId, gone.contains(repoId) { keptScans = nil }
-        // A hidden window keeps its Space model, and the id can be listed again before it is shown.
-        if let space, gone.contains(space.repoId) { space.forgetScans() }
+        for id in gone { forget(id) }
         guard isVisible, closeRemovedRepository() else { return }
         updateObservation()
         didChangeScreens()
@@ -407,6 +401,31 @@ public final class WindowWorkspace {
             listedRepoIds.insert(repoId)
         }
         readRepositoryList(!seenRemoved)
+    }
+
+    /// The service's hints as they arrive, before the refresh policy keeps only the newest per repository. A removal
+    /// followed by an enrollment at the same path reads afterwards as one changed repository with the same ids and
+    /// paths (issue #974), so only the hints tell. Drops what was kept; reads nothing.
+    func heard(_ event: ClientEvent) {
+        switch event {
+        case .notification(.repoChanged(let change)) where change.change == .removed:
+            forget(change.repoId)
+        case .connected, .notification(.resync):
+            // Hints were lost: any repository may have been replaced meanwhile.
+            keptScans = nil
+            space?.forgetScans(stoppingWalks: false)
+        default:
+            break
+        }
+    }
+
+    /// Drops what is held for a removed repository, behind a hidden window too: its id can be listed again before the
+    /// window is shown.
+    private func forget(_ repoId: String) {
+        spaceSnapshots[repoId] = nil
+        cleanupSnapshots[repoId] = nil
+        if keptScans?.repoId == repoId { keptScans = nil }
+        if let space, space.repoId == repoId { space.forgetScans(stoppingWalks: true) }
     }
 
     /// Drops every screen of a removed repository. It waits while a cleanup removal or its result holds the window:
