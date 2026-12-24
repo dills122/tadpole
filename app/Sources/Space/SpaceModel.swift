@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import TadpoleClient
 import TadpoleCore
 
@@ -26,14 +27,22 @@ struct CheckoutStamp: Equatable, Sendable {
     }
 
     /// The stamps of those paths that can be read. Never on the main actor: a volume that does not answer would stop
-    /// the window (ADR-4).
+    /// the window (ADR-4). Once the calling task is cancelled no further lookup is made; one already running ends by
+    /// itself. The answer of a cancelled read is partial and must not be used.
     static func read(
         _ paths: [String], lookUp: @escaping @Sendable (String) -> Entry? = { Entry(path: $0) }
     ) async -> [String: CheckoutStamp] {
-        await BlockingWork.run {
-            Dictionary(
-                paths.compactMap { path in CheckoutStamp(path: path, lookUp: lookUp).map { (path, $0) } },
-                uniquingKeysWith: { first, _ in first })
+        // The read runs on a thread of its own, which task cancellation does not reach: the flag carries it there.
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await BlockingWork.run {
+                let ask = { (path: String) -> Entry? in cancelled.withLock { $0 } ? nil : lookUp(path) }
+                return Dictionary(
+                    paths.compactMap { path in CheckoutStamp(path: path, lookUp: ask).map { (path, $0) } },
+                    uniquingKeysWith: { first, _ in first })
+            }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
         }
     }
 }
@@ -91,11 +100,14 @@ public final class SpaceModel: SectionHost {
                 checking = Task { await checkRetained() }
             } else {
                 checks.stop()
+                reading?.cancel()
             }
         }
     }
     /// Only the newest check is applied, and none begun before the screen was left.
     @ObservationIgnored private var checks = NewestAnswer()
+    /// The disk read of the newest check, cancelled when its answer is no longer wanted.
+    @ObservationIgnored private var reading: Task<[String: CheckoutStamp], Never>?
     /// How the disk is asked for checkout identities. Tests replace it to hold an answer, as a slow volume would.
     @ObservationIgnored var readStamps: @Sendable ([String]) async -> [String: CheckoutStamp] = {
         await CheckoutStamp.read($0)
@@ -218,7 +230,11 @@ public final class SpaceModel: SectionHost {
         let paths = Set(waiting.values.map(\.path) + shown.values.map(\.path))
         guard !paths.isEmpty else { return }
         let ticket = checks.begin()
-        let now = await readStamps(Array(paths))
+        reading?.cancel()
+        let (read, asked) = (readStamps, Array(paths))
+        let task = Task { await read(asked) }
+        reading = task
+        let now = await task.value
         guard checks.accepts(ticket) else { return }
         // A result that changed while the disk was read is newer than that read: it stays.
         for (id, checkout) in shown where walked[id] == checkout && now[checkout.path] != checkout.stamp {
