@@ -85,6 +85,10 @@
 //! - An inventory is a snapshot. Files that change during the scan are
 //!   reported `ChangedDuringMeasurement` only if their size changed; rebuild
 //!   per epoch and never cache across a removal or a re-share.
+//! - A folder that may not be listed (permission denied) fails the scan, unless
+//!   [`ScanOptions::skip_unlisted_folders`] is set: then it is one
+//!   [`Unmeasurable`] entry with no size. What it holds is unseen, so while a scan has one, `shared_within_bytes` are reported as
+//!   `uncertain_bytes`: a partly edited copy in there would give no signal.
 //! - Never reads or logs file contents; only sizes, flags, offsets and
 //!   kernel attributes.
 //! - Memory while scanning: one `(owner set, count)` pair per file plus one
@@ -160,6 +164,10 @@ pub struct ScanOptions {
     /// more than this many regular files. Default `None` (no limit). Bounds
     /// the work of one call; nothing is reported for an aborted scan.
     pub max_files: Option<u64>,
+    /// Carry on past a folder that may not be listed, as one
+    /// [`UnmeasurableReason::FolderUnreadable`] entry (#979). Default `false`:
+    /// the scan fails, so no caller reads partial numbers without asking.
+    pub skip_unlisted_folders: bool,
 }
 
 impl Default for ScanOptions {
@@ -169,6 +177,7 @@ impl Default for ScanOptions {
             kernel_clone_signals: true,
             background_io: false,
             max_files: None,
+            skip_unlisted_folders: false,
         }
     }
 }
@@ -195,6 +204,9 @@ pub enum UnmeasurableReason {
     NoProgress { file_offset: u64 },
     /// File size changed while it was being measured.
     ChangedDuringMeasurement,
+    /// A folder that may not be listed, with this errno. It stands for all that is in
+    /// it, which is unseen and has no size or bound. An empty path is the owner's root.
+    FolderUnreadable(i32),
 }
 
 /// A file left out of every byte count, and why.
@@ -333,6 +345,8 @@ pub struct SelectionReport {
     pub external_reference_bytes: u64,
     /// Private as far as the scan can see; the kernel check is unavailable.
     pub uncertain_bytes: u64,
+    /// The part of `uncertain_bytes` held back because a folder is unseen (#979).
+    pub withheld_bytes: u64,
     /// Files in no total (see [`Unmeasurable`]), counted once per inode.
     pub unmeasurable_files: usize,
     /// Upper bound on what those files occupy; part of no total.
@@ -881,7 +895,20 @@ impl Builder {
         }
         let mut stack = vec![spec.root.clone()];
         while let Some(dir) = stack.pop() {
-            let entries = fs::read_dir(&dir).map_err(|e| io_err(&dir, e))?;
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                // It hides only what is in it; the rest is still measured (issue #979).
+                Err(e)
+                    if self.opts.skip_unlisted_folders
+                        && e.kind() == std::io::ErrorKind::PermissionDenied =>
+                {
+                    let rel = dir.strip_prefix(&spec.root).unwrap_or(&dir);
+                    let reason = UnmeasurableReason::FolderUnreadable(errno_of(&e));
+                    self.unmeasured(owner, rel, reason, 0, 0);
+                    continue;
+                }
+                Err(e) => return Err(io_err(&dir, e)),
+            };
             for entry in entries {
                 let entry = entry.map_err(|e| io_err(&dir, e))?;
                 if self.opts.skip_dot_git && dir == spec.root && entry.file_name() == ".git" {
@@ -1267,7 +1294,21 @@ impl Inventory {
                 rep.unmeasurable_allocated_bytes += u.allocated_bytes;
             }
         }
+        self.withhold_for_unseen(&mut rep);
         Ok(rep)
+    }
+
+    /// With a folder unseen anywhere in the scan, bytes shared only among the
+    /// selection's own files may be held in it too, so they are not claimed.
+    fn withhold_for_unseen(&self, rep: &mut SelectionReport) {
+        let unseen = self
+            .unmeasurable
+            .iter()
+            .any(|u| matches!(u.reason, UnmeasurableReason::FolderUnreadable(_)));
+        if unseen {
+            rep.withheld_bytes = std::mem::take(&mut rep.shared_within_bytes);
+            rep.uncertain_bytes += rep.withheld_bytes;
+        }
     }
 
     /// Numbers for each owner alone, in `owner_ids()` order, computed in one
@@ -1314,6 +1355,9 @@ impl Inventory {
             let r = &mut out[u.owner];
             r.unmeasurable_files += 1;
             r.unmeasurable_allocated_bytes += u.allocated_bytes;
+        }
+        for r in &mut out {
+            self.withhold_for_unseen(r);
         }
         out
     }
