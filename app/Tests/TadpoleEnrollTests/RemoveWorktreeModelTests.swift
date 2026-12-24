@@ -136,7 +136,7 @@ final class RemoveWorktreeModelTests: XCTestCase {
         let m = RemoveWorktreeModel(performer: fake)
         await m.open(worktreeId: "wt_feat01")
         guard case .reviewing(let r) = m.phase else { return XCTFail() }
-        XCTAssertEqual(r.atRisk, ["1 staged files", "4 untracked files",
+        XCTAssertEqual(r.atRisk, ["1 staged file", "4 untracked files",
                                   "1 commit only in this worktree's branch"])
         XCTAssertEqual(r.nested, ["vendor/lib"])
     }
@@ -207,9 +207,94 @@ final class RemoveWorktreeModelTests: XCTestCase {
                            "estimated_bytes": 0, "measured_reclaimed_bytes": NSNull(), "pending_free_bytes": 0]
         }
         XCTAssertEqual(RemoveWorktreeModel.outcome(skipped, path: "/p"),
-                       .failed("/p was not removed. A program is using it. Nothing was deleted."))
+                       .failed("/p was not removed. It is in use or changed recently. Nothing was deleted."))
         let silent: WorktreeRemoveResult = try golden("worktrees.remove")
         XCTAssertTrue(RemoveWorktreeModel.outcome(silent, path: "/p").isFailure)
+    }
+}
+
+/// #967 and #971: the words of a preview and of a kept worktree say what the service found, and no more.
+@MainActor
+final class RemovalTruthfulWordsTests: XCTestCase {
+    private func reply(
+        dryRun: Bool = true, staged: Int? = 0, unstaged: Int? = 0, untracked: Int? = 0, ignored: Int? = 0,
+        blockers: [String] = [], status: String? = nil, reason: String? = nil
+    ) throws -> WorktreeRemoveResult {
+        try golden("worktrees.remove") { r in
+            r["dry_run"] = dryRun
+            var p = r["preview"] as! [String: Any]
+            p["local_data"] = [
+                "staged_files": staged as Any? ?? NSNull(), "unstaged_files": unstaged as Any? ?? NSNull(),
+                "untracked_files": untracked as Any? ?? NSNull(), "ignored_files": ignored as Any? ?? NSNull(),
+            ]
+            p["blockers"] = blockers
+            r["preview"] = p
+            r["result"] = status.map {
+                ["worktree_id": "w", "path": "/p", "status": $0, "reason": reason as Any? ?? NSNull(),
+                 "estimated_bytes": 0, "measured_reclaimed_bytes": NSNull(), "pending_free_bytes": 0] as [String: Any]
+            } as Any? ?? NSNull()
+        }
+    }
+
+    private func words(_ r: WorktreeRemoveResult) -> String { RemoveWorktreeModel.outcome(r, path: "/p").message }
+
+    func testRiskCountsAreSingularForOneAndPluralForMoreAndZeroIsNotListed() throws {
+        let one = RemovalReview.make(try reply(staged: 1, unstaged: 1, untracked: 1).preview)
+        XCTAssertEqual(one.atRisk, ["1 staged file", "1 changed file not staged", "1 untracked file"])
+        let many = RemovalReview.make(try reply(staged: 2, unstaged: 3, untracked: 4).preview)
+        XCTAssertEqual(many.atRisk, ["2 staged files", "3 changed files not staged", "4 untracked files"])
+        XCTAssertEqual(RemovalReview.make(try reply().preview).atRisk, [])
+    }
+
+    func testAPermanentBlockerIsNotJoinedByAnUnreachableClaim() throws {
+        for (blocker, sentence) in [
+            ("locked", "This worktree is locked in Git. It cannot be removed."),
+            ("main", "This is the main checkout. It cannot be removed."),
+        ] {
+            let review = RemovalReview.make(try reply(blockers: [blocker, "unavailable"]).preview)
+            XCTAssertEqual(review.blockers, [sentence])
+            XCTAssertFalse(review.canConfirm)
+        }
+    }
+
+    func testAnUnfinishedCheckIsNotCalledUnreachableAndARecentChangeIsNotCalledAProgram() throws {
+        let unfinished = RemovalReview.make(try reply(blockers: ["unavailable"]).preview)
+        XCTAssertEqual(unfinished.blockers, ["Tadpole could not finish checking this worktree, so it cannot be removed now."])
+        let changing = RemovalReview.make(try reply(blockers: ["changing", "unavailable"]).preview)
+        XCTAssertEqual(changing.blockers, ["Files in this worktree changed in the last few minutes. Try again shortly."])
+    }
+
+    /// The service answers `unavailable` (strict idle check) or `protected` for a worktree with local files.
+    func testAWorktreeKeptForItsFilesSaysSoAndNeverSaysGitRan() throws {
+        for reason in ["unavailable", "protected"] {
+            let text = words(try reply(dryRun: false, untracked: 1, blockers: [], status: "skipped", reason: reason))
+            XCTAssertEqual(text, "/p was not removed. It has 1 untracked file, so Git was not asked to remove it. Nothing was deleted.")
+        }
+        let mixed = words(try reply(dryRun: false, staged: 2, unstaged: 1, status: "skipped", reason: "unavailable"))
+        XCTAssertTrue(mixed.contains("2 staged files and 1 changed file not staged"), mixed)
+    }
+
+    func testAFileAddedAfterTheReviewIsNotReportedAsARunningProgram() throws {
+        let text = words(try reply(dryRun: false, untracked: 1, blockers: ["changing"], status: "skipped", reason: "busy"))
+        XCTAssertEqual(text, "/p was not removed. Its files changed in the last few minutes. Review it again shortly. Nothing was deleted.")
+    }
+
+    func testARealProgramIsStillReported() throws {
+        let text = words(try reply(dryRun: false, blockers: ["busy"], status: "skipped", reason: "busy"))
+        XCTAssertEqual(text, "/p was not removed. A program is using it. Nothing was deleted.")
+    }
+
+    /// The service's own look did not end in time: it sends `busy` with no counts at all.
+    func testAnUnfinishedLookOfTadpolesOwnIsNotBlamedOnAProgram() throws {
+        let text = words(try reply(
+            dryRun: false, staged: nil, unstaged: nil, untracked: nil, ignored: nil,
+            blockers: ["busy"], status: "skipped", reason: "busy"))
+        XCTAssertEqual(text, "/p was not removed. It is in use or Tadpole was still checking it. Try again shortly. Nothing was deleted.")
+    }
+
+    func testGitsOwnRefusalIsStillSaidToBeGits() throws {
+        let text = words(try reply(dryRun: false, untracked: 1, status: "failed", reason: "git_refused"))
+        XCTAssertTrue(text.contains("Git refused to remove it."), text)
     }
 }
 

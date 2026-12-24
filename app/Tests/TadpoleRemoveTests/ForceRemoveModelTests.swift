@@ -132,7 +132,7 @@ final class ForceRemoveModelTests: XCTestCase {
         let m1 = await opened(skipped)
         m1.typed = reviewedPath
         await m1.confirm()
-        XCTAssertEqual(m1.phase, .finished(.failed("\(reviewedPath) was not removed. A program is using it. Nothing was deleted.")))
+        XCTAssertEqual(m1.phase, .finished(.failed("\(reviewedPath) was not removed. It is in use or changed recently. Nothing was deleted.")))
 
         let failed = try FakeForce(force: .success(try forceResult(status: "failed", reason: "git_refused")))
         let m2 = await opened(failed)
