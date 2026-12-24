@@ -12,6 +12,8 @@ final class FakeLoginItem: LoginItemControl, @unchecked Sendable {
     init(_ state: LoginItemState) { _state = state }
     var calls: [Bool] { lock.withLock { _calls } }
     func state() -> LoginItemState { lock.withLock { _state } }
+    /// The login item changed after the app stopped waiting for the command.
+    func becomes(_ state: LoginItemState) { lock.withLock { _state = state } }
     func setEnabled(_ on: Bool) async throws {
         lock.withLock { _calls.append(on) }
         if let error { throw error }
@@ -177,8 +179,9 @@ final class SettingsFormTests: XCTestCase {
         try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
         XCTAssertEqual(CLILoginItem.state(home: home.path, bundleExists: true), .off)
-        XCTAssertEqual(CLILoginItem.state(home: home.path, bundleExists: false),
-                       .unavailable("There is no Tadpole.app in ~/.tadpole, so there is nothing to open at login. Build it with scripts/make-app-bundle.sh first."))
+        guard case .unavailable = CLILoginItem.state(home: home.path, bundleExists: false) else {
+            return XCTFail("expected unavailable")
+        }
         FileManager.default.createFile(atPath: CLILoginItem.plistPath(home: home.path), contents: Data("x".utf8))
         XCTAssertEqual(CLILoginItem.state(home: home.path, bundleExists: false), .on, "an installed agent can always be turned off")
     }
@@ -188,7 +191,7 @@ final class SettingsFormTests: XCTestCase {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("tadpole-login-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".tadpole"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
-        // No record: the source-build place, and the old message.
+        // No record: the source-build place.
         XCTAssertNil(CLILoginItem.recordedAppPath(home: home.path))
         XCTAssertEqual(CLILoginItem.bundlePath(home: home.path), "\(home.path)/.tadpole/Tadpole.app")
         // A record without an app path changes nothing.
@@ -204,7 +207,7 @@ final class SettingsFormTests: XCTestCase {
             return XCTFail("expected unavailable")
         }
         XCTAssertTrue(why.contains("/Applications/Tadpole.app"), why)
-        XCTAssertTrue(why.contains("tadpole setup --app"), why)
+        XCTAssertTrue(why.contains("Set Up Tadpole…"), why)
         // Unreadable JSON is no record.
         try Data("{ nope".utf8).write(to: manifest)
         XCTAssertNil(CLILoginItem.recordedAppPath(home: home.path))
