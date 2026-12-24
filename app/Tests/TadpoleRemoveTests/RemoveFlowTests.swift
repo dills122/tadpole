@@ -102,11 +102,25 @@ final class RemoveFlowTests: XCTestCase {
                 dryRun: false, untracked: c.untracked, blockers: c.blockers,
                 result: removalResult(status: c.status, reason: c.reason))
             let force = try FakeForce()
-            let f = make(normal: try FakeNormal(real: reply), force: force)
+            let normal = try FakeNormal(real: reply)
+            // The review showed the same files the answer names.
+            normal.dryRunReply = .success(try removeReply(untracked: c.untracked))
+            let f = make(normal: normal, force: force)
             await f.openNormal(worktreeId: "wt_feat01")
             await f.normal.confirm()
             XCTAssertEqual(f.canEscalate, c.offered, c.what)
             XCTAssertTrue(force.calls.isEmpty, "\(c.what): nothing is forced by itself")
+        }
+    }
+
+    /// Review of #983: a clean review, then files appear. No shortcut to force: the person has not reviewed them.
+    func testForceIsNotSuggestedForFilesTheReviewDidNotShow() async throws {
+        for (status, reason) in [("skipped", "unavailable"), ("skipped", "protected"), ("failed", "git_refused")] {
+            let reply = try removeReply(dryRun: false, untracked: 1, result: removalResult(status: status, reason: reason))
+            let f = make(normal: try FakeNormal(real: reply), force: try FakeForce())
+            await f.openNormal(worktreeId: "wt_feat01")
+            await f.normal.confirm()
+            XCTAssertFalse(f.canEscalate, reason)
         }
     }
 

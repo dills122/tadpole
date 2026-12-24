@@ -17,7 +17,7 @@ final class ForceRemoveModelTests: XCTestCase {
         XCTAssertEqual(p.calls, ["preview wt_feat01"])
         guard case .reviewing(let r) = m.phase else { return XCTFail("\(m.phase)") }
         XCTAssertEqual(r.path, reviewedPath)
-        XCTAssertEqual(r.atRisk, ["3 untracked files", "1 commit only in this worktree's branch"])
+        XCTAssertEqual(r.atRisk, ["3 untracked items (a folder counts as one)", "1 commit only in this worktree's branch"])
         XCTAssertTrue(m.typed.isEmpty)
         XCTAssertFalse(m.canConfirm)
     }
@@ -27,7 +27,7 @@ final class ForceRemoveModelTests: XCTestCase {
         guard case .reviewing(let r) = m.phase else { return XCTFail("\(m.phase)") }
         let w = ForceWarning.make(r)
         XCTAssertTrue(w.headline.contains(reviewedPath))
-        XCTAssertTrue(w.lines.contains { $0.contains("3 untracked files") })
+        XCTAssertTrue(w.lines.contains { $0.contains("3 untracked items (a folder counts as one)") })
         XCTAssertTrue(w.lines.joined(separator: " ").contains("Git's own safety check is skipped"))
         XCTAssertTrue(w.lines.joined(separator: " ").contains("cannot be undone"))
         XCTAssertTrue(w.lines.joined(separator: " ").contains("The branch is kept"))

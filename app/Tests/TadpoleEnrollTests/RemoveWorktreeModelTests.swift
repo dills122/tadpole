@@ -136,7 +136,7 @@ final class RemoveWorktreeModelTests: XCTestCase {
         let m = RemoveWorktreeModel(performer: fake)
         await m.open(worktreeId: "wt_feat01")
         guard case .reviewing(let r) = m.phase else { return XCTFail() }
-        XCTAssertEqual(r.atRisk, ["1 staged file", "4 untracked files",
+        XCTAssertEqual(r.atRisk, ["1 staged file", "4 untracked items (a folder counts as one)",
                                   "1 commit only in this worktree's branch"])
         XCTAssertEqual(r.nested, ["vendor/lib"])
     }
@@ -240,9 +240,9 @@ final class RemovalTruthfulWordsTests: XCTestCase {
 
     func testRiskCountsAreSingularForOneAndPluralForMoreAndZeroIsNotListed() throws {
         let one = RemovalReview.make(try reply(staged: 1, unstaged: 1, untracked: 1).preview)
-        XCTAssertEqual(one.atRisk, ["1 staged file", "1 changed file not staged", "1 untracked file"])
+        XCTAssertEqual(one.atRisk, ["1 staged file", "1 changed file not staged", "1 untracked item (a folder counts as one)"])
         let many = RemovalReview.make(try reply(staged: 2, unstaged: 3, untracked: 4).preview)
-        XCTAssertEqual(many.atRisk, ["2 staged files", "3 changed files not staged", "4 untracked files"])
+        XCTAssertEqual(many.atRisk, ["2 staged files", "3 changed files not staged", "4 untracked items (a folder counts as one)"])
         XCTAssertEqual(RemovalReview.make(try reply().preview).atRisk, [])
     }
 
@@ -283,10 +283,24 @@ final class RemovalTruthfulWordsTests: XCTestCase {
     func testAWorktreeKeptForItsFilesSaysSoAndNeverSaysGitRan() throws {
         for reason in ["unavailable", "protected"] {
             let text = words(try reply(dryRun: false, untracked: 1, blockers: [], status: "skipped", reason: reason))
-            XCTAssertEqual(text, "/p was not removed. It has 1 untracked file, so Git was not asked to remove it. Nothing was deleted.")
+            let check = reason == "unavailable" ? " Tadpole also could not finish a check." : ""
+            XCTAssertEqual(text, "/p was not removed. It has 1 untracked item (a folder counts as one), so Git was not asked to remove it.\(check) Nothing was deleted.")
         }
         let mixed = words(try reply(dryRun: false, staged: 2, unstaged: 1, status: "skipped", reason: "unavailable"))
         XCTAssertTrue(mixed.contains("2 staged files and 1 changed file not staged"), mixed)
+    }
+
+    /// Review of #983: files that appeared after a clean review are not presented as reviewed, and an unfinished
+    /// check stays said.
+    func testFilesTheReviewDidNotShowAreSaidToBeNewAndTheCheckStaysVisible() async throws {
+        let fake = FakeRemoval()
+        fake.final = try reply(dryRun: false, staged: 1, status: "skipped", reason: "unavailable")
+        let m = RemoveWorktreeModel(performer: fake)
+        await m.open(worktreeId: "wt_feat01")
+        await m.confirm()
+        XCTAssertEqual(m.phase, .finished(.failed(
+            "/Users/dev/code/acme-web-worktrees/fix-login was not removed. It now has 1 staged file, which your review "
+                + "did not show, so Git was not asked to remove it. Tadpole also could not finish a check. Nothing was deleted.")))
     }
 
     func testAFileAddedAfterTheReviewIsNotReportedAsARunningProgram() throws {
