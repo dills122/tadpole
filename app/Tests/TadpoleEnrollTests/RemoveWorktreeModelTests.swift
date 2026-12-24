@@ -292,15 +292,34 @@ final class RemovalTruthfulWordsTests: XCTestCase {
 
     /// Review of #983: files that appeared after a clean review are not presented as reviewed, and an unfinished
     /// check stays said.
-    func testFilesTheReviewDidNotShowAreSaidToBeNewAndTheCheckStaysVisible() async throws {
+    func testFilesAddedSinceTheReviewAreReportedAndTheCheckStaysVisible() async throws {
         let fake = FakeRemoval()
         fake.final = try reply(dryRun: false, staged: 1, status: "skipped", reason: "unavailable")
         let m = RemoveWorktreeModel(performer: fake)
         await m.open(worktreeId: "wt_feat01")
         await m.confirm()
         XCTAssertEqual(m.phase, .finished(.failed(
-            "/Users/dev/code/acme-web-worktrees/fix-login was not removed. It now has 1 staged file, which your review "
-                + "did not show, so Git was not asked to remove it. Tadpole also could not finish a check. Nothing was deleted.")))
+            "/Users/dev/code/acme-web-worktrees/fix-login was not removed. It has 1 staged file, so Git was not asked "
+                + "to remove it. The counts changed since your review. Tadpole also could not finish a check. Nothing was deleted.")))
+    }
+
+    /// Review of #983: only the ignored count moved. The untracked item was in the review and is not called new.
+    func testAnIgnoredCountChangingDoesNotCallAReviewedFileNew() async throws {
+        let fake = FakeRemoval()
+        fake.preview = { r in
+            var p = r["preview"] as! [String: Any]
+            p["local_data"] = ["staged_files": 0, "unstaged_files": 0, "untracked_files": 1, "ignored_files": 0]
+            r["preview"] = p
+        }
+        fake.final = try reply(dryRun: false, untracked: 1, ignored: 1, status: "skipped", reason: "unavailable")
+        let m = RemoveWorktreeModel(performer: fake)
+        await m.open(worktreeId: "wt_feat01")
+        await m.confirm()
+        XCTAssertEqual(m.phase, .finished(.failed(
+            "/Users/dev/code/acme-web-worktrees/fix-login was not removed. It has 1 untracked item (a folder counts as one), "
+                + "so Git was not asked to remove it. The counts changed since your review. Tadpole also could not finish "
+                + "a check. Nothing was deleted.")))
+        XCTAssertNil(m.forceNote, "any count moving still withholds the shortcut")
     }
 
     func testAFileAddedAfterTheReviewIsNotReportedAsARunningProgram() throws {
