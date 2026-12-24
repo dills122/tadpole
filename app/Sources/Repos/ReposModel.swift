@@ -49,6 +49,8 @@ public final class ReposModel {
     /// Which list and which status the last `presentation` was made from, so a redraw does not make it again.
     @ObservationIgnored private var presentationMemo: (list: Int, status: Int, value: ReposPresentation)?
     @ObservationIgnored private var listVersion = 0
+    /// Told the ids of each list the service answers, so a screen of a repository that is gone can close.
+    @ObservationIgnored public var onListed: (@MainActor (Set<String>) -> Void)?
     /// How the window after a read is waited out; tests replace it.
     var refreshSleeper: RefreshCoalescer.Sleeper {
         get { feed.coalesceSleeper }
@@ -68,6 +70,7 @@ public final class ReposModel {
             guard feed.accepts(ticket) else { return await feed.untilNewestReadEnds() }
             listVersion += 1
             feed.succeeded(loaded, at: refreshDate())
+            onListed?(Set(loaded.repos.map(\.id)))
         } catch is CancellationError {
             return  // a cancelled read is not a failure: nothing to show (ADR-4)
         } catch {
