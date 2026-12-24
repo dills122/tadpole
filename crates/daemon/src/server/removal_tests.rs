@@ -2512,3 +2512,265 @@ fn a_list_looks_again_after_thirty_seconds_and_waits_only_after_five_minutes() {
         assert_eq!(row["cleanup"]["group"], "ready_to_remove", "{age} s: {row}");
     }
 }
+
+// ---- a changed idle period or merge target (issue #969) -------------------------
+
+fn set_days(server: &Server, days: u32) {
+    ok(
+        server,
+        "settings.set",
+        json!({"app": {"inactivity_days": days}}),
+    );
+}
+
+fn set_override(server: &Server, repo: &str, key: &str, value: Value) {
+    let mut change = json!({ "repo_id": repo });
+    change[key] = value;
+    ok(server, "settings.set", json!({ "repo_override": change }));
+}
+
+/// Whether every screen says `path` is ready: the cleanup row and its checkbox, the
+/// worktree list and the repository count. They must agree.
+fn assert_ready(server: &Server, path: &Path, want: bool, when: &str) {
+    let c = ok(
+        server,
+        "cleanup.candidates",
+        json!({"groups": ["current", "needs_review", "ready_to_remove"]}),
+    );
+    let row = c["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["worktree"]["path"] == path.to_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        row["worktree"]["cleanup"]["group"] == "ready_to_remove",
+        want,
+        "{when}: {row}"
+    );
+    assert_eq!(row["selectable"], want, "{when}: {row}");
+    let listed = listed(server, path);
+    assert_eq!(
+        listed["cleanup"]["group"] == "ready_to_remove",
+        want,
+        "{when}: {listed}"
+    );
+    let repos = ok(server, "repos.list", json!({}));
+    assert_eq!(
+        repos["repos"][0]["counts"]["ready_to_remove"],
+        u64::from(want),
+        "{when}: {repos}"
+    );
+}
+
+/// A look is kept for a while, but it answers only the question it was made for.
+#[test]
+fn a_changed_idle_period_rejudges_kept_looks_in_both_directions() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let one = sb.merged(&main, "wts/one", "one");
+    // Quiet for 40 days.
+    let (server, repo, _ids) = sb.enrolled_server(&main);
+
+    assert_ready(&server, &one, true, "14 days");
+    set_days(&server, 60);
+    assert_ready(&server, &one, false, "raised to 60");
+    set_days(&server, 14);
+    assert_ready(&server, &one, true, "lowered to 14");
+    set_override(&server, &repo, "inactivity_days", json!(60));
+    assert_ready(&server, &one, false, "override 60");
+    set_override(&server, &repo, "inactivity_days", Value::Null);
+    assert_ready(&server, &one, true, "override cleared");
+}
+
+#[test]
+fn a_changed_merge_target_rejudges_kept_looks() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    // Stays at the first commit, so it never holds the worktree's work.
+    sb.git(&main, &["branch", "behind"]);
+    let one = sb.merged(&main, "wts/one", "one");
+    let (server, repo, _ids) = sb.enrolled_server(&main);
+
+    assert_ready(&server, &one, true, "default target");
+    set_override(&server, &repo, "merge_target", json!("behind"));
+    assert_ready(&server, &one, false, "target without the work");
+    set_override(&server, &repo, "merge_target", Value::Null);
+    assert_ready(&server, &one, true, "default target again");
+}
+
+/// Kept looks are dropped only where the answer could differ: nothing is walked again for
+/// a setting that does not decide eligibility, or an app default a repository overrides.
+#[test]
+fn a_setting_that_changes_no_judgement_walks_nothing_again() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let one = sb.merged(&main, "wts/one", "one");
+    let (server, repo, _ids) = sb.enrolled_server(&main);
+    set_override(&server, &repo, "inactivity_days", json!(30));
+    listed(&server, &one);
+    let queued = server.looks_queued();
+
+    set_days(&server, 60);
+    listed(&server, &one);
+    ok(
+        &server,
+        "settings.set",
+        json!({"app": {"launch_at_login": true}}),
+    );
+    listed(&server, &one);
+    assert_eq!(server.looks_queued(), queued);
+}
+
+/// Looks already queued or running were asked under the old period. Whether or not
+/// somebody asks again before they end, their answers are never shown as current.
+#[test]
+fn a_look_queued_or_under_way_across_a_change_is_never_shown_as_ready() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    for asked_while_held in [true, false] {
+        let sb = Sandbox::new();
+        let main = sb.repo("proj");
+        let one = sb.merged(&main, "wts/one", "one");
+        let two = sb.merged(&main, "wts/two", "two");
+        {
+            let first = sb.server();
+            enroll(&first, &main);
+        }
+        // Holds the first background look: the other linked worktree stays queued.
+        let armed = Arc::new(AtomicBool::new(true));
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let started_tx = Mutex::new(started_tx);
+        let release_rx = Mutex::new(release_rx);
+        let server = sb.server_with_idle(Arc::new(move |_, _, _| {
+            let look = std::thread::current().name() == Some("tadpole-look");
+            if look && armed.swap(false, SeqCst) {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+            Idle::Yes
+        }));
+        server.prewarm_looks();
+        started_rx.recv().unwrap();
+        set_days(&server, 60);
+
+        let list = if asked_while_held {
+            std::thread::scope(|scope| {
+                let list = scope.spawn(|| ok(&server, "worktrees.list", json!({})));
+                super::waits::until("the list to wait for its looks", || {
+                    server.looks_awaited() > 0
+                });
+                release_tx.send(()).unwrap();
+                list.join().unwrap()
+            })
+        } else {
+            release_tx.send(()).unwrap();
+            server.wait_for_looks_finished(2);
+            ok(&server, "worktrees.list", json!({}))
+        };
+        for path in [&one, &two] {
+            let row = list["worktrees"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["path"] == path.to_str().unwrap())
+                .unwrap();
+            assert!(
+                row["cleanup"]["reasons"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("recently_active")),
+                "asked while held {asked_while_held}: {row}"
+            );
+            assert_ne!(row["cleanup"]["group"], "ready_to_remove", "{row}");
+        }
+    }
+}
+
+/// A selection reviewed under the old period is judged again when it is applied.
+#[test]
+fn a_selection_reviewed_before_a_longer_idle_period_is_not_removed() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let one = sb.merged(&main, "wts/one", "one");
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+    let id = &ids[&one];
+    let dry = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [id], "dry_run": true}),
+    );
+    assert_eq!(dry["removed"].as_array().unwrap().len(), 1, "{dry}");
+
+    set_days(&server, 60);
+    let r = ok(&server, "cleanup.remove", json!({"worktree_ids": [id]}));
+    assert_eq!(r["removed"], json!([]), "{r}");
+    assert_eq!(r["skipped"].as_array().unwrap().len(), 1, "{r}");
+    assert!(one.join("one.txt").is_file());
+}
+
+/// The Cleanup screen reads again only when told a worktree changed. A change of policy
+/// tells it, once, for the rows it was shown, and nothing is looked at until asked.
+#[test]
+fn a_changed_policy_announces_the_rows_it_affects_and_walks_nothing() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.git(&main, &["branch", "behind"]);
+    let one = sb.merged(&main, "wts/one", "one");
+    let (server, repo, ids) = sb.enrolled_server(&main);
+    listed(&server, &one);
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+    let id = &ids[&one];
+    let announced = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+            .filter(|e| {
+                e["method"] == "events.worktreeChanged" && e["params"]["worktree_id"] == id.as_str()
+            })
+            .count()
+    };
+    let queued = server.looks_queued();
+
+    set_days(&server, 60);
+    assert_eq!(announced(), 1);
+    set_days(&server, 60);
+    assert_eq!(announced(), 0, "the same value again");
+    assert_eq!(
+        err_kind(
+            &server,
+            "settings.set",
+            json!({"app": {"inactivity_days": 0}})
+        ),
+        "invalid_params"
+    );
+    assert_eq!(
+        err_kind(
+            &server,
+            "settings.set",
+            json!({"app": {"inactivity_days": 30},
+                   "repo_override": {"repo_id": "repo_zzzzzz", "inactivity_days": 30}}),
+        ),
+        "repo_not_found"
+    );
+    assert_eq!(announced(), 0, "a write that failed");
+    ok(
+        &server,
+        "settings.set",
+        json!({"app": {"launch_at_login": true}}),
+    );
+    assert_eq!(announced(), 0, "a setting that decides nothing");
+
+    // A repository's own period hides the app default.
+    set_override(&server, &repo, "inactivity_days", json!(60));
+    set_days(&server, 90);
+    assert_eq!(announced(), 0, "the period that applies did not move");
+    set_override(&server, &repo, "inactivity_days", json!(30));
+    assert_eq!(announced(), 1);
+    set_override(&server, &repo, "merge_target", json!("behind"));
+    assert_eq!(announced(), 1);
+
+    // Nothing is walked unasked, also not after a later reconcile pass.
+    server.looker().refresh_shown(&server.registry);
+    assert_eq!(server.looks_queued(), queued);
+}
