@@ -5,7 +5,9 @@ import TadpoleTestSupport
 @testable import TadpoleSpace
 
 /// The golden worktree, once per entry: ids `wt_0`, `wt_1`, ..., at `path`, detached at `head` unless `branch` is set.
-private func trees(_ entries: [(path: String, head: String, branch: String?)]) throws -> [Worktree] {
+private func trees(
+    _ entries: [(path: String, head: String, branch: String?)], presence: String = "present"
+) throws -> [Worktree] {
     let data = try Data(contentsOf: goldenURL("worktrees.list.response.json"))
     var doc = try JSONSerialization.jsonObject(with: data) as! [String: Any]
     var result = doc["result"] as! [String: Any]
@@ -16,7 +18,7 @@ private func trees(_ entries: [(path: String, head: String, branch: String?)]) t
         w["path"] = entry.path
         w["head"] = entry.head
         w["branch"] = entry.branch as Any? ?? NSNull()
-        w["presence"] = "present"
+        w["presence"] = presence
         return w
     }
     doc["result"] = result
@@ -92,6 +94,28 @@ final class SpaceScanPathTests: XCTestCase {
 
         XCTAssertEqual(model.presentation.sections.first?.foldersText, "Ignored folders not scanned")
         model.dispose()
+    }
+
+    /// The service keeps the row of a deleted folder, with the same id and path.
+    func testAWorktreeThatIsNoLongerThereLosesItsScan() async throws {
+        for presence in ["missing", "volume_offline", "unknown"] {
+            let present = try trees([("/made-up/alpha", head, "a")])
+            let gone = try trees([("/made-up/alpha", head, "a")], presence: presence)
+            let source = TwoLists(present, gone)
+            let model = SpaceModel(
+                repoId: "r", source: source,
+                scanner: FakeScanner(log: ScanLog(), result: IgnoredScan(directories: [], looseFiles: nil, packageManagers: [])))
+            await model.refresh()
+            await model.scan(worktreeId: "wt_0")
+            XCTAssertNotNil(model.presentation.sections.first?.logicalTotalText)
+
+            source.moveOn()
+            await model.refresh()
+
+            XCTAssertNil(model.presentation.sections.first?.logicalTotalText, presence)
+            XCTAssertTrue(model.finishedScans.isEmpty, presence)
+            model.dispose()
+        }
     }
 }
 

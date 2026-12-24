@@ -117,6 +117,24 @@ final class KeptSpaceScanTests: XCTestCase {
         workspace.stop()
     }
 
+    /// A hidden window keeps its Space model; the repository can be removed and enrolled again meanwhile.
+    func testAHiddenScreenOfARemovedRepositoryForgetsItsResults() async throws {
+        let workspace = try makeWorkspace(Walks())
+        workspace.repositoriesListed(["made-up-repo"])
+        _ = try await scanAll(workspace, "made-up-repo")
+        workspace.setVisible(false)
+
+        workspace.repositoriesListed([])
+        workspace.repositoriesListed(["made-up-repo"])
+        workspace.setVisible(true)
+        XCTAssertTrue(workspace.navigate(to: .worktrees))
+        XCTAssertTrue(workspace.navigate(to: .space))
+
+        let model = try await space(workspace)
+        XCTAssertEqual(scanned(model), [])
+        workspace.stop()
+    }
+
     func testStoppingTheWindowDropsThem() async throws {
         let workspace = try makeWorkspace(Walks())
         _ = try await scanAll(workspace, "made-up-repo")
