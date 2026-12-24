@@ -261,6 +261,31 @@ final class UILongListTests: XCTestCase {
         XCTAssertEqual(model.drawn.last { $0.0 == "r0" }?.1, true, "Right opened it")
     }
 
+    /// A row's place in the stack includes its section (issue #966). The keyboard still reaches a row that was never
+    /// built, at the far end of the last section, and a row that moved section keeps its open details.
+    func testTheRingReachesAnUnbuiltRowInAnotherSectionAndDetailsSurviveAMove() {
+        let model = Model(600)
+        let keys = UIListProbe()
+        let p = probe(model, keys)
+        defer { p.close() }
+        keys.send(.move(-1))
+        p.settle(0.3)
+        XCTAssertEqual(keys.focusedRow, "r599")
+        XCTAssertGreaterThan(p.scrollOffset, 10_000, "the last row was scrolled into view")
+        keys.send(.expand)
+        p.settle()
+        let moved = model.sections[1].rows.last!
+        model.drawn = []
+        model.sections = [
+            UIListSection(id: "first", rows: [moved] + model.sections[0].rows),
+            UIListSection(id: "second", rows: Array(model.sections[1].rows.dropLast())),
+        ]
+        p.settle()
+        p.frame(to: 0)
+        p.settle(0.3)
+        XCTAssertEqual(model.drawn.last { $0.0 == "r599" }?.1, true, "drawn in its new section, details still open")
+    }
+
     // MARK: Review items AA, Y and A4 (swift-audit V2)
 
     /// AA: a cursor row that left the list (removed elsewhere, or filtered out) is not acted on. Return used to open
