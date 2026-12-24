@@ -21,9 +21,18 @@ enum SectionHostKey: CaseIterable, Hashable, Sendable {
     /// listening after the person leaves them, as before; the table and the Attention and Settings page do not.
     func observes(whileOn section: MainSection) -> Bool {
         switch self {
-        case .worktrees: section == .worktrees
-        case .settings: section == .attention || section == .settings
+        case .worktrees, .settings: isShown(on: section)
         case .space, .cleanup: true
+        }
+    }
+
+    /// `section` shows this model's screen. Only then does it read without an event asking.
+    func isShown(on section: MainSection) -> Bool {
+        switch self {
+        case .worktrees: section == .worktrees
+        case .space: section == .space
+        case .cleanup: section == .cleanup
+        case .settings: section == .attention || section == .settings
         }
     }
 
@@ -77,6 +86,8 @@ public final class WindowWorkspace {
     @ObservationIgnored private var hasLiveConnection = true
     /// The models that are listening to the service now. A model that is not here is paused.
     @ObservationIgnored private var observing: [SectionHostKey: any SectionHost] = [:]
+    /// Models that began listening again behind another section, so they have not read what they missed.
+    @ObservationIgnored private var unread: Set<SectionHostKey> = []
     @ObservationIgnored private let settingsPerformer: SettingsPerformer
     /// The one owner of the service's status, shared with the app (ADR-5.1).
     @ObservationIgnored private let status: StatusStore
@@ -156,7 +167,7 @@ public final class WindowWorkspace {
         // Leaving Cleanup drops a preview that is waiting for the daemon (it deletes nothing), so a
         // late answer or failure cannot land on a screen nobody is looking at, nor lock navigation.
         // Here the model is not removing and has no undismissed result: that is `navigationLocked`.
-        if target != .cleanup { cleanup?.cancel() }
+        if target != .cleanup { cleanup?.leaveReview() }
         switch target {
         case .overview, .launcherCoverage:
             break
@@ -255,7 +266,9 @@ public final class WindowWorkspace {
     func refresh() async {
         guard isVisible else { return }
         let section = self.section
-        let reading = hosts.filter { $0.key.refreshes(whileOn: section) }.map(\.host)
+        let due = hosts.filter { $0.key.refreshes(whileOn: section) }
+        unread.subtract(due.map(\.key))
+        let reading = due.map(\.host)
         await withTaskGroup(of: Void.self) { group in
             for host in reading { group.addTask { await host.refresh() } }
         }
@@ -281,17 +294,35 @@ public final class WindowWorkspace {
         model.observe(screenEvents(), refreshNow: refreshNow)
     }
 
-    /// Each model listens to the service only while the window is visible and its section is on screen (a page nobody
-    /// looks at reads nothing), and is paused otherwise. Coming back to a page, or reopening the window, reads at once,
-    /// since events were not heard meanwhile (audit item J, #722). Subscribes before the first fetch.
+    /// Each model listens to the service only while the window is visible and `observes` says so, and is paused
+    /// otherwise. A page that is shown again, or with the window, reads at once, since events were not heard meanwhile
+    /// (audit item J, #722). A model kept behind another section reads when its own section is shown, not before: a
+    /// read there can start a walk and a space scan for a screen nobody sees. Subscribes before the first fetch.
     private func updateObservation() {
         for key in SectionHostKey.allCases {
             let wanted = isVisible && key.observes(whileOn: section) ? host(key) : nil
             if observing[key] === wanted { continue }
             observing[key]?.pause()
             observing[key] = wanted
-            if wanted != nil, let target = key.refreshTarget { didStartRead(target) }
-            wanted?.observe(screenEvents(), refreshNow: true)
+            unread.remove(key)
+            guard let wanted else { continue }
+            let shown = key.isShown(on: section)
+            if !shown {
+                unread.insert(key)
+            } else if let target = key.refreshTarget {
+                didStartRead(target)
+            }
+            wanted.observe(screenEvents(), refreshNow: shown)
+        }
+        readWhatTheShownSectionMissed()
+    }
+
+    private func readWhatTheShownSectionMissed() {
+        for (key, model) in observing where key.isShown(on: section) {
+            let missed = unread.remove(key) != nil
+            guard missed || (key == .cleanup && cleanup?.owesListRead == true) else { continue }
+            if let target = key.refreshTarget { didStartRead(target) }
+            pendingLoad = Task { await model.refresh() }
         }
     }
 
@@ -315,7 +346,7 @@ public final class WindowWorkspace {
             cleanup.map { model in
                 // Not under a preview, a review or a removal: the list behind the sheet is read when it closes.
                 VisibleRefresh.Read(target: .cleanup, lastAnswer: model.lastUpdated, run: { [weak model] in
-                    if model?.phase == .list { await model?.refresh() }
+                    await model?.readListWhenShown()
                 })
             }
         case .overview, .attention, .launcherCoverage, .settings: nil
@@ -330,6 +361,7 @@ public final class WindowWorkspace {
 
     func stop() {
         observing = [:]
+        unread = []
         for (_, host) in hosts { host.dispose() }  // nothing is held once the window is stopped
         worktrees = nil
         space = nil
@@ -351,6 +383,7 @@ public final class WindowWorkspace {
         // A discarded Space screen must not go on walking the disk (a hidden window only pauses it: `setVisible`).
         observing[.space] = nil
         observing[.cleanup] = nil
+        unread.subtract([.space, .cleanup])
         space?.dispose()
         space = nil
         cleanup?.dispose()

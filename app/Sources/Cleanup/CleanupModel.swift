@@ -166,6 +166,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// The last successful read; a failed refresh keeps this time and the previous data.
     public var lastUpdated: Date? { feed.state.lastSuccess }
     @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
+    /// A timed read fell due while the list was covered, and nothing has read it since.
+    @ObservationIgnored public private(set) var owesListRead = false
     /// Set when the last load failed. The previous list stays on screen.
     public var loadError: String? { feed.state.lastFailure?.words }
     /// Technical text behind `loadError`, shown only behind a Details control.
@@ -251,6 +253,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     }
 
     public func refresh() async {
+        owesListRead = false  // any read settles it
         clock.start()
         let mine = feed.begin()
         let lossesAtStart = connectionLosses
@@ -365,7 +368,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// The screen is discarded: a preview that waits for the service is dropped (it deletes nothing), then it stops.
     /// A running removal is not touched (`cancel()` refuses it): its result stays reachable.
     public func dispose() {
-        cancel()
+        leaveReview()
         stop()
     }
 
@@ -465,10 +468,29 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         }
     }
 
+    /// The person closes a preview or a review. A timed read that fell due under it is made now.
     public func cancel() {
+        leaveReview()
+        guard owesListRead, phase == .list else { return }
+        owesListRead = false
+        Task { [weak self] in await self?.refresh() }
+    }
+
+    /// Closes a preview or a review and reads nothing: the screen is being left or discarded.
+    public func leaveReview() {
         guard phase != .removing else { return }
         session += 1
         phase = .list
+    }
+
+    /// The timed read of an on-screen list. Under a preview, a review or a removal it is owed, not made: the list
+    /// behind the sheet is read when it is back.
+    public func readListWhenShown() async {
+        guard phase == .list else {
+            owesListRead = true
+            return
+        }
+        await refresh()
     }
 
     /// Sends the real removal, only from a review that has something to remove, and only

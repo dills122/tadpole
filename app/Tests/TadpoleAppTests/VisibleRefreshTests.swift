@@ -6,6 +6,7 @@ import TadpoleCore
 import TadpoleSettings
 @testable import TadpoleCleanup
 @testable import TadpoleRepos
+@testable import TadpoleSpace
 @testable import TadpoleWorktrees
 import TadpoleTestSupport
 @testable import TadpoleApp
@@ -53,7 +54,13 @@ private final class CountingCleanup: CleanupPerformer {
         count.withLock { $0 += 1 }
         return try golden("cleanup.candidates")
     }
-    func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult { try golden("cleanup.remove") }
+    /// A preview stays unanswered until the test ends it, so the sheet stays up.
+    private let preview = AsyncStream<Void>.makeStream()
+    func endPreview() { preview.continuation.finish() }
+    func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
+        if dryRun { for await _ in preview.stream {} }
+        return try golden("cleanup.remove")
+    }
 }
 
 private final class CountingSettingsPerformer: SettingsPerformer {
@@ -341,6 +348,104 @@ final class VisibleRefreshAppTests: XCTestCase {
         screens.changed?(true)
         await settle()
         XCTAssertEqual(cleanup.loads, 1, "once, not once hidden and once shown")
+        await finish(model)
+    }
+
+    /// Space and Cleanup keep listening behind other sections. A window that comes back showing Settings must not
+    /// read them; each is read when it is shown.
+    func testAWindowComingBackOnAnotherSectionReadsARetainedScreenOnlyWhenItIsShown() async throws {
+        for section in [MainSection.space, .cleanup] {
+            let model = model()
+            screens.windowOnScreen = true
+            try await openRepository(model)
+            model.navigate(to: section)
+            model.workspace.space?.pollSleeper = polls.sleeper
+            model.workspace.cleanup?.pollSleeper = polls.sleeper
+            await Wait.until("the first read") {
+                model.workspace.space?.hasLoaded == true || model.workspace.cleanup?.hasLoaded == true
+            }
+            model.navigate(to: .settings)
+            await settle()
+            screens.windowOnScreen = false
+            screens.changed?(true)
+            screens.windowOnScreen = true
+            screens.changed?(true)
+            await settle()
+            let loads = { section == .space ? self.worktrees.loads : self.cleanup.loads }
+            let hidden = loads()
+            await settle()
+            XCTAssertEqual(loads(), hidden, "\(section): only Settings is on screen")
+            model.navigate(to: section)
+            await Wait.until("showing it reads what it missed") { loads() > hidden }
+            await settle()
+            XCTAssertEqual(loads(), hidden + 1, "\(section): once")
+            await finish(model)
+        }
+    }
+
+    /// The Cleanup list of the open repository, read once, with one row selected.
+    private func cleanupList(_ model: AppModel) async throws -> CleanupModel {
+        screens.windowOnScreen = true
+        try await openRepository(model)
+        model.navigate(to: .cleanup)
+        let list = try XCTUnwrap(model.workspace.cleanup)
+        let clock = self.clock
+        list.refreshDate = { clock.now }
+        list.pollSleeper = polls.sleeper
+        await Wait.until("the list") { list.hasLoaded }
+        let answer: CandidatesResult = try golden("cleanup.candidates")
+        list.toggle(try XCTUnwrap(answer.candidates.first(where: \.selectable)).worktree.id)
+        await settle()
+        return list
+    }
+
+    func testAReadThatFellDueUnderAReviewIsMadeWhenTheReviewIsCancelled() async throws {
+        let model = model()
+        let list = try await cleanupList(model)
+        let loads = cleanup.loads
+        let preview = Task { await list.review() }
+        await Wait.until("the preview") { list.phase == .previewing }
+        await tick()
+        XCTAssertEqual(cleanup.loads, loads, "nothing is read under the sheet")
+        list.cancel()
+        await Wait.until("the list is read once it is back") { self.cleanup.loads > loads }
+        await settle()
+        XCTAssertEqual(cleanup.loads, loads + 1)
+        cleanup.endPreview()
+        await preview.value
+        await finish(model)
+    }
+
+    func testCancellingAReviewWithNoReadDueReadsNothing() async throws {
+        let model = model()
+        let list = try await cleanupList(model)
+        let loads = cleanup.loads
+        let preview = Task { await list.review() }
+        await Wait.until("the preview") { list.phase == .previewing }
+        list.cancel()
+        await settle()
+        XCTAssertEqual(cleanup.loads, loads)
+        cleanup.endPreview()
+        await preview.value
+        await finish(model)
+    }
+
+    func testLeavingAReviewReadsNothingUntilTheListIsShownAgain() async throws {
+        let model = model()
+        let list = try await cleanupList(model)
+        let loads = cleanup.loads
+        let preview = Task { await list.review() }
+        await Wait.until("the preview") { list.phase == .previewing }
+        await tick()
+        model.navigate(to: .settings)
+        await settle()
+        XCTAssertEqual(cleanup.loads, loads, "leaving the screen reads nothing")
+        model.navigate(to: .cleanup)
+        await Wait.until("coming back reads the owed list") { self.cleanup.loads > loads }
+        await settle()
+        XCTAssertEqual(cleanup.loads, loads + 1)
+        cleanup.endPreview()
+        await preview.value
         await finish(model)
     }
 
