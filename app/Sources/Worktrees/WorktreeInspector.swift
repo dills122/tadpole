@@ -101,14 +101,15 @@ struct WorktreeInspector: View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             Button { PathActions.reveal(row.path) } label: { Label("Reveal in Finder", systemImage: "folder") }
             Button { PathActions.copy(row.path) } label: { Label("Copy Path", systemImage: "doc.on.doc") }
-            if let onRemove {
+            // The main checkout is never removable: the header says so, and no removal control is drawn.
+            if let onRemove, !row.isMainCheckout {
                 // Opens the review sheet; nothing is deleted until its own confirm button.
                 Button(role: .destructive) { onRemove(row.id) } label: { Label("Remove…", systemImage: "trash") }
                     .disabled(row.removeBlockedReason != nil)
                     .help(row.removeBlockedReason ?? "Review what would be removed")
                     .accessibilityLabel("Remove worktree \(row.title)…")
             }
-            if let onForceRemove {
+            if let onForceRemove, !row.isMainCheckout {
                 DisclosureGroup("Advanced", isExpanded: $advancedOpen) {
                     VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                         Text(Self.forceNote).uiExplanation()

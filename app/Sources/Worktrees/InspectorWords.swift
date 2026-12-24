@@ -79,8 +79,8 @@ enum InspectorWords {
         case .localData: return "has local data"
         case .commitsAtRisk: return "has commits that exist nowhere else"
         case .activityUnknown: return "can't tell when it was last used"
-        case .busy: return "a program is using it"
-        case .unavailable: return "its folder cannot be reached"
+        case .busy: return "in use or just changed"
+        case .unavailable: return "a check could not finish"
         case .newBranchAtOldCommit: return "new branch with no work of its own yet"
         case .protected: return "main checkout or locked"
         }

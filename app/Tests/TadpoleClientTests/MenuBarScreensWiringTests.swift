@@ -60,6 +60,10 @@ final class MenuBarScreensWiringTests: XCTestCase {
         XCTAssertEqual(model.workspace.cleanup?.repoId, repoId)
         XCTAssertEqual(model.workspace.cleanup?.hasLoaded, true)
         XCTAssertEqual(try requests(daemon, "cleanup.candidates").map { $0["repo_id"] as? String }, [repoId])
+        // Issue #968: the service leaves `current` out unless it is asked for, and then "Show current" has nothing to show.
+        XCTAssertEqual(
+            try requests(daemon, "cleanup.candidates").map { Set($0["groups"] as? [String] ?? []) },
+            [["ready_to_remove", "needs_review", "current"]])
         XCTAssertTrue(try requests(daemon, "cleanup.remove").isEmpty, "opening the screen deletes and previews nothing")
 
         model.navigate(to: .worktrees)

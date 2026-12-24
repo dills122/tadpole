@@ -44,7 +44,7 @@ public final class SettingsModel: SectionHost {
         let revision = status.revision
         if let memo = presentationMemo, memo.inputs == inputsVersion, memo.status == revision { return memo.value }
         let made = SettingsPresentation.make(
-            app: app, overrides: overrides, status: status.lastKnown, repos: feed.state.value ?? [], shim: shim, serviceDown: serviceDown,
+            app: app, overrides: overrides, status: status.lastKnown, repos: feed.state.value, shim: shim, serviceDown: serviceDown,
             login: login.state())
         presentationMemo = (inputsVersion, revision, made)
         return made
@@ -98,6 +98,19 @@ public final class SettingsModel: SectionHost {
     /// Counts the saves the service has accepted. A refresh whose settings were read before a save landed must not put
     /// them back, or the next edit would send the whole low-space value built from them and erase the save (issue #721).
     @ObservationIgnored private var savesAccepted = 0
+    /// A change the service may have made although its answer never came (#977).
+    private struct UnansweredChange {
+        let patch: AppSettingsPatch
+        let field: SettingsField
+        /// Reads started before the change was sent: none of them can speak for it.
+        let readsBeforeSend: Int
+    }
+    @ObservationIgnored private var unanswered: UnansweredChange?
+    @ObservationIgnored private var readsStarted = 0
+    /// Which read the settings in `app` came from.
+    @ObservationIgnored private var appRead = 0
+    /// What a failed start-at-login change asked for, until the login item shows it.
+    @ObservationIgnored private var loginWanted: Bool?
     /// The last shim check. It reads files (a whole copy of Git and of the shim), so it runs off the main actor once per
     /// refresh, and every rebuild uses this answer.
     @ObservationIgnored private var shim: ShimState = .notFound(firstGit: nil)
@@ -140,6 +153,8 @@ public final class SettingsModel: SectionHost {
     public func refresh() async {
         let ticket = feed.begin()
         let savesBefore = savesAccepted
+        readsStarted += 1
+        let read = readsStarted
         do {
             // The two reads are independent: ask for them together. The status is not asked for here (ADR-5.1).
             async let settingsCall = performer.settings()
@@ -150,6 +165,8 @@ public final class SettingsModel: SectionHost {
             if savesBefore == savesAccepted {
                 app = got.app
                 overrides = got.repoOverrides
+                appRead = read
+                confirmUnanswered()
             }
             serviceDown = false
             feed.succeeded(listed, at: refreshDate())
@@ -170,14 +187,18 @@ public final class SettingsModel: SectionHost {
         guard feed.accepts(ticket) else { return }
         shim = checked
         hasLoaded = true
+        // The login item is a file, so it is as fresh as this read, whether or not the service answered.
+        if let wanted = loginWanted, (login.state() == .on) == wanted {
+            loginWanted = nil
+            loginError = nil
+        }
         rebuild()
     }
 
     /// Days with no activity before a worktree counts as idle. Whole days, at least 1.
     public func setInactivityDays(_ days: Int) async {
         guard days >= 1 else {
-            saved = nil
-            changeError = "Enter a whole number of days, 1 or more."
+            refuse("Enter a whole number of days, 1 or more.")
             return
         }
         await save(AppSettingsPatch(inactivityDays: days), field: .inactivityDays)
@@ -192,16 +213,14 @@ public final class SettingsModel: SectionHost {
     public func setMinimum(volumeId: String, gigabytes: Int?) async {
         guard let low = app?.lowSpace, status.lastKnown?.volumes.contains(where: { $0.id == volumeId }) == true else { return }
         if let g = gigabytes, g < 1 {
-            saved = nil
-            changeError = "Enter a whole number of GB, 1 or more, or clear the minimum."
+            refuse("Enter a whole number of GB, 1 or more, or clear the minimum.")
             return
         }
         var mins = low.volumeMinimums.map { ($0.volumeId, $0.minimumFreeBytes) }.filter { $0.0 != volumeId }
         if let g = gigabytes {
             let (bytes, overflow) = g.multipliedReportingOverflow(by: SettingsPresentation.bytesPerGB)
             if overflow {
-                saved = nil
-                changeError = "That number is too large."
+                refuse("That number is too large.")
                 return
             }
             mins.append((volumeId, bytes))
@@ -214,6 +233,7 @@ public final class SettingsModel: SectionHost {
     public func setStartAtLogin(_ on: Bool) async {
         if case .unavailable = login.state() { return }
         saved = nil
+        loginWanted = nil
         do {
             try await login.setEnabled(on)
             loginError = nil
@@ -224,6 +244,7 @@ public final class SettingsModel: SectionHost {
             // Never raw error text on screen (issue #526 F9, checklist 5.1).
             loginError = "Start at login could not be changed. Check the switch before trying again."
         }
+        if saved != .startAtLogin { loginWanted = on }
         rebuild()
     }
 
@@ -231,6 +252,8 @@ public final class SettingsModel: SectionHost {
         guard !isSaving else { return }
         isSaving = true
         saved = nil
+        unanswered = nil
+        let readsBeforeSend = readsStarted
         defer { isSaving = false }
         do {
             let view = try await performer.set(patch)
@@ -243,7 +266,44 @@ public final class SettingsModel: SectionHost {
             rebuild()
         } catch {
             changeError = RepoActionWording.failure(error)
+            if Self.mayHaveBeenMade(error) {
+                unanswered = UnansweredChange(patch: patch, field: field, readsBeforeSend: readsBeforeSend)
+                // A read may have landed while the change was still waiting.
+                confirmUnanswered()
+            }
         }
+    }
+
+    /// A change refused here, without asking the service.
+    private func refuse(_ words: String) {
+        saved = nil
+        unanswered = nil
+        changeError = words
+    }
+
+    /// Clears the error of an unanswered change once settings read after it was sent show it.
+    private func confirmUnanswered() {
+        guard let change = unanswered, appRead > change.readsBeforeSend, let app, Self.shows(app, change.patch) else { return }
+        unanswered = nil
+        changeError = nil
+        saved = change.field
+        rebuild()
+    }
+
+    /// The request was sent and no usable answer came back. A refusal, or a request never sent, is a true error.
+    static func mayHaveBeenMade(_ error: Error) -> Bool {
+        switch error as? ClientError {
+        case .timeout?, .connectionLost?, .decoding?, .replyTooLarge?: return true
+        case .notConnected?, .rpc?, .socketPathTooLong?, nil: return false
+        }
+    }
+
+    /// `app` holds everything `patch` asked for.
+    static func shows(_ app: AppSettings, _ patch: AppSettingsPatch) -> Bool {
+        if let days = patch.inactivityDays, days != app.inactivityDays { return false }
+        if let low = patch.lowSpace,
+           low.mode != app.lowSpace.mode || low.minimumsByVolume != app.lowSpace.minimumsByVolume { return false }
+        return patch.inactivityDays != nil || patch.lowSpace != nil
     }
 
     /// The inputs changed: the next read of `presentation` makes it again.

@@ -83,6 +83,47 @@ final class RemoveFlowTests: XCTestCase {
         }
     }
 
+    /// #967: Force is suggested only where the refusal is certain and is about work the person can review.
+    func testForceIsSuggestedOnlyForACertainRefusal() async throws {
+        struct Case { let what: String; let status: String; let reason: String; var untracked = 0; var blockers: [String] = []; let offered: Bool }
+        let cases = [
+            Case(what: "local files, strict check unknown", status: "skipped", reason: "unavailable", untracked: 1, blockers: ["unavailable"], offered: true),
+            Case(what: "kept for review", status: "skipped", reason: "protected", offered: true),
+            Case(what: "Git refused", status: "failed", reason: "git_refused", offered: true),
+            Case(what: "a program", status: "skipped", reason: "busy", untracked: 1, blockers: ["busy"], offered: false),
+            Case(what: "just changed", status: "skipped", reason: "busy", untracked: 1, blockers: ["changing"], offered: false),
+            Case(what: "unfinished check", status: "skipped", reason: "unavailable", blockers: ["unavailable"], offered: false),
+            Case(what: "changed since review", status: "skipped", reason: "changed", untracked: 1, offered: false),
+            Case(what: "stopped part-way", status: "failed", reason: "error", offered: false),
+            Case(what: "locked", status: "skipped", reason: "protected", blockers: ["locked"], offered: false),
+        ]
+        for c in cases {
+            let reply = try removeReply(
+                dryRun: false, untracked: c.untracked, blockers: c.blockers,
+                result: removalResult(status: c.status, reason: c.reason))
+            let force = try FakeForce()
+            let normal = try FakeNormal(real: reply)
+            // The review showed the same files the answer names.
+            normal.dryRunReply = .success(try removeReply(untracked: c.untracked))
+            let f = make(normal: normal, force: force)
+            await f.openNormal(worktreeId: "wt_feat01")
+            await f.normal.confirm()
+            XCTAssertEqual(f.canEscalate, c.offered, c.what)
+            XCTAssertTrue(force.calls.isEmpty, "\(c.what): nothing is forced by itself")
+        }
+    }
+
+    /// Review of #983: a clean review, then files appear. No shortcut to force: the person has not reviewed them.
+    func testForceIsNotSuggestedForFilesTheReviewDidNotShow() async throws {
+        for (status, reason) in [("skipped", "unavailable"), ("skipped", "protected"), ("failed", "git_refused")] {
+            let reply = try removeReply(dryRun: false, untracked: 1, result: removalResult(status: status, reason: reason))
+            let f = make(normal: try FakeNormal(real: reply), force: try FakeForce())
+            await f.openNormal(worktreeId: "wt_feat01")
+            await f.normal.confirm()
+            XCTAssertFalse(f.canEscalate, reason)
+        }
+    }
+
     func testForceIsNotOfferedWhenTheServiceDidNotSayWhatHappened() async throws {
         let normal = try FakeNormal(real: removeReply(dryRun: false, result: nil))
         let f = make(normal: normal, force: try FakeForce())

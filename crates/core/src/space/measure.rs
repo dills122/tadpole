@@ -12,8 +12,12 @@
 //!   Bytes the scan sees as private but no kernel clone signal could check (a volume
 //!   without the APFS clone attributes) are in `uncertain_bytes`, never in private or
 //!   reclaimable and never dropped (#508).
-//! - [`SpaceState::NotMeasured`]: nothing is known (the tree is missing, the budget was
-//!   exceeded, the scan failed). Never reported as zero bytes.
+//! - [`SpaceState::NotMeasured`]: nothing is known (the tree is missing or may not be
+//!   listed, the budget was exceeded, the scan failed). Never reported as zero bytes.
+//!
+//! A folder inside a tree that may not be listed counts as one unmeasurable file. The
+//! rest of that tree and the other trees are still measured (issue #979), and that tree
+//! gives no upper bound: what the folder holds is unknown.
 //!
 //! Scope: each tree is walked with `read_dir`/`file_type` (symlinks are not entered and
 //! not opened with `O_NOFOLLOW`), only below its own root, skipping a top-level `.git`
@@ -23,7 +27,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::inventory::{Inventory, InventoryError, OwnerSpec, ScanOptions, UnmeasurableReason};
 
@@ -104,7 +108,15 @@ pub enum SpaceState {
 /// is in the result. Trees on different volumes are scanned separately, since physical
 /// offsets of different devices cannot be compared.
 pub fn measure(trees: &[Tree], opts: &MeasureOptions) -> BTreeMap<String, SpaceState> {
-    measure_scan(trees, opts, true)
+    measure_scan(trees, opts, true, false)
+}
+
+/// [`measure`] for numbers that are only shown: a folder that may not be listed
+/// leaves the rest measured (#979) instead of failing the scan. A tree with bytes
+/// that folder makes uncertain is still [`SpaceState::NotMeasured`]. Nothing that
+/// decides what may be changed or removed should read these.
+pub fn measure_for_display(trees: &[Tree], opts: &MeasureOptions) -> BTreeMap<String, SpaceState> {
+    measure_scan(trees, opts, true, true)
 }
 
 /// [`measure`], with the kernel clone signals switchable: tests turn them off to see
@@ -113,6 +125,7 @@ fn measure_scan(
     trees: &[Tree],
     opts: &MeasureOptions,
     kernel_clone_signals: bool,
+    skip_unlisted_folders: bool,
 ) -> BTreeMap<String, SpaceState> {
     let mut out = BTreeMap::new();
     let mut groups: BTreeMap<u64, Vec<&Tree>> = BTreeMap::new();
@@ -143,12 +156,33 @@ fn measure_scan(
             background_io: opts.background_io,
             max_files: Some(budget),
             kernel_clone_signals,
+            skip_unlisted_folders,
             ..ScanOptions::default()
         };
         match Inventory::scan(&specs, &scan) {
             Ok(inv) => {
                 budget = budget.saturating_sub(inv.stats().files_seen);
                 for (ix, (id, rep)) in inv.owner_ids().iter().zip(inv.owner_reports()).enumerate() {
+                    let folders: Vec<&Path> = inv
+                        .unmeasurable()
+                        .iter()
+                        .filter(|u| {
+                            u.owner == ix
+                                && matches!(u.reason, UnmeasurableReason::FolderUnreadable(_))
+                        })
+                        .map(|u| u.path.as_path())
+                        .collect();
+                    // The tree itself may not be listed: nothing about it is known. Or
+                    // bytes of it were held back for an unseen folder: the numbers
+                    // shown have no field for that, so they would read as fact.
+                    if rep.withheld_bytes > 0 || folders.iter().any(|p| p.as_os_str().is_empty()) {
+                        let why = std::io::ErrorKind::PermissionDenied.to_string();
+                        out.insert(
+                            id.clone(),
+                            SpaceState::NotMeasured(NotMeasured::Failed(why)),
+                        );
+                        continue;
+                    }
                     // An empty file holds no bytes: nothing about it is unknown, so it is
                     // not "could not be measured" (#215, #228). One with blocks allocated
                     // stays in the count, because those bytes are unaccounted for.
@@ -171,7 +205,12 @@ fn measure_scan(
                             reclaimable_bytes: rep.reclaim_bytes(),
                             uncertain_bytes: rep.uncertain_bytes,
                             unmeasurable_files: rep.unmeasurable_files.saturating_sub(empty) as u64,
-                            unmeasurable_upper_bound_bytes: rep.unmeasurable_allocated_bytes,
+                            // A sum that leaves out an unread folder is no upper bound.
+                            unmeasurable_upper_bound_bytes: if folders.is_empty() {
+                                rep.unmeasurable_allocated_bytes
+                            } else {
+                                0
+                            },
                         }),
                     );
                 }
@@ -495,7 +534,7 @@ mod tests {
         write_synced(&scratch.path().join("wt/real.bin"), &noise(64 * 1024, 21));
         let trees = [tree("wt", &scratch.path().join("wt"))];
         let opts = MeasureOptions::default();
-        let off = measured(&measure_scan(&trees, &opts, false), "wt");
+        let off = measured(&measure_scan(&trees, &opts, false, false), "wt");
         assert!(off.uncertain_bytes > 0, "{off:?}");
         assert_eq!(
             (
@@ -697,6 +736,124 @@ mod tests {
         );
         assert_eq!(
             got["wt"],
+            SpaceState::NotMeasured(NotMeasured::Failed("permission denied".to_owned()))
+        );
+    }
+
+    #[test]
+    fn an_unlisted_tree_root_fails_only_that_tree_for_display() {
+        // #979: nothing is known about a tree whose own root may not be listed.
+        let scratch = ScratchDir::new("sp-root").unwrap();
+        let locked = scratch.path().join("locked");
+        write_synced(&locked.join("f"), b"x");
+        write_synced(&scratch.path().join("open/f"), b"x");
+        let _guard = ModeGuard::new(&locked, 0o000, 0o755);
+        let got = measure_for_display(
+            &[
+                tree("locked", &locked),
+                tree("open", &scratch.path().join("open")),
+            ],
+            &MeasureOptions::default(),
+        );
+        assert_eq!(
+            got["locked"],
+            SpaceState::NotMeasured(NotMeasured::Failed("permission denied".to_owned()))
+        );
+        assert!(measured(&got, "open").private_bytes > 0, "{got:?}");
+    }
+
+    #[test]
+    fn one_unreadable_folder_keeps_the_other_numbers_and_recovers_when_readable() {
+        // #979: one folder at mode 000 made every worktree read "not measured".
+        let scratch = ScratchDir::new("sp-folder").unwrap();
+        let root = scratch.path().to_path_buf();
+        let bs = volume_block_size(&root).unwrap();
+        farm(&root, bs);
+        let locked = root.join("a/private");
+        write_synced(&locked.join("hidden.bin"), &noise((bs * 5) as usize, 61));
+        let trees = [
+            tree("main", &root.join("main")),
+            tree("a", &root.join("a")),
+            tree("b", &root.join("b")),
+        ];
+        let before = measure_for_display(&trees, &MeasureOptions::default());
+        {
+            let _guard = ModeGuard::new(&locked, 0o000, 0o755);
+            let during = measure_for_display(&trees, &MeasureOptions::default());
+            for id in ["main", "b"] {
+                assert_eq!(during[id], before[id], "{id}");
+            }
+            let (was, now) = (measured(&before, "a"), measured(&during, "a"));
+            // The unread file's bytes are claimed neither as private nor as reclaimable.
+            assert_eq!(now.private_bytes, was.private_bytes - 5 * bs, "{now:?}");
+            assert_eq!(now.reclaimable_bytes, was.reclaimable_bytes - 5 * bs);
+            assert_eq!(now.shared_bytes, was.shared_bytes);
+            assert_eq!(now.unmeasurable_files, 1, "{now:?}");
+            assert_eq!(now.unmeasurable_upper_bound_bytes, 0, "no bound is known");
+        }
+        assert_eq!(
+            measure_for_display(&trees, &MeasureOptions::default()),
+            before
+        );
+    }
+
+    #[test]
+    fn blocks_also_held_in_an_unreadable_folder_are_not_reclaimable() {
+        // #979: an unseen clone, whole or partly edited, still holds the blocks.
+        let scratch = ScratchDir::new("sp-held").unwrap();
+        let wt = scratch.path().join("wt");
+        let bs = volume_block_size(scratch.path()).unwrap();
+        write_synced(&wt.join("whole.bin"), &noise((bs * 8) as usize, 62));
+        write_synced(&wt.join("edited.bin"), &noise((bs * 16) as usize, 63));
+        write_synced(&wt.join("own.bin"), &noise((bs * 3) as usize, 64));
+        let locked = wt.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        clone_path(&wt.join("whole.bin"), &locked.join("whole.bin"));
+        clone_path(&wt.join("edited.bin"), &locked.join("part.bin"));
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut part = fs::OpenOptions::new()
+                .write(true)
+                .open(locked.join("part.bin"))
+                .unwrap();
+            part.seek(SeekFrom::Start(0)).unwrap();
+            part.write_all(&noise((bs * 4) as usize, 65)).unwrap();
+            part.sync_all().unwrap();
+        }
+        let _guard = ModeGuard::new(&locked, 0o000, 0o755);
+        let m = measured(
+            &measure_for_display(&[tree("wt", &wt)], &MeasureOptions::default()),
+            "wt",
+        );
+        // Free: own.bin, and the four blocks of edited.bin that part.bin replaced.
+        assert_eq!(m.reclaimable_bytes, 7 * bs, "{m:?}");
+        assert_eq!(m.private_bytes, 7 * bs, "{m:?}");
+        assert_eq!(m.shared_bytes, 20 * bs, "{m:?}");
+    }
+
+    #[test]
+    fn blocks_shared_only_inside_a_tree_are_not_claimed_while_a_folder_is_unseen() {
+        // #979: a partly edited copy of blocks two files already share gives no signal.
+        let scratch = ScratchDir::new("sp-within").unwrap();
+        let root = scratch.path().to_path_buf();
+        let bs = volume_block_size(&root).unwrap();
+        write_synced(&root.join("twins/x.bin"), &noise((bs * 8) as usize, 66));
+        clone_path(&root.join("twins/x.bin"), &root.join("twins/y.bin"));
+        let locked = root.join("other/locked");
+        fs::create_dir_all(&locked).unwrap();
+        let trees = [
+            tree("twins", &root.join("twins")),
+            tree("other", &root.join("other")),
+        ];
+        let seen = measured(
+            &measure_for_display(&trees, &MeasureOptions::default()),
+            "twins",
+        );
+        assert_eq!(seen.reclaimable_bytes, 8 * bs, "{seen:?}");
+        let _guard = ModeGuard::new(&locked, 0o000, 0o755);
+        let got = measure_for_display(&trees, &MeasureOptions::default());
+        assert_eq!(
+            got["twins"],
             SpaceState::NotMeasured(NotMeasured::Failed("permission denied".to_owned()))
         );
     }

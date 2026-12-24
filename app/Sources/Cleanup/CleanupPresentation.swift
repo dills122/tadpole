@@ -253,14 +253,18 @@ public struct CleanupPresentation: Equatable, Sendable {
         var out: [String] = []
         if w.protections.contains(.main) || w.kind == .main { out.append("Main checkout") }
         else if w.protections.contains(.locked) || r.contains(.protected) { out.append("Locked") }
-        if r.contains(.busy) { out.append("A program is using it") }
+        if r.contains(.busy) { out.append("In use or just changed") }
         if r.contains(.localData) || w.localChanges.state == .changes { out.append("Has uncommitted changes") }
         if r.contains(.commitsAtRisk) { out.append("Has commits that exist nowhere else") }
         if r.contains(.recentlyActive) { out.append("Used recently") }
         if r.contains(.integrationUnconfirmed) { out.append("Merge not confirmed against \(target(w))") }
         if r.contains(.integrationUnknown) { out.append("Can't tell if it is merged") }
-        if r.contains(.activityUnknown) { out.append("Can't tell when it was last used") }
-        if r.contains(.unavailable) { out.append("Its folder cannot be reached") }
+        // `activity_unknown` also means the service has a last-used time but could not answer whether the worktree is
+        // in use now. Never call the time unknown beside a column that shows it (issue #970).
+        if r.contains(.activityUnknown) {
+            out.append(PlainWords.lastActive(w.activity).text == "Unknown" ? "Can't tell when it was last used" : "Can't tell if it is in use")
+        }
+        if r.contains(.unavailable) { out.append("A check could not finish") }
         if r.contains(.newBranchAtOldCommit) { out.append("New branch with no work of its own yet") }
         guard !out.isEmpty else { return "Not ready to remove" }
         let first = out.prefix(2).map { $0 }

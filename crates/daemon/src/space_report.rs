@@ -58,7 +58,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tadpole_core::space::measure::{measure, MeasureOptions, NotMeasured, SpaceState, Tree};
+use tadpole_core::space::measure::{
+    measure_for_display, MeasureOptions, NotMeasured, SpaceState, Tree,
+};
 
 use crate::deps_report;
 use crate::registry::{RepoRecord, WorktreeRecord};
@@ -145,7 +147,12 @@ pub struct SpaceReporter {
 
 impl SpaceReporter {
     pub fn new(ttl: Duration, opts: MeasureOptions) -> Self {
-        Self::build(ttl, opts, Box::new(Instant::now), Box::new(measure))
+        Self::build(
+            ttl,
+            opts,
+            Box::new(Instant::now),
+            Box::new(measure_for_display),
+        )
     }
 
     fn build(ttl: Duration, opts: MeasureOptions, clock: Clock, scanner: Scanner) -> Self {
@@ -605,7 +612,7 @@ pub(crate) mod controlled {
 mod tests {
     use super::*;
     use crate::registry::{Availability, Head, Management, Presence, WorktreeId};
-    use tadpole_core::space::measure::Measured;
+    use tadpole_core::space::measure::{measure, Measured};
     use tadpole_core::types::{BackendId, CommitId, Coverage, RepoId, VolumeId};
 
     fn wt(id: &str, path: &std::path::Path) -> WorktreeRecord {
@@ -901,6 +908,87 @@ mod tests {
             v["private_bytes"].as_u64().unwrap() + v["shared_bytes"].as_u64().unwrap() > 0,
             "{v}"
         );
+    }
+
+    #[test]
+    fn a_folder_that_may_not_be_listed_leaves_the_other_worktrees_measured() {
+        // #979: the daemon's numbers are only shown, so one locked folder must
+        // not make every worktree of the repository read "not measured".
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let closed = std::path::Path::new(&b.path).join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        let mode = |m| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        let r = SpaceReporter::new(CACHE_TTL, MeasureOptions::default());
+        let state = r.state_of(&repo, &[a.clone(), b.clone()], &a);
+        mode(0o755).unwrap();
+        assert!(matches!(state, SpaceState::Measured(_)), "{state:?}");
+    }
+
+    #[test]
+    fn a_row_with_bytes_held_back_for_an_unlisted_folder_reads_not_measured() {
+        // #979: `a` holds a clone pair of its own beside a file it shares with `b`.
+        // With a folder of `b` unlisted, the pair cannot be claimed, and the wire has
+        // no field to say so: a smaller figure would read as fact. `c` really frees
+        // nothing and `d` has only its own file: both read as before.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let c = wt("wt_c", &dir.path().join("c"));
+        let d = wt("wt_d", &dir.path().join("d"));
+        std::fs::create_dir_all(&c.path).unwrap();
+        std::fs::create_dir_all(&d.path).unwrap();
+        let synced = |p: &std::path::Path, byte: u8| {
+            use std::io::Write;
+            let mut f = std::fs::File::create(p).unwrap();
+            f.write_all(&vec![byte; 20_000]).unwrap();
+            f.sync_all().unwrap();
+        };
+        let clone = |from: &std::path::Path, to: &std::path::Path| {
+            let c = |p: &std::path::Path| std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+            // SAFETY: valid NUL-terminated paths.
+            unsafe { libc::clonefile(c(from).as_ptr(), c(to).as_ptr(), 0) == 0 }
+        };
+        synced(&a.path.join("pair"), 2);
+        synced(&a.path.join("both"), 3);
+        synced(&b.path.join("base"), 4);
+        synced(&d.path.join("own"), 5);
+        if !clone(&a.path.join("pair"), &a.path.join("pair2"))
+            || !clone(&a.path.join("both"), &b.path.join("both"))
+            || !clone(&b.path.join("base"), &c.path.join("base"))
+        {
+            return; // not APFS: no clones to test
+        }
+        let closed = b.path.join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        let mode = |m| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(m));
+        let all = [a.clone(), b.clone(), c.clone(), d.clone()];
+        let rows = || {
+            let r = SpaceReporter::new(CACHE_TTL, MeasureOptions::default());
+            [&a, &c, &d].map(|w| wire(&r.state_of(&repo, &all, w)))
+        };
+        let [a_before, c_before, d_before] = rows();
+        mode(0o000).unwrap();
+        let [a_after, c_after, d_after] = rows();
+        mode(0o755).unwrap();
+        assert!(
+            a_before["estimated_reclaimable_bytes"].as_u64() > Some(0),
+            "{a_before}"
+        );
+        assert!(
+            all_zero(&a_after),
+            "unknown, not a smaller figure: {a_after}"
+        );
+        assert_eq!(c_after["estimated_reclaimable_bytes"], 0, "{c_after}");
+        assert!(!all_zero(&c_after), "a real zero is not unknown: {c_after}");
+        assert_eq!(c_after, c_before);
+        assert!(
+            d_after["estimated_reclaimable_bytes"].as_u64() > Some(0),
+            "{d_after}"
+        );
+        assert_eq!(d_after, d_before);
     }
 
     #[test]

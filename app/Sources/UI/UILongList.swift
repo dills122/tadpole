@@ -23,7 +23,8 @@ import SwiftUI
 //    sentence or expand (Cleanup's Details, Space's folders, Overview's chips), with the smallest real height as the
 //    minimum, so the estimate starts close.
 // 4. **State outside the rows.** A row's expansion lives in the list, not in the row's `@State`: a lazy stack deletes a
-//    row's state some time after it scrolls out.
+//    row's state some time after it scrolls out. It also goes when a row moves section, where the row is a new view
+//    (`UIListRowID`, issue #966).
 // 5. **Off-main data.** The screen's model builds the rows off the main actor and publishes a new array only when the
 //    answer changed (Cleanup: `CleanupModel.refresh`; Worktrees: #685). A poll never rebuilds every row on the main
 //    actor.
@@ -47,6 +48,21 @@ where Row.ID: Sendable {
         self.id = id
         self.rows = rows
     }
+}
+
+/// A row's identity in the stack: the section it is in and its own id. A row that moves to another section is a new
+/// view. By its own id alone, the lazy stack kept what it had drawn in the old section: the old words and a checkbox
+/// that was still disabled, or still checked (issue #966).
+struct UIListRowID<SectionID: Hashable & Sendable, RowID: Hashable & Sendable>: Hashable, Sendable {
+    let section: SectionID
+    let row: RowID
+}
+
+/// A row with its place, for the section's `ForEach`.
+private struct UIListPlacedRow<SectionID: Hashable & Sendable, Row: Identifiable>: Identifiable where Row.ID: Sendable {
+    let section: SectionID
+    let row: Row
+    var id: UIListRowID<SectionID, Row.ID> { UIListRowID(section: section, row: row.id) }
 }
 
 /// How the rows are sized (rule 3 above).
@@ -275,14 +291,17 @@ where Row.ID: Sendable {
             LazyVStack(alignment: .leading, spacing: rowSpacing) {
                 ForEach(sections) { section in
                     Section {
-                        ForEach(section.rows) { row in
+                        // Lazy, so placing the rows copies no array. The explicit id is the `ForEach`'s own, which
+                        // is what `scrollTo` finds a row by before it is built.
+                        ForEach(section.rows.lazy.map { UIListPlacedRow(section: section.id, row: $0) }) { placed in
+                            let row = placed.row
                             UIListRowHost(
                                 row: row, context: context(for: row.id), height: rowHeight, opensOnClick: onActivate != nil,
                                 inputs: rowInputs, reportsFrame: onMenu != nil && cursor == row.id, frameSink: anchor,
                                 probe: probe, onClick: { click(row.id) }, content: rowContent
                             )
                             .equatable()
-                            .id(row.id)
+                            .id(placed.id)
                         }
                     } header: {
                         header(section)
@@ -346,7 +365,10 @@ where Row.ID: Sendable {
         case .move(let delta):
             guard let next = UIListCursor.moved(ids, from: cursor, by: delta) else { return }
             cursor = next
-            proxy.scrollTo(next)  // no anchor: scrolls only as far as needed to show the row
+            // No anchor: scrolls only as far as needed to show the row.
+            if let section = sections.first(where: { $0.rows.contains { $0.id == next } }) {
+                proxy.scrollTo(UIListRowID(section: section.id, row: next))
+            }
         case .toggleSelection:
             if let live { onToggle?(live) }
         case .activate:

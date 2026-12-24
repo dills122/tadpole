@@ -22,8 +22,10 @@ public struct DaemonCleanupPerformer: CleanupPerformer {
     let client: DaemonClient
     public init(client: DaemonClient) { self.client = client }
 
+    /// Every group is asked for, because the service leaves `current` out by default. The page hides those rows until
+    /// "Show current" is on, and counts them while it does (issue #968). The service never marks one selectable.
     public func candidates(repoId: String?) async throws -> CandidatesResult {
-        try await client.cleanupCandidates(repoId: repoId)
+        try await client.cleanupCandidates(repoId: repoId, groups: [.readyToRemove, .needsReview, .current])
     }
 
     public func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {

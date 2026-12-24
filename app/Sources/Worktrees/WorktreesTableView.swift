@@ -517,7 +517,7 @@ struct RowActions: View {
     let onRemove: ((String) -> Void)?
 
     var body: some View {
-        if let onRemove {
+        if let onRemove, !row.isMainCheckout {
             Button("Remove…") { onRemove(row.id) }.disabled(row.removeBlockedReason != nil)
             Divider()
         }

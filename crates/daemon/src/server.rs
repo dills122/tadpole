@@ -1071,8 +1071,9 @@ impl Server {
         };
 
         // One transaction: the app and repository parts land together or not at all.
-        let result = {
+        let (result, judged_under) = {
             let mut reg = self.registry();
+            let judged_under = Self::policies(&reg);
             match reg.apply_settings(&change) {
                 Ok(()) => {}
                 Err(RegistryError::NotFound(_)) => {
@@ -1081,10 +1082,11 @@ impl Server {
                 }
                 Err(e) => return Err(e.into()),
             }
-            json!({
+            let result = json!({
                 "app": app_settings_value(&reg)?,
                 "repo_overrides": repo_overrides_value(&reg)?,
-            })
+            });
+            (result, judged_under)
         };
         // Publish after the registry lock is released.
         {
@@ -1093,6 +1095,8 @@ impl Server {
                 hub.publish(Topic::Settings, "events.settingsChanged", fields);
             }
         }
+        // Kept looks made under the old period or target no longer answer.
+        self.announce_rejudged(&judged_under);
         // A new minimum can make a volume low (or not low) at once. Hub lock released.
         if change.app.iter().any(|(k, _)| k == "low_space") {
             self.refresh_attention();
