@@ -38,7 +38,7 @@
 ### 6. Stale-while-revalidate for slow reads
 - **What.** Reads return the last known value at once; an old or missing value is refreshed on a background worker, and an event tells the client to ask again. A bounded wait (about a second) only for the first look.
 - **Why.** Looks and space scans take seconds on large worktrees; a screen must never wait on them (owner bug: 11 s against a 10 s timeout). Removal and cleanup are the exception: they never use the cache.
-- **Where.** `server/removal.rs` (`Looks`, `Glance`, `Look`), `space_report.rs` (`peek` versus `state_of`), the app's `RefreshCoalescer`.
+- **Where.** `server/removal.rs` (`Looks`, `Glance`, `Look`), `space_report.rs` (`peek_after` versus `removal_estimate`), the app's `RefreshCoalescer`.
 - **Pieces.** [07](07-reconcile-coverage-and-looks.md), [08](08-space-cleanup-removal.md), [10](10-app.md).
 
 ### 7. Single writer

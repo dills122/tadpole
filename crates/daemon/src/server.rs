@@ -823,6 +823,14 @@ impl Server {
         self
     }
 
+    /// How long looks may hold back a space scan (default thirty seconds).
+    #[must_use]
+    #[cfg(test)]
+    pub fn with_scan_limit(mut self, limit: std::time::Duration) -> Self {
+        self.removal = std::mem::take(&mut self.removal).with_scan_limit(limit);
+        self
+    }
+
     /// How long a shown look is served (default thirty seconds) and how old it may be
     /// before a request waits for a new one (default five minutes).
     #[must_use]

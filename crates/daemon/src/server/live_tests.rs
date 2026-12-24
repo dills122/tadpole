@@ -954,6 +954,106 @@ fn a_shown_worktree_whose_look_failed_is_looked_at_again_by_the_next_pass() {
     next_look_change(&rx, &wid, "local_changes"); // the recovery
 }
 
+/// A server whose looks stay inside the idle check while `held` is set, and whose space
+/// scans block until the test releases them; and one repository with a linked worktree,
+/// listed once, with its first scan done. Returns the repository and worktree ids.
+fn listed_and_measured(
+    sb: &Sandbox,
+    held: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    scan_limit: Option<Duration>,
+) -> (
+    Server,
+    std::sync::Arc<crate::space_report::controlled::Control>,
+    &'static crate::space_report::SpaceReporter,
+    String,
+    PathBuf,
+) {
+    use crate::space_report::{controlled::blocking, CACHE_TTL};
+    use std::sync::atomic::Ordering;
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    let (ctl, reporter) = blocking(CACHE_TTL);
+    let reporter: &'static _ = Box::leak(Box::new(reporter));
+    let gate = std::sync::Arc::clone(held);
+    let mut server = sb
+        .server_with_idle(std::sync::Arc::new(move |_, _, _| {
+            while gate.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            tadpole_core::clone::idle::Idle::Yes
+        }))
+        .with_space(reporter);
+    if let Some(limit) = scan_limit {
+        server = server.with_scan_limit(limit);
+    }
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+    let id = enroll(&server, &main);
+    let wid = row_for(&server, &id, &wt).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ctl.wait_started();
+    ctl.release();
+    next_look_change(&rx, &wid, "space");
+    looks_quiet(&server);
+    (server, ctl, reporter, id, wt)
+}
+
+/// S140: the activity checks of a read go first and its space scan after them, so the two
+/// do not load the machine together and the scan's open directories do not make a worktree
+/// look in use. The expired looks here are queued by the same list that wants the scan.
+#[test]
+fn a_space_scan_starts_after_the_looks_the_same_list_queued() {
+    use crate::space_report::CACHE_TTL;
+    use std::sync::atomic::Ordering;
+    let sb = Sandbox::new();
+    let held = std::sync::Arc::default();
+    let (server, ctl, reporter, id, wt) = listed_and_measured(&sb, &held, None);
+    let (scans, waited) = (reporter.scans(), server.scan_held());
+
+    held.store(true, Ordering::SeqCst);
+    // Older than the thirty seconds a look is served quietly, younger than five minutes.
+    server.age_looks(Duration::from_secs(60));
+    ctl.advance(CACHE_TTL);
+    row_for(&server, &id, &wt).unwrap();
+    super::waits::until("the scan found the looks in its way", || {
+        server.scan_held() > waited
+    });
+    assert_eq!(
+        ctl.running.load(Ordering::SeqCst),
+        0,
+        "a scan ran beside the looks"
+    );
+    assert_eq!(reporter.scans(), scans);
+
+    held.store(false, Ordering::SeqCst);
+    ctl.wait_started();
+    ctl.release();
+    looks_quiet(&server);
+}
+
+/// Looks that never end do not starve the space numbers: past the limit the scan runs
+/// beside them.
+#[test]
+fn looks_that_do_not_end_delay_a_space_scan_only_so_long() {
+    use crate::space_report::CACHE_TTL;
+    use std::sync::atomic::Ordering;
+    let sb = Sandbox::new();
+    let held = std::sync::Arc::default();
+    let limit = Some(Duration::from_millis(20));
+    let (server, ctl, _, id, wt) = listed_and_measured(&sb, &held, limit);
+
+    held.store(true, Ordering::SeqCst);
+    server.age_looks(Duration::from_secs(60));
+    ctl.advance(CACHE_TTL);
+    row_for(&server, &id, &wt).unwrap();
+    // The look is still held: only the limit can let this scan in.
+    ctl.wait_started();
+    ctl.release();
+    held.store(false, Ordering::SeqCst);
+    looks_quiet(&server);
+}
+
 /// Build output grows: nothing announces it and no pass scans for it. The next list starts
 /// the expired space scan, and the screen hears of the new numbers.
 #[test]

@@ -155,6 +155,11 @@ pub(super) struct RemovalState {
     lane: Arc<Lane>,
     /// How long a removal waits for them ([`OWN_LOOK_WAIT`]; tests change it).
     own_wait: Duration,
+    /// How long looks may hold back a space scan ([`SCAN_WAIT_LIMIT`]; tests change it).
+    scan_limit: Duration,
+    /// Times a waiting scan found looks in its way (tests).
+    #[cfg(test)]
+    scan_held: Arc<AtomicUsize>,
     /// Counts finished background looks; waiters sleep on it.
     settled: Arc<(Mutex<u64>, Condvar)>,
     /// How long one `worktrees.list` or `repos.list` call waits, in all, for looks that
@@ -185,6 +190,9 @@ impl Default for RemovalState {
             own: Arc::default(),
             lane: Arc::default(),
             own_wait: OWN_LOOK_WAIT,
+            scan_limit: SCAN_WAIT_LIMIT,
+            #[cfg(test)]
+            scan_held: Arc::default(),
             settled: Arc::default(),
             retry_failed: FAILED_LOOK_RETRY,
             #[cfg(test)]
@@ -199,6 +207,43 @@ impl Default for RemovalState {
                 FIRST_LOOK_WAIT
             },
         }
+    }
+}
+
+/// How long no look must be queued or running before a space scan starts: long enough for
+/// the next list of a client that reads its repositories one after another. Tests take their
+/// lists from one thread, so they need none.
+const SCAN_QUIET: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 500 });
+
+/// The longest a space scan is held back by looks. After it the scan runs beside them, so
+/// a client that never stops asking cannot starve the space numbers.
+const SCAN_WAIT_LIMIT: Duration = Duration::from_secs(30);
+
+/// How often a waiting scan asks again.
+const SCAN_SLICE: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 100 });
+
+/// Returns once no look has been queued or running for `quiet`, once somebody waits for a
+/// number (`hurried`), or after `limit`. Looks never wait for this. `busy` is called each
+/// time it finds looks in the way.
+fn wait_for_quiet(
+    looks: &Mutex<Looks>,
+    quiet: Duration,
+    limit: Duration,
+    hurried: &dyn Fn() -> bool,
+    busy: &dyn Fn(),
+) {
+    let began = Instant::now();
+    let mut quiet_since = None;
+    while began.elapsed() < limit && !hurried() {
+        // Queued paths stay in `queued` until their look has finished.
+        let looking = lock(looks).repos.values().any(|q| !q.queued.is_empty());
+        if looking {
+            quiet_since = None;
+            busy();
+        } else if quiet_since.get_or_insert_with(Instant::now).elapsed() >= quiet {
+            return;
+        }
+        std::thread::sleep(SCAN_SLICE);
     }
 }
 
@@ -516,6 +561,13 @@ impl RemovalState {
     #[cfg(test)]
     pub(super) fn with_look_wait(mut self, wait: Duration) -> Self {
         self.wait = wait;
+        self
+    }
+
+    /// How long looks may hold back a space scan (tests).
+    #[cfg(test)]
+    pub(super) fn with_scan_limit(mut self, limit: Duration) -> Self {
+        self.scan_limit = limit;
         self
     }
 
@@ -1734,6 +1786,29 @@ impl Server {
         self.looker().worker(repo)
     }
 
+    /// The turn a space scan takes before it measures: it lets the looks queued or running
+    /// finish first ([`wait_for_quiet`]), so the two do not load the machine together and
+    /// the scan's open directories do not make a look report a worktree as in use.
+    pub(super) fn scan_turn(&self) -> crate::space_report::Turn {
+        let looks = Arc::clone(&self.removal.looks);
+        let limit = self.removal.scan_limit;
+        #[cfg(test)]
+        let held = Arc::clone(&self.removal.scan_held);
+        Box::new(move |hurried: &dyn Fn() -> bool| {
+            let busy = || {
+                #[cfg(test)]
+                held.fetch_add(1, Ordering::SeqCst);
+            };
+            wait_for_quiet(&looks, SCAN_QUIET, limit, hurried, &busy);
+        })
+    }
+
+    /// Times a waiting space scan has found looks in its way (tests).
+    #[cfg(test)]
+    pub(super) fn scan_held(&self) -> usize {
+        self.removal.scan_held.load(Ordering::SeqCst)
+    }
+
     /// The look queues and stores, to queue looks from outside a request (the live loop).
     pub(super) fn looker(&self) -> Looker {
         Looker {
@@ -2237,6 +2312,8 @@ impl Server {
         struct Entry {
             repo: RepoRecord,
             settings: Settings,
+            /// Every worktree of the repository, the main checkout included.
+            all: Vec<WorktreeRecord>,
             rows: Vec<(WorktreeRecord, Value)>,
         }
         let now = now_secs();
@@ -2255,17 +2332,19 @@ impl Server {
                     continue;
                 }
                 let settings = Self::removal_settings(&reg, &repo)?;
+                let all = reg.worktrees(&repo.id)?;
                 let mut rows = Vec::new();
-                for w in reg.worktrees(&repo.id)? {
+                for w in &all {
                     if w.admin_id.is_empty() {
                         continue; // the main checkout is never a candidate
                     }
-                    let value = super::repos::worktree_value(self, &reg, &repo, &w, now)?;
-                    rows.push((w, value));
+                    let value = super::repos::worktree_value(&reg, &repo, w, now)?;
+                    rows.push((w.clone(), value));
                 }
                 entries.push(Entry {
                     repo,
                     settings,
+                    all,
                     rows,
                 });
             }
@@ -2285,8 +2364,16 @@ impl Server {
         let mut candidates = Vec::new();
         let mut combined = 0u64;
         for e in entries {
-            for (w, mut value) in e.rows {
-                let (group, selectable) = match self.look(&e.repo, &w, &e.settings, now, how) {
+            // All of a repository's looks before its space, so a scan waits for the
+            // refreshes they queue.
+            let looked: Vec<Option<Glance>> = e
+                .rows
+                .iter()
+                .map(|(w, _)| self.look(&e.repo, w, &e.settings, now, how))
+                .collect();
+            for ((w, mut value), glance) in e.rows.into_iter().zip(looked) {
+                self.fill_space(&mut value, &e.repo, &e.all, &w);
+                let (group, selectable) = match glance {
                     Some(g) => {
                         apply_classification(
                             &mut value,
