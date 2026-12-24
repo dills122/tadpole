@@ -83,9 +83,17 @@ public final class SpaceModel: SectionHost {
     /// checks its checkout at its start and end wherever the screen is.
     @ObservationIgnored public var isOnScreen = true {
         didSet {
-            if isOnScreen, !oldValue { checking = Task { await checkRetained() } }
+            guard isOnScreen != oldValue else { return }
+            if isOnScreen {
+                checks.resume()
+                checking = Task { await checkRetained() }
+            } else {
+                checks.stop()
+            }
         }
     }
+    /// Only the newest check is applied, and none begun before the screen was left.
+    @ObservationIgnored private var checks = NewestAnswer()
     /// How the disk is asked for checkout identities. Tests replace it to hold an answer, as a slow volume would.
     @ObservationIgnored var readStamps: @Sendable ([String]) async -> [String: CheckoutStamp] = {
         await CheckoutStamp.read($0)
@@ -101,7 +109,7 @@ public final class SpaceModel: SectionHost {
     @ObservationIgnored private let fromLastTimeNotice: FromLastTimeNotice
 
     private struct RunningScan {
-        let task: Task<Walk, Never>
+        let task: Task<Walk?, Never>
         let path: String
         var before: ScanState?
     }
@@ -175,7 +183,7 @@ public final class SpaceModel: SectionHost {
             endNoticeWait(show: false)
             rebuild()
             scheduleMeasuringPoll()
-            if isOnScreen { await checkRetained() }
+            await checkRetained()
         } catch {
             guard feed.accepts(ticket) else { return }
             feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
@@ -199,35 +207,28 @@ public final class SpaceModel: SectionHost {
         for (id, kept) in unverified where paths[id] != kept.path { unverified[id] = nil }
     }
 
+    /// Checks what is retained against the disk in one read: restored results waiting to be shown, and shown ones.
+    /// Asks only while the screen is on view, also when the check was queued before it was left.
     private func checkRetained() async {
-        await showVerified()
-        await dropReplaced()
-    }
-
-    /// Shows the restored results whose checkout is still the same one, and drops the others.
-    private func showVerified() async {
-        let kept = unverified
-        guard !kept.isEmpty else { return }
-        let now = await readStamps(kept.values.map(\.path))
+        guard isOnScreen else { return }
+        let waiting = unverified
+        let shown = walked
+        let paths = Set(waiting.values.map(\.path) + shown.values.map(\.path))
+        guard !paths.isEmpty else { return }
+        let ticket = checks.begin()
+        let now = await readStamps(Array(paths))
+        guard checks.accepts(ticket) else { return }
+        // A result that changed while the disk was read is newer than that read: it stays.
+        for (id, checkout) in shown where walked[id] == checkout && now[checkout.path] != checkout.stamp {
+            walked[id] = nil
+            if running[id] == nil { scans[id] = nil } else { running[id]?.before = nil }
+        }
         // Only what is still waiting: a scan, a refresh or a removal may have overtaken it.
-        for (id, scan) in kept where unverified[id] == scan {
+        for (id, scan) in waiting where unverified[id] == scan {
             unverified[id] = nil
             guard now[scan.path] == scan.stamp, scans[id] == nil else { continue }
             scans[id] = .done(scan.result)
             walked[id] = WalkedCheckout(path: scan.path, stamp: scan.stamp)
-        }
-        rebuild()
-    }
-
-    /// Drops results walked in a checkout that is not at its path any more. Reads only the checkouts that have one.
-    private func dropReplaced() async {
-        let held = walked
-        guard !held.isEmpty else { return }
-        let now = await readStamps(held.values.map(\.path))
-        // A result that changed while the disk was read is newer than that read: it stays.
-        for (id, checkout) in held where walked[id] == checkout && now[checkout.path] != checkout.stamp {
-            walked[id] = nil
-            if running[id] == nil { scans[id] = nil } else { running[id]?.before = nil }
         }
         rebuild()
     }
@@ -248,21 +249,24 @@ public final class SpaceModel: SectionHost {
         rebuild()
         let scanner = self.scanner
         let path = w.path
-        let task = Task { () -> Walk in
+        let task = Task { () -> Walk? in
             let start = await readStamps([path])[path]
+            // Stopped or discarded while the disk was asked: nothing is touched and no walk starts.
+            guard !Task.isCancelled else { return nil }
             // What Stop would put back is only good for this same checkout.
             if walked[worktreeId]?.stamp != start {
                 walked[worktreeId] = nil
                 running[worktreeId]?.before = nil
             }
             let result = await scanner.scan(worktreePath: path)
+            guard !Task.isCancelled else { return nil }
             let end = await readStamps([path])[path]
             return Walk(result: result, stamp: start, replaced: start != end)
         }
         running[worktreeId] = RunningScan(task: task, path: path, before: previous)
         let walk = await task.value
         // Stop already took this scan out of `running`: its answer is dropped, not shown.
-        guard running[worktreeId]?.task == task else { return }
+        guard running[worktreeId]?.task == task, let walk else { return }
         running[worktreeId] = nil
         // The list may have been refreshed while the walk ran; only keep it for a worktree still there, and only if the
         // checkout was not replaced under the walk. An unreadable one is shown here and never kept.
@@ -320,8 +324,7 @@ public final class SpaceModel: SectionHost {
     @discardableResult
     public func restore(_ kept: [String: KeptScan]) -> Task<Void, Never> {
         unverified.merge(kept) { _, new in new }
-        guard isOnScreen else { return Task {} }
-        let task = Task { await showVerified() }
+        let task = Task { await checkRetained() }
         checking = task
         return task
     }
@@ -357,6 +360,7 @@ public final class SpaceModel: SectionHost {
 
     /// The screen is discarded: no more reads, and no scan goes on walking the disk (swift-audit B1).
     public func dispose() {
+        isOnScreen = false
         stopScans()
         feed.stop()
     }
