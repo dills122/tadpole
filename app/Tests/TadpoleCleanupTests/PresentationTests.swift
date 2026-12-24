@@ -288,12 +288,45 @@ final class CleanupTableWordsTests: XCTestCase {
         XCTAssertEqual(try note(["recently_active"]), "Used recently")
         XCTAssertEqual(try note(["integration_unconfirmed"], merge: "not_confirmed"), "Merge not confirmed against main")
         XCTAssertEqual(try note(["integration_unknown"], merge: "unknown"), "Can't tell if it is merged")
-        XCTAssertEqual(try note(["activity_unknown"]), "Can't tell when it was last used")
+        // Issue #970: this row has a last-used time, so what is missing is the idle check, not the time.
+        XCTAssertEqual(try note(["activity_unknown"]), "Can't tell if it is in use")
         XCTAssertEqual(try note(["commits_at_risk"]), "Has commits that exist nowhere else")
         XCTAssertEqual(try note(["unavailable"]), "Its folder cannot be reached")
         XCTAssertEqual(try note(["new_branch_at_old_commit"]), "New branch with no work of its own yet")
         XCTAssertEqual(try note([]), "Not ready to remove")
         XCTAssertEqual(try note(["recently_active", "integration_unconfirmed", "busy"], merge: "not_confirmed"), "A program is using it, used recently", "at most two, most important first")
+    }
+
+    /// Issue #970: a row that shows when it was last used never also says that is unknown. Read against a fixed clock.
+    func testTheBlockedSentenceAgreesWithTheLastActiveColumn() throws {
+        func blocked(_ activity: [String: Any], _ reasons: [String]) throws -> CleanupPresentation.Row {
+            let c: CandidatesResult = try golden("cleanup.candidates") { r in
+                var list = r["candidates"] as! [[String: Any]]
+                var w = list[0]["worktree"] as! [String: Any]
+                w["activity"] = activity
+                w["cleanup"] = ["group": "needs_review", "reasons": reasons]
+                list[0]["worktree"] = w
+                list[0]["selectable"] = false
+                r["candidates"] = [list[0]]
+            }
+            return try XCTUnwrap(CleanupPresentation.make(c, selection: []).groups.first?.rows.first)
+        }
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-05T14:30:00Z"))
+
+        let known = try blocked(
+            ["state": "unknown", "last_observed": "2026-12-05T14:16:00Z", "inactive_days": 0], ["activity_unknown"])
+        XCTAssertEqual(known.lastActive(now: now).text, "14 minutes ago")
+        XCTAssertEqual(known.selectionNote, "Can't tell if it is in use")
+
+        let unknown = try blocked(
+            ["state": "unknown", "last_observed": NSNull(), "inactive_days": NSNull()], ["activity_unknown"])
+        XCTAssertEqual(unknown.lastActive(now: now).text, "Unknown")
+        XCTAssertEqual(unknown.selectionNote, "Can't tell when it was last used")
+
+        let recent = try blocked(
+            ["state": "active", "last_observed": "2026-12-05T14:28:00Z", "inactive_days": 0], ["recently_active"])
+        XCTAssertEqual(recent.lastActive(now: now).text, "2 minutes ago")
+        XCTAssertEqual(recent.selectionNote, "Used recently")
     }
 
     func testNoJargonIsOnTheRowOnlyInDetails() throws {
