@@ -62,8 +62,16 @@ public final class ReposModel {
         self.status = status
     }
 
-    public func refresh() async {
+    public func refresh() async { await read(feed.begin()) }
+
+    /// Starts a read without waiting for it. It is the newest from this call on, so an older one still on the way is
+    /// dropped even if it lands first.
+    public func startRefresh() {
         let ticket = feed.begin()
+        Task { [weak self] in await self?.read(ticket) }
+    }
+
+    private func read(_ ticket: Int) async {
         defer { feed.ended(ticket) }
         do {
             let loaded = try await source.load()

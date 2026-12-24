@@ -103,6 +103,8 @@ public final class WindowWorkspace {
     /// The repositories of the last list the service answered, and those that were in one and are in none since.
     @ObservationIgnored private var listedRepoIds: Set<String> = []
     private var removedRepoIds: Set<String> = []
+    /// Starts a read of the repository list that replaces any read still on the way. Set by the app model.
+    @ObservationIgnored var readRepositoryList: @MainActor () -> Void = {}
     /// The load started by the last `navigate(to:)`, so `open(section:)` can wait for it.
     @ObservationIgnored private var pendingLoad: Task<Void, Never>?
     /// When a Space or Cleanup list painted from the last time says so. Tests replace it, so that no clock is involved.
@@ -171,7 +173,7 @@ public final class WindowWorkspace {
     @discardableResult
     public func navigate(to target: MainSection) -> Bool {
         guard !navigationLocked else { return false }
-        closeRemovedRepository()  // a stale link, or a cleanup result that held the window until now
+        closeRemovedRepository()  // a cleanup result held the window until now
         section = target
         pendingLoad = nil
         // Leaving Cleanup drops a preview that is waiting for the daemon (it deletes nothing), so a
@@ -256,6 +258,7 @@ public final class WindowWorkspace {
     @discardableResult
     public func navigateToRepository(_ repoId: String, section target: MainSection = .worktrees) -> Bool {
         guard !navigationLocked else { return false }
+        recheckIfRemoved(repoId)
         worktrees?.dispose()
         closeRepoScreens()
         let detail = WorktreesModel(repoId: repoId, source: worktreesSource)
@@ -383,6 +386,16 @@ public final class WindowWorkspace {
         guard isVisible, closeRemovedRepository() else { return }
         updateObservation()
         didChangeScreens()
+    }
+
+    /// A link to a repository seen removed can be newer than the list: the same path enrolled again gets the same id.
+    /// It opens as asked, with whatever filter the caller then sets, and a list read now decides: listed, it stays;
+    /// not listed, it closes.
+    private func recheckIfRemoved(_ repoId: String) {
+        guard removedRepoIds.contains(repoId) else { return }
+        removedRepoIds.remove(repoId)
+        listedRepoIds.insert(repoId)
+        readRepositoryList()
     }
 
     /// Drops every screen of a removed repository. It waits while a cleanup removal or its result holds the window:
