@@ -1,0 +1,126 @@
+1798078658726	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2
+1798078658781	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps
+1798078658781	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2
+1798078658836	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2	6068
+1798078658879	walk	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2	6068
+1798078659139	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798078659139	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2	123071
+1798078659139	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1
+1798078659239	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1	6067
+1798078659245	walk	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps	26280
+1798078659464	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798078659464	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2	125723
+1798078659465	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1
+1798078659556	walk	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1	6067
+1798078659579	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798078659579	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps	338370
+1798078659579	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1
+1798078659674	walk	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1	6067
+1798078659694	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798078659694	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1	98989
+1798078659694	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps
+1798078659882	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798078659882	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1	93372
+1798078659882	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2
+1798078659916	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798078659916	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1	98674
+1798078659916	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps
+1798078659979	walk	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2	6068
+1798078660071	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps	26280
+1798078660179	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798078660179	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2	94413
+1798078660244	walk	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps	26280
+1798078660284	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798078660284	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps	253753
+1798078660441	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798078660441	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps	236786
+1798078660441	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1
+1798078660521	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1	6083
+1798078660617	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1	Some([MainCheckout, InUse(RecentChange), IncludedInTarget, BranchAdvanced])
+1798078660617	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1	52239
+1798078661138	space-scan	/private/tmp/tpm3.GPVkKv/fx-new/r1/.git
+1798078669255	space-scan-done	/private/tmp/tpm3.GPVkKv/fx-new/r1/.git	6902263
+1798079469237	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps
+1798079469237	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2
+1798079469237	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2
+1798079469337	walk	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2	6068
+1798079469345	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2	6068
+1798079469566	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079469566	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2	115598
+1798079469566	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1
+1798079469577	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1	0
+1798079469596	walk	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps	26280
+1798079469813	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079469813	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2	118470
+1798079469813	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1
+1798079469847	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1	Some([InUse(RecentChange), LocalData(Untracked), IncludedInTarget, BranchAdvanced])
+1798079469847	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1	7303
+1798079469847	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps
+1798079469902	walk	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1	6067
+1798079469917	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079469917	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps	287738
+1798079469917	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1
+1798079470014	walk	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1	6067
+1798079470213	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079470213	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1	97230
+1798079470213	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2
+1798079470224	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps	26280
+1798079470253	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079470253	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1	94751
+1798079470253	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps
+1798079470311	walk	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2	6068
+1798079470432	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079470432	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps	262607
+1798079470432	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1
+1798079470503	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079470503	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2	94051
+1798079470937	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1	36498
+1798079471052	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1	Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])
+1798079471052	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1	308048
+1798079471110	walk	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps	26280
+1798079471306	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079471307	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps	263196
+1798079471883	space-scan	/private/tmp/tpm3.GPVkKv/fx-new/r1/.git
+1798079478901	space-scan-done	/private/tmp/tpm3.GPVkKv/fx-new/r1/.git	6153179
+1798079828565	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps
+1798079828565	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2
+1798079828565	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2
+1798079828667	walk	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2	6068
+1798079828676	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2	6068
+1798079828901	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079828902	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1-done2	120201
+1798079828902	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1
+1798079828940	walk	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps	26280
+1798079829004	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1	6068
+1798079829134	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079829134	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r2-done2	122010
+1798079829134	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1
+1798079829220	walk	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1	6067
+1798079829245	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079829245	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r0-deps	283671
+1798079829245	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1
+1798079829251	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1	Some([ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), LocalData(Untracked), IncludedInTarget, BranchAdvanced])
+1798079829251	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1-done1	77604
+1798079829251	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps
+1798079829348	walk	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1	6067
+1798079829547	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079829547	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r0-done1	96257
+1798079829547	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2
+1798079829575	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079829576	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r2-done1	95902
+1798079829576	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps
+1798079829637	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps	26280
+1798079829647	walk	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2	6068
+1798079829839	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079829840	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r0-done2	90943
+1798079829847	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079829847	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1-deps	266641
+1798079829847	look-bg	/private/tmp/tpm3.GPVkKv/fx-new/r1
+1798079830344	walk	/private/tmp/tpm3.GPVkKv/fx-new/r1	36498
+1798079830455	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r1	Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])
+1798079830455	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r1	296518
+1798079830508	walk	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps	26280
+1798079830730	look-result	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps	Some([Inactive { days: 40, threshold_days: 14 }, IdleChecked, IncludedInTarget, BranchAdvanced])
+1798079830730	look-bg-done	/private/tmp/tpm3.GPVkKv/fx-new/r2-deps	281327
+1798079831312	space-scan	/private/tmp/tpm3.GPVkKv/fx-new/r1/.git
+1798079837981	space-scan-done	/private/tmp/tpm3.GPVkKv/fx-new/r1/.git	5961772

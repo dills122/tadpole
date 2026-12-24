@@ -2,7 +2,39 @@
 
 2026-12-23 · worker session treepool-626 · [S140](../../sources.md), [brief](../../brief.md#2026-12-23-owner-decisions-visible-only-refresh-and-command-line-freshness-s140) · raw data and harness in [`../data/cpu-s140/`](../data/cpu-s140/)
 
-## Result
+## Sequenced scans: one round with the reads the app makes
+
+Measured later on 2026-12-23 at `9c7e04e8`, where a space scan starts after the looks of the same read. Three arms: base `45311fcb`, first candidate `1723f845`, sequenced `9c7e04e8`. A read is `repos.list` and the list of the one repository whose screen is open. The sections after this one describe the first candidate and are kept as measured; their risk that scans coincide with looks is **superseded** by the sequencing.
+
+All [measured], **one sample per arm**. CPU-seconds, then 1 s / 5 s peak in percent of one core.
+
+| Phase | Seconds | Base | First candidate | Sequenced |
+|---|---:|---:|---:|---:|
+| launch and first list | 90 | 12.9 (312/161) | 12.2 (307/153) | 11.6 (304/140) |
+| hidden, subscribed | 720 | 29.1 (418/217) | 1.0 (5/1) | 1.0 (5/1) |
+| reopen | 90 | 6.7 (327/146) | 11.4 (334/159) | 10.7 (301/127) |
+| on screen, no read | 270 | 15.7 (363/129) | 0.4 (4/1) | 0.4 (3/1) |
+| read on the 6 min timer | 90 | 1.3 (72/27) | 11.1 (317/162) | 10.4 (294/132) |
+| **total** | 1260 | **65.7** | **36.1** | **34.1** |
+| hidden looks / space scans | | 26 / 2 | 0 / 0 | 0 / 0 |
+| all looks / space scans | | 69 / 4 | 30 / 3 | 30 / 3 |
+
+| Reopen, seconds after the first request | Base | First candidate | Sequenced |
+|---|---:|---:|---:|
+| both replies, one request after the other | 0.003 | 1.9 | 1.8 |
+| every row looked at again | 2.2 | 1.9 | 2.1 |
+| space numbers measured again | already fresh | 8.8 | 9.7 |
+
+- **The reopen's extra 4.0 CPU-s over the base is one space scan** (6.15 thread CPU-s), less three looks the base made and the new head did not. The base had run that scan while hidden.
+- The 1.8 s is two requests in turn, each waiting up to 1 s. The service runs list reads concurrently and the app's Worktrees screen sends one [from the code, not measured].
+- Space numbers: looks end at 2.1 s, then 0.5 s of quiet, then a 7.0 s scan. The old numbers stay on screen meanwhile.
+- The base's first reply showed the worktree edited while hidden as clean; both candidates showed the change.
+- No look in either candidate found a worktree held by an open file. The base had two such findings.
+- **Limits.** The three arms ran together, each on its own copy of the fixture, started 130 s apart. Another process used up to 92 % of a core during the reopen of the base and of the sequenced head, so neither is a clean sample. The second and third rounds were stopped to free the machine for the merge checks. The worst case (every repository's list) was not repeated. Later commits change the scan's wait only past 30 s, which these runs never reach, and app code this harness does not run.
+
+The data is in [`../data/cpu-s140/sequenced/`](../data/cpu-s140/sequenced/). Two analysis faults were found after the round and put right in the stored results: readiness was timed from after `repos.list` replied, and a burst sampled just before a phase boundary was left out of the overlap check. `measure3.py` as committed has both fixes. Names of other processes are removed.
+
+## First candidate: result
 
 With a client subscribed and nothing on screen for 720 s, the service no longer walks or scans anything. The work moves to the moment somebody asks, and that moment is **not cheaper**: its peaks are about the same or higher.
 
