@@ -24,6 +24,7 @@
 //! second, for the same reason. A marker that cannot be written is an `internal_error`
 //! that says so; calling the same method again repairs it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -629,7 +630,6 @@ fn merge_value(w: &WorktreeRecord, target_setting: Value, now: i64) -> Value {
 }
 
 pub(super) fn worktree_value(
-    server: &Server,
     reg: &Registry,
     repo: &RepoRecord,
     w: &WorktreeRecord,
@@ -670,7 +670,8 @@ pub(super) fn worktree_value(
         "activity": activity,
         "protections": protections,
         "cleanup": { "group": "current", "reasons": [] },
-        "space": server.space_value(repo, &reg.worktrees(&repo.id)?, w),
+        // Filled by the caller with `Server::fill_space`, after its looks are queued.
+        "space": Value::Null,
     }))
 }
 
@@ -816,14 +817,25 @@ impl Server {
     /// repository, no registry lock), and when the scan is done the worktrees whose numbers
     /// changed are announced as `events.worktreeChanged` with `fields: ["space"]`.
     /// Numbers not known yet are the documented "not measured" value (space_report.rs).
-    fn space_value(
+    ///
+    /// The scan starts once no look is queued or running ([`Server::scan_turn`]), so call
+    /// this after queueing the looks of the same request.
+    pub(super) fn fill_space(
         &self,
+        value: &mut Value,
         repo: &RepoRecord,
         siblings: &[WorktreeRecord],
         w: &WorktreeRecord,
-    ) -> Value {
+    ) {
         let notify = space_notify(&self.hub, repo);
-        crate::space_report::space_value_nowait(self.space, repo, siblings, w, notify)
+        value["space"] = crate::space_report::space_value_nowait(
+            self.space,
+            repo,
+            siblings,
+            w,
+            self.scan_turn(),
+            notify,
+        );
     }
 
     /// Put the `needs_review` and `ready_to_remove` counts into a repository view, from the
@@ -888,6 +900,9 @@ impl Server {
         // Git and the idle check run with no lock held.
         // One deadline for the whole call, however many repositories are cold.
         let how = self.first_look_deadline();
+        for repo in &repos {
+            self.queue_stale_counts(&repo.id, how)?;
+        }
         for view in &mut views {
             self.fill_review_counts(view, how)?;
         }
@@ -1104,7 +1119,7 @@ impl Server {
             for repo in repos {
                 let settings = Self::removal_settings(&reg, &repo)?;
                 for w in reg.worktrees(&repo.id)? {
-                    let value = worktree_value(self, &reg, &repo, &w, now)?;
+                    let value = worktree_value(&reg, &repo, &w, now)?;
                     rows.push((repo.clone(), settings.clone(), w, value));
                 }
             }
@@ -1113,9 +1128,21 @@ impl Server {
         // One budget for the whole call: a worktree never looked at is waited for only
         // until it runs out, then shown as not looked at (the worker's event fills it in).
         let how = self.first_look_deadline();
+        let mut siblings: HashMap<RepoId, Vec<WorktreeRecord>> = HashMap::new();
+        for of_repo in rows.chunk_by(|a, b| a.0.id == b.0.id) {
+            let (repo, settings, ..) = &of_repo[0];
+            let records: Vec<WorktreeRecord> = of_repo.iter().map(|r| r.2.clone()).collect();
+            self.queue_stale(repo, &records, settings, how);
+            siblings.insert(repo.id.clone(), records);
+        }
+        for (repo, settings, w, value) in &mut rows {
+            self.classify_into(repo, w, settings, value, now, how);
+        }
+        // Space last: a scan it starts waits for every look queued above, the refreshes of
+        // expired ones included.
         let mut out = Vec::with_capacity(rows.len());
-        for (repo, settings, w, mut value) in rows {
-            self.classify_into(&repo, &w, &settings, &mut value, now, how);
+        for (repo, _, w, mut value) in rows {
+            self.fill_space(&mut value, &repo, &siblings[&repo.id], &w);
             out.push(value);
         }
         Ok(Reply::ok(json!({ "worktrees": out })))
@@ -1142,9 +1169,10 @@ impl Server {
         let w = reg.worktree(&id)?.ok_or_else(not_found)?;
         let repo = reg.repo(&w.repo)?.ok_or_else(not_found)?;
         let now = now_secs();
-        let mut worktree = worktree_value(self, &reg, &repo, &w, now)?;
+        let mut worktree = worktree_value(&reg, &repo, &w, now)?;
         let target_setting = repo_setting(&reg, &repo.id, "merge_target")?;
         let settings = Self::removal_settings(&reg, &repo)?;
+        let siblings = reg.worktrees(&repo.id)?;
         // Git can be slow: never ask it with the registry locked.
         drop(reg);
         // The list's look, then the merge answer with its exact target and freshness.
@@ -1156,6 +1184,8 @@ impl Server {
             now,
             super::removal::Look::Fresh,
         );
+        // After the fresh look, so a scan this starts does not run alongside it.
+        self.fill_space(&mut worktree, &repo, &siblings, &w);
         worktree["merge"] = merge_value(&w, target_setting, now);
         Ok(Reply::ok(json!({
             "worktree": worktree,

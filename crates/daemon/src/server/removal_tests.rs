@@ -1955,10 +1955,9 @@ fn prewarming_makes_the_first_looks_before_anyone_asks() {
     assert_eq!(looks.load(Ordering::SeqCst), 0, "nothing looked at yet");
 
     server.prewarm_looks();
-    // One look per worktree (the main checkout and `done`), each counted when it ends. The
-    // wait is for the workers' own signal; no list call has been made.
-    server.wait_for_looks_finished(2);
-    assert_eq!(server.look_batches(), 1, "one startup batch for both rows");
+    // One look per linked worktree (`done`), counted when it ends; the main checkout is
+    // left to the first list that asks for it. The wait is for the workers' own signal.
+    server.wait_for_looks_finished(1);
     assert!(looks.load(Ordering::SeqCst) >= 1, "no look was made");
     // Looks were made with no list call at all; a list now shows them.
     let list = ok(&server, "worktrees.list", json!({}));
@@ -1971,10 +1970,6 @@ fn prewarming_makes_the_first_looks_before_anyone_asks() {
         .clone();
     assert_eq!(list["cleanup"]["group"], "ready_to_remove", "{list}");
     assert_eq!(list["local_changes"]["state"], "clean");
-
-    server.prewarm_looks();
-    server.wait_for_looks_finished(4);
-    assert_eq!(server.look_batches(), 2, "later work gets a new batch");
 }
 
 /// A squash merge on the remote: main gains one commit and the branch is deleted there.
@@ -2287,29 +2282,233 @@ fn cleanup_over_several_repositories_deletes_nothing_while_its_own_looks_run_and
     assert_eq!(dry["removed"].as_array().unwrap().len(), 2, "{dry}");
 
     armed.store(true, SeqCst);
-    server.prewarm_looks();
-    // One look of each repository is under way (one worker per repository).
-    started_rx.recv().unwrap();
-    started_rx.recv().unwrap();
-    armed.store(false, SeqCst);
-    let r = ok(&server, "cleanup.remove", json!({"worktree_ids": ids}));
-    assert_eq!(r["removed"], json!([]), "{r}");
-    let reasons: Vec<&Value> = r["skipped"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| &v["reason"])
-        .collect();
-    assert_eq!(reasons, [&json!("busy"), &json!("busy")], "{r}");
-    assert!(wa.join("adone.txt").is_file() && wb.join("bdone.txt").is_file());
+    // Looks this old make a list wait, and a waited-for look takes no background turn, so
+    // one look of each repository can be under way at once. Background refreshes cannot:
+    // they run one at a time across repositories.
+    server.age_looks(Duration::from_secs(6 * 60));
+    std::thread::scope(|scope| {
+        let list = scope.spawn(|| ok(&server, "worktrees.list", json!({})));
+        for _ in 0..2 {
+            started_rx
+                .recv_timeout(super::waits::HANG_GUARD)
+                .expect("a look of each repository is under way");
+        }
+        armed.store(false, SeqCst);
+        let r = ok(&server, "cleanup.remove", json!({"worktree_ids": ids}));
+        assert_eq!(r["removed"], json!([]), "{r}");
+        let reasons: Vec<&Value> = r["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| &v["reason"])
+            .collect();
+        assert_eq!(reasons, [&json!("busy"), &json!("busy")], "{r}");
+        assert!(wa.join("adone.txt").is_file() && wb.join("bdone.txt").is_file());
 
-    // Let both looks end, then wait until none of the service's looks is running.
-    release_tx.send(()).unwrap();
-    release_tx.send(()).unwrap();
-    while server.own_looks_running() > 0 {
-        std::thread::yield_now();
-    }
+        // Let both looks end; the list then returns.
+        release_tx.send(()).unwrap();
+        release_tx.send(()).unwrap();
+        list.join().unwrap();
+    });
+    // Wait until none of the service's looks is running.
+    super::waits::until("the service's looks to end", || {
+        server.own_looks_running() == 0
+    });
     let r = ok(&server, "cleanup.remove", json!({"worktree_ids": ids}));
     assert_eq!(r["removed"].as_array().unwrap().len(), 2, "{r}");
     assert!(!wa.exists() && !wb.exists());
+}
+
+/// The idle answer a test can change while the daemon runs, for one worktree.
+fn switchable_idle(
+    of: &Path,
+    answer: &Arc<std::sync::Mutex<tadpole_core::clone::idle::Idle>>,
+) -> IdleFn {
+    let (of, answer) = (of.to_path_buf(), answer.clone());
+    Arc::new(move |path, _, _| {
+        if path == of {
+            *answer.lock().unwrap()
+        } else {
+            tadpole_core::clone::idle::Idle::Yes
+        }
+    })
+}
+
+fn listed(server: &Server, path: &Path) -> Value {
+    ok(server, "worktrees.list", json!({}))["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["path"] == path.to_str().unwrap())
+        .unwrap()
+        .clone()
+}
+
+/// Nothing refreshes on a timer, so a list may say "ready to remove" about a worktree that
+/// has changed since. No removal reads that: a new edit, a process inside or an idle check
+/// with no answer each stop one confirmed from an earlier preview.
+#[test]
+fn a_cached_ready_answer_never_lets_a_removal_through() {
+    use tadpole_core::clone::idle::{Busy, Idle, UnknownReason};
+    for change in ["edit", "process", "unknown"] {
+        let sb = Sandbox::new();
+        let main = sb.repo("proj");
+        let one = sb.merged(&main, "wts/one", "one");
+        let answer = Arc::new(std::sync::Mutex::new(Idle::Yes));
+        {
+            let first = sb.server();
+            enroll(&first, &main);
+        }
+        let server = sb.server_with_idle(switchable_idle(&one, &answer));
+        let row = listed(&server, &one);
+        assert_eq!(
+            row["cleanup"]["group"], "ready_to_remove",
+            "{change}: {row}"
+        );
+        let id = row["id"].as_str().unwrap().to_owned();
+        ok(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": id, "dry_run": true}),
+        );
+        ok(
+            &server,
+            "cleanup.remove",
+            json!({"worktree_ids": [id], "dry_run": true}),
+        );
+
+        match change {
+            "edit" => std::fs::write(one.join("new.txt"), "work\n").unwrap(),
+            "process" => *answer.lock().unwrap() = Idle::No(Busy::Cwd { pid: 42 }),
+            _ => *answer.lock().unwrap() = Idle::Unknown(UnknownReason::Other),
+        }
+        // The list still shows its cached answer.
+        assert_eq!(listed(&server, &one)["cleanup"]["group"], "ready_to_remove");
+
+        let bulk = ok(&server, "cleanup.remove", json!({"worktree_ids": [id]}));
+        assert_eq!(bulk["removed"], json!([]), "{change}: {bulk}");
+        let single = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+        assert_eq!(single["result"]["status"], "skipped", "{change}: {single}");
+        let forced = ok(
+            &server,
+            "worktrees.forceRemove",
+            json!({"worktree_id": id, "confirm_path": one.to_str().unwrap()}),
+        );
+        assert_eq!(forced["result"]["status"], "skipped", "{change}: {forced}");
+        assert!(one.join("one.txt").is_file(), "{change}");
+    }
+}
+
+/// Every stale row of a request is queued before the request waits for any of them, so its
+/// one budget is waited once, and the reply carries what was found in time.
+#[test]
+fn a_request_queues_every_stale_row_before_it_waits() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let one = sb.merged(&main, "wts/one", "one");
+    sb.merged(&main, "wts/two", "two");
+    {
+        let first = sb.server();
+        enroll(&first, &main);
+    }
+    let block = Arc::new(AtomicBool::new(false));
+    let gate = block.clone();
+    let server = sb
+        .server_with_idle(Arc::new(move |_, _, _| {
+            while gate.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            tadpole_core::clone::idle::Idle::Yes
+        }))
+        .with_look_age(Duration::ZERO, Duration::ZERO);
+    listed(&server, &one);
+    server.wait_for_looks_finished(server.looks_queued() as u64);
+
+    block.store(true, Ordering::SeqCst);
+    let queued = server.looks_queued();
+    let row = std::thread::scope(|scope| {
+        let list = scope.spawn(|| listed(&server, &one));
+        super::waits::until("all three rows queued", || {
+            server.looks_queued() == queued + 3
+        });
+        // The walk is held, so Git has not read the worktree yet.
+        std::fs::write(one.join("new.txt"), "work\n").unwrap();
+        block.store(false, Ordering::SeqCst);
+        list.join().unwrap()
+    });
+    assert_eq!(row["local_changes"]["state"], "changes", "{row}");
+}
+
+/// `repos.list` never counts a main checkout, so it does not walk one (it is often the
+/// largest tree). A worktree list, which shows its activity, does.
+#[test]
+fn counting_does_not_walk_the_main_checkout() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.merged(&main, "wts/done", "done");
+    {
+        let first = sb.server();
+        enroll(&first, &main);
+    }
+    let walked = Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
+    let seen = walked.clone();
+    let server = sb.server_with_idle(Arc::new(move |path, _, _| {
+        seen.lock().unwrap().push(path.to_path_buf());
+        tadpole_core::clone::idle::Idle::Yes
+    }));
+    let repos = ok(&server, "repos.list", json!({}));
+    assert_eq!(repos["repos"][0]["counts"]["ready_to_remove"], 1, "{repos}");
+    assert!(!walked.lock().unwrap().contains(&main), "{walked:?}");
+    listed(&server, &main);
+    assert!(walked.lock().unwrap().contains(&main), "{walked:?}");
+}
+
+/// Both ages, at the daemon's own values: a look under 30 s old is served as it is; up to
+/// 5 min old it is served at once while a new one is made; older, the request waits for
+/// the new one and shows the old one if that is not done in time. The budget is none here,
+/// so what tells the cases apart is what is queued and what would be waited for.
+#[test]
+fn a_list_looks_again_after_thirty_seconds_and_waits_only_after_five_minutes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let one = sb.merged(&main, "wts/one", "one");
+    {
+        let first = sb.server();
+        enroll(&first, &main);
+    }
+    let block = Arc::new(AtomicBool::new(false));
+    let gate = block.clone();
+    let server = sb.server_with_idle(Arc::new(move |_, _, _| {
+        while gate.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        tadpole_core::clone::idle::Idle::Yes
+    }));
+    listed(&server, &one);
+    let server = server.with_look_wait(Duration::ZERO);
+    let quiet = || server.wait_for_looks_finished(server.looks_queued() as u64);
+
+    for (age, looks_again, waits) in [
+        (25, false, false),
+        (35, true, false),
+        (4 * 60 + 50, true, false),
+        (5 * 60 + 10, true, true),
+    ] {
+        // Every look is new again, then `age` seconds old, and no new one can finish.
+        quiet();
+        server.age_looks(Duration::from_secs(10 * 60));
+        listed(&server, &one);
+        quiet();
+        server.age_looks(Duration::from_secs(age));
+        block.store(true, Ordering::SeqCst);
+        let (queued, waited) = (server.looks_queued(), server.stale_waits());
+        let row = listed(&server, &one);
+        block.store(false, Ordering::SeqCst);
+
+        assert_eq!(server.looks_queued() > queued, looks_again, "{age} s");
+        assert_eq!(server.stale_waits() > waited, waits, "{age} s");
+        assert_eq!(row["cleanup"]["group"], "ready_to_remove", "{age} s: {row}");
+    }
 }

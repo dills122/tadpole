@@ -61,6 +61,7 @@ public final class WindowLifecycle {
     private let now: @MainActor () -> ContinuousClock.Instant
     private let startedAt: ContinuousClock.Instant
     private let visibilityChanged: @MainActor (Bool) -> Void
+    private let windowSeen: @MainActor (NSWindow) -> Void
     private var requested = false
     private var open: Set<ObjectIdentifier> = []
     /// `present` showed the window and AppKit has not told this object about any window since: the one that closes next
@@ -72,13 +73,15 @@ public final class WindowLifecycle {
     public init(
         activation: ActivationControlling, launchGrace: Duration = .seconds(2),
         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
-        visibilityChanged: @escaping @MainActor (Bool) -> Void = { _ in }
+        visibilityChanged: @escaping @MainActor (Bool) -> Void = { _ in },
+        windowSeen: @escaping @MainActor (NSWindow) -> Void = { _ in }
     ) {
         self.activation = activation
         self.launchGrace = launchGrace
         self.now = now
         self.startedAt = now()
         self.visibilityChanged = visibilityChanged
+        self.windowSeen = windowSeen
     }
 
     public var openWindowCount: Int { open.count }
@@ -106,6 +109,7 @@ public final class WindowLifecycle {
     /// only just launched: macOS presents a `Window` scene at launch (and may restore one), but
     /// the window opens at launch only when no repository is enrolled. The caller closes it.
     public func windowAppeared(_ window: NSWindow) -> Bool {
+        windowSeen(window)
         if !requested && now() - startedAt < launchGrace { return false }
         shownByPresent = false
         if open.insert(ObjectIdentifier(window)).inserted {

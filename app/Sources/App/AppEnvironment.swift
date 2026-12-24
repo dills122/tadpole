@@ -45,6 +45,9 @@ public struct AppEnvironment {
     /// When the service's events make a list read again (issue #929): every subscriber gets its events through it.
     /// A test replaces it to hold its waits.
     public var refreshPolicy: RefreshPolicy
+    /// What is really on screen, for `VisibleRefresh`. A test passes a fake, so no window of the machine is asked.
+    public var screens: ScreenPresence
+    public var visibleRefreshTiming: VisibleRefreshTiming
 
     /// Every adapter reads and writes through `client`. `loginItem`, `setup`, `aboutSource` and `launchers` default to the
     /// stand-ins that say they are not available (tests, previews); `main` passes the real ones.
@@ -62,6 +65,7 @@ public struct AppEnvironment {
             coverage: DaemonCoverageSource(client: client, status: status), worktreeRemoval: DaemonWorktreeRemoval(client: client),
             forceRemoval: DaemonForceRemoval(client: client), worktreesSource: DaemonWorktreesSource(client: client),
             spaceSource: DaemonWorktreesSource(client: client), cleanup: DaemonCleanupPerformer(client: client),
-            settings: DaemonSettingsPerformer(client: client), refreshPolicy: RefreshPolicy())
+            settings: DaemonSettingsPerformer(client: client), refreshPolicy: RefreshPolicy(), screens: AppKitScreenPresence(),
+            visibleRefreshTiming: .standard)
     }
 }

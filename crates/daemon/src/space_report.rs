@@ -12,12 +12,17 @@
 //! - **Never waited for by a screen (2026-12-08, owner bug: the first `worktrees.list` after
 //!   the cache expired took 11 s on a 19-worktree repository with large `target/`
 //!   directories, and the app's request times out at 10 s).** `worktrees.list` and
-//!   `worktrees.inspect` use [`SpaceReporter::peek`]: the last known numbers come back at
-//!   once, however old; an expired or missing result starts one scan per repository on a
-//!   background thread, and nothing known yet is the "not measured" value below. A scan
+//!   `worktrees.inspect` use [`SpaceReporter::peek_after`]: the last known numbers come
+//!   back at once, however old; an expired or missing result starts one scan per repository
+//!   on a background thread, and nothing known yet is the "not measured" value below. A scan
 //!   that changes numbers is announced as `events.worktreeChanged` with `fields: ["space"]`.
 //!   At most one scan runs at a time in the whole daemon. No lock of the registry is held by
 //!   a scan.
+//! - **After the looks (issue #638).** A scan first lets the queued and running looks end
+//!   (its [`Turn`]), so the two do not load the machine together and the scan's open
+//!   directories do not make a look report a worktree as in use. Looks never wait for a
+//!   scan. A scan waits until 30 seconds after it was queued at the latest, time at the
+//!   gate included; looks queued while it runs run beside it.
 //! - **Advisory for removal (#638).** A removal starts no scan: one holds files open in the
 //!   worktrees, which the idle check can read as in use. It takes fresh numbers for exactly
 //!   its set of worktrees, waiting at most [`ESTIMATE_WAIT`] in one call for scans a list
@@ -94,11 +99,19 @@ type Scanner = Box<dyn Fn(&[Tree], &MeasureOptions) -> BTreeMap<String, SpaceSta
 /// worktree's numbers is done. It gets the ids of those worktrees. It must not block.
 pub type Notify = Box<dyn FnOnce(Vec<String>) + Send + 'static>;
 
+/// Runs on the scan's own thread, before it measures and with the one-scan gate held, and
+/// returns when the scan may start. It is given a check for a removal or cleanup waiting
+/// for a number: once that says yes it must return. It must not wait without limit.
+pub type Turn = Box<dyn FnOnce(&dyn Fn() -> bool) + Send + 'static>;
+
 #[derive(Default)]
 struct State {
     cache: HashMap<PathBuf, Entry>,
     /// Repositories (by common dir) with a background scan running: at most one each.
     inflight: HashSet<PathBuf>,
+    /// Calls now waiting in [`SpaceReporter::removal_estimate`]. A scan waiting for its
+    /// turn starts at once while there is one.
+    estimates_waiting: usize,
 }
 
 struct Inner {
@@ -224,10 +237,14 @@ impl SpaceReporter {
     ) -> u64 {
         let plan = Self::plan(repo, siblings, &self.inner.opts);
         let mut st = lock(&self.inner.state);
-        while !wait_left.is_zero()
-            && st.inflight.contains(&plan.common_dir)
-            && self.inner.current(&st, &plan).is_none()
-        {
+        let waits = |st: &State| {
+            st.inflight.contains(&plan.common_dir) && self.inner.current(st, &plan).is_none()
+        };
+        let waiting = !wait_left.is_zero() && waits(&st);
+        if waiting {
+            st.estimates_waiting += 1;
+        }
+        while !wait_left.is_zero() && waits(&st) {
             let from = Instant::now();
             st = self
                 .inner
@@ -236,6 +253,9 @@ impl SpaceReporter {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
             *wait_left = wait_left.saturating_sub(from.elapsed());
+        }
+        if waiting {
+            st.estimates_waiting -= 1;
         }
         match self
             .inner
@@ -263,6 +283,24 @@ impl SpaceReporter {
             .unwrap_or(SpaceState::NotMeasured(NotMeasured::Missing))
     }
 
+    /// [`SpaceReporter::peek_after`] for a scan that waits for nothing.
+    #[cfg(test)]
+    pub fn peek(
+        &self,
+        repo: &RepoRecord,
+        siblings: &[WorktreeRecord],
+        wanted: &WorktreeRecord,
+        notify: Notify,
+    ) -> Option<SpaceState> {
+        self.peek_after(
+            repo,
+            siblings,
+            wanted,
+            Box::new(|_: &dyn Fn() -> bool| {}),
+            notify,
+        )
+    }
+
     /// The state of `wanted` **without waiting for any scan** (stale-while-revalidate).
     ///
     /// - Fresh numbers for this worktree set: returned.
@@ -274,11 +312,15 @@ impl SpaceReporter {
     /// numbers differ from before (only if there are some). It is dropped unused when this
     /// call starts no scan. The caller holds no lock the scan needs; the scan itself holds
     /// none of the caller's.
-    pub fn peek(
+    ///
+    /// The scan it starts takes `turn` first, which is dropped unused when this call starts
+    /// no scan.
+    pub fn peek_after(
         &self,
         repo: &RepoRecord,
         siblings: &[WorktreeRecord],
         wanted: &WorktreeRecord,
+        turn: Turn,
         notify: Notify,
     ) -> Option<SpaceState> {
         let plan = Self::plan(repo, siblings, &self.inner.opts);
@@ -302,7 +344,9 @@ impl SpaceReporter {
                         inner: &inner,
                         key: &plan.common_dir,
                     };
-                    let changed = inner.scan(&plan, lock(&inner.gate));
+                    let gate = lock(&inner.gate);
+                    turn(&|| lock(&inner.state).estimates_waiting > 0);
+                    let changed = inner.scan(&plan, gate);
                     drop(clear);
                     if !changed.is_empty() {
                         notify(changed);
@@ -319,6 +363,7 @@ impl SpaceReporter {
 impl SpaceReporter {
     /// Whether a client has asked for this repository's space (a list or inspect peeked
     /// it): only those are kept measured by the live loop's refresh.
+    #[cfg(test)]
     pub(crate) fn was_measured(&self, common_dir: &std::path::Path) -> bool {
         let st = lock(&self.inner.state);
         st.cache.contains_key(common_dir) || st.inflight.contains(common_dir)
@@ -418,17 +463,18 @@ pub fn shared() -> &'static SpaceReporter {
     })
 }
 
-/// The `space` object of one worktree **without waiting** (see [`SpaceReporter::peek`]).
+/// The `space` object of one worktree **without waiting** (see [`SpaceReporter::peek_after`]).
 /// Numbers not known yet are encoded as "not measured", the documented all-zero value.
 pub fn space_value_nowait(
     reporter: &SpaceReporter,
     repo: &RepoRecord,
     siblings: &[WorktreeRecord],
     wanted: &WorktreeRecord,
+    turn: Turn,
     notify: Notify,
 ) -> Value {
     let state = reporter
-        .peek(repo, siblings, wanted, notify)
+        .peek_after(repo, siblings, wanted, turn, notify)
         .unwrap_or(SpaceState::NotMeasured(NotMeasured::Missing));
     wire(&state)
 }
@@ -1030,6 +1076,28 @@ mod tests {
             assert_eq!(estimate.join().unwrap(), 1);
         });
         // The scan thread announces its numbers after waking the estimate.
+        done(&rx);
+    }
+
+    #[test]
+    fn a_removal_waiting_for_a_number_ends_a_scans_wait_for_its_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let (ctl, r) = blocking(CACHE_TTL);
+        ctl.release();
+        // Waits far longer than this test may run, unless somebody is waiting for it.
+        let turn: Turn = Box::new(|hurried: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !hurried() {
+                assert!(began.elapsed() < Duration::from_secs(120), "never hurried");
+                std::thread::yield_now();
+            }
+        });
+        let (notify, rx) = notifier();
+        r.peek_after(&repo, &both, &a, turn, notify);
+        let mut wait = Duration::from_secs(120);
+        assert_eq!(r.removal_estimate(&repo, &both, &a, &mut wait), 1);
         done(&rx);
     }
 

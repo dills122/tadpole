@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import TadpoleApp
 import TadpoleClient
@@ -34,19 +35,35 @@ final class RefreshPolicyWiringTests: XCTestCase {
         func stop() { task?.cancel() }
     }
 
+    /// What is on screen, said by the test.
+    @MainActor private final class Screens: ScreenPresence {
+        var windowOnScreen: Bool?
+        var popoverOnScreen = false
+        var changed: (@MainActor (Bool) -> Void)?
+        /// Added to the clock of the timed reads, so that an answer grows old without a wait.
+        var later: TimeInterval = 0
+        func saw(mainWindow: NSWindow) {}
+        func saw(popover: NSWindow) {}
+    }
+
     private struct Running {
         let model: AppModel
         let tap: EventTap
         let daemon: TestDaemon
     }
 
-    private func start(_ sleeps: HeldWaits) async throws -> Running {
+    private func start(_ sleeps: HeldWaits, screens: Screens? = nil) async throws -> Running {
         let daemon = try TestDaemon()
         try daemon.start()
         let client = fastClient(daemon.path)
         var environment = AppEnvironment.daemonBacked(
             client: client, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), workGuard: WorkGuard())
         environment.refreshPolicy = RefreshPolicy(sleeper: sleeps.sleeper)
+        if let screens {
+            environment.screens = screens
+            environment.visibleRefreshTiming = VisibleRefreshTiming(
+                now: { Date().addingTimeInterval(screens.later) }, sleeper: sleeps.sleeper)
+        }
         // The lists' coalescing waits too: `observe` takes the sleeper when `start()` calls it.
         environment.status.feed.coalesceSleeper = sleeps.sleeper
         let tap = EventTap(client.eventUpdates())
@@ -190,6 +207,31 @@ final class RefreshPolicyWiringTests: XCTestCase {
         await Wait.until("the held change is read") { self.count(running.daemon, "repos.list") == lists + 1 }
         await settle()
         XCTAssertEqual(count(running.daemon, "repos.list"), lists + 1, "twelve held hints are one read")
+        await stop(running, sleeps)
+    }
+
+    /// Owner decision 2026-12-23: no recurring read for a window nobody can see, and one read when it is seen again.
+    func testAMinimisedWindowReadsNothingOnEventsAndOnceWhenItComesBack() async throws {
+        let sleeps = HeldWaits()
+        let screens = Screens()
+        let running = try await start(sleeps, screens: screens)
+        screens.windowOnScreen = true
+        running.model.windowVisibilityChanged(true)
+        await settle()
+        let lists = count(running.daemon, "repos.list")
+
+        screens.windowOnScreen = false
+        screens.changed?(true)
+        var seq = 1
+        for _ in 0..<3 { try await reconcilePass(running, seq: &seq) }
+        XCTAssertEqual(count(running.daemon, "repos.list"), lists, "minimised: events read nothing")
+
+        screens.later = 3_600  // old enough that coming back reads it even with nothing held
+        screens.windowOnScreen = true
+        screens.changed?(true)
+        await Wait.until("the read on coming back") { self.count(running.daemon, "repos.list") > lists }
+        await settle()
+        XCTAssertEqual(count(running.daemon, "repos.list"), lists + 1, "the held change and the catch-up are one read")
         await stop(running, sleeps)
     }
 

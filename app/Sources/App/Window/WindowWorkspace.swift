@@ -21,9 +21,28 @@ enum SectionHostKey: CaseIterable, Hashable, Sendable {
     /// listening after the person leaves them, as before; the table and the Attention and Settings page do not.
     func observes(whileOn section: MainSection) -> Bool {
         switch self {
-        case .worktrees: section == .worktrees
-        case .settings: section == .attention || section == .settings
+        case .worktrees, .settings: isShown(on: section)
         case .space, .cleanup: true
+        }
+    }
+
+    /// `section` shows this model's screen. Only then does it read without an event asking.
+    func isShown(on section: MainSection) -> Bool {
+        switch self {
+        case .worktrees: section == .worktrees
+        case .space: section == .space
+        case .cleanup: section == .cleanup
+        case .settings: section == .attention || section == .settings
+        }
+    }
+
+    /// The name `VisibleRefresh` knows this screen by; nil for a screen it never reads.
+    var refreshTarget: VisibleRefresh.Target? {
+        switch self {
+        case .worktrees: .worktrees
+        case .space: .space
+        case .cleanup: .cleanup
+        case .settings: nil
         }
     }
 
@@ -63,10 +82,12 @@ public final class WindowWorkspace {
     @ObservationIgnored private let cleanupPerformer: CleanupPerformer
     @ObservationIgnored private let spaceSource: WorktreesSource
     @ObservationIgnored private let worktreesSource: WorktreesSource
-    @ObservationIgnored private var isVisible = true
+    @ObservationIgnored private(set) var isVisible = true
     @ObservationIgnored private var hasLiveConnection = true
     /// The models that are listening to the service now. A model that is not here is paused.
     @ObservationIgnored private var observing: [SectionHostKey: any SectionHost] = [:]
+    /// Models that began listening again behind another section, so they have not read what they missed.
+    @ObservationIgnored private var unread: Set<SectionHostKey> = []
     @ObservationIgnored private let settingsPerformer: SettingsPerformer
     /// The one owner of the service's status, shared with the app (ADR-5.1).
     @ObservationIgnored private let status: StatusStore
@@ -83,6 +104,11 @@ public final class WindowWorkspace {
     @ObservationIgnored var fromLastTimeNotice: FromLastTimeNotice = .standard
     /// Walks the ignored folders of a Space screen. Tests replace it, so that no real folder is read.
     @ObservationIgnored var spaceScanner: IgnoredScanner = FileSystemIgnoredScanner()
+
+    /// A screen's model is about to read (it came on screen), so `VisibleRefresh` does not read it again.
+    @ObservationIgnored var didStartRead: @MainActor (VisibleRefresh.Target) -> Void = { _ in }
+    /// The section or the window's visibility changed.
+    @ObservationIgnored var didChangeScreens: @MainActor () -> Void = {}
 
     /// Reads the adapters it builds its screens over from `environment`; it builds none of its own.
     init(environment: AppEnvironment) {
@@ -141,7 +167,7 @@ public final class WindowWorkspace {
         // Leaving Cleanup drops a preview that is waiting for the daemon (it deletes nothing), so a
         // late answer or failure cannot land on a screen nobody is looking at, nor lock navigation.
         // Here the model is not removing and has no undismissed result: that is `navigationLocked`.
-        if target != .cleanup { cleanup?.cancel() }
+        if target != .cleanup { cleanup?.leaveReview() }
         switch target {
         case .overview, .launcherCoverage:
             break
@@ -153,10 +179,7 @@ public final class WindowWorkspace {
                 let model = SpaceModel(
                     repoId: repoId, source: spaceSource, scanner: spaceScanner,
                     fromLastTimeNotice: fromLastTimeNotice)
-                // Subscribe before the first fetch so no event between the two is missed. A Space screen opened while the
-                // window is hidden listens and reads at once, as it always did; only a visible one is tracked as listening.
-                model.observe(screenEvents())
-                if isVisible { observing[.space] = model }
+                // `updateObservation` below subscribes and reads it, if the window is on screen.
                 if let last = spaceSnapshots[repoId] { model.seed(last) }
                 space = model
             }
@@ -168,11 +191,15 @@ public final class WindowWorkspace {
                     fromLastTimeNotice: fromLastTimeNotice)
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
-                if isVisible { startObserving(.cleanup, model, refreshNow: false) }
-                // Leaving Cleanup in the turn it opened discards `model` before this runs: it must not read, or start its clock.
-                pendingLoad = Task { [weak self] in
-                    guard let self, self.cleanup === model else { return }
-                    await model.refresh()
+                // With the window hidden nothing is read now: `updateObservation` reads it when the window is shown.
+                if isVisible {
+                    startObserving(.cleanup, model, refreshNow: false)
+                    didStartRead(.cleanup)
+                    // Leaving Cleanup in the turn it opened discards `model` before this runs: it must not read, or start its clock.
+                    pendingLoad = Task { [weak self] in
+                        guard let self, self.cleanup === model else { return }
+                        await model.refresh()
+                    }
                 }
             }
         case .attention, .settings:
@@ -180,11 +207,15 @@ public final class WindowWorkspace {
                 let model = SettingsModel(performer: settingsPerformer, status: status, shim: shimProbe, login: loginItem)
                 settings = model
                 // Subscribe before the first fetch so no event between the two is missed; that fetch is the first read.
-                if isVisible { startObserving(.settings, model, refreshNow: false) }
-                pendingLoad = Task { await model.refresh() }
+                // With the window hidden, `updateObservation` does both when it is shown.
+                if isVisible {
+                    startObserving(.settings, model, refreshNow: false)
+                    pendingLoad = Task { await model.refresh() }
+                }
             }
         }
         updateObservation()
+        didChangeScreens()
         return true
     }
 
@@ -235,7 +266,9 @@ public final class WindowWorkspace {
     func refresh() async {
         guard isVisible else { return }
         let section = self.section
-        let reading = hosts.filter { $0.key.refreshes(whileOn: section) }.map(\.host)
+        let due = hosts.filter { $0.key.refreshes(whileOn: section) }
+        unread.subtract(due.map(\.key))
+        let reading = due.map(\.host)
         await withTaskGroup(of: Void.self) { group in
             for host in reading { group.addTask { await host.refresh() } }
         }
@@ -247,6 +280,7 @@ public final class WindowWorkspace {
         guard isVisible != visible else { return }
         isVisible = visible
         updateObservation()
+        didChangeScreens()
     }
 
     func setConnected(_ connected: Bool) {
@@ -260,16 +294,65 @@ public final class WindowWorkspace {
         model.observe(screenEvents(), refreshNow: refreshNow)
     }
 
-    /// Each model listens to the service only while the window is visible and its section is on screen (a page nobody
-    /// looks at reads nothing), and is paused otherwise. Coming back to a page, or reopening the window, reads at once,
-    /// since events were not heard meanwhile (audit item J, #722). Subscribes before the first fetch.
+    /// Each model listens to the service only while the window is visible and `observes` says so, and is paused
+    /// otherwise. A page that is shown again, or with the window, reads at once, since events were not heard meanwhile
+    /// (audit item J, #722). A model kept behind another section reads when its own section is shown, not before: a
+    /// read there can start a walk and a space scan for a screen nobody sees. Subscribes before the first fetch.
     private func updateObservation() {
         for key in SectionHostKey.allCases {
             let wanted = isVisible && key.observes(whileOn: section) ? host(key) : nil
             if observing[key] === wanted { continue }
             observing[key]?.pause()
             observing[key] = wanted
-            wanted?.observe(screenEvents(), refreshNow: true)
+            unread.remove(key)
+            guard let wanted else { continue }
+            let shown = key.isShown(on: section)
+            // A window restored with a Cleanup sheet still up owes the list; it does not read behind the sheet.
+            let covered = shown && key == .cleanup && cleanup?.oweReadIfCovered() == true
+            if !shown {
+                unread.insert(key)
+            } else if !covered, let target = key.refreshTarget {
+                didStartRead(target)
+            }
+            wanted.observe(screenEvents(), refreshNow: shown && !covered)
+        }
+        readWhatTheShownSectionMissed()
+    }
+
+    private func readWhatTheShownSectionMissed() {
+        for (key, model) in observing where key.isShown(on: section) {
+            let missed = unread.remove(key) != nil
+            guard missed || (key == .cleanup && cleanup?.owesListRead == true) else { continue }
+            if key == .cleanup, cleanup?.oweReadIfCovered() == true { continue }
+            if let target = key.refreshTarget { didStartRead(target) }
+            pendingLoad = Task { await model.refresh() }
+        }
+    }
+
+    /// The section on screen lists the repositories with their counts: Overview, or a repository section before one is
+    /// chosen.
+    var showsRepositoryList: Bool { section == .overview || (section.needsRepository && worktrees == nil) }
+
+    /// The repository screen the selected section shows, if it has one. A model kept for another section is not on
+    /// screen, and Attention, Launchers and Settings show nothing read from worktrees.
+    var readOnShow: VisibleRefresh.Read? {
+        switch section {
+        case .worktrees:
+            worktrees.map { model in
+                VisibleRefresh.Read(target: .worktrees, lastAnswer: model.lastUpdated, run: { [weak model] in await model?.refresh() })
+            }
+        case .space:
+            space.map { model in
+                VisibleRefresh.Read(target: .space, lastAnswer: model.lastUpdated, run: { [weak model] in await model?.refresh() })
+            }
+        case .cleanup:
+            cleanup.map { model in
+                // Not under a preview, a review or a removal: the list behind the sheet is read when it closes.
+                VisibleRefresh.Read(target: .cleanup, lastAnswer: model.lastUpdated, run: { [weak model] in
+                    await model?.readListWhenShown()
+                })
+            }
+        case .overview, .attention, .launcherCoverage, .settings: nil
         }
     }
 
@@ -281,6 +364,7 @@ public final class WindowWorkspace {
 
     func stop() {
         observing = [:]
+        unread = []
         for (_, host) in hosts { host.dispose() }  // nothing is held once the window is stopped
         worktrees = nil
         space = nil
@@ -302,6 +386,7 @@ public final class WindowWorkspace {
         // A discarded Space screen must not go on walking the disk (a hidden window only pauses it: `setVisible`).
         observing[.space] = nil
         observing[.cleanup] = nil
+        unread.subtract([.space, .cleanup])
         space?.dispose()
         space = nil
         cleanup?.dispose()

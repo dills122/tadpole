@@ -399,8 +399,8 @@ impl Server {
                 // coverage, and what finds a moved repository or an absent volume.
                 attention.pass_succeeded();
                 super::repos::refresh_attention(&registry, &hub, &attention, true);
-                // What the pass cannot see (an uncommitted edit, a process that left): look
-                // again at old looks a listening client was shown (issue #929).
+                // What no pass announces (moved activity, a failed look): look again for
+                // a listening client. Age alone walks nothing.
                 looker.refresh_shown(&registry);
             }
         };

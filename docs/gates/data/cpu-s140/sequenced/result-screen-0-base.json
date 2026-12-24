@@ -1,0 +1,2150 @@
+{
+ "loadavg": {
+  "launch": 2.4228515625,
+  "hidden": 2.96728515625,
+  "reopen": 4.95751953125,
+  "visible_read": 2.39404296875
+ },
+ "launch_read": {
+  "asked_wall": 1798078400.3905652,
+  "repos_list_s": 0.693,
+  "worktrees_list_s": [
+   0.0
+  ],
+  "first_reply_all_s": 0.693,
+  "reads": 1,
+  "rows": 4,
+  "rows_fresh": 4,
+  "rows_fresh_in_first_reply": 4,
+  "slowest_fresh_s": 0.69,
+  "not_fresh": [],
+  "first_reply_rows": {
+   "r1": [
+    "current",
+    "active",
+    "clean"
+   ],
+   "r1-deps": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ],
+   "r1-done1": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ],
+   "r1-done2": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ]
+  },
+  "last_rows": {
+   "r1": [
+    "current",
+    "active",
+    "clean"
+   ],
+   "r1-deps": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ],
+   "r1-done1": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ],
+   "r1-done2": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ]
+  },
+  "ready": {
+   "rows_looked": 0,
+   "row_ready_s": {},
+   "all_rows_ready_s": null,
+   "spaces_scanned": 1,
+   "space_ready_s": {
+    "r1": 9.149
+   },
+   "all_space_ready_s": 9.842
+  }
+ },
+ "hidden_status_reads": 1,
+ "reopen_read": {
+  "asked_wall": 1798079209.246557,
+  "repos_list_s": 0.002,
+  "worktrees_list_s": [
+   0.001
+  ],
+  "first_reply_all_s": 0.003,
+  "reads": 2,
+  "rows": 4,
+  "rows_fresh": 4,
+  "rows_fresh_in_first_reply": 0,
+  "slowest_fresh_s": 2.02,
+  "not_fresh": [],
+  "first_reply_rows": {
+   "r1": [
+    "current",
+    "unknown",
+    "clean"
+   ],
+   "r1-deps": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ],
+   "r1-done1": [
+    "current",
+    "active",
+    "clean"
+   ],
+   "r1-done2": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ]
+  },
+  "last_rows": {
+   "r1": [
+    "current",
+    "unknown",
+    "clean"
+   ],
+   "r1-deps": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ],
+   "r1-done1": [
+    "current",
+    "active",
+    "changes"
+   ],
+   "r1-done2": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ]
+  },
+  "ready": {
+   "rows_looked": 13,
+   "row_ready_s": {
+    "r1-done1": 0.148,
+    "r1-done2": 0.523,
+    "r0": 0.733,
+    "r2-deps": 0.78,
+    "lone": 1.134,
+    "r2-done1": 1.201,
+    "r1": 1.207,
+    "r0-deps": 1.538,
+    "r2-done2": 1.583,
+    "r1-deps": 1.861,
+    "r0-done1": 1.879,
+    "r2": 2.154,
+    "r0-done2": 2.219
+   },
+   "all_rows_ready_s": 2.221,
+   "spaces_scanned": 0,
+   "space_ready_s": {},
+   "all_space_ready_s": null
+  }
+ },
+ "edit_seen_on_reopen": {
+  "first_reply": "clean",
+  "last_reply": "changes"
+ },
+ "visible_read": {
+  "asked_wall": 1798079568.563257,
+  "repos_list_s": 0.004,
+  "worktrees_list_s": [
+   0.002
+  ],
+  "first_reply_all_s": 0.006,
+  "reads": 4,
+  "rows": 4,
+  "rows_fresh": 4,
+  "rows_fresh_in_first_reply": 0,
+  "slowest_fresh_s": 6.03,
+  "not_fresh": [],
+  "first_reply_rows": {
+   "r1": [
+    "current",
+    "unknown",
+    "clean"
+   ],
+   "r1-deps": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ],
+   "r1-done1": [
+    "needs_review",
+    "unknown",
+    "changes"
+   ],
+   "r1-done2": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ]
+  },
+  "last_rows": {
+   "r1": [
+    "current",
+    "unknown",
+    "clean"
+   ],
+   "r1-deps": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ],
+   "r1-done1": [
+    "needs_review",
+    "unknown",
+    "changes"
+   ],
+   "r1-done2": [
+    "ready_to_remove",
+    "idle",
+    "clean"
+   ]
+  },
+  "ready": {
+   "rows_looked": 4,
+   "row_ready_s": {
+    "r1-done1": 2.203,
+    "r1-done2": 2.447,
+    "r1": 2.645,
+    "r1-deps": 4.393
+   },
+   "all_rows_ready_s": 4.397,
+   "spaces_scanned": 0,
+   "space_ready_s": {},
+   "all_space_ready_s": null
+  }
+ },
+ "phases": {
+  "launch": {
+   "seconds": 90,
+   "cpu_s": 12.92,
+   "peak_pct_1s": 312,
+   "peak_pct_5s": 161,
+   "samples": 1686,
+   "events": 16
+  },
+  "hidden": {
+   "seconds": 720,
+   "cpu_s": 29.09,
+   "peak_pct_1s": 418,
+   "peak_pct_5s": 217,
+   "samples": 13410,
+   "events": 10
+  },
+  "reopen": {
+   "seconds": 90,
+   "cpu_s": 6.67,
+   "peak_pct_1s": 327,
+   "peak_pct_5s": 146,
+   "samples": 1668,
+   "events": 2
+  },
+  "visible_idle": {
+   "seconds": 270,
+   "cpu_s": 15.72,
+   "peak_pct_1s": 363,
+   "peak_pct_5s": 129,
+   "samples": 5023,
+   "events": 3
+  },
+  "visible_read": {
+   "seconds": 90,
+   "cpu_s": 1.34,
+   "peak_pct_1s": 72,
+   "peak_pct_5s": 27,
+   "samples": 1571,
+   "events": 0
+  }
+ },
+ "counts": {
+  "launch": {
+   "look-bg": {
+    "n": 13,
+    "by_tree": {
+     "r1-done1": 1,
+     "r2-deps": 1,
+     "r0": 1,
+     "lone": 1,
+     "r0-deps": 1,
+     "r1-done2": 1,
+     "r1": 1,
+     "r2-done1": 1,
+     "r1-deps": 1,
+     "r0-done1": 1,
+     "r2-done2": 1,
+     "r0-done2": 1,
+     "r2": 1
+    },
+    "at_s": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     2
+    ]
+   },
+   "walk": {
+    "n": 22,
+    "by_tree": {
+     "lone": 1,
+     "r1-done1": 2,
+     "r0": 1,
+     "r2-deps": 2,
+     "r1-done2": 2,
+     "r0-deps": 2,
+     "r1": 1,
+     "r2-done1": 2,
+     "r0-done1": 2,
+     "r2-done2": 2,
+     "r1-deps": 2,
+     "r0-done2": 2,
+     "r2": 1
+    },
+    "at_s": [
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     2,
+     2,
+     2,
+     2,
+     2
+    ],
+    "entries": 254817
+   },
+   "look-result": {
+    "n": 13,
+    "by_tree": {
+     "lone": 1,
+     "r0": 1,
+     "r1-done1": 1,
+     "r1-done2": 1,
+     "r2-deps": 1,
+     "r1": 1,
+     "r0-deps": 1,
+     "r2-done1": 1,
+     "r0-done1": 1,
+     "r2-done2": 1,
+     "r1-deps": 1,
+     "r2": 1,
+     "r0-done2": 1
+    },
+    "at_s": [
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     2,
+     2,
+     2,
+     2
+    ]
+   },
+   "look-bg-done": {
+    "n": 13,
+    "by_tree": {
+     "lone": 1,
+     "r0": 1,
+     "r1-done1": 1,
+     "r1-done2": 1,
+     "r2-deps": 1,
+     "r1": 1,
+     "r0-deps": 1,
+     "r2-done1": 1,
+     "r0-done1": 1,
+     "r2-done2": 1,
+     "r1-deps": 1,
+     "r2": 1,
+     "r0-done2": 1
+    },
+    "at_s": [
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     2,
+     2,
+     2,
+     2
+    ]
+   },
+   "space-scan": {
+    "n": 1,
+    "by_tree": {
+     "r1": 1
+    },
+    "at_s": [
+     2
+    ]
+   },
+   "space-scan-done": {
+    "n": 1,
+    "by_tree": {
+     ".git": 1
+    },
+    "at_s": [
+     11
+    ]
+   }
+  },
+  "hidden": {
+   "look-bg": {
+    "n": 26,
+    "by_tree": {
+     "r1-done1": 2,
+     "lone": 2,
+     "r0": 2,
+     "r2-deps": 2,
+     "r1-done2": 2,
+     "r1": 2,
+     "r0-deps": 2,
+     "r2-done1": 2,
+     "r2-done2": 2,
+     "r1-deps": 2,
+     "r0-done1": 2,
+     "r2": 2,
+     "r0-done2": 2
+    },
+    "at_s": [
+     330,
+     330,
+     330,
+     330,
+     331,
+     331,
+     331,
+     331,
+     332,
+     332,
+     332,
+     332,
+     332,
+     660,
+     660,
+     660,
+     660,
+     661,
+     661,
+     661,
+     661,
+     662,
+     662,
+     662,
+     662,
+     663
+    ]
+   },
+   "space-scan": {
+    "n": 2,
+    "by_tree": {
+     "r1": 2
+    },
+    "at_s": [
+     330,
+     660
+    ]
+   },
+   "walk": {
+    "n": 42,
+    "by_tree": {
+     "r1-done1": 2,
+     "r1-done2": 4,
+     "r2-deps": 4,
+     "r0": 2,
+     "r2-done1": 4,
+     "lone": 2,
+     "r1": 2,
+     "r0-deps": 4,
+     "r2-done2": 4,
+     "r1-deps": 4,
+     "r0-done1": 4,
+     "r2": 2,
+     "r0-done2": 4
+    },
+    "at_s": [
+     330,
+     331,
+     331,
+     331,
+     331,
+     331,
+     331,
+     331,
+     331,
+     331,
+     332,
+     332,
+     332,
+     332,
+     332,
+     332,
+     332,
+     332,
+     332,
+     332,
+     333,
+     660,
+     661,
+     661,
+     661,
+     661,
+     661,
+     661,
+     661,
+     662,
+     662,
+     662,
+     662,
+     662,
+     662,
+     662,
+     662,
+     663,
+     663,
+     663,
+     663,
+     663
+    ],
+    "entries": 801336
+   },
+   "look-result": {
+    "n": 26,
+    "by_tree": {
+     "r1-done1": 2,
+     "r1-done2": 2,
+     "r0": 2,
+     "r2-deps": 2,
+     "lone": 2,
+     "r2-done1": 2,
+     "r1": 2,
+     "r0-deps": 2,
+     "r2-done2": 2,
+     "r1-deps": 2,
+     "r0-done1": 2,
+     "r2": 2,
+     "r0-done2": 2
+    },
+    "at_s": [
+     331,
+     331,
+     331,
+     331,
+     332,
+     332,
+     332,
+     332,
+     332,
+     332,
+     332,
+     333,
+     333,
+     661,
+     661,
+     661,
+     661,
+     662,
+     662,
+     662,
+     662,
+     662,
+     663,
+     663,
+     663,
+     663
+    ]
+   },
+   "look-bg-done": {
+    "n": 26,
+    "by_tree": {
+     "r1-done1": 2,
+     "r1-done2": 2,
+     "r0": 2,
+     "r2-deps": 2,
+     "lone": 2,
+     "r2-done1": 2,
+     "r1": 2,
+     "r0-deps": 2,
+     "r2-done2": 2,
+     "r1-deps": 2,
+     "r0-done1": 2,
+     "r2": 2,
+     "r0-done2": 2
+    },
+    "at_s": [
+     331,
+     331,
+     331,
+     331,
+     332,
+     332,
+     332,
+     332,
+     332,
+     332,
+     332,
+     333,
+     333,
+     661,
+     661,
+     661,
+     661,
+     662,
+     662,
+     662,
+     662,
+     662,
+     663,
+     663,
+     663,
+     663
+    ]
+   },
+   "space-scan-done": {
+    "n": 2,
+    "by_tree": {
+     ".git": 2
+    },
+    "at_s": [
+     338,
+     669
+    ]
+   }
+  },
+  "reopen": {
+   "look-bg": {
+    "n": 13,
+    "by_tree": {
+     "r0": 1,
+     "r1-done1": 1,
+     "r2-deps": 1,
+     "lone": 1,
+     "r1-done2": 1,
+     "r1": 1,
+     "r0-deps": 1,
+     "r2-done1": 1,
+     "r2-done2": 1,
+     "r1-deps": 1,
+     "r0-done1": 1,
+     "r2": 1,
+     "r0-done2": 1
+    },
+    "at_s": [
+     811,
+     811,
+     811,
+     811,
+     811,
+     811,
+     811,
+     811,
+     812,
+     812,
+     812,
+     812,
+     813
+    ]
+   },
+   "walk": {
+    "n": 21,
+    "by_tree": {
+     "r1-done1": 1,
+     "r1-done2": 2,
+     "r2-deps": 2,
+     "r0": 1,
+     "r2-done1": 2,
+     "lone": 1,
+     "r1": 1,
+     "r0-deps": 2,
+     "r2-done2": 2,
+     "r1-deps": 2,
+     "r0-done1": 2,
+     "r0-done2": 2,
+     "r2": 1
+    },
+    "at_s": [
+     811,
+     811,
+     811,
+     811,
+     811,
+     811,
+     812,
+     812,
+     812,
+     812,
+     812,
+     812,
+     812,
+     812,
+     812,
+     812,
+     813,
+     813,
+     813,
+     813,
+     813
+    ],
+    "entries": 394601
+   },
+   "look-result": {
+    "n": 13,
+    "by_tree": {
+     "r1-done1": 1,
+     "r1-done2": 1,
+     "r0": 1,
+     "r2-deps": 1,
+     "lone": 1,
+     "r2-done1": 1,
+     "r1": 1,
+     "r0-deps": 1,
+     "r2-done2": 1,
+     "r1-deps": 1,
+     "r0-done1": 1,
+     "r2": 1,
+     "r0-done2": 1
+    },
+    "at_s": [
+     811,
+     811,
+     811,
+     811,
+     812,
+     812,
+     812,
+     812,
+     812,
+     813,
+     813,
+     813,
+     813
+    ]
+   },
+   "look-bg-done": {
+    "n": 13,
+    "by_tree": {
+     "r1-done1": 1,
+     "r1-done2": 1,
+     "r0": 1,
+     "r2-deps": 1,
+     "lone": 1,
+     "r2-done1": 1,
+     "r1": 1,
+     "r0-deps": 1,
+     "r2-done2": 1,
+     "r1-deps": 1,
+     "r0-done1": 1,
+     "r2": 1,
+     "r0-done2": 1
+    },
+    "at_s": [
+     811,
+     811,
+     811,
+     811,
+     812,
+     812,
+     812,
+     812,
+     812,
+     813,
+     813,
+     813,
+     813
+    ]
+   }
+  },
+  "visible_idle": {
+   "space-scan": {
+    "n": 1,
+    "by_tree": {
+     "r1": 1
+    },
+    "at_s": [
+     990
+    ]
+   },
+   "space-scan-done": {
+    "n": 1,
+    "by_tree": {
+     ".git": 1
+    },
+    "at_s": [
+     1001
+    ]
+   },
+   "look-bg": {
+    "n": 13,
+    "by_tree": {
+     "r0": 1,
+     "r2-deps": 1,
+     "r1-done1": 1,
+     "lone": 1,
+     "r1-done2": 1,
+     "r1": 1,
+     "r0-deps": 1,
+     "r2-done1": 1,
+     "r1-deps": 1,
+     "r2-done2": 1,
+     "r0-done1": 1,
+     "r2": 1,
+     "r0-done2": 1
+    },
+    "at_s": [
+     1140,
+     1140,
+     1140,
+     1140,
+     1141,
+     1141,
+     1141,
+     1141,
+     1141,
+     1142,
+     1142,
+     1142,
+     1142
+    ]
+   },
+   "walk": {
+    "n": 21,
+    "by_tree": {
+     "r1-done1": 1,
+     "r1-done2": 2,
+     "r2-deps": 2,
+     "r0": 1,
+     "r2-done1": 2,
+     "r1": 1,
+     "lone": 1,
+     "r0-deps": 2,
+     "r2-done2": 2,
+     "r1-deps": 2,
+     "r0-done1": 2,
+     "r0-done2": 2,
+     "r2": 1
+    },
+    "at_s": [
+     1140,
+     1141,
+     1141,
+     1141,
+     1141,
+     1141,
+     1141,
+     1141,
+     1141,
+     1142,
+     1142,
+     1142,
+     1142,
+     1142,
+     1142,
+     1142,
+     1142,
+     1142,
+     1142,
+     1142,
+     1143
+    ],
+    "entries": 400669
+   },
+   "look-result": {
+    "n": 13,
+    "by_tree": {
+     "r1-done1": 1,
+     "r1-done2": 1,
+     "r0": 1,
+     "r2-deps": 1,
+     "r1": 1,
+     "lone": 1,
+     "r2-done1": 1,
+     "r0-deps": 1,
+     "r2-done2": 1,
+     "r1-deps": 1,
+     "r0-done1": 1,
+     "r2": 1,
+     "r0-done2": 1
+    },
+    "at_s": [
+     1141,
+     1141,
+     1141,
+     1141,
+     1141,
+     1142,
+     1142,
+     1142,
+     1142,
+     1142,
+     1142,
+     1143,
+     1143
+    ]
+   },
+   "look-bg-done": {
+    "n": 13,
+    "by_tree": {
+     "r1-done1": 1,
+     "r1-done2": 1,
+     "r0": 1,
+     "r2-deps": 1,
+     "r1": 1,
+     "lone": 1,
+     "r2-done1": 1,
+     "r0-deps": 1,
+     "r2-done2": 1,
+     "r1-deps": 1,
+     "r0-done1": 1,
+     "r2": 1,
+     "r0-done2": 1
+    },
+    "at_s": [
+     1141,
+     1141,
+     1141,
+     1141,
+     1141,
+     1142,
+     1142,
+     1142,
+     1142,
+     1142,
+     1142,
+     1143,
+     1143
+    ]
+   }
+  },
+  "visible_read": {
+   "look-bg": {
+    "n": 4,
+    "by_tree": {
+     "r1-done1": 1,
+     "r1-done2": 1,
+     "r1": 1,
+     "r1-deps": 1
+    },
+    "at_s": [
+     1172,
+     1172,
+     1172,
+     1174
+    ]
+   },
+   "walk": {
+    "n": 6,
+    "by_tree": {
+     "r1-done1": 1,
+     "r1-done2": 2,
+     "r1": 1,
+     "r1-deps": 2
+    },
+    "at_s": [
+     1172,
+     1172,
+     1172,
+     1173,
+     1174,
+     1174
+    ],
+    "entries": 107262
+   },
+   "look-result": {
+    "n": 4,
+    "by_tree": {
+     "r1-done1": 1,
+     "r1-done2": 1,
+     "r1": 1,
+     "r1-deps": 1
+    },
+    "at_s": [
+     1172,
+     1172,
+     1173,
+     1174
+    ]
+   },
+   "look-bg-done": {
+    "n": 4,
+    "by_tree": {
+     "r1-done1": 1,
+     "r1-done2": 1,
+     "r1": 1,
+     "r1-deps": 1
+    },
+    "at_s": [
+     1172,
+     1172,
+     1173,
+     1174
+    ]
+   }
+  }
+ },
+ "work": {
+  "launch": {
+   "looks": [
+    [
+     "lone",
+     0.381,
+     0.076
+    ],
+    [
+     "r0",
+     0.382,
+     0.076
+    ],
+    [
+     "r1-done1",
+     0.517,
+     0.157
+    ],
+    [
+     "r1-done2",
+     0.825,
+     0.114
+    ],
+    [
+     "r2-deps",
+     0.832,
+     0.367
+    ],
+    [
+     "r1",
+     1.021,
+     0.063
+    ],
+    [
+     "r0-deps",
+     1.111,
+     0.339
+    ],
+    [
+     "r2-done1",
+     1.222,
+     0.127
+    ],
+    [
+     "r0-done1",
+     1.471,
+     0.111
+    ],
+    [
+     "r2-done2",
+     1.588,
+     0.11
+    ],
+    [
+     "r1-deps",
+     1.675,
+     0.331
+    ],
+    [
+     "r2",
+     1.798,
+     0.068
+    ],
+    [
+     "r0-done2",
+     1.838,
+     0.108
+    ]
+   ],
+   "scans": [
+    [
+     "r1",
+     10.988,
+     7.639
+    ]
+   ],
+   "look_thread_cpu_s": 2.05,
+   "scan_thread_cpu_s": 7.64,
+   "other_cpu_s": 3.23,
+   "last_done_s": 10.988
+  },
+  "hidden": {
+   "looks": [
+    [
+     "r1-done1",
+     240.55,
+     0.115
+    ],
+    [
+     "r1-done2",
+     240.943,
+     0.15
+    ],
+    [
+     "r0",
+     241.071,
+     0.463
+    ],
+    [
+     "r2-deps",
+     241.129,
+     0.48
+    ],
+    [
+     "lone",
+     241.504,
+     0.774
+    ],
+    [
+     "r2-done1",
+     241.594,
+     0.139
+    ],
+    [
+     "r1",
+     241.621,
+     0.402
+    ],
+    [
+     "r0-deps",
+     241.991,
+     0.409
+    ],
+    [
+     "r2-done2",
+     242.025,
+     0.128
+    ],
+    [
+     "r1-deps",
+     242.372,
+     0.391
+    ],
+    [
+     "r0-done1",
+     242.409,
+     0.127
+    ],
+    [
+     "r2",
+     242.61,
+     0.352
+    ],
+    [
+     "r0-done2",
+     242.8,
+     0.106
+    ],
+    [
+     "r1-done1",
+     570.602,
+     0.123
+    ],
+    [
+     "r1-done2",
+     571.001,
+     0.161
+    ],
+    [
+     "r0",
+     571.117,
+     0.512
+    ],
+    [
+     "r2-deps",
+     571.226,
+     0.533
+    ],
+    [
+     "lone",
+     571.597,
+     0.868
+    ],
+    [
+     "r2-done1",
+     571.744,
+     0.154
+    ],
+    [
+     "r1",
+     571.788,
+     0.463
+    ],
+    [
+     "r0-deps",
+     572.103,
+     0.463
+    ],
+    [
+     "r2-done2",
+     572.204,
+     0.132
+    ],
+    [
+     "r0-done1",
+     572.548,
+     0.153
+    ],
+    [
+     "r1-deps",
+     572.604,
+     0.423
+    ],
+    [
+     "r2",
+     572.855,
+     0.403
+    ],
+    [
+     "r0-done2",
+     572.972,
+     0.132
+    ]
+   ],
+   "scans": [
+    [
+     "r1",
+     248.092,
+     6.599
+    ],
+    [
+     "r1",
+     578.858,
+     6.435
+    ]
+   ],
+   "look_thread_cpu_s": 8.56,
+   "scan_thread_cpu_s": 13.03,
+   "other_cpu_s": 7.5,
+   "last_done_s": 578.858
+  },
+  "reopen": {
+   "looks": [
+    [
+     "r1-done1",
+     0.843,
+     0.008
+    ],
+    [
+     "r1-done2",
+     1.218,
+     0.159
+    ],
+    [
+     "r0",
+     1.428,
+     0.401
+    ],
+    [
+     "r2-deps",
+     1.475,
+     0.414
+    ],
+    [
+     "lone",
+     1.829,
+     0.67
+    ],
+    [
+     "r2-done1",
+     1.896,
+     0.123
+    ],
+    [
+     "r1",
+     1.902,
+     0.376
+    ],
+    [
+     "r0-deps",
+     2.233,
+     0.369
+    ],
+    [
+     "r2-done2",
+     2.278,
+     0.112
+    ],
+    [
+     "r1-deps",
+     2.556,
+     0.33
+    ],
+    [
+     "r0-done1",
+     2.574,
+     0.109
+    ],
+    [
+     "r2",
+     2.849,
+     0.323
+    ],
+    [
+     "r0-done2",
+     2.914,
+     0.103
+    ]
+   ],
+   "scans": [],
+   "look_thread_cpu_s": 3.5,
+   "scan_thread_cpu_s": 0,
+   "other_cpu_s": 3.17,
+   "last_done_s": 2.914
+  },
+  "visible_idle": {
+   "looks": [
+    [
+     "r1-done1",
+     240.576,
+     0.125
+    ],
+    [
+     "r1-done2",
+     240.902,
+     0.141
+    ],
+    [
+     "r0",
+     241.081,
+     0.443
+    ],
+    [
+     "r2-deps",
+     241.137,
+     0.443
+    ],
+    [
+     "r1",
+     241.433,
+     0.404
+    ],
+    [
+     "lone",
+     241.533,
+     0.778
+    ],
+    [
+     "r2-done1",
+     241.582,
+     0.152
+    ],
+    [
+     "r0-deps",
+     241.916,
+     0.407
+    ],
+    [
+     "r2-done2",
+     241.976,
+     0.117
+    ],
+    [
+     "r1-deps",
+     242.048,
+     0.336
+    ],
+    [
+     "r0-done1",
+     242.265,
+     0.114
+    ],
+    [
+     "r2",
+     242.552,
+     0.319
+    ],
+    [
+     "r0-done2",
+     242.615,
+     0.105
+    ]
+   ],
+   "scans": [
+    [
+     "r1",
+     100.552,
+     8.379
+    ]
+   ],
+   "look_thread_cpu_s": 3.88,
+   "scan_thread_cpu_s": 8.38,
+   "other_cpu_s": 3.46,
+   "last_done_s": 242.615
+  },
+  "visible_read": {
+   "looks": [
+    [
+     "r1-done1",
+     2.214,
+     0.088
+    ],
+    [
+     "r1-done2",
+     2.458,
+     0.096
+    ],
+    [
+     "r1",
+     2.656,
+     0.099
+    ],
+    [
+     "r1-deps",
+     4.404,
+     0.163
+    ]
+   ],
+   "scans": [],
+   "look_thread_cpu_s": 0.45,
+   "scan_thread_cpu_s": 0,
+   "other_cpu_s": 0.89,
+   "last_done_s": 4.404
+  },
+  "total": {
+   "looks": [
+    [
+     "lone",
+     0.381,
+     0.076
+    ],
+    [
+     "r0",
+     0.382,
+     0.076
+    ],
+    [
+     "r1-done1",
+     0.517,
+     0.157
+    ],
+    [
+     "r1-done2",
+     0.825,
+     0.114
+    ],
+    [
+     "r2-deps",
+     0.832,
+     0.367
+    ],
+    [
+     "r1",
+     1.021,
+     0.063
+    ],
+    [
+     "r0-deps",
+     1.111,
+     0.339
+    ],
+    [
+     "r2-done1",
+     1.222,
+     0.127
+    ],
+    [
+     "r0-done1",
+     1.471,
+     0.111
+    ],
+    [
+     "r2-done2",
+     1.588,
+     0.11
+    ],
+    [
+     "r1-deps",
+     1.675,
+     0.331
+    ],
+    [
+     "r2",
+     1.798,
+     0.068
+    ],
+    [
+     "r0-done2",
+     1.838,
+     0.108
+    ],
+    [
+     "r1-done1",
+     330.55,
+     0.115
+    ],
+    [
+     "r1-done2",
+     330.943,
+     0.15
+    ],
+    [
+     "r0",
+     331.071,
+     0.463
+    ],
+    [
+     "r2-deps",
+     331.129,
+     0.48
+    ],
+    [
+     "lone",
+     331.504,
+     0.774
+    ],
+    [
+     "r2-done1",
+     331.594,
+     0.139
+    ],
+    [
+     "r1",
+     331.621,
+     0.402
+    ],
+    [
+     "r0-deps",
+     331.991,
+     0.409
+    ],
+    [
+     "r2-done2",
+     332.025,
+     0.128
+    ],
+    [
+     "r1-deps",
+     332.372,
+     0.391
+    ],
+    [
+     "r0-done1",
+     332.409,
+     0.127
+    ],
+    [
+     "r2",
+     332.61,
+     0.352
+    ],
+    [
+     "r0-done2",
+     332.8,
+     0.106
+    ],
+    [
+     "r1-done1",
+     660.602,
+     0.123
+    ],
+    [
+     "r1-done2",
+     661.001,
+     0.161
+    ],
+    [
+     "r0",
+     661.117,
+     0.512
+    ],
+    [
+     "r2-deps",
+     661.226,
+     0.533
+    ],
+    [
+     "lone",
+     661.597,
+     0.868
+    ],
+    [
+     "r2-done1",
+     661.744,
+     0.154
+    ],
+    [
+     "r1",
+     661.788,
+     0.463
+    ],
+    [
+     "r0-deps",
+     662.103,
+     0.463
+    ],
+    [
+     "r2-done2",
+     662.204,
+     0.132
+    ],
+    [
+     "r0-done1",
+     662.548,
+     0.153
+    ],
+    [
+     "r1-deps",
+     662.604,
+     0.423
+    ],
+    [
+     "r2",
+     662.855,
+     0.403
+    ],
+    [
+     "r0-done2",
+     662.972,
+     0.132
+    ],
+    [
+     "r1-done1",
+     810.843,
+     0.008
+    ],
+    [
+     "r1-done2",
+     811.218,
+     0.159
+    ],
+    [
+     "r0",
+     811.428,
+     0.401
+    ],
+    [
+     "r2-deps",
+     811.475,
+     0.414
+    ],
+    [
+     "lone",
+     811.829,
+     0.67
+    ],
+    [
+     "r2-done1",
+     811.896,
+     0.123
+    ],
+    [
+     "r1",
+     811.902,
+     0.376
+    ],
+    [
+     "r0-deps",
+     812.233,
+     0.369
+    ],
+    [
+     "r2-done2",
+     812.278,
+     0.112
+    ],
+    [
+     "r1-deps",
+     812.556,
+     0.33
+    ],
+    [
+     "r0-done1",
+     812.574,
+     0.109
+    ],
+    [
+     "r2",
+     812.849,
+     0.323
+    ],
+    [
+     "r0-done2",
+     812.914,
+     0.103
+    ],
+    [
+     "r1-done1",
+     1140.576,
+     0.125
+    ],
+    [
+     "r1-done2",
+     1140.902,
+     0.141
+    ],
+    [
+     "r0",
+     1141.081,
+     0.443
+    ],
+    [
+     "r2-deps",
+     1141.137,
+     0.443
+    ],
+    [
+     "r1",
+     1141.433,
+     0.404
+    ],
+    [
+     "lone",
+     1141.533,
+     0.778
+    ],
+    [
+     "r2-done1",
+     1141.582,
+     0.152
+    ],
+    [
+     "r0-deps",
+     1141.916,
+     0.407
+    ],
+    [
+     "r2-done2",
+     1141.976,
+     0.117
+    ],
+    [
+     "r1-deps",
+     1142.048,
+     0.336
+    ],
+    [
+     "r0-done1",
+     1142.265,
+     0.114
+    ],
+    [
+     "r2",
+     1142.552,
+     0.319
+    ],
+    [
+     "r0-done2",
+     1142.615,
+     0.105
+    ],
+    [
+     "r1-done1",
+     1172.214,
+     0.088
+    ],
+    [
+     "r1-done2",
+     1172.458,
+     0.096
+    ],
+    [
+     "r1",
+     1172.656,
+     0.099
+    ],
+    [
+     "r1-deps",
+     1174.404,
+     0.163
+    ]
+   ],
+   "scans": [
+    [
+     "r1",
+     10.988,
+     7.639
+    ],
+    [
+     "r1",
+     338.092,
+     6.599
+    ],
+    [
+     "r1",
+     668.858,
+     6.435
+    ],
+    [
+     "r1",
+     1000.552,
+     8.379
+    ]
+   ],
+   "look_thread_cpu_s": 18.43,
+   "scan_thread_cpu_s": 29.05,
+   "other_cpu_s": 18.26,
+   "last_done_s": 1174.404
+  }
+ },
+ "found_in_use": [
+  [
+   0.4,
+   "lone",
+   "Some([MainCheckout, InUse(RecentChange), NeverAdvanced, IncludedInTarget])"
+  ],
+  [
+   0.4,
+   "r0",
+   "Some([MainCheckout, InUse(RecentChange), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   1.0,
+   "r1",
+   "Some([MainCheckout, InUse(RecentChange), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   1.8,
+   "r2",
+   "Some([MainCheckout, InUse(RecentChange), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   330.5,
+   "r1-done1",
+   "Some([InUse(OpenFile { pid: 56101 }), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   331.1,
+   "r0",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   331.5,
+   "lone",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), NeverAdvanced, IncludedInTarget])"
+  ],
+  [
+   331.6,
+   "r1",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   332.6,
+   "r2",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   660.6,
+   "r1-done1",
+   "Some([InUse(OpenFile { pid: 56101 }), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   661.1,
+   "r0",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   661.6,
+   "lone",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), NeverAdvanced, IncludedInTarget])"
+  ],
+  [
+   661.8,
+   "r1",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   662.9,
+   "r2",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   810.8,
+   "r1-done1",
+   "Some([InUse(RecentChange), LocalData(Untracked), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   811.4,
+   "r0",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   811.8,
+   "lone",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), NeverAdvanced, IncludedInTarget])"
+  ],
+  [
+   811.9,
+   "r1",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   812.8,
+   "r2",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   1140.6,
+   "r1-done1",
+   "Some([ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), LocalData(Untracked), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   1141.1,
+   "r0",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   1141.4,
+   "r1",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   1141.5,
+   "lone",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), NeverAdvanced, IncludedInTarget])"
+  ],
+  [
+   1142.6,
+   "r2",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   1172.2,
+   "r1-done1",
+   "Some([ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), LocalData(Untracked), IncludedInTarget, BranchAdvanced])"
+  ],
+  [
+   1172.7,
+   "r1",
+   "Some([MainCheckout, ActivityUnknown(Some(Detector(Permission))), IdleUnknown(Permission), IncludedInTarget, BranchAdvanced])"
+  ]
+ ],
+ "busy_wall": [
+  [
+   1798078398.6106386,
+   1798078409.5327983
+  ],
+  [
+   1798078428.6970816,
+   1798078428.7518418
+  ],
+  [
+   1798078458.689847,
+   1798078458.7446904
+  ],
+  [
+   1798078488.705917,
+   1798078488.7590523
+  ],
+  [
+   1798078518.7055397,
+   1798078518.7572744
+  ],
+  [
+   1798078548.681844,
+   1798078548.7864814
+  ],
+  [
+   1798078578.6817086,
+   1798078578.7893043
+  ],
+  [
+   1798078608.7122185,
+   1798078608.816136
+  ],
+  [
+   1798078638.724699,
+   1798078638.7787805
+  ],
+  [
+   1798078668.7325122,
+   1798078668.784982
+  ],
+  [
+   1798078698.7287092,
+   1798078698.78258
+  ],
+  [
+   1798078728.715965,
+   1798078736.6378243
+  ],
+  [
+   1798078758.6928973,
+   1798078758.7946398
+  ],
+  [
+   1798078788.7112987,
+   1798078788.8213215
+  ],
+  [
+   1798078818.7282007,
+   1798078818.8371253
+  ],
+  [
+   1798078848.763807,
+   1798078848.8189006
+  ],
+  [
+   1798078878.7249699,
+   1798078878.830445
+  ],
+  [
+   1798078908.7450037,
+   1798078908.7951062
+  ],
+  [
+   1798078938.726497,
+   1798078938.835233
+  ],
+  [
+   1798078968.7459347,
+   1798078968.8538203
+  ],
+  [
+   1798078998.765107,
+   1798078998.8167243
+  ],
+  [
+   1798079028.7842736,
+   1798079028.8389363
+  ],
+  [
+   1798079058.744698,
+   1798079067.4071443
+  ],
+  [
+   1798079088.7779162,
+   1798079088.830994
+  ],
+  [
+   1798079118.728814,
+   1798079118.8312745
+  ],
+  [
+   1798079148.7549953,
+   1798079148.8630462
+  ],
+  [
+   1798079178.7545204,
+   1798079178.8698385
+  ],
+  [
+   1798079208.7812738,
+   1798079211.4695692
+  ],
+  [
+   1798079238.7581558,
+   1798079238.8635108
+  ],
+  [
+   1798079268.7842455,
+   1798079268.8390105
+  ],
+  [
+   1798079298.799476,
+   1798079298.8542397
+  ],
+  [
+   1798079328.7886744,
+   1798079328.8437176
+  ],
+  [
+   1798079358.7961938,
+   1798079358.9018598
+  ],
+  [
+   1798079388.7936525,
+   1798079399.107402
+  ],
+  [
+   1798079418.8104458,
+   1798079418.8632123
+  ],
+  [
+   1798079448.8000503,
+   1798079448.8524249
+  ],
+  [
+   1798079478.8000243,
+   1798079478.9095855
+  ],
+  [
+   1798079508.819318,
+   1798079508.87198
+  ],
+  [
+   1798079538.7942314,
+   1798079541.1803129
+  ],
+  [
+   1798079568.8258324,
+   1798079568.8800328
+  ],
+  [
+   1798079570.5437725,
+   1798079571.2263045
+  ],
+  [
+   1798079572.5734115,
+   1798079572.9560575
+  ],
+  [
+   1798079598.8080413,
+   1798079598.9228024
+  ],
+  [
+   1798079628.8542426,
+   1798079628.9088793
+  ]
+ ],
+ "start_wall": 1798078398.552072,
+ "contaminated": {
+  "hidden": {
+   "outside": {
+    "max_pct_of_a_core": 73.4
+   }
+  },
+  "reopen": {
+   "outside": {
+    "max_pct_of_a_core": 90.0
+   }
+  },
+  "visible_idle": {
+   "cand": 0.1,
+   "outside": {
+    "max_pct_of_a_core": 57.9
+   }
+  }
+ },
+ "recomputed": true
+}

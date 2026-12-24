@@ -693,13 +693,21 @@ fn two_identical_reconcile_passes_publish_no_repo_changed() {
     );
 }
 
-// ---- refreshing old looks a client was shown (issue #929 review) --------------------
+// ---- what is looked at again, and when (issue #929) ---------------------------------
 
-/// A live server whose shown looks are refreshed after every pass (`refresh` old).
-fn refreshing_server(sb: &Sandbox, refresh: Duration) -> Server {
-    let server = sb.server().with_look_refresh(refresh);
+/// A live server whose looks are never young enough to serve without asking for a new one,
+/// and never so old that a request waits for it: every list queues background looks.
+fn background_server(sb: &Sandbox) -> Server {
+    let server = sb
+        .server()
+        .with_look_age(Duration::ZERO, Duration::from_secs(3600));
     server.start_live(manual(), sb.scrubbed_git());
     server
+}
+
+/// Blocks until every look queued so far has finished.
+fn looks_quiet(server: &Server) {
+    server.wait_for_looks_finished(server.looks_queued() as u64);
 }
 
 /// The first `events.worktreeChanged` from a look of `wid` that names `field`, waiting on
@@ -721,63 +729,129 @@ fn next_look_change(rx: &std::sync::mpsc::Receiver<String>, wid: &str, field: &s
     }
 }
 
-/// An uncommitted edit changes no path, HEAD or presence, so no pass announces it. Once
-/// the shown look is old enough, the pass after it looks again and the open screen hears.
+/// Background refreshes of two repositories walk one worktree at a time: two walks at once
+/// are twice the burst.
 #[test]
-fn a_settled_list_hears_of_an_uncommitted_edit_once_its_look_is_old() {
+fn background_refreshes_of_two_repositories_do_not_run_together() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tadpole_core::clone::idle::Idle;
+    let sb = Sandbox::new();
+    let (one, two) = (sb.repo("one"), sb.repo("two"));
+    let held = Arc::new(AtomicBool::new(false));
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (gate, count) = (held.clone(), inside.clone());
+    let server = sb
+        .server_with_idle(Arc::new(move |_, _, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            while gate.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            count.fetch_sub(1, Ordering::SeqCst);
+            Idle::Yes
+        }))
+        .with_look_age(Duration::ZERO, Duration::from_secs(3600));
+    let ids = [enroll(&server, &one), enroll(&server, &two)];
+    for id in &ids {
+        ok(&server, "worktrees.list", json!({"repo_id": id}));
+    }
+    looks_quiet(&server);
+
+    held.store(true, Ordering::SeqCst);
+    ok(&server, "worktrees.list", json!({}));
+    let lane = server.look_lane();
+    super::waits::until("one refresh looking and the other waiting its turn", || {
+        inside.load(Ordering::SeqCst) == 1 && lane.waiting() == 1
+    });
+    held.store(false, Ordering::SeqCst);
+    looks_quiet(&server);
+}
+
+/// A refresh waiting for its turn lets a look somebody waits for go first, without a turn.
+#[test]
+fn a_first_look_does_not_wait_behind_a_refresh_waiting_its_turn() {
+    use super::look_pace::Entry;
     let sb = Sandbox::new();
     let main = sb.repo("proj");
-    let wt = sb.linked(&main, "wts/edited", "edited");
-    sb.commit_file(&wt, "notes.txt", "first\n");
-    let server = refreshing_server(&sb, Duration::ZERO);
+    let server = background_server(&sb);
     let id = enroll(&server, &main);
     server.reconcile_now();
-    let row = row_for(&server, &id, &wt).unwrap();
-    assert_eq!(row["local_changes"]["state"], "clean", "{row}");
-    let wid = row["id"].as_str().unwrap().to_owned();
-    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+    ok(&server, "worktrees.list", json!({"repo_id": id}));
+    looks_quiet(&server);
+    let lane = server.look_lane();
+    let Entry::Turn(turn) = lane.enter(|| false, Duration::ZERO) else {
+        panic!("the lane was not free");
+    };
 
-    std::fs::write(wt.join("notes.txt"), "edited, not committed\n").unwrap();
-    let queued = server.looks_queued();
+    let new = sb.linked(&main, "wts/new", "new");
     server.reconcile_now();
-    assert!(server.looks_queued() > queued, "the pass queued no look");
-    next_look_change(&rx, &wid, "local_changes");
-    // More ticks with nothing new: the edit was announced exactly once.
-    refresh_ticks(&server, 2, 2);
-    let again: Vec<Value> = sent_so_far(&rx)
-        .into_iter()
-        .filter(|n| n["params"]["worktree_id"] == wid)
-        .collect();
-    assert!(again.is_empty(), "announced more than once: {again:?}");
-    let row = row_for(&server, &id, &wt).unwrap();
-    assert_eq!(row["local_changes"]["state"], "changes", "{row}");
+    let done = server.looks_finished();
+    let row = row_for(&server, &id, &new).unwrap();
+    assert_eq!(row["local_changes"]["state"], "clean", "{row}");
+    server.wait_for_looks_finished(done + 1);
+    assert_eq!(
+        server.looks_finished(),
+        done + 1,
+        "the refresh did not wait for its turn"
+    );
+    drop(turn);
+    server.wait_for_looks_finished(done + 2);
 }
 
-/// Runs `ticks` passes and waits after each for the refresh looks of the `shown`
-/// worktrees to finish. One worker per repository publishes a look's event before it
-/// makes the next look, so after a tick every event of the ticks before it has been sent.
-fn refresh_ticks(server: &Server, ticks: usize, shown: u64) {
-    for _ in 0..ticks {
-        let done = server.looks_finished();
-        server.reconcile_now();
-        server.wait_for_looks_finished(done + shown);
-    }
-}
-
-/// Nothing changes: the refresh keeps looking (the looks are old at once here) and never
-/// announces anything, over several ticks.
+/// A row whose recorded activity moves while its refresh waits for a turn is waited for
+/// from then on: nothing on screen fits it any more.
 #[test]
-fn nothing_changing_announces_nothing_over_several_refresh_ticks() {
+fn a_refresh_that_becomes_waited_for_stops_waiting_for_its_turn() {
+    use super::look_pace::Entry;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = background_server(&sb);
+    let id = enroll(&server, &main);
+    server.reconcile_now();
+    let row = row_for(&server, &id, &main).unwrap();
+    let wid = crate::registry::WorktreeId::new(row["id"].as_str().unwrap());
+    looks_quiet(&server);
+    let lane = server.look_lane();
+    let Entry::Turn(_turn) = lane.enter(|| false, Duration::ZERO) else {
+        panic!("the lane was not free");
+    };
+    let done = server.looks_finished();
+    row_for(&server, &id, &main).unwrap(); // queues a refresh, which waits
+    super::waits::until("the refresh was taken", || server.looks_pending() == 0);
+
+    server
+        .registry()
+        .set_last_activity(&wid, Some(123))
+        .unwrap();
+    row_for(&server, &id, &main).unwrap();
+    // The lane stays taken: a refresh still waiting for it would never finish.
+    server.wait_for_looks_finished(done + 1);
+}
+
+/// A menu bar app subscribes and is then hidden: it asks for nothing. However old the looks
+/// and the space numbers are, no pass walks or scans anything, and nothing is announced.
+/// The next list looks again and waits for what it finds.
+#[test]
+fn passes_for_a_subscriber_that_asks_nothing_walk_and_scan_nothing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tadpole_core::clone::idle::Idle;
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     let wt = sb.linked(&main, "wts/still", "still");
+    // Numbers and looks are old at once.
     let space: &'static crate::space_report::SpaceReporter = Box::leak(Box::new(
-        crate::space_report::SpaceReporter::new(Duration::from_secs(3600), Default::default()),
+        crate::space_report::SpaceReporter::new(Duration::ZERO, Default::default()),
     ));
+    let probes = Arc::new(AtomicUsize::new(0));
+    let counter = probes.clone();
     let server = sb
-        .server()
+        .server_with_idle(Arc::new(move |_, _, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Idle::Yes
+        }))
         .with_space(space)
-        .with_look_refresh(Duration::ZERO);
+        .with_look_age(Duration::ZERO, Duration::ZERO);
     server.start_live(manual(), sb.scrubbed_git());
     let id = enroll(&server, &main);
     server.reconcile_now();
@@ -786,17 +860,30 @@ fn nothing_changing_announces_nothing_over_several_refresh_ticks() {
         .as_str()
         .unwrap()
         .to_owned();
-    next_look_change(&rx, &wid, "space"); // the list's first measurement
-    let _ = sent_so_far(&rx);
-
-    let queued = server.looks_queued();
-    refresh_ticks(&server, 4, 2);
-    assert!(
-        server.looks_queued() >= queued + 8,
-        "the ticks looked at nothing"
+    next_look_change(&rx, &wid, "space"); // the list's scan is over
+    looks_quiet(&server);
+    let before = (
+        server.looks_queued(),
+        probes.load(Ordering::SeqCst),
+        space.scans(),
     );
-    let events = sent_so_far(&rx);
-    assert!(events.is_empty(), "nothing changed, yet: {events:?}");
+
+    std::fs::write(wt.join("notes.txt"), "edited, not committed\n").unwrap();
+    for _ in 0..5 {
+        server.reconcile_now();
+    }
+    assert_eq!(
+        (
+            server.looks_queued(),
+            probes.load(Ordering::SeqCst),
+            space.scans()
+        ),
+        before,
+        "a pass looked or scanned for a client that asked nothing"
+    );
+
+    let row = row_for(&server, &id, &wt).unwrap();
+    assert_eq!(row["local_changes"]["state"], "changes", "{row}");
 }
 
 /// The shim's spool moves a worktree's recorded activity, which no pass announces. The
@@ -806,7 +893,7 @@ fn a_shown_worktree_whose_activity_moved_is_looked_at_on_the_next_pass() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     let wt = sb.linked(&main, "wts/busy", "busy");
-    let server = refreshing_server(&sb, Duration::from_secs(3600));
+    let server = live_server(&sb, manual());
     let id = enroll(&server, &main);
     server.reconcile_now();
     let wid = row_for(&server, &id, &wt).unwrap()["id"]
@@ -824,22 +911,6 @@ fn a_shown_worktree_whose_activity_moved_is_looked_at_on_the_next_pass() {
     assert_eq!(server.looks_queued(), queued + 1);
 }
 
-#[test]
-fn a_shown_look_younger_than_the_refresh_time_is_not_looked_at_again() {
-    let sb = Sandbox::new();
-    let main = sb.repo("proj");
-    let wt = sb.linked(&main, "wts/fresh", "fresh");
-    let server = refreshing_server(&sb, Duration::from_secs(3600));
-    let id = enroll(&server, &main);
-    server.reconcile_now();
-    row_for(&server, &id, &wt).unwrap();
-    let (_conn, _rx) = subscribe(&server, json!(["worktrees", "repos"]));
-    let queued = server.looks_queued();
-    server.reconcile_now();
-    server.reconcile_now();
-    assert_eq!(server.looks_queued(), queued);
-}
-
 /// A failed look drops the shown look, so only the refresh tries again: once the failed-look
 /// retry time has passed, the next pass looks again and the open screen hears of it,
 /// without any client request in between.
@@ -848,10 +919,7 @@ fn a_shown_worktree_whose_look_failed_is_looked_at_again_by_the_next_pass() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     let wt = sb.linked(&main, "wts/flaky", "flaky");
-    let server = sb
-        .server()
-        .with_look_refresh(Duration::from_secs(3600))
-        .with_failed_look_retry(Duration::ZERO);
+    let server = sb.server().with_failed_look_retry(Duration::ZERO);
     server.start_live(manual(), sb.scrubbed_git());
     let id = enroll(&server, &main);
     server.reconcile_now();
@@ -886,23 +954,144 @@ fn a_shown_worktree_whose_look_failed_is_looked_at_again_by_the_next_pass() {
     next_look_change(&rx, &wid, "local_changes"); // the recovery
 }
 
-/// Build output grows: no path, HEAD, presence or classification changes, so no look
-/// announces anything. The pass still starts the expired space scan of a repository whose
-/// space a client was shown, and the screen hears of the new numbers.
+/// A server whose looks stay inside the idle check while `held` is set, and whose space
+/// scans block until the test releases them; and one repository with a linked worktree,
+/// listed once, with its first scan done. Returns the repository and worktree ids.
+fn listed_and_measured(
+    sb: &Sandbox,
+    held: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    scan_limit: Option<Duration>,
+) -> (
+    Server,
+    std::sync::Arc<crate::space_report::controlled::Control>,
+    &'static crate::space_report::SpaceReporter,
+    String,
+    PathBuf,
+) {
+    use crate::space_report::{controlled::blocking, CACHE_TTL};
+    use std::sync::atomic::Ordering;
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    let (ctl, reporter) = blocking(CACHE_TTL);
+    let reporter: &'static _ = Box::leak(Box::new(reporter));
+    let gate = std::sync::Arc::clone(held);
+    let mut server = sb
+        .server_with_idle(std::sync::Arc::new(move |_, _, _| {
+            while gate.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            tadpole_core::clone::idle::Idle::Yes
+        }))
+        .with_space(reporter);
+    if let Some(limit) = scan_limit {
+        server = server.with_scan_limit(limit);
+    }
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+    let id = enroll(&server, &main);
+    let wid = row_for(&server, &id, &wt).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ctl.wait_started();
+    ctl.release();
+    next_look_change(&rx, &wid, "space");
+    looks_quiet(&server);
+    (server, ctl, reporter, id, wt)
+}
+
+/// S140: the activity checks of a read go first and its space scan after them, so the two
+/// do not load the machine together and the scan's open directories do not make a worktree
+/// look in use. The expired looks here are queued by the same list that wants the scan.
 #[test]
-fn shown_space_numbers_are_measured_again_once_they_expire() {
+fn a_space_scan_starts_after_the_looks_the_same_list_queued() {
+    use crate::space_report::CACHE_TTL;
+    use std::sync::atomic::Ordering;
+    let sb = Sandbox::new();
+    let held = std::sync::Arc::default();
+    let (server, ctl, reporter, id, wt) = listed_and_measured(&sb, &held, None);
+    let (scans, waited) = (reporter.scans(), server.scan_held());
+
+    held.store(true, Ordering::SeqCst);
+    // Older than the thirty seconds a look is served quietly, younger than five minutes.
+    server.age_looks(Duration::from_secs(60));
+    ctl.advance(CACHE_TTL);
+    row_for(&server, &id, &wt).unwrap();
+    super::waits::until("the scan found the looks in its way", || {
+        server.scan_held() > waited
+    });
+    assert_eq!(
+        ctl.running.load(Ordering::SeqCst),
+        0,
+        "a scan ran beside the looks"
+    );
+    assert_eq!(reporter.scans(), scans);
+
+    held.store(false, Ordering::SeqCst);
+    ctl.wait_started();
+    ctl.release();
+    looks_quiet(&server);
+}
+
+/// Looks that never end do not starve the space numbers: past the limit the scan runs
+/// beside them.
+#[test]
+fn looks_that_do_not_end_delay_a_space_scan_only_so_long() {
+    use crate::space_report::CACHE_TTL;
+    use std::sync::atomic::Ordering;
+    let sb = Sandbox::new();
+    let held = std::sync::Arc::default();
+    let limit = Some(Duration::from_millis(20));
+    let (server, ctl, _, id, wt) = listed_and_measured(&sb, &held, limit);
+
+    held.store(true, Ordering::SeqCst);
+    server.age_looks(Duration::from_secs(60));
+    ctl.advance(CACHE_TTL);
+    row_for(&server, &id, &wt).unwrap();
+    // The look is still held: only the limit can let this scan in.
+    ctl.wait_started();
+    ctl.release();
+    held.store(false, Ordering::SeqCst);
+    looks_quiet(&server);
+}
+
+/// A scan behind another at the one-scan gate takes its turn late. Its wait for the looks
+/// ends 30 seconds (here 20 ms) after it was queued, not after it got the gate.
+#[test]
+fn a_space_scans_wait_for_looks_runs_from_when_it_was_queued() {
+    use std::sync::atomic::Ordering;
+    let sb = Sandbox::new();
+    let held = std::sync::Arc::default();
+    let limit = Duration::from_millis(20);
+    let (server, _ctl, _, id, wt) = listed_and_measured(&sb, &held, Some(limit));
+
+    held.store(true, Ordering::SeqCst);
+    server.age_looks(Duration::from_secs(60));
+    // The numbers are fresh, so this list queues looks and no scan.
+    row_for(&server, &id, &wt).unwrap();
+    let turn = server.scan_turn();
+    let queued = std::time::Instant::now();
+    super::waits::until("the scan's time is up", || queued.elapsed() > limit);
+    let waited = server.scan_held();
+    turn(&|| false);
+    assert_eq!(server.scan_held(), waited, "the turn started a new wait");
+
+    held.store(false, Ordering::SeqCst);
+    looks_quiet(&server);
+}
+
+/// Build output grows: nothing announces it and no pass scans for it. The next list starts
+/// the expired space scan, and the screen hears of the new numbers.
+#[test]
+fn shown_space_numbers_are_measured_again_when_they_are_asked_for() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     let wt = sb.linked(&main, "wts/build", "build");
     std::fs::write(wt.join("out.bin"), vec![1u8; 4096]).unwrap();
-    // Numbers expire at once, so every pass may rescan.
+    // Numbers expire at once, so every ask may rescan.
     let space: &'static crate::space_report::SpaceReporter = Box::leak(Box::new(
         crate::space_report::SpaceReporter::new(Duration::ZERO, Default::default()),
     ));
-    let server = sb
-        .server()
-        .with_space(space)
-        .with_look_refresh(Duration::from_secs(3600));
+    let server = sb.server().with_space(space);
     server.start_live(manual(), sb.scrubbed_git());
     let id = enroll(&server, &main);
     server.reconcile_now();
@@ -916,19 +1105,27 @@ fn shown_space_numbers_are_measured_again_once_they_expire() {
 
     std::fs::write(wt.join("out.bin"), vec![1u8; 1 << 20]).unwrap();
     server.reconcile_now();
+    row_for(&server, &id, &wt).unwrap();
     next_look_change(&rx, &wid, "space");
 }
 
 #[test]
-fn with_nobody_listening_no_look_is_refreshed() {
+fn with_nobody_listening_a_moved_activity_is_not_looked_at() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     let wt = sb.linked(&main, "wts/alone", "alone");
-    let server = refreshing_server(&sb, Duration::ZERO);
+    let server = live_server(&sb, manual());
     let id = enroll(&server, &main);
     server.reconcile_now();
-    row_for(&server, &id, &wt).unwrap();
+    let wid = row_for(&server, &id, &wt).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let queued = server.looks_queued();
+    server
+        .registry()
+        .set_last_activity(&crate::registry::WorktreeId::new(wid), Some(1_700_000_000))
+        .unwrap();
     server.reconcile_now();
     assert_eq!(
         server.looks_queued(),
