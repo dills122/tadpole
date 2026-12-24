@@ -16,6 +16,8 @@ private final class EditableRepos: ReposSource, @unchecked Sendable {
     private var _removed: Set<String> = []
     private var _fails = false
     private var _hold: Gate?
+    private var _loads = 0
+    var loads: Int { lock.withLock { _loads } }
     /// The next read waits here, and answers what was removed when it was asked.
     var hold: Gate? {
         get { lock.withLock { _hold } }
@@ -31,6 +33,7 @@ private final class EditableRepos: ReposSource, @unchecked Sendable {
     }
 
     func load() async throws -> ReposListResult {
+        lock.withLock { _loads += 1 }
         if fails { throw ClientError.notConnected }
         let gone = removed
         let held = lock.withLock { () -> Gate? in
@@ -237,6 +240,40 @@ final class RemovedRepositoryTests: XCTestCase {
 
         XCTAssertEqual(model.workspace.worktrees?.repoId, first)
         XCTAssertEqual(model.workspace.worktrees?.table.chips, [.notCovered])
+        await model.stop()
+    }
+
+    /// The read on the way can be the first to miss the id: the app has not seen the removal when the link opens.
+    func testAReadThatWouldFirstReportTheRemovalDoesNotCloseANewLink() async {
+        let repos = EditableRepos()
+        let model = makeModel(repos: repos)
+        await model.repos.refresh()
+        let gate = Gate()
+        repos.hold = gate
+        repos.removed = [first]
+        let older = Task { await model.repos.refresh() }
+        await gate.reached()
+
+        repos.removed = []  // enrolled again
+        model.perform(.showWorktrees(repoId: first))
+        gate.open()
+        await older.value
+        for _ in 0..<200 { await Task.yield() }
+
+        XCTAssertEqual(model.workspace.worktrees?.repoId, first)
+        XCTAssertEqual(model.workspace.worktrees?.table.chips, [.notCovered])
+        await model.stop()
+    }
+
+    func testOpeningARepositoryWithNoReadPendingReadsNoList() async {
+        let repos = EditableRepos()
+        let model = makeModel(repos: repos)
+        await model.repos.refresh()
+
+        await model.openRepository(first)
+        for _ in 0..<200 { await Task.yield() }
+
+        XCTAssertEqual(repos.loads, 1)
         await model.stop()
     }
 
