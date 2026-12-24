@@ -140,38 +140,18 @@ final class CleanupSectionMoveTests: XCTestCase {
         let fresh = host(model)
         defer { fresh.close() }
         fresh.settle(0.2)
-        let before = try Self.differingBytes(
-            try XCTUnwrap(page.image(appearance: .aqua)), try XCTUnwrap(fresh.image(appearance: .aqua)))
         Self.layOutAgain(page)
         Self.layOutAgain(fresh)
         let differing = try Self.differingBytes(
             try XCTUnwrap(page.image(appearance: .aqua)), try XCTUnwrap(fresh.image(appearance: .aqua)))
-        if before != 0 { print("DIAG \(step): bytes before layOutAgain=\(before) after=\(differing)") }
-        if differing != 0 { try diagnose(model, page, fresh, step) }
         XCTAssertEqual(differing, 0, "\(step): the rows on screen are not the rows a new page draws", file: file, line: line)
-    }
-
-    /// TEMPORARY, not to be merged: says on the hosted runner what differs, since it does not happen locally.
-    private func diagnose(_ model: CleanupModel, _ page: ScrollCostProbe, _ fresh: ScrollCostProbe, _ step: String) throws {
-        func count() throws -> Int {
-            try Self.differingBytes(
-                try XCTUnwrap(page.image(appearance: .aqua)), try XCTUnwrap(fresh.image(appearance: .aqua)))
-        }
-        func both(_ change: (ScrollCostProbe) -> Void) { change(page); change(fresh) }
-        both { p in
-            let size = p.host.frame.size
-            p.host.setFrameSize(NSSize(width: size.width - 20, height: 600)); p.settle(0.2)
-            p.host.setFrameSize(size); p.settle(0.2)
-        }
-        print("DIAG \(step): after a large resize=\(try count())")
-        model.setShowCurrent(!model.showCurrent); both { $0.settle(0.2) }
-        model.setShowCurrent(!model.showCurrent); both { $0.settle(0.2) }
-        print("DIAG \(step): after hiding and showing current=\(try count())")
     }
 
     private static func differingBytes(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) throws -> Int {
         XCTAssertEqual(a.bytesPerPlane, b.bytesPerPlane)
         let x = try XCTUnwrap(a.bitmapData), y = try XCTUnwrap(b.bitmapData)
+        // The usual answer, without a byte-by-byte pass that is slow in a debug build.
+        if a.bytesPerPlane == b.bytesPerPlane, memcmp(x, y, a.bytesPerPlane) == 0 { return 0 }
         return (0..<min(a.bytesPerPlane, b.bytesPerPlane)).reduce(0) { $0 + (x[$1] == y[$1] ? 0 : 1) }
     }
 
