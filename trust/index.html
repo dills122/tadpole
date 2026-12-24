@@ -79,17 +79,17 @@
 <p>Each check says something different. None of them, on its own, says the software is harmless.</p>
 <div class="table-wrap">
 <table class="stack">
-<caption>Checks for release 0.1.0-alpha.5</caption>
-<thead><tr><th scope="col">Check</th><th scope="col">What it tells you</th><th scope="col">For 0.1.0-alpha.5</th></tr></thead>
+<caption>Checks for release 0.1.0-alpha.6</caption>
+<thead><tr><th scope="col">Check</th><th scope="col">What it tells you</th><th scope="col">For 0.1.0-alpha.6</th></tr></thead>
 <tbody>
-<tr><th scope="row">Apple Developer ID signature and notarization</th><td data-label="What it tells you">Signed by one Apple Developer account and unchanged since; Apple's automated scan found no known malicious content. Notarization is not a review of the code.</td><td data-label="For 0.1.0-alpha.5"><span class="tag">passes</span></td></tr>
-<tr><th scope="row"><code>SHA256SUMS</code></th><td data-label="What it tells you">The file you have is the file that was published. The sums come from the same release, so they catch a damaged or swapped download, not a swapped release.</td><td data-label="For 0.1.0-alpha.5"><span class="tag">passes</span></td></tr>
-<tr><th scope="row">Software bill of materials</th><td data-label="What it tells you">A list of every Rust library inside the programs, with versions and checksums. Not whether they are free of bugs.</td><td data-label="For 0.1.0-alpha.5"><span class="tag">published</span></td></tr>
-<tr><th scope="row">GitHub build attestation</th><td data-label="What it tells you">This exact file was built by this repository's release workflow.</td><td data-label="For 0.1.0-alpha.5"><span class="tag">passes</span></td></tr>
+<tr><th scope="row">Apple Developer ID signature and notarization</th><td data-label="What it tells you">Signed by one Apple Developer account and unchanged since; Apple's automated scan found no known malicious content. Notarization is not a review of the code.</td><td data-label="For 0.1.0-alpha.6"><span class="tag">passes</span></td></tr>
+<tr><th scope="row"><code>SHA256SUMS</code></th><td data-label="What it tells you">The file you have is the file that was published. The sums come from the same release, so they catch a damaged or swapped download, not a swapped release.</td><td data-label="For 0.1.0-alpha.6"><span class="tag">passes</span></td></tr>
+<tr><th scope="row">Software bill of materials</th><td data-label="What it tells you">A list of every Rust library inside the programs, with versions and checksums. Not whether they are free of bugs.</td><td data-label="For 0.1.0-alpha.6"><span class="tag">published</span></td></tr>
+<tr><th scope="row">GitHub build attestation</th><td data-label="What it tells you">This exact file was built by this repository's release workflow.</td><td data-label="For 0.1.0-alpha.6"><span class="tag">passes</span></td></tr>
 </tbody>
 </table>
 </div>
-<p class="small muted">Rerun on one Mac on 19 December 2026 with the files of release 0.1.0-alpha.5. The build attestation was checked with <code>gh attestation verify Tadpole-&lt;version&gt;.dmg --repo dills122/tadpole</code>; the first release, 0.1.0-alpha.1, has none. The bill of materials was checked against its checksum, not compared with the source again.</p>
+<p class="small muted">Rerun on one Mac on 24 December 2026 with the files of release 0.1.0-alpha.6. The build attestation was checked with <code>gh attestation verify Tadpole-&lt;version&gt;.dmg --repo dills122/tadpole</code>; the first release, 0.1.0-alpha.1, has none. The bill of materials was checked against its checksum, not compared with the source again.</p>
 <p>The commands are on the <a href="/download/#steps">download page</a>. The build is not reproducible bit for bit; if you would rather not trust a download, <a href="/download/#source">build it from source</a>.</p>
 
 <h2 id="sends">What it sends</h2>
