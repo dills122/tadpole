@@ -1,5 +1,28 @@
 import AppKit
 import SwiftUI
+import TadpoleClient
+
+/// One line of the window log (#959), so a Dock icon that stayed can be explained afterwards: fixed words and a count,
+/// never a window title, a path or a name.
+enum WindowLogEntry {
+    case counted(open: Int)
+    case closed(wasCounted: Bool, open: Int)
+    case policy(regular: Bool, accepted: Bool)
+
+    var text: String {
+        switch self {
+        case .counted(let open): "counted a window, open \(open)"
+        case .closed(let wasCounted, let open): "closed \(wasCounted ? "a counted" : "an uncounted") window, open \(open)"
+        case .policy(let regular, let accepted):
+            "activation policy \(regular ? "regular" : "accessory") \(accepted ? "accepted" : "refused")"
+        }
+    }
+
+    func write() {
+        let entry = self
+        AppLog.window.notice("Window: \(entry.text, privacy: .public)")
+    }
+}
 
 /// The three things the app does to its own activation. The real one talks to `NSApplication`;
 /// tests use a fake, because a test must never change the Dock icon of the machine it runs on.
@@ -15,9 +38,14 @@ public protocol ActivationControlling: AnyObject {
 @MainActor
 public final class NSAppActivation: ActivationControlling {
     public init() {}
-    public func setRegular() { NSApplication.shared.setActivationPolicy(.regular) }
-    public func setAccessory() { NSApplication.shared.setActivationPolicy(.accessory) }
+    public func setRegular() { apply(.regular) }
+    public func setAccessory() { apply(.accessory) }
     public func activate() { NSApplication.shared.activate() }
+
+    private func apply(_ policy: NSApplication.ActivationPolicy) {
+        let accepted = NSApplication.shared.setActivationPolicy(policy)
+        WindowLogEntry.policy(regular: policy == .regular, accepted: accepted).write()
+    }
 }
 
 /// The main window's life as seen by the menu bar app (docs/design/app-ui.md 4.11, owner
@@ -81,6 +109,7 @@ public final class WindowLifecycle {
         if !requested && now() - startedAt < launchGrace { return false }
         shownByPresent = false
         if open.insert(ObjectIdentifier(window)).inserted {
+            WindowLogEntry.counted(open: open.count).write()
             activation.setRegular()
             report(visible: true)
         }
@@ -91,6 +120,7 @@ public final class WindowLifecycle {
     /// keeps running with only its menu bar icon.
     public func windowClosed(_ window: NSWindow) {
         let wasCounted = open.remove(ObjectIdentifier(window)) != nil
+        WindowLogEntry.closed(wasCounted: wasCounted, open: open.count).write()
         guard wasCounted || shownByPresent else { return }
         shownByPresent = false
         if open.isEmpty {

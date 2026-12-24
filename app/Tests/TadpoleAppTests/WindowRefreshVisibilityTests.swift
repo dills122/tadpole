@@ -103,7 +103,10 @@ final class WindowRefreshVisibilityTests: XCTestCase {
 /// did not become key (activation refused) only through its occlusion state.
 private final class ProbeWindow: NSWindow {
     var shown = false
-    override var occlusionState: NSWindow.OcclusionState { shown ? .visible : [] }
+    /// What the window server last said, which can lag behind `isVisible`; nil follows `shown`.
+    var occlusionLag: Bool?
+    override var isVisible: Bool { shown }
+    override var occlusionState: NSWindow.OcclusionState { (occlusionLag ?? shown) ? .visible : [] }
 }
 
 /// Reopening the main window (FIX-WINDOW-REOPEN, a regression of #685): Finder, Spotlight, the Dock or `open -a` on a
@@ -233,6 +236,27 @@ final class WindowReopenTests: XCTestCase {
         XCTAssertEqual(lifecycle.openWindowCount, 1)
         Self.personCloses(window)
         XCTAssertEqual(fake.events.last, "accessory", "and its close takes the Dock icon away")
+    }
+
+    /// #959: an occlusion change can reach the app after the close, still saying "visible". Counting the closed window
+    /// again would bring the Dock icon back with no close left to take it away.
+    func testALateOcclusionChangeAfterTheCloseDoesNotBringTheDockIconBack() async {
+        let fake = FakeActivation()
+        let lifecycle = WindowLifecycle(activation: fake, now: Self.launchMoment)
+        let window = offscreenWindow(ProbeWindow.self) as! ProbeWindow
+        await lifecycle.present(delay: .zero) {
+            window.shown = true
+            Self.host(lifecycle, in: window)
+        }
+        XCTAssertEqual(lifecycle.openWindowCount, 1)
+
+        Self.personCloses(window)
+        window.shown = false
+        window.occlusionLag = true
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+
+        XCTAssertEqual(lifecycle.openWindowCount, 0, "a window that is off the screen is not open")
+        XCTAssertEqual(fake.events.last, "accessory")
     }
 
     func testOpenTadpoleThenCloseAndReopenTwoWindowsAndHidingTheApp() async throws {

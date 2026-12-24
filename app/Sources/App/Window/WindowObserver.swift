@@ -51,12 +51,15 @@ struct WindowObserver: NSViewRepresentable {
                 MainActor.assumeIsolated { if let window { _ = lifecycle.windowAppeared(window) } }
             })
             // A window put back on screen without becoming key (activation refused) is seen only through its occlusion
-            // state. [unverified on a real Mac]
+            // state. [unverified on a real Mac] `isVisible` is asked too: the occlusion state can still say visible for a
+            // window that has just closed, and counting it again would keep the Dock icon with no close to end it (#959).
             observers.append(center.addObserver(
                 forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
             ) { [weak window] _ in
                 MainActor.assumeIsolated {
-                    if let window, window.occlusionState.contains(.visible) { _ = lifecycle.windowAppeared(window) }
+                    if let window, window.isVisible, window.occlusionState.contains(.visible) {
+                        _ = lifecycle.windowAppeared(window)
+                    }
                 }
             })
         }

@@ -21,6 +21,12 @@ final class WindowLifecycleTests: XCTestCase {
         return (WindowLifecycle(activation: fake, launchGrace: grace, now: now), fake)
     }
 
+    func testTheWindowLogSaysWhatHappenedInFixedWords() {
+        XCTAssertEqual(WindowLogEntry.counted(open: 1).text, "counted a window, open 1")
+        XCTAssertEqual(WindowLogEntry.closed(wasCounted: false, open: 0).text, "closed an uncounted window, open 0")
+        XCTAssertEqual(WindowLogEntry.policy(regular: false, accepted: false).text, "activation policy accessory refused")
+    }
+
     func testPresentingSwitchesToRegularThenOpensThenActivates() async {
         let (lifecycle, fake) = make()
         await lifecycle.present(delay: .zero) { fake.record("open") }
