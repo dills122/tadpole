@@ -191,18 +191,24 @@ public struct RemoveWorktreeView: View {
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     // Wraps in full: two long paths that differ only in the middle must not be cut there (swift audit A11).
                     Text(review.path).font(UIType.font(.path)).uiWrapping().uiReportFrame("remove.path")
-                    UIToneLabel(model.choice.files, symbol: "trash", tone: .critical).uiWrapping()
+                    // A blocked review deletes nothing, so it does not say the folder is deleted.
+                    if review.canConfirm {
+                        UIToneLabel(model.choice.files, symbol: "trash", tone: .critical).uiWrapping()
+                    }
                 }
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     if review.atRisk.isEmpty {
                         Text(RemoveWorktreeSheet.nothingAtRisk).font(UIType.font(.callout)).uiWrapping()
                     } else {
-                        Text("You would lose:").font(UIType.font(.callout).weight(.semibold))
+                        Text(review.canConfirm ? "You would lose:" : "In this worktree:").font(UIType.font(.callout).weight(.semibold))
                         ForEach(review.atRisk, id: \.self) { Text("• \($0)").font(UIType.font(.callout)).uiWrapping() }
                     }
                     ForEach(review.nested, id: \.self) { Text("Contains another repository: \($0)").font(UIType.font(.callout)).uiWrapping() }
                     if let reclaim = review.reclaimText { Text(reclaim).uiExplanation() }
                     ForEach(review.blockers, id: \.self) { UIToneLabel($0, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping() }
+                    if let kept = review.keptNote {
+                        Label(kept, systemImage: "info.circle").font(UIType.font(.callout)).uiWrapping()
+                    }
                     if let note = review.processNote {
                         Label(note, systemImage: "info.circle").font(UIType.font(.callout)).uiWrapping()
                     }
@@ -212,9 +218,8 @@ public struct RemoveWorktreeView: View {
                 LoadingRow("Removing…")
             case .finished(let outcome):
                 OutcomeBlock(outcome: outcome)
-                if canEscalate {
-                    Text("Git refused or the removal failed. Force removal is a separate step that skips Git's safety check.")
-                        .uiExplanation()
+                if canEscalate, let note = model.forceNote {
+                    Text(note).uiExplanation()
                 }
             }
         }

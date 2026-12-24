@@ -145,12 +145,15 @@ public struct DaemonRepoActions: RepoActionsPerformer {
 public enum RepoActionWording {
     /// Why a removal did not happen, in one plain sentence. One copy, shared by remove,
     /// force remove and cleanup so the three screens never say different things.
+    /// The service's reason codes are broad (`protected` also covers local files and unmerged
+    /// work, `busy` a recent change, `unavailable` a check that could not finish), so each
+    /// sentence claims no more than every case behind its code.
     public static func removalReason(_ r: RemovalReason?) -> String {
         switch r {
-        case .protected?: return "It is the main checkout or is locked."
-        case .busy?: return "A program is using it."
+        case .protected?: return "It is protected or needs review."
+        case .busy?: return "It is in use or changed recently."
         case .changed?: return "It changed since it was reviewed. Review it again."
-        case .unavailable?: return "It could not be reached."
+        case .unavailable?: return "Tadpole could not finish checking it."
         case .gitRefused?: return "Git refused to remove it."
         case .error?, nil: return "Something went wrong."
         }

@@ -246,6 +246,14 @@ final class RemovalTruthfulWordsTests: XCTestCase {
         XCTAssertEqual(RemovalReview.make(try reply().preview).atRisk, [])
     }
 
+    func testAPreviewWithLocalFilesSaysRemoveWorktreeKeepsIt() throws {
+        XCTAssertEqual(
+            RemovalReview.make(try reply(untracked: 1).preview).keptNote,
+            "Remove Worktree keeps a worktree with uncommitted or untracked files.")
+        XCTAssertNil(RemovalReview.make(try reply(ignored: 3).preview).keptNote)
+        XCTAssertNil(RemovalReview.make(try reply(untracked: 1, blockers: ["busy"]).preview).keptNote)
+    }
+
     func testAPermanentBlockerIsNotJoinedByAnUnreachableClaim() throws {
         for (blocker, sentence) in [
             ("locked", "This worktree is locked in Git. It cannot be removed."),
