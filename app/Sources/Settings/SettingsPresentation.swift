@@ -96,6 +96,10 @@ public struct SettingsPresentation: Equatable, Sendable {
     public var attentionCount: Int { attention.count }
     public var isServiceDown: Bool { attention.contains { $0.source == .serviceDown } }
 
+    /// How much is known about which repositories are paused (#976). "None" is said only when the service answered.
+    public enum PausedKnowledge: Equatable, Sendable { case loading, notKnown, known }
+    public let pausedKnowledge: PausedKnowledge
+
     public struct PausedRow: Equatable, Sendable, Identifiable {
         public let id: String
         public let name: String
@@ -131,7 +135,7 @@ public struct SettingsPresentation: Equatable, Sendable {
     public static let empty = SettingsPresentation(
         inactivityDays: nil, inactivityText: "", overridesLine: nil, lowSpaceMode: .warn, lowSpaceText: "", volumes: [],
         pausedRepos: [], pausedRows: [], startup: .make(.unavailable("")), pausedText: "", shimText: "", shimSummary: "",
-        shimNeedsLook: false, attention: [])
+        shimNeedsLook: false, attention: [], pausedKnowledge: .loading)
 
     public static let bytesPerGB = 1_000_000_000
 
@@ -151,9 +155,11 @@ public struct SettingsPresentation: Equatable, Sendable {
     }
 
     public static func make(
-        app: AppSettings?, overrides: [RepoOverride], status: StatusResult?, repos: [Repo], shim: ShimState,
+        app: AppSettings?, overrides: [RepoOverride], status: StatusResult?, repos listed: [Repo]?, shim: ShimState,
         serviceDown: Bool, login: LoginItemState = .unavailable("Start at login is not available here.")
     ) -> SettingsPresentation {
+        // Nil: no read of the list has succeeded.
+        let repos = listed ?? []
         let days = app?.inactivityDays
         let mode = app?.lowSpace.mode ?? .warn
         let minimums = Dictionary(
@@ -192,13 +198,16 @@ public struct SettingsPresentation: Equatable, Sendable {
             pausedRepos: paused,
             pausedRows: pausedRepos.map { PausedRow(id: $0.id, name: $0.displayName) },
             startup: .make(login),
-            pausedText: paused.isEmpty
-                ? "No repository is paused."
-                : "Paused: new worktrees in \(paused.joined(separator: ", ")) use plain Git. Resume them from the repository list.",
+            pausedText: listed == nil
+                ? "Which repositories are paused is not known until the Tadpole service answers."
+                : paused.isEmpty
+                    ? "No repository is paused."
+                    : "Paused: new worktrees in \(paused.joined(separator: ", ")) use plain Git. Resume them from the repository list.",
             shimText: shimText(shim),
             shimSummary: shimSummary(shim),
             shimNeedsLook: shimNeedsLook(shim),
-            attention: attentionLines(status: status, repos: repos, shim: shim, serviceDown: serviceDown))
+            attention: attentionLines(status: status, repos: repos, shim: shim, serviceDown: serviceDown),
+            pausedKnowledge: listed == nil ? .notKnown : .known)
     }
 
     /// The days the service accepts for "idle after" (`MAX_INACTIVITY_DAYS` in `crates/core/src/classify/activity.rs`).
