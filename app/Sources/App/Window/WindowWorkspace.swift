@@ -100,6 +100,9 @@ public final class WindowWorkspace {
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
     @ObservationIgnored private var cleanupSnapshots: [String: CandidatesResult] = [:]
+    /// The finished scans of the last Space screen, so a trip to another screen does not lose them (issue #974). One
+    /// repository's at most, and none once another is opened. Refresh keeps them: the next list drops what is gone.
+    @ObservationIgnored private var keptScans: (repoId: String, scans: [String: KeptScan])?
     /// The repositories of the last list the service answered, and those that were in one and are in none since.
     @ObservationIgnored private var listedRepoIds: Set<String> = []
     private var removedRepoIds: Set<String> = []
@@ -194,6 +197,9 @@ public final class WindowWorkspace {
                     fromLastTimeNotice: fromLastTimeNotice)
                 // `updateObservation` below subscribes and reads it, if the window is on screen.
                 if let last = spaceSnapshots[repoId] { model.seed(last) }
+                // Not on view until `updateObservation` says so: nothing is read from disk before that.
+                model.isOnScreen = false
+                if let keptScans, keptScans.repoId == repoId { model.restore(keptScans.scans) }
                 space = model
             }
         case .cleanup:
@@ -262,6 +268,7 @@ public final class WindowWorkspace {
         recheck(repoId)
         worktrees?.dispose()
         closeRepoScreens()
+        if keptScans?.repoId != repoId { keptScans = nil }
         let detail = WorktreesModel(repoId: repoId, source: worktreesSource)
         detail.pause()
         detail.setConnected(hasLiveConnection)
@@ -314,6 +321,7 @@ public final class WindowWorkspace {
     /// (audit item J, #722). A model kept behind another section reads when its own section is shown, not before: a
     /// read there can start a walk and a space scan for a screen nobody sees. Subscribes before the first fetch.
     private func updateObservation() {
+        space?.isOnScreen = isVisible && section == .space
         for key in SectionHostKey.allCases {
             let wanted = isVisible && key.observes(whileOn: section) ? host(key) : nil
             if observing[key] === wanted { continue }
@@ -380,10 +388,7 @@ public final class WindowWorkspace {
         listedRepoIds = ids
         let removed = removedRepoIds.union(gone).subtracting(ids)
         if removed != removedRepoIds { removedRepoIds = removed }
-        for id in gone {
-            spaceSnapshots[id] = nil
-            cleanupSnapshots[id] = nil
-        }
+        for id in gone { forget(id) }
         guard isVisible, closeRemovedRepository() else { return }
         updateObservation()
         didChangeScreens()
@@ -401,6 +406,15 @@ public final class WindowWorkspace {
         readRepositoryList(!seenRemoved)
     }
 
+    /// Drops what is held for a removed repository, behind a hidden window too: its id can be listed again before the
+    /// window is shown.
+    private func forget(_ repoId: String) {
+        spaceSnapshots[repoId] = nil
+        cleanupSnapshots[repoId] = nil
+        if keptScans?.repoId == repoId { keptScans = nil }
+        if let space, space.repoId == repoId { space.forgetScans() }
+    }
+
     /// Drops every screen of a removed repository. It waits while a cleanup removal or its result holds the window:
     /// the outcome of a confirmed removal stays reachable.
     @discardableResult
@@ -412,6 +426,7 @@ public final class WindowWorkspace {
         // `closeRepoScreens` keeps the lists for the next open; there is none for a removed repository.
         spaceSnapshots[repoId] = nil
         cleanupSnapshots[repoId] = nil
+        keptScans = nil
         return true
     }
 
@@ -429,12 +444,14 @@ public final class WindowWorkspace {
         space = nil
         cleanup = nil
         settings = nil
+        keptScans = nil
         dropSnapshots()
     }
 
     private func closeRepoScreens() {
         // Only the last repository is kept, so private paths are not held for every repository visited.
         if let space {
+            keptScans = (space.repoId, space.finishedScans)
             if let list = space.worktreesSnapshot { spaceSnapshots = [space.repoId: list] } else { spaceSnapshots[space.repoId] = nil }
         }
         // Keep only a list the service has just answered; anything else (from the cache, a failed refresh, before a

@@ -200,6 +200,7 @@ final class StopScanTests: XCTestCase {
         await m.refresh()
         let all = Task { await m.scanAll() }
         await waitUntilScanning(m)
+        while await log.paths.isEmpty { await Task.yield() }  // Stop before the walk starts would start none
         m.stopScans()
         await all.value
         let count = await log.paths.count

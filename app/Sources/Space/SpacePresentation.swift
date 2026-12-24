@@ -96,7 +96,10 @@ public struct SpacePresentation: Equatable, Sendable {
         measuring: Bool = false
     ) -> SpacePresentation {
         // Largest private bytes first, unmeasured last; the stable sort keeps the service's order on ties.
-        let sorted = worktrees.map { section($0, scans[$0.id] ?? .notScanned, count: worktrees.count, settings, measuring) }
+        let detached = detachedTitles(worktrees)
+        let sorted = worktrees.map {
+            section($0, title: $0.branch ?? detached[$0.id] ?? "", scans[$0.id] ?? .notScanned, count: worktrees.count, settings, measuring)
+        }
             .enumerated().sorted { a, b in
                 a.element.privateBytes != b.element.privateBytes
                     ? a.element.privateBytes > b.element.privateBytes : a.offset < b.offset
@@ -109,8 +112,36 @@ public struct SpacePresentation: Equatable, Sendable {
 
     // MARK: Section
 
+    /// The titles of the worktrees with no branch, by id. The commit alone cannot tell two of them apart (issue #973),
+    /// so each also says its folder, with as many parents as it takes to be unlike every other one at the same commit.
+    private static func detachedTitles(_ worktrees: [Worktree]) -> [String: String] {
+        let detached = worktrees.filter { $0.branch == nil }.map {
+            (id: $0.id, commit: String($0.head.prefix(7)), parts: $0.path.split(separator: "/"))
+        }
+        func ending(_ commit: String, _ parts: [Substring], _ count: Int) -> String {
+            "\(commit)/\(parts.suffix(count).joined(separator: "/"))"
+        }
+        // How many at each commit end in the same folders. One pass: the list is worded again at every scan step.
+        var endings: [String: Int] = [:]
+        for d in detached {
+            for count in stride(from: 1, through: d.parts.count, by: 1) {
+                endings[ending(d.commit, d.parts, count), default: 0] += 1
+            }
+        }
+        var titles: [String: String] = [:]
+        for d in detached {
+            func shared(_ count: Int) -> Bool { endings[ending(d.commit, d.parts, count), default: 0] > 1 }
+            var count = 1
+            while count < d.parts.count, shared(count) { count += 1 }
+            // Still shared means this whole path ends another one: it is shown from the root.
+            let folder = (shared(count) ? "/" : "") + d.parts.suffix(count).joined(separator: "/")
+            titles[d.id] = "detached at \(d.commit) · \(folder)"
+        }
+        return titles
+    }
+
     private static func section(
-        _ w: Worktree, _ state: ScanState, count: Int, _ settings: BuildAdviceSettings, _ measuringNow: Bool
+        _ w: Worktree, title: String, _ state: ScanState, count: Int, _ settings: BuildAdviceSettings, _ measuringNow: Bool
     ) -> Section {
         let scan: IgnoredScan? = { if case .done(let s) = state { return s } else { return nil } }()
         let usable = scan?.unavailableReason == nil ? scan : nil
@@ -120,7 +151,7 @@ public struct SpacePresentation: Equatable, Sendable {
         let measuring = !measured && measuringNow && sp.unmeasurable.files == 0
         return Section(
             id: w.id,
-            title: w.branch ?? "detached at \(w.head.prefix(7))",
+            title: title,
             path: w.path,
             physicalText: measuring ? "Incremental physical: \(PlainWords.measuringWords.lowercased())" : physical(w.space),
             scanText: blocked ?? scanText(state),

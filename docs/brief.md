@@ -957,3 +957,12 @@ This replaces the five-minute timer refresh of [#929](https://github.com/dills12
 The three-round simulated run of the merged change ([#961](https://github.com/dills122/tadpole/pull/961)) found less CPU over the whole run and none for looks or space scans while nothing was on screen, but more on reopen and on a timed read: median CPU-seconds went from 6.7 to 12.4 and from 1.4 to 11.5, and the timed read's 5 s peak from 28% to 132% of one core. The owner **accepted that measured foreground trade-off for alpha.6**, relayed by the coordinating orchestrator ([S141](sources.md)). It does not set a standing performance rule. Research on progressive loading is for after alpha.6.
 
 The S140 "Status on 2026-12-23" line above is superseded: the app and service changes merged on 2026-12-24.
+
+## 2026-12-24 Owner decision: a limited disk read to keep Space scans [S142]
+
+Space keeps a finished scan while the person moves around one repository ([#974](https://github.com/dills122/tadpole/issues/974)). The service gives a checkout made again at the same path the same ids, and its events can be merged or lost, so the app has to ask the disk whether it is still the same checkout. The owner **approved a limited read-only exception** for this, beside the scan exception of [S124](sources.md), relayed by the coordinating orchestrator ([S142](sources.md)):
+
+- **What is read:** `lstat` of the checkout folder and of its `.git`, off the main actor.
+- **When:** only for Space scans the person asked for: at the start and end of a scan, and to check a retained result when Space is shown again or its list is refreshed while it is on screen.
+- **What is kept:** the inode number and birth time, in memory only.
+- **Not allowed:** reading contents, walking folders, logging, saving or sending these values, and any hidden read. A further new read needs its own decision.
