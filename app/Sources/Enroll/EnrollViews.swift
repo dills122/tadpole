@@ -123,6 +123,12 @@ public enum RemoveWorktreeSheet {
     /// The review's line when nothing is at risk. "Service", as in the force sheet and the rest of the app.
     public static let nothingAtRisk = "The service found no uncommitted files or unique commits."
 
+    /// What removal does to the folder, or nil for a blocked review: it deletes nothing, so it does not
+    /// describe deletion (#967).
+    public static func filesLine(_ review: RemovalReview) -> String? {
+        review.canConfirm ? RemovalGuide.choice(.removeWorktree).files : nil
+    }
+
     public static func spec(phase: RemoveWorktreeModel.Phase, canEscalate: Bool = false, worktreePath: String? = nil) -> SheetSpec {
         switch phase {
         case .closed:
@@ -191,9 +197,8 @@ public struct RemoveWorktreeView: View {
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     // Wraps in full: two long paths that differ only in the middle must not be cut there (swift audit A11).
                     Text(review.path).font(UIType.font(.path)).uiWrapping().uiReportFrame("remove.path")
-                    // A blocked review deletes nothing, so it does not say the folder is deleted.
-                    if review.canConfirm {
-                        UIToneLabel(model.choice.files, symbol: "trash", tone: .critical).uiWrapping()
+                    if let files = RemoveWorktreeSheet.filesLine(review) {
+                        UIToneLabel(files, symbol: "trash", tone: .critical).uiWrapping()
                     }
                 }
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {

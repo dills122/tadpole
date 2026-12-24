@@ -262,7 +262,14 @@ final class RemovalTruthfulWordsTests: XCTestCase {
             let review = RemovalReview.make(try reply(blockers: [blocker, "unavailable"]).preview)
             XCTAssertEqual(review.blockers, [sentence])
             XCTAssertFalse(review.canConfirm)
+            XCTAssertNil(RemoveWorktreeSheet.filesLine(review), "\(blocker): a blocked review describes no deletion")
         }
+    }
+
+    func testAnAllowedReviewStillSaysTheFolderIsDeleted() throws {
+        XCTAssertEqual(
+            RemoveWorktreeSheet.filesLine(RemovalReview.make(try reply().preview)),
+            RemovalGuide.choice(.removeWorktree).files)
     }
 
     func testAnUnfinishedCheckIsNotCalledUnreachableAndARecentChangeIsNotCalledAProgram() throws {

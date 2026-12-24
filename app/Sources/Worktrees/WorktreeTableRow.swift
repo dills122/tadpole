@@ -117,9 +117,11 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     public var isProtected: Bool { !protections.isEmpty }
     public var isMainCheckout: Bool { kind == .main }
 
-    /// Why Remove is unavailable from here, or nil. Missing and offline folders cannot be removed
-    /// (docs/design/app-ui.md 4.6.3); everything else goes to the review sheet, which decides.
+    /// Why Remove is unavailable from here, or nil. The main checkout is never removable, and missing
+    /// and offline folders cannot be removed (docs/design/app-ui.md 4.6.3); everything else goes to the
+    /// review sheet, which decides.
     public var removeBlockedReason: String? {
+        if isMainCheckout { return "This is the main checkout. It cannot be removed." }
         switch presence {
         case .missing: return "The folder is missing, so there is nothing to remove here."
         case .volumeOffline: return "The disk is offline. Reconnect it to remove this worktree."
