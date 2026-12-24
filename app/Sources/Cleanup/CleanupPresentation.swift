@@ -259,7 +259,11 @@ public struct CleanupPresentation: Equatable, Sendable {
         if r.contains(.recentlyActive) { out.append("Used recently") }
         if r.contains(.integrationUnconfirmed) { out.append("Merge not confirmed against \(target(w))") }
         if r.contains(.integrationUnknown) { out.append("Can't tell if it is merged") }
-        if r.contains(.activityUnknown) { out.append("Can't tell when it was last used") }
+        // `activity_unknown` also means the service has a last-used time but could not answer whether the worktree is
+        // in use now. Never call the time unknown beside a column that shows it (issue #970).
+        if r.contains(.activityUnknown) {
+            out.append(PlainWords.lastActive(w.activity).text == "Unknown" ? "Can't tell when it was last used" : "Can't tell if it is in use")
+        }
         if r.contains(.unavailable) { out.append("A check could not finish") }
         if r.contains(.newBranchAtOldCommit) { out.append("New branch with no work of its own yet") }
         guard !out.isEmpty else { return "Not ready to remove" }
