@@ -2774,3 +2774,100 @@ fn a_changed_policy_announces_the_rows_it_affects_and_walks_nothing() {
     server.looker().refresh_shown(&server.registry);
     assert_eq!(server.looks_queued(), queued);
 }
+
+/// A call that read the settings or the rows before a change can reach a row after a newer
+/// call has queued it. It must not replace or discard that newer check, nor be told "ready"
+/// by what no longer applies (review of #987).
+#[test]
+fn an_older_call_resuming_never_replaces_a_newer_check() {
+    use crate::server::removal::Look;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    use std::time::Instant;
+    for change in ["period", "activity"] {
+        let sb = Sandbox::new();
+        let main = sb.repo("proj");
+        let one = sb.merged(&main, "wts/one", "one");
+        let two = sb.merged(&main, "wts/two", "two");
+        {
+            let first = sb.server();
+            enroll(&first, &main);
+        }
+        // Holds the first background look: the other linked worktree stays queued.
+        let armed = Arc::new(AtomicBool::new(true));
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let started_tx = Mutex::new(started_tx);
+        let release_rx = Mutex::new(release_rx);
+        let server = sb.server_with_idle(Arc::new(move |_, _, _| {
+            let look = std::thread::current().name() == Some("tadpole-look");
+            if look && armed.swap(false, SeqCst) {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+            Idle::Yes
+        }));
+        // What the older call read before the change.
+        let (repo, settings, rows) = {
+            let reg = server.registry();
+            let repo = reg.repos().unwrap().remove(0);
+            let settings = Server::removal_settings(&reg, &repo).unwrap();
+            let mut rows = reg.worktrees(&repo.id).unwrap();
+            rows.retain(|w| !w.admin_id.is_empty());
+            (repo, settings, rows)
+        };
+        let older = |how: Look| {
+            for w in &rows {
+                let mut value = json!({"kind": "linked", "merge": {"target": null}});
+                server.classify_into(&repo, w, &settings, &mut value, repos::now_secs(), how);
+                if matches!(how, Look::Cached { .. }) {
+                    assert_ne!(
+                        value["cleanup"]["group"], "ready_to_remove",
+                        "{change}: {value}"
+                    );
+                }
+            }
+        };
+        if change == "period" {
+            set_days(&server, 60);
+        } else {
+            let mut reg = server.registry();
+            for w in &rows {
+                reg.set_last_activity(&w.id, Some(repos::now_secs() - DAY))
+                    .unwrap();
+            }
+        }
+
+        // A newer call: one row's check is under way, the other's is queued.
+        server.prewarm_looks();
+        started_rx.recv().unwrap();
+        let queued = server.looks_queued();
+        older(Look::Cached {
+            wait_until: Instant::now(),
+        });
+        assert_eq!(server.looks_queued(), queued, "{change}: queued over");
+        release_tx.send(()).unwrap();
+        server.wait_for_looks_finished(queued as u64);
+
+        // The newer checks were kept: only the main checkout is still to be looked at.
+        let newer_stands = || {
+            for path in [&one, &two] {
+                let row = listed(&server, path);
+                assert!(
+                    row["cleanup"]["reasons"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("recently_active")),
+                    "{change}: {row}"
+                );
+            }
+            assert_eq!(server.looks_queued(), queued + 1, "{change}: walked again");
+        };
+        newer_stands();
+        // An older preview of the period that ends now is not kept over them either.
+        if change == "period" {
+            older(Look::Fresh);
+            newer_stands();
+        }
+    }
+}
