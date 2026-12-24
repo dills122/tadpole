@@ -128,3 +128,98 @@ private final class TwoLists: WorktreesSource, @unchecked Sendable {
     func moveOn() { lock.withLock { moved = true } }
     func load(repoId: String) async throws -> [Worktree] { lock.withLock { moved ? second : first } }
 }
+
+/// Issue #974: the service reuses ids and paths, and its events are hints that can be merged or lost, so only the disk
+/// says whether a scan still describes the checkout at its path. Disposable folders with made-up names.
+@MainActor
+final class SpaceReplacedCheckoutTests: XCTestCase {
+    private var root = URL(fileURLWithPath: "/")
+    private var checkout: URL { root.appendingPathComponent("alpha") }
+    private let result = IgnoredScan(directories: [], looseFiles: nil, packageManagers: [])
+
+    override func setUp() async throws {
+        let made = FileManager.default.temporaryDirectory.appendingPathComponent("tp-974-\(UUID().uuidString)")
+        root = made
+        addTeardownBlock { try FileManager.default.removeItem(at: made) }
+        try makeCheckout()
+    }
+
+    private func makeCheckout() throws {
+        try FileManager.default.createDirectory(at: checkout.appendingPathComponent(".git"), withIntermediateDirectories: true)
+    }
+
+    private func replaceFolder() throws {
+        try FileManager.default.removeItem(at: checkout)
+        try makeCheckout()
+    }
+
+    private func model(gate: Gate? = nil) async throws -> SpaceModel {
+        let model = SpaceModel(
+            repoId: "r", source: FakeSource(list: try trees([(checkout.path, head, "a")])),
+            scanner: FakeScanner(log: ScanLog(), result: result, gate: gate))
+        await model.refresh()
+        return model
+    }
+
+    private func isScanned(_ model: SpaceModel) -> Bool { model.presentation.sections.first?.logicalTotalText != nil }
+
+    func testAnUnchangedCheckoutKeepsItsScan() async throws {
+        let first = try await model()
+        await first.scan(worktreeId: "wt_0")
+        await first.refresh()
+        XCTAssertTrue(isScanned(first))
+
+        let second = try await model()
+        second.restore(first.finishedScans)
+        XCTAssertTrue(isScanned(second))
+    }
+
+    func testACheckoutMadeAgainAtTheSamePathLosesItsScan() async throws {
+        let model = try await model()
+        await model.scan(worktreeId: "wt_0")
+
+        try replaceFolder()
+        await model.refresh()
+
+        XCTAssertFalse(isScanned(model))
+        XCTAssertTrue(model.finishedScans.isEmpty)
+    }
+
+    func testAnotherRepositoryInTheSameFolderLosesTheScan() async throws {
+        let model = try await model()
+        await model.scan(worktreeId: "wt_0")
+
+        try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git"))
+        try makeCheckout()
+        await model.refresh()
+
+        XCTAssertFalse(isScanned(model))
+    }
+
+    func testAResultFromBeforeTheReplacementIsNeverRestored() async throws {
+        let first = try await model()
+        await first.scan(worktreeId: "wt_0")
+        let kept = first.finishedScans
+
+        try replaceFolder()
+        let second = try await model()
+        second.restore(kept)
+
+        XCTAssertFalse(isScanned(second))
+    }
+
+    func testAWalkThatSpansTheReplacementShowsNothing() async throws {
+        let gate = Gate()
+        let model = try await model(gate: gate)
+        let walk = Task { await model.scan(worktreeId: "wt_0") }
+        await gate.reached()
+
+        try replaceFolder()
+        gate.open()
+        await walk.value
+
+        XCTAssertFalse(isScanned(model))
+        XCTAssertTrue(model.finishedScans.isEmpty)
+        XCTAssertFalse(model.presentation.canStop, "nothing is left scanning")
+    }
+}
