@@ -389,6 +389,8 @@ public final class WindowWorkspace {
             cleanupSnapshots[id] = nil
         }
         if let repoId = keptScans?.repoId, gone.contains(repoId) { keptScans = nil }
+        // A hidden window keeps its Space model, and the id can be listed again before it is shown.
+        if let space, gone.contains(space.repoId) { space.forgetScans() }
         guard isVisible, closeRemovedRepository() else { return }
         updateObservation()
         didChangeScreens()

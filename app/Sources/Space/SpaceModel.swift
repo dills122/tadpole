@@ -33,7 +33,7 @@ public final class SpaceModel: SectionHost {
     @ObservationIgnored private let scanner: IgnoredScanner
     private var worktrees: [Worktree] { feed.state.value ?? [] }
     @ObservationIgnored private var scans: [String: ScanState] = [:]
-    /// The folder each scan walked. A worktree that moved or went takes its scan with it.
+    /// The folder each scan walked. A worktree that moved, went or is not there any more takes its scan with it.
     @ObservationIgnored private var scannedPaths: [String: String] = [:]
     /// The scans that are running now, with what each worktree showed before, so Stop can put it back.
     @ObservationIgnored private var running: [String: RunningScan] = [:]
@@ -105,8 +105,9 @@ public final class SpaceModel: SectionHost {
             let loaded = try await source.load(repoId: repoId)
             guard feed.accepts(ticket) else { return }
             feed.succeeded(loaded, at: refreshDate())
-            // A worktree that is gone or elsewhere takes its scan with it, and a walk of the old folder ends.
-            let paths = Dictionary(loaded.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
+            // A worktree that is gone, elsewhere or not present takes its scan with it, and a walk of the old folder ends.
+            let paths = Dictionary(
+                loaded.filter { $0.presence == .present }.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
             for (id, path) in scannedPaths where paths[id] != path {
                 running.removeValue(forKey: id)?.task.cancel()
                 scans[id] = nil
@@ -196,6 +197,15 @@ public final class SpaceModel: SectionHost {
             scans[id] = .done(scan.result)
             scannedPaths[id] = scan.path
         }
+        rebuild()
+    }
+
+    /// Ends every walk and drops every result: the repository was removed, so nothing walked before says anything
+    /// about one enrolled later under the same id.
+    public func forgetScans() {
+        stopScans()
+        scans = [:]
+        scannedPaths = [:]
         rebuild()
     }
 
