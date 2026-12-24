@@ -3788,6 +3788,60 @@ fn a_dirty_aged_source_never_leaks_its_bytes_into_the_new_worktree() {
     }
 }
 
+/// #639: verification runs beside the cloning. Source files that fail it, mixed
+/// among many that pass, still come from Git.
+#[test]
+fn source_files_that_fail_staged_verification_are_written_by_git() {
+    for mode in MODES {
+        let fx = fx_many("staged-verify", 200);
+        let (dirty, linked, tagged) = (
+            "data/d01/f00001.txt",
+            "data/d02/f00002.txt",
+            "data/d03/f00003.txt",
+        );
+        // Same size, other bytes: only reading the clone can tell.
+        let mut bytes = fs::read(fx.main.join(dirty)).unwrap();
+        bytes[0] ^= 0xFF;
+        fs::write(fx.main.join(dirty), &bytes).unwrap();
+        // A symlink to the right bytes.
+        let outside = fx.root.join("outside");
+        fs::rename(fx.main.join(linked), &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, fx.main.join(linked)).unwrap();
+        // The right bytes with an extended attribute the clone would carry.
+        let set = Command::new("/usr/bin/xattr")
+            .args(["-w", "com.example.probe", "synthetic"])
+            .arg(fx.main.join(tagged))
+            .status()
+            .unwrap();
+        assert!(set.success());
+
+        let b = fx.backend_with(mode);
+        let path = create_in(&b, &fx, "t");
+        assert_same_as_plain_git(&fx, &path);
+        for rel in [dirty, linked, tagged] {
+            assert!(
+                fs::symlink_metadata(path.join(rel)).unwrap().is_file(),
+                "{mode:?}: {rel}"
+            );
+            assert_eq!(
+                fs::read(path.join(rel)).unwrap(),
+                committed(&fx, rel),
+                "{mode:?}: {rel} is not the committed content"
+            );
+        }
+        let names = Command::new("/usr/bin/xattr")
+            .arg(path.join(tagged))
+            .output()
+            .unwrap();
+        assert!(names.status.success());
+        assert!(
+            !String::from_utf8_lossy(&names.stdout).contains("com.example.probe"),
+            "{mode:?}: the source's extended attribute was published"
+        );
+        assert_no_leftovers(&fx);
+    }
+}
+
 /// The committed bytes of `rel`, read with Git, not from any worktree.
 fn committed(fx: &Fx, rel: &str) -> Vec<u8> {
     let out = Command::new("/usr/bin/git")

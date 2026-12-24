@@ -55,6 +55,9 @@
 //! accidental change, not an adversary able to craft collisions.
 //!
 //! Nothing here logs or returns file contents.
+//!
+//! [`clone_batch`] does the same for many files, with the verification of the
+//! staged clones on a few threads (#639); see the `verify` submodule.
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -65,7 +68,12 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+mod verify;
+
+pub use verify::{clone_batch, verify_threads, Batch, BatchError};
 
 /// `CLONE_NOOWNERCOPY` from `<sys/clonefile.h>`: the clone is owned by the caller.
 const CLONE_NOOWNERCOPY: u32 = 0x0002;
@@ -457,7 +465,8 @@ type OpenDir<'a> = dyn FnMut(RawFd, &CStr) -> Result<(OwnedFd, bool), CloneError
 #[derive(Debug, Default)]
 pub struct DirWalk {
     root: Option<RawFd>,
-    chain: Vec<(CString, OwnedFd)>,
+    /// Shared so a file still being verified can keep its directory open.
+    chain: Vec<(CString, Arc<OwnedFd>)>,
     created: Vec<PathBuf>,
 }
 
@@ -470,6 +479,11 @@ impl DirWalk {
     /// creation order. Only meaningful for a destination walk.
     pub fn created(&self) -> &[PathBuf] {
         &self.created
+    }
+
+    /// The directory the last descent ended in, `None` when that was the root.
+    fn held(&self) -> Option<Arc<OwnedFd>> {
+        self.chain.last().map(|(_, fd)| Arc::clone(fd))
     }
 
     /// Descriptor of `dirs` under `root`, reusing the longest common prefix of
@@ -502,7 +516,7 @@ impl DirWalk {
                 rel.push(std::ffi::OsStr::from_bytes(comp.to_bytes()));
                 self.created.push(rel);
             }
-            self.chain.push((comp.clone(), fd));
+            self.chain.push((comp.clone(), Arc::new(fd)));
         }
         Ok(self.chain.last().map_or(root, |(_, fd)| fd.as_raw_fd()))
     }
@@ -720,13 +734,24 @@ fn probe_git_reference_meta(dir: RawFd, executable: bool) -> Result<FileMeta, Cl
     meta.map_err(|e| io_err(e, "read reference metadata"))
 }
 
-/// Reads the whole file and checks length and Git blob hash.
-fn content_matches(file: File, expect: &BlobExpect) -> Result<bool, CloneError> {
+/// Reads the whole file and checks length and Git blob hash. A set `abort`
+/// stops between chunks with an error, never with a verdict.
+fn content_matches(
+    file: File,
+    expect: &BlobExpect,
+    abort: Option<&AtomicBool>,
+) -> Result<bool, CloneError> {
     let mut file = file;
     let mut hasher = Hasher::blob(&expect.oid, expect.size);
     let mut buf = vec![0u8; READ_CHUNK];
     let mut total: u64 = 0;
     loop {
+        if abort.is_some_and(|a| a.load(Ordering::Relaxed)) {
+            return Err(CloneError::Io {
+                kind: io::ErrorKind::Interrupted,
+                context: "verification stopped",
+            });
+        }
         let n = match file.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
@@ -798,9 +823,76 @@ fn clone_file_with(
     opts: &CloneOpts,
     hook: &mut dyn FnMut(Stage),
 ) -> Result<Cloned, CloneError> {
+    let (dst_parent, name) =
+        clone_unverified(src_walk, src, rel, dst_walk, dst, expect, opts, hook)?;
+    let mut reference = || git_reference_meta(dst_parent, expect.executable);
+    verify::verify_staged(dst_parent, &name, expect, &mut reference, None).map_err(|r| {
+        if r.remove {
+            unlink(dst_parent, &name);
+        }
+        r.error
+    })?;
+    Ok(Cloned {
+        rel: rel.to_path_buf(),
+        bytes: expect.size,
+    })
+}
+
+/// Clones `src/rel` into staging and returns the staging directory and name it
+/// is under. **Nothing about the clone is verified yet.**
+#[allow(clippy::too_many_arguments)]
+fn clone_unverified(
+    src_walk: &mut DirWalk,
+    src: &Dir,
+    rel: &Path,
+    dst_walk: &mut DirWalk,
+    dst: &Dir,
+    expect: &BlobExpect,
+    opts: &CloneOpts,
+    hook: &mut dyn FnMut(Stage),
+) -> Result<(RawFd, CString), CloneError> {
     let parts = split_rel(rel)?;
     let (name, dirs) = parts.split_last().ok_or(CloneError::InvalidPath)?;
+    let src_file = open_source(src_walk, src, dirs, name, expect, hook)?;
 
+    // Destination: create and walk staging directories by descriptor.
+    let dir_mode = opts.dir_mode;
+    let dst_parent = dst_walk.descend(dst.raw(), dirs, &mut |parent, comp| {
+        open_dst_dir(parent, comp, dir_mode)
+    })?;
+    hook(Stage::AfterDstDirOpen);
+
+    clone_into(&src_file, dst_parent, name, hook)?;
+    Ok((dst_parent, name.clone()))
+}
+
+/// [`clone_unverified`] into a staging directory the caller already holds: a
+/// next source for a file whose directory was walked for an earlier one.
+fn clone_unverified_into(
+    src_walk: &mut DirWalk,
+    src: &Dir,
+    rel: &Path,
+    dst_parent: RawFd,
+    expect: &BlobExpect,
+    hook: &mut dyn FnMut(Stage),
+) -> Result<CString, CloneError> {
+    let parts = split_rel(rel)?;
+    let (name, dirs) = parts.split_last().ok_or(CloneError::InvalidPath)?;
+    let src_file = open_source(src_walk, src, dirs, name, expect, hook)?;
+    clone_into(&src_file, dst_parent, name, hook)?;
+    Ok(name.clone())
+}
+
+/// Opens `dirs/name` under `src` without following a symlink and refuses what
+/// cannot be the expected blob before anything is cloned.
+fn open_source(
+    src_walk: &mut DirWalk,
+    src: &Dir,
+    dirs: &[CString],
+    name: &CStr,
+    expect: &BlobExpect,
+    hook: &mut dyn FnMut(Stage),
+) -> Result<OwnedFd, CloneError> {
     // Source: walk by descriptor, refusing symlinks.
     hook(Stage::BeforeSrcOpen);
     let src_parent = src_walk.descend(src.raw(), dirs, &mut |parent, comp| {
@@ -835,14 +927,16 @@ fn clone_file_with(
         return Err(CloneError::ModeMismatch);
     }
     hook(Stage::AfterSrcFileOpen);
+    Ok(src_file)
+}
 
-    // Destination: create and walk staging directories by descriptor.
-    let dir_mode = opts.dir_mode;
-    let dst_parent = dst_walk.descend(dst.raw(), dirs, &mut |parent, comp| {
-        open_dst_dir(parent, comp, dir_mode)
-    })?;
-    hook(Stage::AfterDstDirOpen);
-
+/// Clones the opened source file to `name` in `dst_parent`.
+fn clone_into(
+    src_file: &OwnedFd,
+    dst_parent: RawFd,
+    name: &CStr,
+    hook: &mut dyn FnMut(Stage),
+) -> Result<(), CloneError> {
     // Clone the descriptor we checked. Never overwrites: EEXIST is a collision.
     // SAFETY: valid descriptors and NUL-terminated name.
     let rc = unsafe {
@@ -862,44 +956,7 @@ fn clone_file_with(
         });
     }
     hook(Stage::AfterClone);
-
-    // Verify what was staged. If the name no longer holds the file we created,
-    // report it and leave the replacement alone.
-    let staged = match openat(dst_parent, name, libc::O_RDONLY | libc::O_NONBLOCK) {
-        Ok(fd) => fd,
-        Err(libc::ELOOP) => return Err(CloneError::SymlinkRefused),
-        Err(libc::ENOENT) => return Err(CloneError::DestinationChanged),
-        Err(e) => return Err(io_err(e, "open staged file")),
-    };
-    let staged_st = stat_fd(staged.as_raw_fd()).map_err(|e| io_err(e, "stat staged file"))?;
-    match stat_at(dst_parent, name) {
-        Ok(now) if now.st_dev == staged_st.st_dev && now.st_ino == staged_st.st_ino => {}
-        _ => return Err(CloneError::DestinationChanged),
-    }
-    if !is_kind(&staged_st, libc::S_IFREG) {
-        return Err(CloneError::DestinationChanged);
-    }
-    if !mode_matches(staged_st.st_mode, expect) {
-        unlink(dst_parent, name);
-        return Err(CloneError::ModeMismatch);
-    }
-    // Metadata plain Git would write differently: leave the file for Git.
-    let reference = git_reference_meta(dst_parent, expect.executable)?;
-    let actual = file_meta(staged.as_raw_fd()).map_err(|e| io_err(e, "read staged metadata"))?;
-    if actual != reference {
-        unlink(dst_parent, name);
-        return Err(CloneError::ModeMismatch);
-    }
-    if staged_st.st_size as u64 != expect.size
-        || !content_matches(File::from(staged), expect).inspect_err(|_| unlink(dst_parent, name))?
-    {
-        unlink(dst_parent, name);
-        return Err(CloneError::ContentMismatch);
-    }
-    Ok(Cloned {
-        rel: rel.to_path_buf(),
-        bytes: expect.size,
-    })
+    Ok(())
 }
 
 #[cfg(test)]
