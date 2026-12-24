@@ -1054,6 +1054,31 @@ fn looks_that_do_not_end_delay_a_space_scan_only_so_long() {
     looks_quiet(&server);
 }
 
+/// A scan behind another at the one-scan gate takes its turn late. Its wait for the looks
+/// ends 30 seconds (here 20 ms) after it was queued, not after it got the gate.
+#[test]
+fn a_space_scans_wait_for_looks_runs_from_when_it_was_queued() {
+    use std::sync::atomic::Ordering;
+    let sb = Sandbox::new();
+    let held = std::sync::Arc::default();
+    let limit = Duration::from_millis(20);
+    let (server, _ctl, _, id, wt) = listed_and_measured(&sb, &held, Some(limit));
+
+    held.store(true, Ordering::SeqCst);
+    server.age_looks(Duration::from_secs(60));
+    // The numbers are fresh, so this list queues looks and no scan.
+    row_for(&server, &id, &wt).unwrap();
+    let turn = server.scan_turn();
+    let queued = std::time::Instant::now();
+    super::waits::until("the scan's time is up", || queued.elapsed() > limit);
+    let waited = server.scan_held();
+    turn(&|| false);
+    assert_eq!(server.scan_held(), waited, "the turn started a new wait");
+
+    held.store(false, Ordering::SeqCst);
+    looks_quiet(&server);
+}
+
 /// Build output grows: nothing announces it and no pass scans for it. The next list starts
 /// the expired space scan, and the screen hears of the new numbers.
 #[test]

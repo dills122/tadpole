@@ -483,14 +483,18 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         phase = .list
     }
 
-    /// The timed read of an on-screen list. Under a preview, a review or a removal it is owed, not made: the list
-    /// behind the sheet is read when it is back.
+    /// A read for the list being on screen. Under a preview, a review, a removal or its result the list is owed
+    /// instead: the list behind the sheet is read when it is back.
     public func readListWhenShown() async {
-        guard phase == .list else {
-            owesListRead = true
-            return
-        }
+        guard !oweReadIfCovered() else { return }
         await refresh()
+    }
+
+    /// True when the list is covered, after noting that it is owed a read: `cancel()` or leaving the result makes it.
+    public func oweReadIfCovered() -> Bool {
+        guard phase != .list else { return false }
+        owesListRead = true
+        return true
     }
 
     /// Sends the real removal, only from a review that has something to remove, and only

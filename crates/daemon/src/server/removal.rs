@@ -215,26 +215,26 @@ impl Default for RemovalState {
 /// lists from one thread, so they need none.
 const SCAN_QUIET: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 500 });
 
-/// The longest a space scan is held back by looks. After it the scan runs beside them, so
-/// a client that never stops asking cannot starve the space numbers.
+/// The longest a space scan is held back by looks, counted from when it is queued, so a
+/// scan behind others at the one-scan gate does not start a new wait. After it the scan
+/// runs beside the looks: a client that never stops asking cannot starve the space numbers.
 const SCAN_WAIT_LIMIT: Duration = Duration::from_secs(30);
 
 /// How often a waiting scan asks again.
 const SCAN_SLICE: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 100 });
 
 /// Returns once no look has been queued or running for `quiet`, once somebody waits for a
-/// number (`hurried`), or after `limit`. Looks never wait for this. `busy` is called each
+/// number (`hurried`), or at `until`. Looks never wait for this. `busy` is called each
 /// time it finds looks in the way.
 fn wait_for_quiet(
     looks: &Mutex<Looks>,
     quiet: Duration,
-    limit: Duration,
+    until: Instant,
     hurried: &dyn Fn() -> bool,
     busy: &dyn Fn(),
 ) {
-    let began = Instant::now();
     let mut quiet_since = None;
-    while began.elapsed() < limit && !hurried() {
+    while Instant::now() < until && !hurried() {
         // Queued paths stay in `queued` until their look has finished.
         let looking = lock(looks).repos.values().any(|q| !q.queued.is_empty());
         if looking {
@@ -1791,7 +1791,8 @@ impl Server {
     /// the scan's open directories do not make a look report a worktree as in use.
     pub(super) fn scan_turn(&self) -> crate::space_report::Turn {
         let looks = Arc::clone(&self.removal.looks);
-        let limit = self.removal.scan_limit;
+        // Now, as the scan is queued: not when it reaches the front of the gate.
+        let until = Instant::now() + self.removal.scan_limit;
         #[cfg(test)]
         let held = Arc::clone(&self.removal.scan_held);
         Box::new(move |hurried: &dyn Fn() -> bool| {
@@ -1799,7 +1800,7 @@ impl Server {
                 #[cfg(test)]
                 held.fetch_add(1, Ordering::SeqCst);
             };
-            wait_for_quiet(&looks, SCAN_QUIET, limit, hurried, &busy);
+            wait_for_quiet(&looks, SCAN_QUIET, until, hurried, &busy);
         })
     }
 

@@ -21,7 +21,8 @@
 //! - **After the looks (issue #638).** A scan first lets the queued and running looks end
 //!   (its [`Turn`]), so the two do not load the machine together and the scan's open
 //!   directories do not make a look report a worktree as in use. Looks never wait for a
-//!   scan, and a scan waits 30 seconds at most: looks queued while it runs run beside it.
+//!   scan. A scan waits until 30 seconds after it was queued at the latest, time at the
+//!   gate included; looks queued while it runs run beside it.
 //! - **Advisory for removal (#638).** A removal starts no scan: one holds files open in the
 //!   worktrees, which the idle check can read as in use. It takes fresh numbers for exactly
 //!   its set of worktrees, waiting at most [`ESTIMATE_WAIT`] in one call for scans a list

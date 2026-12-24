@@ -307,12 +307,14 @@ public final class WindowWorkspace {
             unread.remove(key)
             guard let wanted else { continue }
             let shown = key.isShown(on: section)
+            // A window restored with a Cleanup sheet still up owes the list; it does not read behind the sheet.
+            let covered = shown && key == .cleanup && cleanup?.oweReadIfCovered() == true
             if !shown {
                 unread.insert(key)
-            } else if let target = key.refreshTarget {
+            } else if !covered, let target = key.refreshTarget {
                 didStartRead(target)
             }
-            wanted.observe(screenEvents(), refreshNow: shown)
+            wanted.observe(screenEvents(), refreshNow: shown && !covered)
         }
         readWhatTheShownSectionMissed()
     }
@@ -321,6 +323,7 @@ public final class WindowWorkspace {
         for (key, model) in observing where key.isShown(on: section) {
             let missed = unread.remove(key) != nil
             guard missed || (key == .cleanup && cleanup?.owesListRead == true) else { continue }
+            if key == .cleanup, cleanup?.oweReadIfCovered() == true { continue }
             if let target = key.refreshTarget { didStartRead(target) }
             pendingLoad = Task { await model.refresh() }
         }

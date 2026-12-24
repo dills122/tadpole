@@ -416,6 +416,27 @@ final class VisibleRefreshAppTests: XCTestCase {
         await finish(model)
     }
 
+    func testAWindowRestoredUnderAReviewReadsNothingUntilTheReviewIsCancelled() async throws {
+        let model = model()
+        let list = try await cleanupList(model)
+        let loads = cleanup.loads
+        let preview = Task { await list.review() }
+        await Wait.until("the preview") { list.phase == .previewing }
+        await tick()
+        model.windowVisibilityChanged(false)
+        await settle()
+        model.windowVisibilityChanged(true)
+        await settle()
+        XCTAssertEqual(cleanup.loads, loads, "a restored window reads nothing under the sheet")
+        list.cancel()
+        await Wait.until("the list is read once it is back") { self.cleanup.loads > loads }
+        await settle()
+        XCTAssertEqual(cleanup.loads, loads + 1)
+        cleanup.endPreview()
+        await preview.value
+        await finish(model)
+    }
+
     func testCancellingAReviewWithNoReadDueReadsNothing() async throws {
         let model = model()
         let list = try await cleanupList(model)
