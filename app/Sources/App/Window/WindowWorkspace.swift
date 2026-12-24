@@ -197,6 +197,8 @@ public final class WindowWorkspace {
                     fromLastTimeNotice: fromLastTimeNotice)
                 // `updateObservation` below subscribes and reads it, if the window is on screen.
                 if let last = spaceSnapshots[repoId] { model.seed(last) }
+                // Not on view until `updateObservation` says so: nothing is read from disk before that.
+                model.isOnScreen = false
                 if let keptScans, keptScans.repoId == repoId { model.restore(keptScans.scans) }
                 space = model
             }
@@ -319,6 +321,7 @@ public final class WindowWorkspace {
     /// (audit item J, #722). A model kept behind another section reads when its own section is shown, not before: a
     /// read there can start a walk and a space scan for a screen nobody sees. Subscribes before the first fetch.
     private func updateObservation() {
+        space?.isOnScreen = isVisible && section == .space
         for key in SectionHostKey.allCases {
             let wanted = isVisible && key.observes(whileOn: section) ? host(key) : nil
             if observing[key] === wanted { continue }

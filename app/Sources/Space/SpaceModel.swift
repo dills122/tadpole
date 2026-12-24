@@ -78,8 +78,14 @@ public final class SpaceModel: SectionHost {
     @ObservationIgnored private var walked: [String: WalkedCheckout] = [:]
     /// Restored results not shown until the disk has said the same checkout is there.
     @ObservationIgnored private var unverified: [String: KeptScan] = [:]
-    /// Whether the Space screen is the one being looked at.
-    @ObservationIgnored public var isOnScreen = true
+    /// Whether the Space screen is the one being looked at. Retained results are checked against the disk only then
+    /// (owner decision 2026-12-24): never for a hidden window or behind another section. A scan the person asked for
+    /// checks its checkout at its start and end wherever the screen is.
+    @ObservationIgnored public var isOnScreen = true {
+        didSet {
+            if isOnScreen, !oldValue { checking = Task { await checkRetained() } }
+        }
+    }
     /// The latest check of retained results, for tests to await.
     @ObservationIgnored private(set) var checking: Task<Void, Never>?
     /// The scans that are running now, with what each worktree showed before, so Stop can put it back.
@@ -165,7 +171,7 @@ public final class SpaceModel: SectionHost {
             endNoticeWait(show: false)
             rebuild()
             scheduleMeasuringPoll()
-            await dropReplaced()
+            if isOnScreen { await checkRetained() }
         } catch {
             guard feed.accepts(ticket) else { return }
             feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
@@ -187,6 +193,26 @@ public final class SpaceModel: SectionHost {
             if running[id] == nil { scans[id] = nil } else { running[id]?.before = nil }
         }
         for (id, kept) in unverified where paths[id] != kept.path { unverified[id] = nil }
+    }
+
+    private func checkRetained() async {
+        await showVerified()
+        await dropReplaced()
+    }
+
+    /// Shows the restored results whose checkout is still the same one, and drops the others.
+    private func showVerified() async {
+        let kept = unverified
+        guard !kept.isEmpty else { return }
+        let now = await CheckoutStamp.read(kept.values.map(\.path))
+        // Only what is still waiting: a scan, a refresh or a removal may have overtaken it.
+        for (id, scan) in kept where unverified[id] == scan {
+            unverified[id] = nil
+            guard now[scan.path] == scan.stamp, scans[id] == nil else { continue }
+            scans[id] = .done(scan.result)
+            walked[id] = WalkedCheckout(path: scan.path, stamp: scan.stamp)
+        }
+        rebuild()
     }
 
     /// Drops results walked in a checkout that is not at its path any more. Reads only the checkouts that have one.
@@ -284,22 +310,14 @@ public final class SpaceModel: SectionHost {
         return kept
     }
 
-    /// Shows the scans an earlier screen of the same repository finished, once the disk says the same checkout is still
-    /// there. Walks nothing. The returned task ends when they are shown or dropped.
+    /// Takes the scans an earlier screen of the same repository finished. Each is shown once the disk says the same
+    /// checkout is still there, which is asked only while the screen is on view. Walks nothing. The returned task ends
+    /// when a check that could start now is done.
     @discardableResult
     public func restore(_ kept: [String: KeptScan]) -> Task<Void, Never> {
         unverified.merge(kept) { _, new in new }
-        let task = Task {
-            let now = await CheckoutStamp.read(kept.values.map(\.path))
-            // Only what is still waiting: a scan, a refresh or a removal may have overtaken it.
-            for (id, scan) in kept where unverified[id] == scan {
-                unverified[id] = nil
-                guard now[scan.path] == scan.stamp, scans[id] == nil else { continue }
-                scans[id] = .done(scan.result)
-                walked[id] = WalkedCheckout(path: scan.path, stamp: scan.stamp)
-            }
-            rebuild()
-        }
+        guard isOnScreen else { return Task {} }
+        let task = Task { await showVerified() }
         checking = task
         return task
     }
