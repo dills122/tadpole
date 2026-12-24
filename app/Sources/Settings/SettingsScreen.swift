@@ -204,7 +204,19 @@ public struct SettingsContentView: View {
     /// Set minimum, and Return in the field, work only when there is a change to save and no other save is running.
     /// The model refuses a second save, so a button left on would clear the draft and drop the change silently (#726 H).
     static func canSetMinimum(_ text: String, saved: Int?, isSaving: Bool) -> Bool {
-        !isSaving && canSave(text, saved: saved)
+        !isSaving && canSave(text, saved: saved) && minimumProblem(text, savedText: nil) == nil
+    }
+
+    /// Why the typed minimum cannot be saved, or nil. The saved text itself is never judged.
+    static func minimumProblem(_ text: String, savedText: String?) -> String? {
+        let typed = text.trimmingCharacters(in: .whitespaces)
+        guard !typed.isEmpty, typed != savedText else { return nil }
+        let tooLarge = "That number is too large."
+        let largest = Int.max / SettingsPresentation.bytesPerGB
+        if let value = Int(typed), value >= 1 { return value > largest ? tooLarge : nil }
+        // Digits that do not fit a number at all are still a whole number, only too large.
+        if Int(typed) == nil, typed.allSatisfy({ $0.isASCII && $0.isNumber }) { return tooLarge }
+        return "Enter a whole number of GB, 1 or more."
     }
 
     /// Clear waits for a running save for the same reason.
@@ -316,8 +328,9 @@ public struct SettingsFoldedSections: View {
     public init(
         presentation: SettingsPresentation, saved: SettingsField?, isSaving: Bool, isOpen: @escaping (SettingsSection) -> Bool,
         setOpen: @escaping (SettingsSection, Bool) -> Void, onResume: @escaping (String) -> Void,
-        onMinimum: @escaping (String, Int?) -> Void
+        onMinimum: @escaping (String, Int?) -> Void, minimumText: [String: String] = [:]
     ) {
+        self._minimumText = State(initialValue: minimumText)
         self.presentation = presentation
         self.saved = saved
         self.isSaving = isSaving
@@ -377,7 +390,13 @@ public struct SettingsFoldedSections: View {
         SettingsContentView.canSetMinimum(minimum(v), saved: v.minimumGB, isSaving: isSaving)
     }
 
+    private func problem(_ v: SettingsPresentation.VolumeRow) -> String? {
+        SettingsContentView.minimumProblem(minimum(v), savedText: v.minimumFieldText)
+    }
+
     private func setMinimum(_ v: SettingsPresentation.VolumeRow) {
+        // Return on text that cannot be saved: the text stays, and the reason under the field is read out.
+        if let why = problem(v) { AccessibilityNotification.Announcement(why).post() }
         guard canSetMinimum(v), let value = minimumValue(v) else { return }
         onMinimum(v.id, value)
         minimumText[v.id] = nil
@@ -400,6 +419,7 @@ public struct SettingsFoldedSections: View {
                         "Minimum free GB for \(v.name)",
                         text: Binding(get: { minimum(v) }, set: { minimumText[v.id] = $0 }),
                         placeholder: "e.g. 20", unit: "GB", onSubmit: { setMinimum(v) })
+                        .accessibilityHint(problem(v) ?? "")
                     Button("Set minimum") { setMinimum(v) }.disabled(!canSetMinimum(v))
                         .accessibilityLabel(v.setMinimumLabel)
                     if v.hasMinimum {
@@ -413,6 +433,9 @@ public struct SettingsFoldedSections: View {
                     }
                     SavedMark(saved: saved, field: .minimum(volumeId: v.id))
                     Spacer(minLength: 0)
+                }
+                if let why = problem(v) {
+                    UIToneLabel(why, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping()
                 }
             }
             .accessibilityElement(children: .contain)

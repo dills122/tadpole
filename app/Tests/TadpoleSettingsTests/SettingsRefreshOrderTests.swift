@@ -13,6 +13,8 @@ final class StoredSettingsPerformer: SettingsPerformer, @unchecked Sendable {
     private var mode = "warn"
     private var minimums: [String: Int] = ["vol_internal": 20_000_000_000]
     private var holdNextRepos: Gate?
+    private var holdNextSet: Gate?
+    private var nextSetFailure: (error: ClientError, applies: Bool)?
     private var _settingsCalls = 0
     private var _writes = 0
 
@@ -27,6 +29,15 @@ final class StoredSettingsPerformer: SettingsPerformer, @unchecked Sendable {
 
     /// The service changes a minimum itself, as another program would (no call from the app).
     func changeOutsideTheApp(minimums new: [String: Int]) { lock.withLock { minimums = new } }
+
+    /// The next `settings.set` waits at `gate`, after it has written.
+    func hold(nextSet gate: Gate) { lock.withLock { holdNextSet = gate } }
+
+    /// The next `settings.set` throws `error`. `applies`: the service carried it out all the same.
+    func fail(nextSet error: ClientError, applies: Bool) { lock.withLock { nextSetFailure = (error, applies) } }
+
+    /// The service changes the idle days itself, or finishes a change it was slow to make.
+    func changeOutsideTheApp(days new: Int) { lock.withLock { days = new } }
 
     private func appJSON() -> [String: Any] {
         lock.withLock {
@@ -60,6 +71,14 @@ final class StoredSettingsPerformer: SettingsPerformer, @unchecked Sendable {
     }
 
     func set(_ patch: AppSettingsPatch) async throws -> SettingsView {
+        let (failure, gate) = lock.withLock { () -> ((error: ClientError, applies: Bool)?, Gate?) in
+            defer { nextSetFailure = nil; holdNextSet = nil }
+            return (nextSetFailure, holdNextSet)
+        }
+        if let failure, !failure.applies {
+            await gate?.pass()
+            throw failure.error
+        }
         lock.withLock {
             _writes += 1
             if let d = patch.inactivityDays { days = d }
@@ -68,6 +87,8 @@ final class StoredSettingsPerformer: SettingsPerformer, @unchecked Sendable {
                 minimums = Dictionary(uniqueKeysWithValues: low.volumeMinimums.map { ($0.volumeId, $0.minimumFreeBytes) })
             }
         }
+        await gate?.pass()
+        if let failure { throw failure.error }
         let app = appJSON()
         return try golden("settings.set") { $0["app"] = app }
     }

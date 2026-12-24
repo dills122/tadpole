@@ -55,9 +55,14 @@ public extension SettingsPresentation {
     /// A volume is below its minimum: a marker on the folded line, and the section opens itself.
     var lowSpaceNeedsLook: Bool { volumes.contains(where: \.isBelowMinimum) }
 
-    /// "None", "1: renderer", "2: renderer, tools".
+    /// "None", "1: renderer", "2: renderer, tools"; "Loading" or "Not known" before the service has answered.
     var pausedSummary: String {
-        pausedRows.isEmpty ? "None" : "\(pausedRows.count): " + pausedRows.map(\.name).joined(separator: ", ")
+        switch pausedKnowledge {
+        case .loading: return "Loading"
+        case .notKnown: return "Not known"
+        case .known:
+            return pausedRows.isEmpty ? "None" : "\(pausedRows.count): " + pausedRows.map(\.name).joined(separator: ", ")
+        }
     }
 
     /// "1 repository uses its own number", or nothing when every repository uses the setting above.

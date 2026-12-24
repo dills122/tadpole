@@ -35,8 +35,13 @@ public struct UnavailableLoginItem: LoginItemControl {
 /// quit). Reading the state is a file check. NO TEST may construct this: it edits the person's login items.
 public struct CLILoginItem: LoginItemControl {
     let home: String
+    /// The running copy is a packaged app. Only the words for "cannot be turned on" depend on it.
+    let runningFromApp: Bool
 
-    public init(home: String = NSHomeDirectory()) { self.home = home }
+    public init(home: String = NSHomeDirectory(), bundle: Bundle = .main) {
+        self.home = home
+        self.runningFromApp = Self.isAppBundle(bundle.bundleURL)
+    }
 
     static let agentLabel = "io.github.dills122.tadpole.app"
 
@@ -53,19 +58,33 @@ public struct CLILoginItem: LoginItemControl {
     static func bundlePath(home: String) -> String { recordedAppPath(home: home) ?? defaultBundlePath(home: home) }
     static func arguments(enabling on: Bool) -> [String] { ["app", on ? "install-login" : "uninstall-login"] }
 
-    static func state(home: String, bundleExists: Bool) -> LoginItemState {
+    /// True when `url` is a packaged app: the signed release or a bundle built from source, not a bare program.
+    static func isAppBundle(_ url: URL) -> Bool { url.pathExtension == "app" }
+
+    static func state(home: String, bundleExists: Bool, runningFromApp: Bool = false) -> LoginItemState {
         if FileManager.default.fileExists(atPath: plistPath(home: home)) { return .on }
         if bundleExists { return .off }
         if let recorded = recordedAppPath(home: home) {
+            let found = "There is no Tadpole.app at \(recorded), the place Tadpole setup recorded, so there is nothing to open at login. "
             return .unavailable(
-                "There is no Tadpole.app at \(recorded), the place Tadpole setup recorded, so there is nothing to open at login. "
-                    + "Put it back there, or run `tadpole setup --app <path to Tadpole.app>` to record where it is now.")
+                found
+                    + (runningFromApp
+                        ? "Put it back there, or choose File > Set Up Tadpole… to record where this copy is."
+                        : "Put it back there, or open Tadpole.app where it is now and choose File > Set Up Tadpole… there."))
         }
-        return .unavailable("There is no Tadpole.app in ~/.tadpole, so there is nothing to open at login. Build it with scripts/make-app-bundle.sh first.")
+        guard runningFromApp else {
+            return .unavailable(
+                "Start at login opens Tadpole.app, and this copy of Tadpole is not running from one. Open Tadpole.app and turn it on there.")
+        }
+        return .unavailable(
+            "Start at login is not ready: Tadpole setup has not recorded where the app is. "
+                + "Choose File > Set Up Tadpole… and finish setup, then come back to Settings.")
     }
 
     public func state() -> LoginItemState {
-        Self.state(home: home, bundleExists: FileManager.default.fileExists(atPath: Self.bundlePath(home: home)))
+        Self.state(
+            home: home, bundleExists: FileManager.default.fileExists(atPath: Self.bundlePath(home: home)),
+            runningFromApp: runningFromApp)
     }
 
     /// How one run of the command ended. The system's own error text is kept off the screen (checklist 5.1).
