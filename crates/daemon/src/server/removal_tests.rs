@@ -2871,3 +2871,47 @@ fn an_older_call_resuming_never_replaces_a_newer_check() {
         }
     }
 }
+
+/// The first check of a row is under way when the period changes. Nothing was shown yet, so
+/// nothing announces it: the request that waits must ask again (review of #987).
+#[test]
+fn a_first_check_overtaken_by_a_change_is_asked_again_for_the_waiting_request() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.merged(&main, "wts/one", "one");
+    {
+        let first = sb.server();
+        enroll(&first, &main);
+    }
+    let armed = Arc::new(AtomicBool::new(true));
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let started_tx = Mutex::new(started_tx);
+    let release_rx = Mutex::new(release_rx);
+    let server = sb.server_with_idle(Arc::new(move |_, _, _| {
+        let look = std::thread::current().name() == Some("tadpole-look");
+        if look && armed.swap(false, SeqCst) {
+            started_tx.lock().unwrap().send(()).unwrap();
+            release_rx.lock().unwrap().recv().unwrap();
+        }
+        Idle::Yes
+    }));
+
+    let reply = std::thread::scope(|scope| {
+        let list = scope.spawn(|| ok(&server, "cleanup.candidates", json!({})));
+        started_rx.recv().unwrap(); // the check under 14 days is under way
+        super::waits::until("the request to wait", || server.waits_begun() > 0);
+        // Still quiet long enough: the row qualifies under the new period too.
+        set_days(&server, 30);
+        release_tx.send(()).unwrap();
+        list.join().unwrap()
+    });
+    let row = &reply["candidates"][0];
+    assert_eq!(
+        row["worktree"]["cleanup"]["group"], "ready_to_remove",
+        "{reply}"
+    );
+    assert_eq!(row["selectable"], true, "{reply}");
+}

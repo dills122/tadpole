@@ -171,6 +171,9 @@ pub(super) struct RemovalState {
     /// Rows a request has waited for although it had an older look to show (tests).
     #[cfg(test)]
     stale_waits: AtomicUsize,
+    /// Requests that reached the wait for a look (tests).
+    #[cfg(test)]
+    waits_begun: AtomicUsize,
     /// How long a shown look is served without asking for a new one ([`GLANCE_TTL`]).
     ttl: Duration,
     /// How old a shown look may be before a request waits for a new one ([`STALE_LOOK`];
@@ -197,6 +200,8 @@ impl Default for RemovalState {
             retry_failed: FAILED_LOOK_RETRY,
             #[cfg(test)]
             stale_waits: AtomicUsize::new(0),
+            #[cfg(test)]
+            waits_begun: AtomicUsize::new(0),
             ttl: GLANCE_TTL,
             stale_after: STALE_LOOK,
             // Tests drive small repositories and want each first call to be complete, so
@@ -1672,11 +1677,31 @@ impl Server {
         // call gives up waiting is either seen by the call or announced to it. The
         // registry is held too: a settings write either comes first and applies here, or
         // finds the row in `served` and announces it.
+        // Whether the look that is kept was judged under a policy that has since changed.
+        let overtaken = |reg: &Registry| {
+            let Ok(settings) = Self::removal_settings(reg, repo) else {
+                return false;
+            };
+            lock(&self.removal.glances)
+                .get(&w.path)
+                .is_some_and(|g| g.basis.policy != Policy::of(&settings))
+        };
+        let ask_again = || self.queue_looks(repo, std::slice::from_ref(w), Some(wait_until));
         let serve = || {
-            let reg = self.registry();
-            let mut served = lock(&self.removal.served);
-            let g = kept(&reg);
-            served.insert(w.path.clone(), shown(kind, g.as_ref()));
+            let (g, rejected) = {
+                let reg = self.registry();
+                let mut served = lock(&self.removal.served);
+                let g = kept(&reg);
+                served.insert(w.path.clone(), shown(kind, g.as_ref()));
+                let rejected = g.is_none() && overtaken(&reg);
+                (g, rejected)
+            };
+            // A check that ran under an old policy may have ended before this row was ever
+            // shown, so nothing announced it. Ask again: its end is announced now that
+            // the row is in `served`.
+            if rejected {
+                ask_again();
+            }
             g
         };
         let current = known();
@@ -1711,18 +1736,31 @@ impl Server {
         if old.is_some() {
             self.removal.stale_waits.fetch_add(1, Ordering::SeqCst);
         }
+        #[cfg(test)]
+        self.removal.waits_begun.fetch_add(1, Ordering::SeqCst);
         let (counter, wake) = &*self.removal.settled;
         let mut seen = lock(counter);
+        let mut asked_again = false;
         loop {
             let pending = lock(&self.removal.looks)
                 .repos
                 .get(repo.id.as_str())
                 .is_some_and(|q| q.queued.contains(&w.path));
-            if known().is_some_and(|g| Some(g.at) != old) || !pending {
+            if known().is_some_and(|g| Some(g.at) != old) {
                 return serve();
             }
             let left = wait_until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            // The awaited check ended under a policy that has since changed: ask once more
+            // within this request's wait.
+            if !pending && !asked_again && !left.is_zero() && overtaken(&self.registry()) {
+                asked_again = true;
+                drop(seen);
+                ask_again();
+                seen = lock(counter);
+                continue;
+            }
+            if !pending || left.is_zero() {
+                drop(seen);
                 return serve();
             }
             seen = wake
@@ -1875,6 +1913,12 @@ impl Server {
             .sum()
     }
 
+    /// Requests that reached the wait for a look (tests).
+    #[cfg(test)]
+    pub(super) fn waits_begun(&self) -> usize {
+        self.removal.waits_begun.load(Ordering::SeqCst)
+    }
+
     /// Rows waited for although an older look was there to show (tests).
     #[cfg(test)]
     pub(super) fn stale_waits(&self) -> usize {
@@ -1991,12 +2035,26 @@ impl Server {
         let Ok(settings) = Self::removal_settings(&reg, repo) else {
             return;
         };
-        let Ok(mut current) = reg.worktrees(&repo.id) else {
-            return;
+        // One row is read by itself: a list asks row by row, and reading the repository
+        // for each would cost the square of its size.
+        let current: Vec<WorktreeRecord> = if let [one] = rows {
+            let Ok(found) = reg.worktree(&one.id) else {
+                return;
+            };
+            found
+                .filter(|w| w.repo == repo.id && w.path == one.path)
+                .into_iter()
+                .collect()
+        } else {
+            let Ok(mut all) = reg.worktrees(&repo.id) else {
+                return;
+            };
+            let wanted: HashSet<&Path> = rows.iter().map(|r| r.path.as_path()).collect();
+            all.retain(|w| wanted.contains(w.path.as_path()));
+            // Linked worktrees first, as [`Server::queue_stale`] asks.
+            all.sort_by_key(|w| w.admin_id.is_empty());
+            all
         };
-        current.retain(|w| rows.iter().any(|r| r.path == w.path));
-        // Linked worktrees first, as [`Server::queue_stale`] asks.
-        current.sort_by_key(|w| w.admin_id.is_empty());
         self.looker().queue(repo, &current, &settings, request);
     }
 
