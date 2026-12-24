@@ -86,6 +86,10 @@ public final class SpaceModel: SectionHost {
             if isOnScreen, !oldValue { checking = Task { await checkRetained() } }
         }
     }
+    /// How the disk is asked for checkout identities. Tests replace it to hold an answer, as a slow volume would.
+    @ObservationIgnored var readStamps: @Sendable ([String]) async -> [String: CheckoutStamp] = {
+        await CheckoutStamp.read($0)
+    }
     /// The latest check of retained results, for tests to await.
     @ObservationIgnored private(set) var checking: Task<Void, Never>?
     /// The scans that are running now, with what each worktree showed before, so Stop can put it back.
@@ -204,7 +208,7 @@ public final class SpaceModel: SectionHost {
     private func showVerified() async {
         let kept = unverified
         guard !kept.isEmpty else { return }
-        let now = await CheckoutStamp.read(kept.values.map(\.path))
+        let now = await readStamps(kept.values.map(\.path))
         // Only what is still waiting: a scan, a refresh or a removal may have overtaken it.
         for (id, scan) in kept where unverified[id] == scan {
             unverified[id] = nil
@@ -219,7 +223,7 @@ public final class SpaceModel: SectionHost {
     private func dropReplaced() async {
         let held = walked
         guard !held.isEmpty else { return }
-        let now = await CheckoutStamp.read(held.values.map(\.path))
+        let now = await readStamps(held.values.map(\.path))
         // A result that changed while the disk was read is newer than that read: it stays.
         for (id, checkout) in held where walked[id] == checkout && now[checkout.path] != checkout.stamp {
             walked[id] = nil
@@ -245,14 +249,14 @@ public final class SpaceModel: SectionHost {
         let scanner = self.scanner
         let path = w.path
         let task = Task { () -> Walk in
-            let start = await CheckoutStamp.read([path])[path]
+            let start = await readStamps([path])[path]
             // What Stop would put back is only good for this same checkout.
             if walked[worktreeId]?.stamp != start {
                 walked[worktreeId] = nil
                 running[worktreeId]?.before = nil
             }
             let result = await scanner.scan(worktreePath: path)
-            let end = await CheckoutStamp.read([path])[path]
+            let end = await readStamps([path])[path]
             return Walk(result: result, stamp: start, replaced: start != end)
         }
         running[worktreeId] = RunningScan(task: task, path: path, before: previous)

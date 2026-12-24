@@ -278,6 +278,82 @@ final class SpaceReplacedCheckoutTests: XCTestCase {
         XCTAssertTrue(isScanned(second))
     }
 
+    /// The two ways a screen stops being looked at.
+    private static let leaving: [@MainActor (SpaceModel) -> Void] = [{ $0.isOnScreen = false }, { $0.dispose() }]
+
+    /// A screen with a result waiting to be checked, not yet looked at, and the disk it will ask.
+    private func waitingScreen(holding: Int? = nil) async throws -> (SpaceModel, Disk, [String: KeptScan]) {
+        let first = try await model()
+        await first.scan(worktreeId: "wt_0")
+        let kept = first.finishedScans
+        let second = try await model()
+        let disk = Disk(holding: holding)
+        second.readStamps = { await disk.read($0) }
+        second.isOnScreen = false
+        await second.restore(kept).value
+        return (second, disk, kept)
+    }
+
+    func testACheckQueuedForAScreenThatLeftReadsNothing() async throws {
+        for leave in Self.leaving {
+            let (screen, disk, kept) = try await waitingScreen()
+            screen.isOnScreen = true
+            leave(screen)
+            await screen.checking?.value
+
+            XCTAssertEqual(disk.reads, 0)
+            XCTAssertFalse(isScanned(screen))
+            XCTAssertEqual(screen.finishedScans, kept)
+        }
+    }
+
+    func testLeavingDuringACheckAsksTheDiskNoMoreAndDropsTheAnswer() async throws {
+        for leave in Self.leaving {
+            let (screen, disk, kept) = try await waitingScreen(holding: 1)
+            screen.isOnScreen = true
+            await disk.gate.reached()
+            leave(screen)
+            disk.gate.open()
+            await screen.checking?.value
+
+            XCTAssertEqual(disk.reads, 1)
+            XCTAssertFalse(isScanned(screen))
+            XCTAssertEqual(screen.finishedScans, kept)
+        }
+    }
+
+    func testStopWhileTheDiskIsBeingAskedStartsNoWalk() async throws {
+        let log = ScanLog()
+        let model = try await model(log: log)
+        let disk = Disk(holding: 1)
+        model.readStamps = { await disk.read($0) }
+        let walk = Task { await model.scan(worktreeId: "wt_0") }
+        await disk.gate.reached()
+
+        model.stopScans()
+        disk.gate.open()
+        await walk.value
+
+        let walks = await log.paths.count
+        XCTAssertEqual(walks, 0)
+        XCTAssertFalse(isScanned(model))
+    }
+
+    func testStopDuringAWalkAsksTheDiskNoMore() async throws {
+        let gate = Gate()
+        let model = try await model(gate: gate)
+        let disk = Disk()
+        model.readStamps = { await disk.read($0) }
+        let walk = Task { await model.scan(worktreeId: "wt_0") }
+        await gate.reached()
+
+        model.stopScans()
+        gate.open()
+        await walk.value
+
+        XCTAssertEqual(disk.reads, 1, "only the one before the walk")
+    }
+
     func testRestoringAndRefreshingWalkNothing() async throws {
         let log = ScanLog()
         let first = try await model(log: log)
@@ -338,5 +414,25 @@ private final class HoldSecondScanner: IgnoredScanner, @unchecked Sendable {
         }
         if mine > 1 { await gate.pass() }
         return result
+    }
+}
+
+/// Counts how often the disk is asked, and can hold one answer as a slow volume would.
+private final class Disk: @unchecked Sendable {
+    // Protected by `lock`.
+    private let lock = NSLock()
+    private var count = 0
+    private let held: Int?
+    let gate = Gate()
+    init(holding held: Int? = nil) { self.held = held }
+    var reads: Int { lock.withLock { count } }
+
+    func read(_ paths: [String]) async -> [String: CheckoutStamp] {
+        let mine = lock.withLock { () -> Int in
+            count += 1
+            return count
+        }
+        if mine == held { await gate.pass() }
+        return await CheckoutStamp.read(paths)
     }
 }
