@@ -2,6 +2,13 @@ import Foundation
 import TadpoleClient
 import TadpoleCore
 
+extension LowSpace {
+    /// What the service enforces: a later entry for the same volume replaces an earlier one (`Policy::from_setting`).
+    var minimumsByVolume: [String: Int] {
+        Dictionary(volumeMinimums.map { ($0.volumeId, $0.minimumFreeBytes) }, uniquingKeysWith: { _, later in later })
+    }
+}
+
 /// Words for the service guidance. `tadpole service start` is the supported way to run
 /// the service; the background program's own name is never shown to the person.
 public enum ServiceGuidance {
@@ -162,8 +169,7 @@ public struct SettingsPresentation: Equatable, Sendable {
         let repos = listed ?? []
         let days = app?.inactivityDays
         let mode = app?.lowSpace.mode ?? .warn
-        let minimums = Dictionary(
-            (app?.lowSpace.volumeMinimums ?? []).map { ($0.volumeId, $0.minimumFreeBytes) }, uniquingKeysWith: { a, _ in a })
+        let minimums = app?.lowSpace.minimumsByVolume ?? [:]
 
         let volumes = (status?.volumes ?? []).map { v -> VolumeRow in
             let min = minimums[v.id]

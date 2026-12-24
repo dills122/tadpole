@@ -301,12 +301,8 @@ public final class SettingsModel: SectionHost {
     /// `app` holds everything `patch` asked for.
     static func shows(_ app: AppSettings, _ patch: AppSettingsPatch) -> Bool {
         if let days = patch.inactivityDays, days != app.inactivityDays { return false }
-        if let low = patch.lowSpace {
-            let minimums = { (low: LowSpace) in
-                Dictionary(low.volumeMinimums.map { ($0.volumeId, $0.minimumFreeBytes) }, uniquingKeysWith: { a, _ in a })
-            }
-            if low.mode != app.lowSpace.mode || minimums(low) != minimums(app.lowSpace) { return false }
-        }
+        if let low = patch.lowSpace,
+           low.mode != app.lowSpace.mode || low.minimumsByVolume != app.lowSpace.minimumsByVolume { return false }
         return patch.inactivityDays != nil || patch.lowSpace != nil
     }
 
