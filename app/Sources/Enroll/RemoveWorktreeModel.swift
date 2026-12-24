@@ -292,11 +292,11 @@ public final class RemoveWorktreeModel: MutatingFlow {
         if p.blockers.contains(.changing) { return "Its files changed in the last few minutes. Review it again shortly." }
         if reason != .changed, reason != .error, !p.blockers.contains(.main), !p.blockers.contains(.locked),
            let found = RemovalReview.localChanges(p.localData) {
-            let unseen = reviewed.map { $0 != p.localData } ?? false
-            let lead = unseen ? "It now has \(found), which your review did not show" : "It has \(found)"
+            // Said apart from the totals: the count that moved may be an ignored one, which they leave out.
+            let changed = reviewed.map { $0 != p.localData } ?? false ? " The counts changed since your review." : ""
             // The file count does not replace a check that did not finish: force may still refuse for it.
             let check = reason == .unavailable ? " Tadpole also could not finish a check." : ""
-            return "\(lead), so Git was not asked to remove it.\(check)"
+            return "It has \(found), so Git was not asked to remove it.\(changed)\(check)"
         }
         return RepoActionWording.removalReason(reason)
     }
