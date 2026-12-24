@@ -52,6 +52,9 @@ public struct RemovalReview: Equatable, Sendable {
     /// in place, so "You would lose" is not read as what this button does.
     public var keptNote: String?
 
+    /// The counts this review showed, to tell files that appeared after it from reviewed ones.
+    public var localData: LocalData?
+
     public var canConfirm: Bool { blockers.isEmpty }
 
     /// Nothing blocks, nothing is at risk, and nothing is unknown: the preview of a clean worktree.
@@ -105,6 +108,7 @@ public struct RemovalReview: Equatable, Sendable {
             blockers: (specific.isEmpty ? p.blockers : specific).map(blockerText),
             reclaimText: p.estimatedReclaimableBytes > 0
                 ? "About \(ByteFormat.string(p.estimatedReclaimableBytes)) could be freed (an estimate)." : nil)
+        review.localData = d
         if review.blockers.isEmpty, localChanges(d) != nil {
             review.keptNote = "Remove Worktree keeps a worktree with uncommitted or untracked files."
         }
@@ -117,13 +121,16 @@ public struct RemovalReview: Equatable, Sendable {
         [
             (d.stagedFiles, "staged file", "staged files"),
             (d.unstagedFiles, "changed file not staged", "changed files not staged"),
-            (d.untrackedFiles, "untracked file", "untracked files"),
+            // The service counts an untracked folder once, like an ignored one.
+            (d.untrackedFiles, "untracked item", "untracked items"),
         ]
     }
 
-    private static func counted(_ n: Int, _ kind: ChangeKind) -> String { "\(n) \(n == 1 ? kind.one : kind.many)" }
+    private static func counted(_ n: Int, _ kind: ChangeKind) -> String {
+        "\(n) \(n == 1 ? kind.one : kind.many)" + (kind.one == "untracked item" ? " (a folder counts as one)" : "")
+    }
 
-    /// "1 untracked file", or nil when none was found. Ignored files do not keep a worktree.
+    /// "1 staged file", or nil when none was found. Ignored files do not keep a worktree.
     static func localChanges(_ d: LocalData) -> String? {
         let found = changeKinds(d).compactMap { kind in kind.count.flatMap { $0 > 0 ? counted($0, kind) : nil } }
         guard let last = found.last else { return nil }
@@ -246,15 +253,15 @@ public final class RemoveWorktreeModel: MutatingFlow {
             reviewedPath = review.path
             let r = try await performer.remove(worktreeId: review.worktreeId, dryRun: false)
             guard mine == session else { return }
-            forceNote = Self.forceNote(for: r)
-            phase = .finished(Self.outcome(r, path: review.path))
+            forceNote = Self.forceNote(for: r, reviewed: review.localData)
+            phase = .finished(Self.outcome(r, path: review.path, reviewed: review.localData))
         } catch {
             guard mine == session else { return }
             phase = .finished(.failed(RepoActionWording.removalFailure(error)))
         }
     }
 
-    static func outcome(_ r: WorktreeRemoveResult, path: String) -> RepoActionOutcome {
+    static func outcome(_ r: WorktreeRemoveResult, path: String, reviewed: LocalData? = nil) -> RepoActionOutcome {
         guard let result = r.result else {
             return .failed("The service did not say whether \(path) was removed. Check the list before trying again.")
         }
@@ -266,7 +273,7 @@ public final class RemoveWorktreeModel: MutatingFlow {
             // never ran (#584 F8, audit G6).
             return .failed("\(path) was not removed: Tadpole could not write down the removal before starting it, so it did not start. Nothing was deleted. Check that the disk has room, then try again.")
         case .skipped:
-            return .failed("\(path) was not removed. \(skippedReason(r.preview, result.reason)) Nothing was deleted.")
+            return .failed("\(path) was not removed. \(skippedReason(r.preview, result.reason, reviewed: reviewed)) Nothing was deleted.")
         case .failed:
             return .failed("Removing \(path) failed. \(RepoActionWording.removalReason(result.reason)) Check the folder before trying again.")
         }
@@ -275,7 +282,7 @@ public final class RemoveWorktreeModel: MutatingFlow {
     /// Why a skipped removal kept the worktree. The reply's preview says more than the reason code:
     /// the service answers `protected` or `unavailable` for a worktree with local files, and `busy`
     /// for one that only changed recently.
-    static func skippedReason(_ p: RemovalPreview, _ reason: RemovalReason?) -> String {
+    static func skippedReason(_ p: RemovalPreview, _ reason: RemovalReason?, reviewed: LocalData?) -> String {
         if p.blockers.contains(.busy) {
             // No counts at all: the service's own look had not ended (issue #541), so no program is known.
             let d = p.localData
@@ -285,18 +292,24 @@ public final class RemoveWorktreeModel: MutatingFlow {
         if p.blockers.contains(.changing) { return "Its files changed in the last few minutes. Review it again shortly." }
         if reason != .changed, reason != .error, !p.blockers.contains(.main), !p.blockers.contains(.locked),
            let found = RemovalReview.localChanges(p.localData) {
-            return "It has \(found), so Git was not asked to remove it."
+            let unseen = reviewed.map { $0 != p.localData } ?? false
+            let lead = unseen ? "It now has \(found), which your review did not show" : "It has \(found)"
+            // The file count does not replace a check that did not finish: force may still refuse for it.
+            let check = reason == .unavailable ? " Tadpole also could not finish a check." : ""
+            return "\(lead), so Git was not asked to remove it.\(check)"
         }
         return RepoActionWording.removalReason(reason)
     }
 
     /// Force is suggested only for a certain refusal: Git itself said no, the service kept a fully
-    /// checked worktree for review, or it has local files. Never for a program, a recent change, an
-    /// unfinished check, a lock, the main checkout or an outcome that may have deleted something.
-    /// The inspector's own Force remove is unchanged, and force applies its own checks either way.
-    static func forceNote(for r: WorktreeRemoveResult) -> String? {
+    /// checked worktree for review, or it has local files the review showed. Never for a program, a recent
+    /// change, an unfinished check with no such files, a lock, the main checkout or an outcome that may
+    /// have deleted something. The inspector's own Force remove is unchanged, and force applies its own
+    /// checks either way.
+    static func forceNote(for r: WorktreeRemoveResult, reviewed: LocalData?) -> String? {
         // Every blocker but `unavailable` (main, locked, busy, changing) rules force out.
-        guard let result = r.result, r.preview.blockers.allSatisfy({ $0 == .unavailable }) else { return nil }
+        guard let result = r.result, r.preview.blockers.allSatisfy({ $0 == .unavailable }),
+              r.preview.localData == reviewed else { return nil }
         let next = "Force removal is a separate step that deletes the folder. You review it and type the path first."
         switch (result.status, result.reason) {
         case (.skipped, .gitRefused?), (.failed, .gitRefused?):
