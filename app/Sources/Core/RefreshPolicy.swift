@@ -3,7 +3,9 @@ import TadpoleClient
 import os
 
 /// When the service's events may make the app read again (issue #929). The one place that decides it: every list that
-/// listens to the service gets its events through `events(from:scope:gate:)`, and nowhere else.
+/// listens to the service gets its events through `events(from:scope:gate:)`, with one exception. The window's worktree
+/// table (#999) takes every event as it comes, because it holds the actions of what changed at once, and spaces its own
+/// reads by the same `Timing.eventWindow` (`ScreenFeed.follow`).
 ///
 /// The menu bar app runs all day, mostly with nothing on screen. The service's events are hints ("something changed"),
 /// and each one used to start a read at once: the repository list read the whole list on every repository event, even

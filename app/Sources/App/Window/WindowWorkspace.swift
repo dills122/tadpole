@@ -261,7 +261,9 @@ public final class WindowWorkspace {
                 model.didRemoveWorktrees = { [weak self, weak model] in
                     guard let self, let model, self.cleanup === model else { return }
                     if self.lastWorktrees?.seed.repoId == repoId { self.lastWorktrees = nil }
-                    if self.worktrees?.repoId == repoId { self.worktrees?.discardSeed() }
+                    if self.worktrees?.repoId == repoId {
+                        self.worktrees?.removeRows(confirmed: Set(model.resultLists?.removed.map(\.id) ?? []))
+                    }
                 }
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
@@ -511,6 +513,7 @@ public final class WindowWorkspace {
             let currentRoot = worktreesRoots?[worktrees.repoId]
             let changed = previousRoot.map { old in currentRoot?.utf8.elementsEqual(old.utf8) == false } ?? false
             if currentRoot == nil || changed { worktrees.discardSeed() }
+            if changed { worktrees.holdActions() }
         }
         let gone = listedRepoIds.subtracting(ids)
         listedRepoIds = ids
@@ -560,7 +563,10 @@ public final class WindowWorkspace {
 
     /// Forgets the kept lists: something may have changed (a removal, a pause, an unenroll), or the window is going.
     func dropSnapshots(preservingWorktrees: Bool = false) {
-        if !preservingWorktrees { discardWorktreesSeed() }
+        if !preservingWorktrees {
+            discardWorktreesSeed()
+            worktrees?.holdActions()
+        }
         spaceSnapshots = [:]
         cleanupSnapshots = [:]
     }

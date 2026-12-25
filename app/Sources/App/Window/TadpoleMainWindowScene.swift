@@ -101,7 +101,7 @@ struct TadpoleCommands: Commands {
                 if let id = table?.selection { Task { await model.requestRemoveWorktree(worktreeId: id) } }
             }
             .disabled(!AppShortcuts.removeWorktreeEnabled(
-                selectedRowRemovable: table?.selectedRow.map { $0.removeBlockedReason == nil } ?? false,
+                selectedRowRemovable: table?.selectedRowRemovable ?? false,
                 mayOpenSheet: model.mayOpen(.removal)))
         }
         CommandMenu("Go") {

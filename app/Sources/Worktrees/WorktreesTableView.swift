@@ -94,7 +94,10 @@ public struct WorktreesTable: View {
 
     static func failedMessage(_ reason: String) -> String { "Could not load the worktrees: \(reason)" }
 
-    static func fromLastTimeMessage(loadError: String?) -> String { "From last time · Updating" }
+    /// A read that failed is no longer updating (the failure banner says what happened).
+    static func fromLastTimeMessage(loadError: String?) -> String {
+        loadError == nil ? "From last time · Updating" : "From last time"
+    }
 
     var showsControls: Bool { hasLoaded ? !table.rows.isEmpty : loadError == nil }
 
@@ -149,7 +152,7 @@ public struct WorktreesTable: View {
                     tableView
                     if table.inspectorVisible {
                         Divider()
-                        WorktreeInspector(row: table.selectedRow(at: now), onRemove: onRemove, onForceRemove: onForceRemove)
+                        SelectedInspector(table: table, now: now, onRemove: onRemove, onForceRemove: onForceRemove)
                             .frame(width: Self.inspectorWidth)
                             .frame(maxHeight: .infinity, alignment: .top)
                             .background(.background)
@@ -320,7 +323,7 @@ public struct WorktreesTable: View {
                 }
                 .contextMenu(forSelectionType: String.self) { ids in
                     if let id = ids.first, let row = table.rows.first(where: { $0.id == id }) {
-                        RowActions(row: row, onRemove: onRemove)
+                        RowActions(row: row, onRemove: onRemove, isWaiting: table.isHeld(row.id))
                     }
                 }
                 .frame(minHeight: 160)
@@ -537,15 +540,31 @@ struct FilterChip: View {
 struct RowActions: View {
     let row: WorktreeTableRow
     let onRemove: ((String) -> Void)?
+    var isWaiting = false
 
     var body: some View {
         if let onRemove, !row.isMainCheckout {
-            Button("Remove…") { onRemove(row.id) }.disabled(row.removeBlockedReason != nil)
+            Button("Remove…") { onRemove(row.id) }.disabled(row.removeBlockedReason != nil || isWaiting)
             Divider()
         }
         Button("Reveal in Finder") { PathActions.reveal(row.path) }
         Button("Copy Path") { PathActions.copy(row.path) }
         if let branch = row.branch { Button("Copy Branch") { PathActions.copy(branch) } }
+    }
+}
+
+/// Reads the held rows in a body of its own, so a change to them does not redraw the table (#999).
+private struct SelectedInspector: View {
+    let table: WorktreeTableState
+    let now: Date
+    let onRemove: ((String) -> Void)?
+    let onForceRemove: ((String) -> Void)?
+
+    var body: some View {
+        let row = table.selectedRow(at: now)
+        WorktreeInspector(
+            row: row, onRemove: onRemove, onForceRemove: onForceRemove,
+            isWaiting: row.map { table.isHeld($0.id) } ?? false, isStale: !table.activityIsCurrent)
     }
 }
 

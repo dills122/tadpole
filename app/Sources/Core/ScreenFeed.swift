@@ -17,6 +17,12 @@ final class FeedTasks: Sendable {
         case poll
         /// The wait before the "from the last time" note shows.
         case notice
+        /// The read `follow` started. Apart from the event loop, so events are heard while it runs.
+        case read
+        /// The wait that gathers events into one read.
+        case pending
+        /// The least time between two reads that events start.
+        case spacing
     }
 
     private let tasks = OSAllocatedUnfairLock(initialState: [Slot: Task<Void, Never>]())
@@ -46,6 +52,14 @@ final class FeedTasks: Sendable {
     var count: Int { tasks.withLock { $0.count } }
 
     deinit { cancelAll() }
+}
+
+/// How soon an event wants a followed screen read again (#999).
+public enum ReadDemand: Sendable {
+    /// Read soon, but not sooner than the spacing after the last read an event started.
+    case spaced
+    /// Read soon, whatever the spacing: what is on screen is from before a new connection.
+    case now
 }
 
 /// What every refreshing screen shares (ADR-2, ADR-3): its `LoadState`, the newest-answer ticket, the loop that
@@ -78,6 +92,22 @@ public final class ScreenFeed<Value: Sendable> {
     @ObservationIgnored public let maxPolls: Int
     /// The asks made since the last time nothing was left to measure.
     @ObservationIgnored public private(set) var polls = 0
+    /// A backoff wait is running.
+    @ObservationIgnored private var pollPending = false
+
+    /// What `follow` was given, until observation ends.
+    private struct Following {
+        let spacing: Duration
+        let sleeper: RefreshPolicy.Sleeper
+        let read: @MainActor () async -> Void
+    }
+    @ObservationIgnored private var following: Following?
+    /// An event heard since the newest read was asked for still wants one.
+    @ObservationIgnored private var owesRead = false
+    @ObservationIgnored private var owedNow = false
+    @ObservationIgnored private var gathering = false
+    /// An event started a read less than the spacing ago.
+    @ObservationIgnored private var spacingOpen = false
 
     /// `pollInterval` and `maxPolls` bound how long a screen keeps asking for sizes the service has not measured yet
     /// (issue #260).
@@ -92,6 +122,13 @@ public final class ScreenFeed<Value: Sendable> {
     /// failure path.
     @discardableResult
     public func begin() -> Int {
+        // The read starting now is asked after every event heard so far.
+        owesRead = false
+        owedNow = false
+        if gathering {
+            gathering = false
+            tasks.cancel(.pending)
+        }
         let ticket = newest.begin()
         latestTicket = ticket
         // A read begun after `stop()` is dropped on arrival: nothing may wait for it, least of all itself.
@@ -104,6 +141,7 @@ public final class ScreenFeed<Value: Sendable> {
     public func ended(_ ticket: Int) {
         guard ticket == latestTicket else { return }
         releaseWaiters()
+        scheduleOwedRead()
     }
 
     /// Returns when the newest read has ended, at once when none is running. A read that a newer one replaced calls
@@ -168,6 +206,76 @@ public final class ScreenFeed<Value: Sendable> {
             })
     }
 
+    // MARK: Following (#999)
+
+    /// How long events are gathered before the read they want is asked: one change arrives as several.
+    public static var gatherWindow: Duration { .milliseconds(150) }
+
+    /// As `observe`, for a screen that must hear of a change at once. Events are consumed while a read is running, and
+    /// `demand` sees every one before any is merged away (nil: it cannot change the screen). What they ask for becomes one read at a time: after the
+    /// running one ends, after `gatherWindow`, and no sooner than `spacing` after the last read an event started
+    /// unless it was asked for `.now`. Nothing waits and nothing is read once observation ends.
+    public func follow(
+        _ events: AsyncStream<ClientEvent>, refreshNow: Bool = true, spacing: Duration,
+        sleeper: @escaping RefreshPolicy.Sleeper,
+        demand: @escaping @MainActor (ClientEvent) -> ReadDemand?,
+        read: @escaping @MainActor () async -> Void
+    ) {
+        endObservation()
+        newest.resume()
+        following = Following(spacing: spacing, sleeper: sleeper, read: read)
+        tasks.set(
+            .events,
+            Task { [weak self] in
+                for await event in events {
+                    guard !Task.isCancelled else { return }
+                    if let wanted = demand(event) { self?.owe(now: wanted == .now) }
+                }
+            })
+        if refreshNow { tasks.set(.read, Task { await read() }) }
+    }
+
+    private func owe(now: Bool) {
+        owesRead = true
+        if now { owedNow = true }
+        scheduleOwedRead()
+    }
+
+    private func scheduleOwedRead() {
+        guard owesRead, let following, !newestIsRunning, !gathering, !newest.isStopped, owedNow || !spacingOpen
+        else { return }
+        gathering = true
+        let sleeper = following.sleeper, wait = Self.gatherWindow
+        tasks.set(
+            .pending,
+            Task { [weak self] in
+                await sleeper(wait)
+                guard !Task.isCancelled else { return }
+                self?.readOwed()
+            })
+    }
+
+    private func readOwed() {
+        guard let following else { return }
+        gathering = false
+        owesRead = false
+        owedNow = false
+        spacingOpen = true
+        let sleeper = following.sleeper, spacing = following.spacing, read = following.read
+        tasks.set(
+            .spacing,
+            Task { [weak self] in
+                await sleeper(spacing)
+                guard !Task.isCancelled else { return }
+                self?.spacingOpen = false
+                self?.scheduleOwedRead()
+            })
+        // Not in the gathering task: `begin()` cancels that one.
+        tasks.set(.read, Task { await read() })
+    }
+
+    // MARK: Measuring polls
+
     /// While something is still `awaiting` a measurement, asks again after `pollInterval`, at most `maxPolls` times,
     /// so the numbers appear without the person doing anything and a service that never measures is not asked forever.
     /// A newer answer replaces the wait that was pending.
@@ -183,6 +291,31 @@ public final class ScreenFeed<Value: Sendable> {
             Task {
                 await sleeper(wait)
                 guard !Task.isCancelled else { return }
+                await refresh()
+            })
+    }
+
+    /// As `schedulePoll`, for a screen that also reads on events: each wait is twice the last, up to sixteen times
+    /// `pollInterval`, and only a wait that ran out counts against `limit`. A read an event started keeps the wait
+    /// that was running, so a busy repository cannot keep pushing it back.
+    public func scheduleBackoffPoll(awaiting: Bool, limit: Int, refresh: @escaping @MainActor () async -> Void) {
+        guard awaiting else {
+            tasks.cancel(.poll)
+            pollPending = false
+            polls = 0
+            return
+        }
+        guard !pollPending, polls < limit else { return }
+        pollPending = true
+        let wait = pollInterval * min(1 << polls, 16)
+        let sleeper = pollSleeper
+        tasks.set(
+            .poll,
+            Task { [weak self] in
+                await sleeper(wait)
+                guard !Task.isCancelled else { return }
+                self?.pollPending = false
+                self?.polls += 1
                 await refresh()
             })
     }
@@ -226,6 +359,12 @@ public final class ScreenFeed<Value: Sendable> {
         tasks.cancelAll()
         coalescer?.cancel()
         coalescer = nil
+        following = nil
+        owesRead = false
+        owedNow = false
+        gathering = false
+        spacingOpen = false
+        pollPending = false
     }
 
     /// The explicit end of the feed. Same teardown as `pause()`; a model's `stop()` calls it. A feed that is freed

@@ -569,15 +569,21 @@ public final class AppModel {
 
     /// A worktree row's remove button: asks the daemon for a dry run only.
     public func requestRemoveWorktree(worktreeId: String) async {
-        guard mayOpen(.removal) else { return }
+        guard mayOpen(.removal), !isWaitingForList(worktreeId) else { return }
         await removeFlow.openNormal(worktreeId: worktreeId)
     }
 
     /// A worktree row's force remove button: a dry run only. Nothing is deleted before the
     /// exact path is typed and confirmed in the force dialog.
     public func requestForceRemove(worktreeId: String) async {
-        guard mayOpen(.removal) else { return }
+        // A list that is not current (a failed refresh) leaves only the single review (owner decision 2026-12-25).
+        guard mayOpen(.removal), !isWaitingForList(worktreeId), workspace.worktrees?.activityIsCurrent != false else { return }
         await removeFlow.openForce(worktreeId: worktreeId)
+    }
+
+    /// The row changed, or may have, since the list on screen was asked for (#999).
+    private func isWaitingForList(_ worktreeId: String) -> Bool {
+        workspace.worktrees?.table.isHeld(worktreeId) == true
     }
 
     /// After a dialog closes the lists are read again, whether or not anything changed.

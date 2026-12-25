@@ -188,8 +188,20 @@ public enum WorktreeTableQuery {
         return words.allSatisfy { haystack.contains($0) }
     }
 
+    /// A query worked out off the main actor, kept with what it was asked for so it is applied only to that (#999).
     struct Prepared: Sendable {
-        init(rows: [WorktreeTableRow], search: String, filters: Filters) {}
+        let search: String
+        let filters: Filters
+        let rows: [WorktreeTableRow]
+        let counts: [Chip: Int]
+        let scopes: [Scope: Int]
+
+        /// `rows` are already in the order shown.
+        init(rows: [WorktreeTableRow], search: String, filters: Filters) {
+            self.search = search
+            self.filters = filters
+            (self.rows, counts, scopes) = WorktreeTableQuery.query(rows, search: search, filters: filters)
+        }
     }
 
     /// Search once per row. Each count includes the other filters, as if that control were on.

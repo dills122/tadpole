@@ -125,11 +125,37 @@ public final class WorktreeTableState {
         preparedRows = ordered
         preparedSort = sort
         rows = new
-        rebuildQuery()
+        // The person may have typed or filtered while it was worked out; then it is worked out again here.
+        if let query, query.search == search, query.filters == filters, self.sort == sort {
+            visible = query.rows
+            chipCounts = query.counts
+            scopeCounts = query.scopes
+        } else {
+            rebuildQuery()
+        }
         if let selection, !new.contains(where: { $0.id == selection }) { self.selection = nil }
     }
 
-    public func isHeld(_ id: String) -> Bool { false }
+    /// The rows whose actions wait for a new list (#999). Set by `WorktreesModel`.
+    private var held = WorktreesHeld()
+    public func isHeld(_ id: String) -> Bool { held.holds(id) }
+    /// The menu command's test: a row is selected, can be removed, and is not waiting for a new list.
+    public var selectedRowRemovable: Bool {
+        selectedRow.map { $0.removeBlockedReason == nil && !isHeld($0.id) } ?? false
+    }
+    /// A hint that holds nothing new redraws nothing.
+    func setHeld(_ new: WorktreesHeld) {
+        if held != new { held = new }
+    }
+
+    /// Rows the service has confirmed it removed: they are not shown again, whatever the next read does.
+    func removeRows(_ ids: Set<String>) {
+        guard rows.contains(where: { ids.contains($0.id) }) else { return }
+        preparedRows?.removeAll { ids.contains($0.id) }
+        rows.removeAll { ids.contains($0.id) }
+        rebuildQuery()
+        if let selection, ids.contains(selection) { self.selection = nil }
+    }
 
     public func toggle(_ chip: WorktreeTableQuery.Chip) {
         switch chip {

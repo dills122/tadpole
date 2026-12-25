@@ -138,9 +138,12 @@ final class WorktreesFollowTests: XCTestCase {
         await Wait.until("the first list") { model.lastUpdated != nil }
         XCTAssertTrue(model.table.isHeld(row), "that list was asked for before the change")
         XCTAssertFalse(model.table.isHeld(other))
+        model.table.select(row)
+        XCTAssertFalse(model.table.selectedRowRemovable, "the menu command waits too")
         await readGathered(2)
         try await answer(2)
         XCTAssertFalse(model.table.isHeld(row))
+        XCTAssertTrue(model.table.selectedRowRemovable)
         waits.release(spacing)
         await settle()
         XCTAssertEqual(source.loads, 2)

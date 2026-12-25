@@ -30,7 +30,10 @@ public final class WorktreesModel: SectionHost {
         }
     }
     public var activityIsCurrent: Bool { !isFromLastTime && hasLiveConnection && loadError == nil }
-    public func setConnected(_ connected: Bool) { hasLiveConnection = connected }
+    public func setConnected(_ connected: Bool) {
+        if !connected { holdActions() }
+        hasLiveConnection = connected
+    }
     /// Set when the last refresh failed. The previous list stays on screen.
     public var loadError: String? { feed.state.lastFailure?.words }
     /// Technical text behind `loadError`, shown only behind a Details control.
@@ -49,18 +52,60 @@ public final class WorktreesModel: SectionHost {
     /// service's numbers, not from what the table shows, so giving up does not undo itself.
     @ObservationIgnored private var anyAwaitingSize = false
     private var snapshot: WorktreesRefreshSnapshot? { feed.state.value }
-    private typealias Answer = (snapshot: WorktreesRefreshSnapshot, seed: WorktreesSeed?)
+    private typealias Answer = (
+        snapshot: WorktreesRefreshSnapshot, seed: WorktreesSeed?, query: WorktreeTableQuery.Prepared)
     @ObservationIgnored private var refreshTask: Task<Answer, Error>?
     @ObservationIgnored package var keepSeed: (@MainActor (WorktreesSeed?) -> Void)?
     @ObservationIgnored private var mayCacheCurrentRead = false
+    /// Which rows changed since the list on screen was asked for (#999).
+    @ObservationIgnored private var trust = WorktreesTrust()
+    @ObservationIgnored private var follows = false
+    /// Rows were dropped by hand, so the next list is applied even if it equals the last one.
+    @ObservationIgnored private var mustApply = false
+    /// A new list is on screen: the place to ask for what a row needs after it (#1003).
+    @ObservationIgnored package var didPublishList: (@MainActor () -> Void)?
+    /// Rises with every change heard: an answer asked for at an earlier count may be out of date.
+    package var changeCount: Int { trust.sequence }
+    /// A followed table also reads on events, so its size polls are few and further apart.
+    private static let followedPolls = 6
+    private var followedPollLimit: Int { min(feed.maxPolls, Self.followedPolls) }
 
-    package var didPublishList: (@MainActor () -> Void)?
-    package var changeCount: Int { 0 }
-
+    /// The window's way to keep the table on screen current (#999). It hears every event, holds the actions of what
+    /// changed at once, and reads once for any burst. Nothing was heard while not listening, so every row is held
+    /// until the first list asked for now.
     package func follow(
         _ events: AsyncStream<ClientEvent>, refreshNow: Bool, spacing: Duration, sleeper: @escaping RefreshPolicy.Sleeper
     ) {
-        observe(events, refreshNow: refreshNow)
+        clock.start()
+        follows = true
+        note(.everything)
+        feed.follow(
+            events, refreshNow: refreshNow, spacing: spacing, sleeper: sleeper,
+            demand: { [weak self] in self?.hear($0) },
+            read: { [weak self] in await self?.refresh() })
+    }
+
+    private func hear(_ event: ClientEvent) -> ReadDemand? {
+        guard let hint = WorktreesHint(event, repoId: repoId) else { return nil }
+        note(hint)
+        return event == .connected ? .now : .spaced
+    }
+
+    private func note(_ hint: WorktreesHint) {
+        trust.note(hint)
+        table.setHeld(trust.held)
+    }
+
+    /// Something changed that no event says (the link dropped, a dialog closed, the repository moved): no row is acted
+    /// on until a new list.
+    package func holdActions() { note(.everything) }
+
+    /// The service confirmed these removals.
+    package func removeRows(confirmed ids: Set<String>) {
+        discardSeed()
+        holdActions()
+        table.removeRows(ids)
+        mustApply = true
     }
 
     package func seed(_ seed: WorktreesSeed) {
@@ -93,11 +138,14 @@ public final class WorktreesModel: SectionHost {
     public func refresh() async {
         guard !feed.isStopped, !Task.isCancelled else { return }
         let mine = feed.begin()
+        defer { feed.ended(mine) }
+        let asked = trust.sequence
         refreshTask?.cancel()
         let source = self.source, repoId = self.repoId
         // A seed is a projection, never a service answer for incremental row reuse.
         let previous = feed.state.origin == .live ? snapshot : nil
-        let sort = table.sort, givenUp = feed.pollsExhausted
+        let sort = table.sort, search = table.search, filters = table.filters
+        let givenUp = follows ? feed.polls >= followedPollLimit : feed.pollsExhausted
         let prepareSeed = keepSeed != nil
         mayCacheCurrentRead = prepareSeed
         let worker = Task.detached { () async throws -> Answer in
@@ -105,29 +153,39 @@ public final class WorktreesModel: SectionHost {
             let worktrees = try await source.load(repoId: repoId)
             let answer = try WorktreesRefreshSnapshot.make(
                 worktrees: worktrees, previous: previous, sort: sort, measuringGivenUp: givenUp)
-            return (answer, prepareSeed ? try WorktreesSeed(answer, repoId: repoId) : nil)
+            let query = WorktreeTableQuery.Prepared(rows: answer.orderedRows, search: search, filters: filters)
+            return (answer, prepareSeed ? try WorktreesSeed(answer, repoId: repoId) : nil, query)
         }
         refreshTask = worker
         defer { if feed.accepts(mine) { refreshTask = nil } }
         do {
             let prepared = try await result(of: worker)
             var answer = prepared.snapshot
+            var query = prepared.query
             while feed.accepts(mine), !Task.isCancelled, answer.sort != table.sort {
-                let value = answer, sort = table.sort
-                let reorder = Task.detached { () throws -> Answer in (try value.sorted(by: sort), nil) }
+                let value = answer, sort = table.sort, search = table.search, filters = table.filters
+                let reorder = Task.detached { () throws -> Answer in
+                    let sorted = try value.sorted(by: sort)
+                    return (sorted, nil, .init(rows: sorted.orderedRows, search: search, filters: filters))
+                }
                 refreshTask = reorder
-                answer = try await result(of: reorder).snapshot
+                let reordered = try await result(of: reorder)
+                (answer, query) = (reordered.snapshot, reordered.query)
             }
             guard feed.accepts(mine), !Task.isCancelled else { return }
             anyAwaitingSize = answer.anyAwaitingSize
             if answer.presentationChanged { presentation = answer.presentation }
-            if answer.rowsChanged || snapshot?.sort != answer.sort {
-                table.setPreparedRows(answer.rows, ordered: answer.orderedRows, sort: answer.sort)
+            if answer.rowsChanged || snapshot?.sort != answer.sort || mustApply {
+                table.setPreparedRows(answer.rows, ordered: answer.orderedRows, sort: answer.sort, query: query)
+                mustApply = false
             }
             feed.succeeded(answer, at: refreshDate())
             table.setActivityCurrent(activityIsCurrent)
+            trust.accept(askedAt: asked)
+            table.setHeld(trust.held)
             if mayCacheCurrentRead { keepSeed?(prepared.seed) }
             scheduleMeasuringPoll()
+            didPublishList?()
         } catch {
             guard feed.accepts(mine), !Task.isCancelled, !(error is CancellationError) else { return }
             feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
@@ -147,12 +205,18 @@ public final class WorktreesModel: SectionHost {
     /// times, so the numbers appear without the person doing anything and a daemon that never
     /// measures is not asked forever.
     private func scheduleMeasuringPoll() {
-        feed.schedulePoll(awaiting: anyAwaitingSize) { [weak self] in await self?.refresh() }
+        let again: @MainActor () async -> Void = { [weak self] in await self?.refresh() }
+        if follows {
+            feed.scheduleBackoffPoll(awaiting: anyAwaitingSize, limit: followedPollLimit, refresh: again)
+        } else {
+            feed.schedulePoll(awaiting: anyAwaitingSize, refresh: again)
+        }
     }
 
     /// Refreshes now (unless `refreshNow` is false), then on every event that can change
     /// this repository's list.
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
+        follows = false
         clock.start()
         let repoId = self.repoId
         feed.observe(

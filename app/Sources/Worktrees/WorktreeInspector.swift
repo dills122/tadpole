@@ -10,11 +10,17 @@ struct WorktreeInspector: View {
     let row: WorktreeTableRow?
     let onRemove: ((String) -> Void)?
     let onForceRemove: ((String) -> Void)?
+    /// The row changed, or may have, and the new list is not here yet: its removal controls wait.
+    var isWaiting = false
+    /// The list is not current (a failed refresh): force removal waits, the single review does not.
+    var isStale = false
     @State private var advancedOpen = false
     @State private var showsDetails = false
 
     static let emptyText = "Select a worktree to see its details."
     static let forceNote = "Force removal is a separate step that skips Git's safety check."
+    static let waitingNote = "Removing waits for an updated list."
+    static let staleForceNote = "Force removal waits until the list updates."
 
     /// The detail lines, with "Measuring…" in place of a space line for a worktree not measured yet
     /// (issue #260): the same word as the table.
@@ -105,8 +111,8 @@ struct WorktreeInspector: View {
             if let onRemove, !row.isMainCheckout {
                 // Opens the review sheet; nothing is deleted until its own confirm button.
                 Button(role: .destructive) { onRemove(row.id) } label: { Label("Remove…", systemImage: "trash") }
-                    .disabled(row.removeBlockedReason != nil)
-                    .help(row.removeBlockedReason ?? "Review what would be removed")
+                    .disabled(row.removeBlockedReason != nil || isWaiting)
+                    .help(row.removeBlockedReason ?? (isWaiting ? Self.waitingNote : "Review what would be removed"))
                     .accessibilityLabel("Remove worktree \(row.title)…")
             }
             if let onForceRemove, !row.isMainCheckout {
@@ -117,12 +123,16 @@ struct WorktreeInspector: View {
                         Button(role: .destructive) { onForceRemove(row.id) } label: {
                             Label("Force remove…", systemImage: "exclamationmark.triangle")
                         }
-                        .disabled(row.removeBlockedReason != nil)
+                        .disabled(row.removeBlockedReason != nil || isWaiting || isStale)
                         .accessibilityLabel("Force remove worktree \(row.title)…")
+                        if isStale, !isWaiting { Text(Self.staleForceNote).uiExplanation() }
                     }
                     .padding(.top, UISpacing.betweenRows)
                 }
                 .font(UIType.font(.body))
+            }
+            if isWaiting, row.removeBlockedReason == nil, !row.isMainCheckout, onRemove != nil || onForceRemove != nil {
+                Text(Self.waitingNote).uiExplanation()
             }
         }
         .buttonStyle(.bordered)
