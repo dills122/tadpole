@@ -27,6 +27,31 @@ final class AboutTests: XCTestCase {
         return (AboutModel(info: { info }, links: links, opener: opener), opener)
     }
 
+    // MARK: Settings and Help actions
+
+    func testLoginItemsOpensOnlyOnTheExplicitActionAndIsNotABrowserLink() {
+        let (model, opener) = make()
+        let button = LoginItemsButton(info: model)
+        _ = button.body
+        model.openLink(id: "loginItems")
+        XCTAssertTrue(opener.opened.isEmpty)
+        button.open()
+        XCTAssertEqual(opener.opened.map(\.absoluteString), ["x-apple.systempreferences:com.apple.LoginItems-Settings.extension"])
+    }
+
+    func testHelpButtonsUseTheFourSettingsLinksAndTheirBrowserLabels() {
+        let (model, opener) = make()
+        let buttons = HelpLinkButtons(links: model.helpInfo.links, open: model.openLink)
+        XCTAssertEqual(buttons.links.map(\.id), ["issues", "license", "makerSite", "makerOrganisation"])
+        XCTAssertTrue(opener.opened.isEmpty)
+        for link in buttons.links {
+            XCTAssertTrue(link.accessibilityLabel.hasPrefix(link.title))
+            XCTAssertTrue(link.accessibilityLabel.contains("browser"))
+            buttons.open(link.id)
+        }
+        XCTAssertEqual(opener.opened, model.helpInfo.links.map(\.url))
+    }
+
     // MARK: what About shows (owner, 2026-12-11: icon, name, version and build, one or two links, nothing else)
 
     func testAboutShowsTheNameTheVersionWithItsBuildAndExactlyTwoLinks() {

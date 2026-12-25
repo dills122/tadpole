@@ -15,10 +15,7 @@ extension AppModel {
     func perform(_ action: ConnectionBanner.Action) {
         switch action {
         case .startService: startService()
-        case .approveInSystemSettings:
-            if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
-                NSWorkspace.shared.open(url)
-            }
+        case .approveInSystemSettings: about.openLoginItemsSettings()
         }
     }
 }
@@ -157,11 +154,13 @@ struct MainSectionContent: View {
                     isExpanded: Binding(
                         get: { model.launchers.detailsOpen(LauncherCoverageSummaryView.disclosureId) },
                         set: { model.launchers.setDetails(LauncherCoverageSummaryView.disclosureId, open: $0) }))
+                launcherShim
                 LaunchersSectionView(
                     model: model.launchers, seen: LauncherSeenMapping.seen(model.coverage),
                     about: model.coverage.map { [$0.purpose] } ?? [])
                     .disabled(!model.mayOpen(.launchers))
                 LauncherCoverageFootnote(explanation: model.coverage)
+                Text(model.about.helpInfo.speedLine).uiExplanation().textSelection(.enabled)
             }
         case .settings:
             if let settings = model.workspace.settings {
@@ -172,6 +171,12 @@ struct MainSectionContent: View {
                 CenteredLoading("Loading settings")
             }
         }
+    }
+
+    var launcherShim: LauncherShimSection? {
+        guard model.section == .launcherCoverage else { return nil }
+        let shimProbe = model.workspace.shimProbe
+        return LauncherShimSection(model: model) { await LauncherShimInfo.read(using: shimProbe) }
     }
 
     private var repoName: String {
@@ -203,7 +208,7 @@ struct MainSectionContent: View {
                 model: model.repos, onSelect: { model.navigateToRepository($0) },
                 onEnroll: { model.startEnroll() },
                 onRowRequest: { kind, id in Task { await model.requestRepoAction(kind, repoId: id) } },
-                showsEnrollRow: false)
+                showsEnrollRow: false, showsPausedDetails: model.connection.isConnected)
         }
     }
 
@@ -334,6 +339,77 @@ struct AttentionLinesList: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A check starts on becoming visible or starting a manual refresh. Repeated navigation
+/// and the service finishing its own refresh do not start another disk read.
+struct LauncherShimLoad {
+    private var newest = NewestAnswer()
+    private(set) var visibleRevision: Int?
+    private(set) var request: Int?
+    private(set) var info: LauncherShimInfo?
+
+    mutating func update(visibleRevision: Int?) {
+        guard self.visibleRevision != visibleRevision else { return }
+        self.visibleRevision = visibleRevision
+        guard visibleRevision != nil else {
+            newest.stop()
+            request = nil
+            return
+        }
+        newest.resume()
+        request = newest.begin()
+    }
+
+    mutating func accept(_ answer: LauncherShimInfo, for ticket: Int) {
+        if newest.accepts(ticket) { info = answer }
+    }
+}
+
+/// The local probe is independent of the service badge and the settings form. It reads Git and the
+/// shim from disk, so only check on entry or manual refresh, away from the main actor.
+struct LauncherShimSection: View {
+    let model: AppModel
+    let read: @MainActor () async -> LauncherShimInfo
+    @State private var load = LauncherShimLoad()
+    @State private var folds = SettingsFolds()
+
+    private var visibleRevision: Int? {
+        guard model.section == .launcherCoverage, model.workspace.isVisible else { return nil }
+        return model.manualRefreshRevision
+    }
+
+    var body: some View {
+        let ticket = load.request
+        VStack(alignment: .leading, spacing: 0) {
+            if let info = load.info {
+                SettingsFold(
+                    .shim, summary: info.summary, marker: info.marker,
+                    isExpanded: Binding(
+                        get: { folds.isOpen(.shim, needsLook: info.marker != nil) },
+                        set: { folds.set(.shim, open: $0) })
+                ) {
+                    Text(info.detail).uiExplanation().textSelection(.enabled)
+                    if let action = info.copyPath {
+                        Button(action.title) { model.perform(action) }
+                            .accessibilityLabel("\(action.title) for the Git shim")
+                    }
+                }
+            } else {
+                LoadingRow("Checking the Git shim")
+            }
+        }
+        .onChange(of: visibleRevision, initial: true) { _, revision in
+            load.update(visibleRevision: revision)
+        }
+        .task(id: ticket) {
+            guard let ticket, ticket == load.request, let revision = visibleRevision,
+                  revision == load.visibleRevision, !Task.isCancelled else { return }
+            let answer = await read()
+            guard revision == visibleRevision, !Task.isCancelled else { return }
+            load.accept(answer, for: ticket)
         }
     }
 }

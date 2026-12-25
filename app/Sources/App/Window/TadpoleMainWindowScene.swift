@@ -66,6 +66,9 @@ struct TadpoleCommands: Commands {
             Button(UpdatePresentation.Words.checkForUpdatesMenu) { model.updateStatus.perform(.check) }
                 .disabled(!model.updateStatus.canCheck)
         }
+        CommandGroup(after: .help) {
+            HelpLinkButtons(links: model.about.helpInfo.links, open: model.about.openLink)
+        }
         // The View menu's sidebar item, with the title that says what it will do.
         CommandGroup(replacing: .sidebar) {
             Button(model.sidebar.menuTitle) {

@@ -10,6 +10,11 @@ import TadpoleSetup
 import TadpoleTestSupport
 @testable import TadpoleApp
 
+/// Window render tests can show Launchers without ever opening the settings form.
+private struct WindowTestShim: ShimProbe {
+    func check() -> ShimState { .installed(dir: "/fixtures/shimbin") }
+}
+
 /// Builds the models the way `main` does, over an `AppEnvironment` of daemon adapters on a scratch client, and replaces only
 /// what a test names. The guard is a fresh one, never the process-wide one, and the first-launch flag is in memory.
 extension AppEnvironment {
@@ -25,6 +30,7 @@ extension AppEnvironment {
         var environment = AppEnvironment.daemonBacked(
             client: client, registrar: registrar, firstLaunch: firstLaunch, workGuard: workGuard, loginItem: loginItem,
             setup: setup, aboutSource: aboutSource, launchers: launchers)
+        environment.shimProbe = WindowTestShim()
         if let reposSource { environment.reposSource = reposSource }
         if let cleanupPerformer { environment.cleanup = cleanupPerformer }
         if let spaceSource { environment.spaceSource = spaceSource }
