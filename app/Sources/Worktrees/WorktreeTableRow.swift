@@ -47,6 +47,22 @@ public enum SpaceDisplay: Equatable, Sendable {
         }
     }
 
+    /// The hover sentence of the Shared column.
+    var sharedHelp: String {
+        hover(measured: "Disk space this worktree shares with other worktrees. Removing it does not free files another one still uses.")
+    }
+
+    /// The hover sentence of the Reclaimable column.
+    var reclaimableHelp: String {
+        hover(measured: "The service's estimate of the space removing this worktree would free. Files other worktrees still share are not counted.")
+    }
+
+    /// `help`, with `words` about another number where there is one to speak of.
+    private func hover(measured words: String) -> String {
+        guard case .measured(_, _, _, let files) = self else { return help }
+        return words + PlainWords.unmeasuredFilesSentence(files)
+    }
+
     public var reclaimableText: String {
         switch self {
         case .measured(_, _, let r, _): return r > 0 ? ByteFormat.string(r) : "None"

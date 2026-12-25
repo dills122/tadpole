@@ -487,14 +487,14 @@ extension WorktreesTable {
     }
 
     static func sharedStorage(_ row: WorktreeTableRow) -> StorageCell {
-        StorageCell(column: "Shared", text: row.space.sharedText, isNumber: row.space.privateBytes != nil, help: row.space.help)
+        StorageCell(column: "Shared", text: row.space.sharedText, isNumber: row.space.privateBytes != nil, help: row.space.sharedHelp)
     }
 
     static func reclaimableStorage(_ row: WorktreeTableRow) -> StorageCell {
         StorageCell(
             column: "Reclaimable", text: row.reclaimableCellText,
             isNumber: !row.isMainCheckout && row.space.privateBytes != nil,
-            help: row.isMainCheckout ? "This is the main checkout. Tadpole never removes it." : row.space.help)
+            help: row.isMainCheckout ? "This is the main checkout. Tadpole never removes it." : row.space.reclaimableHelp)
     }
 
     static func privateCell(_ row: WorktreeTableRow) -> some View { privateStorage(row).dimmed(row) }
