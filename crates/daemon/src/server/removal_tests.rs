@@ -3606,3 +3606,64 @@ fn a_look_held_off_by_a_dry_run_never_starts_after_a_pause_or_removal() {
         assert_eq!(walked.load(SeqCst), 0, "{method}: the repository was read");
     }
 }
+
+/// Background looks of two repositories take turns: a long queue in one does not keep a
+/// short one in another waiting behind all of it.
+#[test]
+fn background_looks_of_two_repositories_take_turns() {
+    use std::sync::mpsc;
+    let sb = Sandbox::new();
+    let long = sb.repo("long");
+    sb.merged(&long, "wts/a", "a");
+    sb.merged(&long, "wts/b", "b");
+    let short = sb.repo("short");
+    sb.merged(&short, "wts-short/c", "c");
+    {
+        let first = sb.server();
+        enroll(&first, &long);
+        enroll(&first, &short);
+    }
+    let (walked_tx, walked) = mpsc::channel::<PathBuf>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let walked_tx = Mutex::new(walked_tx);
+    let release_rx = Mutex::new(Some(release_rx));
+    let server = sb.server_with_idle(Arc::new(move |path, _, _| {
+        if std::thread::current().name() == Some("tadpole-look") {
+            walked_tx.lock().unwrap().send(path.to_path_buf()).unwrap();
+            // The first look holds the lane until the other repository waits for it.
+            if let Some(held) = release_rx.lock().unwrap().take() {
+                held.recv().unwrap();
+            }
+        }
+        Idle::Yes
+    }));
+    // As a reconcile pass queues: nobody waits for these.
+    let queue = |name: &str| {
+        let (repo, rows, settings, order) = {
+            let reg = server.registry();
+            let repo = reg
+                .repos()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.primary_path.ends_with(name))
+                .unwrap();
+            let settings = Server::removal_settings(&reg, &repo).unwrap();
+            let mut rows = reg.worktrees(&repo.id).unwrap();
+            rows.retain(|w| !w.admin_id.is_empty());
+            (repo, rows, settings, crate::space_report::read_order())
+        };
+        server.looker().queue(&repo, &rows, &settings, order, None);
+    };
+
+    queue("long");
+    let mut order = vec![walked.recv().unwrap()];
+    queue("short");
+    let lane = server.look_lane();
+    super::waits::until("the other repository waits", || lane.waiting() > 0);
+    release.send(()).unwrap();
+    server.wait_for_looks_finished(3);
+    order.extend(walked.try_iter());
+
+    let of_short: Vec<bool> = order.iter().map(|p| p.ends_with("wts-short/c")).collect();
+    assert_eq!(of_short, [false, true, false], "{order:?}");
+}

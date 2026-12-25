@@ -150,6 +150,28 @@ mod tests {
         ));
     }
 
+    /// The one that waits goes next: the one that just left, or a third, does not get in
+    /// front of it, however quickly it comes back.
+    #[test]
+    fn a_refresh_that_waits_goes_before_one_that_asks_after_it() {
+        let lane = Arc::new(Lane::default());
+        let Entry::Turn(first) = lane.enter(|| false, Duration::ZERO) else {
+            panic!("a free lane was not entered");
+        };
+        thread::scope(|scope| {
+            let waiter = scope.spawn(|| lane.enter(|| false, LANE_WAIT));
+            while lane.waiting() == 0 {
+                thread::yield_now();
+            }
+            drop(first);
+            assert!(
+                matches!(lane.enter(|| false, Duration::ZERO), Entry::Stuck),
+                "went ahead of the one waiting"
+            );
+            assert!(matches!(waiter.join().unwrap(), Entry::Turn(_)));
+        });
+    }
+
     #[test]
     fn a_paced_walk_rests_after_a_slice_of_cpu_and_not_while_hurried() {
         let used = Arc::new(AtomicU64::new(0));

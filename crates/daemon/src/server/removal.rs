@@ -109,6 +109,10 @@ use crate::force::{self, ForceConfirmation, ForceRemover, ForceReview, Risk};
 use crate::registry::{Management, Registry, RepoRecord, WorktreeId, WorktreeRecord};
 use crate::remove::{self, Confirmation, Held, Preview, Remover, Request, Settings};
 
+#[cfg(test)]
+#[path = "queue_tests.rs"]
+mod queue_tests;
+
 /// The methods item WIRE-1 wires, for tests that tell them from the rest.
 #[cfg(test)]
 pub(super) const WIRED_WIRE1: [&str; 4] = [
