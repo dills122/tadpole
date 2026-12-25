@@ -112,7 +112,8 @@ public struct SettingsGroupsView: View {
                 UINumberField(
                     "Flag a worktree as idle after this many days",
                     text: Binding(get: { daysText ?? String(days) }, set: { daysText = $0 }),
-                    placeholder: "e.g. 30", unit: "days", onSubmit: { setDays(saved: days) })
+                    placeholder: "e.g. 30", unit: typed.trimmingCharacters(in: .whitespaces) == "1" ? "day" : "days",
+                    onSubmit: { setDays(saved: days) })
                     .accessibilityHint(problem ?? "")
                 Button("Set days") { setDays(saved: days) }
                     .disabled(Self.daysToSave(typed, saved: days, isSaving: isSaving) == nil)

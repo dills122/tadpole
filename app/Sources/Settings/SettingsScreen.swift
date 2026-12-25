@@ -97,7 +97,11 @@ public struct SettingsScreen: View {
         switch layout {
         case .folds: UpdatesSectionView(model: updates)
         // The Updates group: its own heading, and the full note where today's page folds it.
-        case .groups: UpdatesSectionView(model: updates, foldsNote: false)
+        case .groups:
+            VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
+                Divider()
+                UpdatesSectionView(model: updates, foldsNote: false)
+            }
         }
     }
 
