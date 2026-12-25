@@ -1,5 +1,6 @@
 import XCTest
 import TadpoleClient
+import TadpoleTestSupport
 @testable import TadpoleCore
 
 /// The words of the worktree and cleanup tables (owner feedback 2026-12-08, issue #330): folder, size,
@@ -29,6 +30,25 @@ final class PlainWordsTests: XCTestCase {
         XCTAssertEqual(PlainWords.folderName("/Users/a/code/feature-login"), "feature-login")
         XCTAssertEqual(PlainWords.folderName("/Users/a/code/feature-login/"), "feature-login")
         XCTAssertEqual(PlainWords.folderName("/"), "/")
+    }
+
+    func testCleanupEvidenceDistinguishesRecordedUseFromAnUnknownIdleCheck() throws {
+        for (days, note) in [(0, "Can't tell if it is in use"), (nil, "Can't tell when it was last used")] as [(Int?, String)] {
+            let list: CandidatesResult = try golden("cleanup.candidates") { result in
+                var candidates = result["candidates"] as! [[String: Any]]
+                var w = candidates[0]["worktree"] as! [String: Any]
+                w["activity"] = [
+                    "state": "unknown", "last_observed": NSNull(), "inactive_days": days as Any? ?? NSNull(),
+                ] as [String: Any]
+                w["cleanup"] = ["group": "needs_review", "reasons": ["activity_unknown", "idle_beyond_threshold"]] as [String: Any]
+                candidates[0]["worktree"] = w
+                result["candidates"] = candidates
+            }
+            let tree = try XCTUnwrap(list.candidates.first?.worktree)
+            XCTAssertEqual(CleanupWords.blockedReason(tree), note)
+            XCTAssertEqual(CleanupWords.reasonsText(tree), "activity unknown")
+            XCTAssertFalse(CleanupWords.why(tree).contains("idle"))
+        }
     }
 
     func testRelativeAgeInPlainUnits() {

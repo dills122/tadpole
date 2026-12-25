@@ -90,6 +90,63 @@ final class WorktreeTableQueryTests: XCTestCase {
 
     // MARK: Unmeasured last
 
+    func testSharedSortSeparatesMeasuredZeroFromUnknownAndKeepsTiesStable() throws {
+        let all = rows([
+            try worktree("waiting", privateBytes: 0), try worktree("large", privateBytes: 1, shared: 500),
+            try worktree("zero", privateBytes: 700), try worktree("unknown", privateBytes: 0, files: 1),
+            try worktree("equal", privateBytes: 10, shared: 500),
+        ])
+        XCTAssertEqual(ids(WorktreeTableQuery.sorted(all, by: [WorktreeSort(.shared)])),
+                       ["zero", "large", "equal", "waiting", "unknown"])
+        XCTAssertEqual(ids(WorktreeTableQuery.sorted(all, by: [WorktreeSort(.shared, ascending: false)])),
+                       ["large", "equal", "zero", "waiting", "unknown"])
+    }
+
+    @MainActor
+    func testCleanupScopeCombinesWithSearchAndIndependentFiltersWithoutChangingTicksOrHighlight() throws {
+        let all = rows([
+            try worktree("a", branch: "fix/one", coverage: "missed", changes: "changes", group: "needs_review"),
+            try worktree("b", branch: "fix/two", coverage: "missed", group: "needs_review"),
+            try worktree("c", branch: "fix/three", changes: "changes", group: "needs_review"),
+            try worktree("d", branch: "fix/four", coverage: "missed", changes: "changes", group: "ready_to_remove"),
+            try worktree("e", branch: "other", coverage: "missed", changes: "changes", group: "needs_review"),
+            try worktree("f", branch: "fix/five", coverage: "missed", changes: "changes"),
+        ])
+        let table = WorktreeTableState(store: MemoryWorktreeSortStore())
+        table.setPreparedRows(all, ordered: Array(all.reversed()), sort: table.sort)
+        table.select("f")
+        table.search = " FIX   dev/wt "
+        table.scope = .needsReview
+        XCTAssertEqual(ids(table.visible), ["c", "b", "a"])
+        XCTAssertEqual(table.count(.all), 5)
+        XCTAssertEqual(table.count(.needsReview), 3)
+        XCTAssertEqual(table.count(.ready), 1)
+        table.toggle(.hasChanges)
+        XCTAssertEqual(ids(table.visible), ["c", "a"])
+        table.toggle(.notCovered)
+        XCTAssertEqual(ids(table.visible), ["a"])
+        XCTAssertEqual(table.count(.all), 3)
+        XCTAssertEqual(table.count(.needsReview), 1)
+        XCTAssertEqual(table.count(.ready), table.count(.readyToRemove))
+        XCTAssertEqual(table.hiddenTickCount(["a", "b", "d", "gone"]), 2)
+        XCTAssertEqual(table.selection, "f")
+        table.scope = .ready
+        XCTAssertEqual(ids(table.visible), ["d"])
+        table.scope = .all
+        XCTAssertEqual(ids(table.visible), ["f", "d", "a"])
+        table.toggle(.readyToRemove)
+        XCTAssertEqual(table.scope, .ready)
+        table.scope = .needsReview
+        XCTAssertFalse(table.chips.contains(.readyToRemove))
+        table.chips = [.notCovered]
+        XCTAssertEqual(table.scope, .all, "a navigation shortcut replaces all prior choices")
+        XCTAssertEqual(ids(table.visible), ["f", "d", "b", "a"])
+        table.clearFilters()
+        XCTAssertFalse(table.isFiltering)
+        XCTAssertEqual(table.scope, .all)
+        XCTAssertEqual(table.hiddenTickCount(["a", "b", "d"]), 0)
+    }
+
     func testNotMeasuredSpaceSortsLastWhicheverWayTheColumnRuns() throws {
         let all = rows([
             try worktree("small", privateBytes: 10, reclaim: 10),

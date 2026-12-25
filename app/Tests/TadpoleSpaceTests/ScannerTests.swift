@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import TadpoleSpace
 
 /// Real directories under a disposable temp folder; a fake lister, so no Git is needed.
@@ -100,6 +101,43 @@ final class ScannerTests: XCTestCase {
         task.cancel()
         let scan = await task.value
         XCTAssertFalse(scan.isComplete, "a scan started after Stop reads nothing")
+    }
+
+    @MainActor
+    func testCancelledTaskNeverAsksGitForAListing() async {
+        struct UnexpectedListing: IgnoredPathLister {
+            func ignoredPaths(worktreePath: String) throws -> [String] {
+                XCTFail("Stop already cancelled the scan")
+                return []
+            }
+        }
+        let path = root.path
+        let scanner = FileSystemIgnoredScanner(lister: UnexpectedListing(), homePath: path)
+        let task = Task { await scanner.scan(worktreePath: path) }
+        task.cancel()  // Still on the main actor, before the task gets its first turn.
+        let scan = await task.value
+        XCTAssertFalse(scan.isComplete)
+    }
+
+    /// Git may return a perfectly good listing after the person has already pressed Stop.
+    func testStopDuringGitSkipsTheWalkAndAllEvidenceReads() throws {
+        struct LateListing: IgnoredPathLister {
+            let stopped: OSAllocatedUnfairLock<Bool>
+            func ignoredPaths(worktreePath: String) throws -> [String] {
+                stopped.withLock { $0 = true }
+                return ["absent/"]
+            }
+        }
+        try write("go.mod", bytes: 10)
+        try write("package-lock.json", bytes: 10)
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        let scan = FileSystemIgnoredScanner.scanSync(
+            worktreePath: root.path, lister: LateListing(stopped: stopped), limits: ScanLimits(),
+            homePath: root.path, isCancelled: { stopped.withLock { $0 } })
+        XCTAssertFalse(scan.isComplete)
+        XCTAssertFalse(scan.directories.contains { $0.stats?.hadReadFailure == true }, "no attempt to open absent/")
+        XCTAssertEqual(scan.build, BuildEvidence())
+        XCTAssertTrue(scan.packageManagers.isEmpty)
     }
 
     func testAnUncancelledWalkIsStillComplete() throws {

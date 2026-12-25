@@ -186,8 +186,7 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         self.homePath = homePath
     }
 
-    /// Cancelling the calling task stops the walk within a few hundred entries; the result then reads as a
-    /// partial scan. The caller (the Space model) drops a cancelled scan's answer instead of showing it.
+    /// Stop prevents further reads after the current call returns. The store drops a cancelled answer.
     public func scan(worktreePath: String) async -> IgnoredScan {
         let lister = self.lister
         let limits = self.limits
@@ -196,8 +195,9 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         // OSAllocatedUnfairLock is Sendable: the lock is what protects the flag.
         let stopped = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
-            await BlockingWork.run(qos: .utility) {
-                Self.scanSync(
+            await BlockingWork.run(qos: .utility) { () -> IgnoredScan in
+                guard !stopped.withLock({ $0 }) else { return .unavailable("Scan stopped") }
+                return Self.scanSync(
                     worktreePath: worktreePath, lister: lister, limits: limits, homePath: home,
                     isCancelled: { stopped.withLock { $0 } })
             }
@@ -217,7 +217,7 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         let paths = listing.paths
         var budget = Budget(
             entries: limits.maxEntries, deadline: Date().addingTimeInterval(limits.maxSeconds), isCancelled: isCancelled)
-        let root = URL(fileURLWithPath: worktreePath)
+        let root = URL(fileURLWithPath: worktreePath, isDirectory: true)
         var directories: [IgnoredDirectory] = []
         var loose = Accumulator()
         var looseLimited = false
@@ -228,22 +228,31 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
                     directories.append(IgnoredDirectory(name: name, stats: nil))
                 } else {
                     directories.append(IgnoredDirectory(
-                        name: name, stats: walk(root.appendingPathComponent(name).path, &budget)))
+                        name: name, stats: walk(root.appendingPathComponent(name, isDirectory: true).path, &budget)))
                 }
             } else {
+                guard !isCancelled() else { break }
                 guard !budget.exhausted, budget.spend() else { looseLimited = true; continue }
-                guard let s = lstatInfo(root.appendingPathComponent(p).path) else { loose.hadReadFailure = true; continue }
+                guard let s = lstatInfo(root.appendingPathComponent(p, isDirectory: false).path) else { loose.hadReadFailure = true; continue }
                 loose.add(s)
             }
+            if isCancelled() { break }
+        }
+        // A cancelled walk may have partial counts. Do not start package or build reads.
+        if isCancelled() {
+            return IgnoredScan(directories: directories, looseFiles: nil, packageManagers: [], unavailableReason: "Scan stopped")
         }
         directories.sort { ($0.stats?.logicalBytes ?? -1) > ($1.stats?.logicalBytes ?? -1) }
         // A listing cut at its reading limit makes the loose files a lower bound too: some were never read.
         let looseCut = looseLimited || listing.truncated
         let looseStats = loose.files > 0 || loose.hadReadFailure || looseCut ? loose.stats(truncated: looseCut) : nil
-        let seen = evidence(root)
+        guard !isCancelled(), let seen = evidence(root, isCancelled: isCancelled), !isCancelled() else {
+            return .unavailable("Scan stopped")
+        }
         let build = BuildEvidence.gather(
             worktreePath: worktreePath, rootNames: seen.rootNames,
-            directories: directories.map(\.name), homePath: homePath)
+            directories: directories.map(\.name), homePath: homePath, isCancelled: isCancelled)
+        guard !isCancelled() else { return .unavailable("Scan stopped") }
         return IgnoredScan(
             directories: directories, looseFiles: looseStats,
             packageManagers: PackageManagerDetector.detect(seen), build: build)
@@ -254,7 +263,7 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
     struct Budget {
         var entries: Int
         let deadline: Date
-        /// True once the person pressed Stop. Read every 256 entries, so a stop is felt within a moment.
+        /// True once the person pressed Stop.
         let isCancelled: @Sendable () -> Bool
         private var ticks = 0
         init(entries: Int, deadline: Date, isCancelled: @escaping @Sendable () -> Bool = { false }) {
@@ -265,7 +274,7 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         var exhausted: Bool { entries <= 0 || Date() >= deadline }
         /// One entry used. False when the budget is gone or the scan was stopped.
         mutating func spend() -> Bool {
-            if ticks % 256 == 0, isCancelled() { entries = 0 }
+            if isCancelled() { entries = 0 }
             ticks += 1
             if ticks % 512 == 0, Date() >= deadline { entries = 0 }
             guard entries > 0 else { return false }
@@ -299,10 +308,12 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         var acc = Accumulator()
         var stack = [top]
         while let dir = stack.popLast() {
+            guard !budget.isCancelled() else { return acc.stats(truncated: true) }
             // A failed read makes the count partial. Only the budget can stop the rest of the walk.
             guard let d = opendir(dir) else { acc.hadReadFailure = true; continue }
             defer { closedir(d) }
             while true {
+                guard !budget.isCancelled() else { return acc.stats(truncated: true) }
                 errno = 0
                 guard let entry = readdir(d) else {
                     if errno != 0 { acc.hadReadFailure = true }
@@ -321,18 +332,22 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         return acc.stats(truncated: false)
     }
 
-    static func evidence(_ root: URL) -> PackageManagerEvidence {
+    private static func evidence(_ root: URL, isCancelled: () -> Bool) -> PackageManagerEvidence? {
         let fm = FileManager.default
         let names = Set((try? fm.contentsOfDirectory(atPath: root.path)) ?? [])
         var head: String?
-        if names.contains("yarn.lock"), let h = try? FileHandle(forReadingFrom: root.appendingPathComponent("yarn.lock")) {
+        guard !isCancelled() else { return nil }
+        if names.contains("yarn.lock"), let h = try? FileHandle(forReadingFrom: root.appendingPathComponent("yarn.lock", isDirectory: false)) {
+            defer { try? h.close() }
+            guard !isCancelled() else { return nil }
             head = String(decoding: h.readData(ofLength: 512), as: UTF8.self)
-            try? h.close()
         }
-        let nm = root.appendingPathComponent("node_modules")
+        guard !isCancelled() else { return nil }
+        let nm = root.appendingPathComponent("node_modules", isDirectory: true)
+        let pnpm = fm.fileExists(atPath: nm.appendingPathComponent(".pnpm", isDirectory: true).path)
+        guard !isCancelled() else { return nil }
         return PackageManagerEvidence(
-            rootNames: names, yarnLockHead: head,
-            hasPnpmStore: fm.fileExists(atPath: nm.appendingPathComponent(".pnpm").path),
-            hasNpmHiddenLockfile: fm.fileExists(atPath: nm.appendingPathComponent(".package-lock.json").path))
+            rootNames: names, yarnLockHead: head, hasPnpmStore: pnpm,
+            hasNpmHiddenLockfile: fm.fileExists(atPath: nm.appendingPathComponent(".package-lock.json", isDirectory: false).path))
     }
 }
