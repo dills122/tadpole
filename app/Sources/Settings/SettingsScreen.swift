@@ -15,7 +15,7 @@ public struct SettingsScreen: View {
 
     public init(
         model: SettingsModel, onResume: @escaping (String) -> Void = { _ in }, onAbout: (() -> Void)? = nil,
-        updates: UpdatesModel? = nil, info: AboutModel? = nil
+        updates: UpdatesModel? = nil, info: AboutModel? = nil, layout: SettingsLayout = .saved()
     ) {
         self.model = model
         self.onResume = onResume
