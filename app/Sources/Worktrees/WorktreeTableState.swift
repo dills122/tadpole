@@ -118,13 +118,18 @@ public final class WorktreeTableState {
 
     /// The refresh worker has already sorted these values. Filtering keeps that order, and a
     /// later header click falls back to the person's new sort until the next refresh prepares it.
-    func setPreparedRows(_ new: [WorktreeTableRow], ordered: [WorktreeTableRow], sort: [WorktreeSort]) {
+    func setPreparedRows(
+        _ new: [WorktreeTableRow], ordered: [WorktreeTableRow], sort: [WorktreeSort],
+        query: WorktreeTableQuery.Prepared? = nil
+    ) {
         preparedRows = ordered
         preparedSort = sort
         rows = new
         rebuildQuery()
         if let selection, !new.contains(where: { $0.id == selection }) { self.selection = nil }
     }
+
+    public func isHeld(_ id: String) -> Bool { false }
 
     public func toggle(_ chip: WorktreeTableQuery.Chip) {
         switch chip {

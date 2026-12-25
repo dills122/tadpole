@@ -54,6 +54,15 @@ public final class WorktreesModel: SectionHost {
     @ObservationIgnored package var keepSeed: (@MainActor (WorktreesSeed?) -> Void)?
     @ObservationIgnored private var mayCacheCurrentRead = false
 
+    package var didPublishList: (@MainActor () -> Void)?
+    package var changeCount: Int { 0 }
+
+    package func follow(
+        _ events: AsyncStream<ClientEvent>, refreshNow: Bool, spacing: Duration, sleeper: @escaping RefreshPolicy.Sleeper
+    ) {
+        observe(events, refreshNow: refreshNow)
+    }
+
     package func seed(_ seed: WorktreesSeed) {
         guard seed.repoId == repoId, hasLiveConnection, feed.seeded(.empty) else { return }
         table.setActivityCurrent(false)

@@ -47,6 +47,15 @@ final class WorktreesReturnSource: WorktreesSource {
     func answer(_ number: Int, _ result: Result<[Worktree], Error>) {
         state.withLock { $0.pending.removeValue(forKey: number) }?.resume(with: result)
     }
+
+    /// Ends every read a test left open, so no continuation is leaked.
+    func failRest() {
+        let rest = state.withLock { state -> [CheckedContinuation<[Worktree], Error>] in
+            defer { state.pending = [:] }
+            return Array(state.pending.values)
+        }
+        for reply in rest { reply.resume(throwing: CancellationError()) }
+    }
 }
 
 @MainActor
@@ -224,7 +233,9 @@ final class WorktreesReturnTests: XCTestCase {
         await assertRemovalBlocked(app)
     }
 
-    func testALiveListKeepsTheExistingPreviewPolicyAfterARefreshFailure() async throws {
+    /// Owner decision 2026-12-25: a failed refresh over a live connection leaves the single removal review, which the
+    /// service judges again, and no force removal.
+    func testAfterAFailedRefreshOnlyTheSingleRemovalReviewOpens() async throws {
         let list: WorktreesListResult = try golden("worktrees.list")
         let source = WorktreesReturnSource()
         let app = await open(source)
@@ -245,8 +256,7 @@ final class WorktreesReturnTests: XCTestCase {
         XCTAssertTrue(app.removeFlow.normal.isOpen)
         app.removeFlow.normal.close()
         await app.requestForceRemove(worktreeId: "wt_feat01")
-        XCTAssertTrue(app.removeFlow.force.isOpen)
-        app.removeFlow.force.close()
+        XCTAssertFalse(app.removeFlow.isOpen)
     }
 
     func testDisconnectDiscardAndHiddenRemovalPreventReuse() async throws {

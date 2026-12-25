@@ -135,6 +135,11 @@ public final class WindowWorkspace {
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
     @ObservationIgnored private var cleanupSnapshots: [String: CandidatesResult] = [:]
     @ObservationIgnored private var lastWorktrees: LastWorktrees?
+    /// The service's events for the worktree table. They are not spaced out here, since the table holds the actions of
+    /// what changed as soon as it hears of it, and spaces its own reads (#999). Tests replace it.
+    @ObservationIgnored var worktreesEvents: (@MainActor () -> AsyncStream<ClientEvent>)?
+    /// Off puts the table back on the observer the other screens use.
+    @ObservationIgnored var followsWorktreeEvents = true
     @ObservationIgnored var worktreesNow: () -> ContinuousClock.Instant = { .now }
     @ObservationIgnored var worktreesSeedEnabled = true {
         didSet {
@@ -443,7 +448,13 @@ public final class WindowWorkspace {
             } else if !covered, let target = key.refreshTarget {
                 didStartRead(target)
             }
-            wanted.observe(screenEvents(), refreshNow: shown && !covered)
+            if key == .worktrees, followsWorktreeEvents, let worktrees {
+                worktrees.follow(
+                    worktreesEvents?() ?? client.eventUpdates(), refreshNow: shown && !covered,
+                    spacing: refreshPolicy.timing.eventWindow, sleeper: refreshPolicy.sleeper)
+            } else {
+                wanted.observe(screenEvents(), refreshNow: shown && !covered)
+            }
         }
         readWhatTheShownSectionMissed()
     }

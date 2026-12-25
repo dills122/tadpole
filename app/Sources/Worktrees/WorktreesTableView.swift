@@ -94,6 +94,8 @@ public struct WorktreesTable: View {
 
     static func failedMessage(_ reason: String) -> String { "Could not load the worktrees: \(reason)" }
 
+    static func fromLastTimeMessage(loadError: String?) -> String { "From last time · Updating" }
+
     var showsControls: Bool { hasLoaded ? !table.rows.isEmpty : loadError == nil }
 
     func filterCount(_ chip: WorktreeTableQuery.Chip) -> Int? {
@@ -127,7 +129,7 @@ public struct WorktreesTable: View {
                 RefreshFailedBanner(loadError, details: loadErrorDetails)
             }
             if isFromLastTime {
-                InlineBanner(tone: .neutral, message: "From last time · Updating")
+                InlineBanner(tone: .neutral, message: Self.fromLastTimeMessage(loadError: loadError))
             }
             // Keep search and focus in the same view across the first answer.
             if showsControls { controls }

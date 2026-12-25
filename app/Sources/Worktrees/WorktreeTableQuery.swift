@@ -188,6 +188,10 @@ public enum WorktreeTableQuery {
         return words.allSatisfy { haystack.contains($0) }
     }
 
+    struct Prepared: Sendable {
+        init(rows: [WorktreeTableRow], search: String, filters: Filters) {}
+    }
+
     /// Search once per row. Each count includes the other filters, as if that control were on.
     static func query(
         _ rows: [WorktreeTableRow], search: String, filters: Filters
