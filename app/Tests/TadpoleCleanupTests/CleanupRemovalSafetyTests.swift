@@ -463,6 +463,38 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         }
     }
 
+    /// The follow-up read can be asked from inside a measuring poll, whose task the next wait has already cancelled.
+    func testTheReadAskedFromInsideAMeasuringPollIsSent() async throws {
+        let list = try ownerRatioCandidates(count: 2, measuring: true)
+        let p = try FakePerformer(candidates: .success(list))
+        let m = CleanupModel(repoId: repo, performer: p, pollInterval: .seconds(600), maxPolls: 1)
+        let sleeps = HeldSleeps()
+        m.pollSleeper = sleeps.sleeper
+        await m.refresh()
+        m.toggle("wt_0")
+        await expect("the poll is waiting") { sleeps.isWaiting }
+
+        let manualGate = Gate(), pollGate = Gate()
+        p.candidatesGate = manualGate
+        let manual = Task { await m.refresh() }
+        await expect("the manual read is on its way") { reads(p) == 2 }
+        p.candidatesGate = pollGate
+        sleeps.release()
+        await expect("the last poll is on its way") { reads(p) == 3 }
+
+        p.candidatesResult = .success(list.without(["wt_0"]))
+        manualGate.open()
+        await manual.value
+        XCTAssertFalse(m.canReview)
+
+        p.candidatesGate = nil
+        p.candidatesResult = .success(list)
+        pollGate.open()
+        await expect("a read is asked after the contradiction") { reads(p) == 4 }
+        await expect("and it gives the tick back") { m.canReview }
+        m.stop()
+    }
+
     /// The reply to a read older than the list on screen is still word from the service.
     func testALateReplyOlderThanTheListOnScreenTakesAwayAndIsAskedAbout() async throws {
         for (what, newer) in try contradictions() {

@@ -60,23 +60,33 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
     }
 
     func candidates(repoId: String?) async throws -> CandidatesResult {
-        lock.withLock { _calls.append("candidates \(repoId ?? "all")") }
-        if let candidatesGate { await candidatesGate.pass() }
+        try Task.checkCancellation()  // as the client: a cancelled caller sends nothing
+        // The gate is taken with the call, so a test that sees the call may swap the gate (a `Gate` parks one waiter).
+        let gate = lock.withLock {
+            _calls.append("candidates \(repoId ?? "all")")
+            return candidatesGate
+        }
+        if let gate { await gate.pass() }
         return try candidatesResult.get()
     }
 
     func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
-        lock.withLock { _calls.append("remove \(worktreeIds.joined(separator: ",")) dry=\(dryRun)") }
-        if !dryRun, let realGate { await realGate.pass() }
-        if dryRun, let dryRunGate { await dryRunGate.pass() }
+        let gate = lock.withLock {
+            _calls.append("remove \(worktreeIds.joined(separator: ",")) dry=\(dryRun)")
+            return dryRun ? dryRunGate : realGate
+        }
+        if let gate { await gate.pass() }
         return try (dryRun ? dryRunResult : realResult).get()
     }
 
     func idleDays(repoId: String) async throws -> Int? { idleDaysValue }
 
     func setIdleDays(repoId: String, days: Int) async throws {
-        lock.withLock { _calls.append("idle \(repoId) \(days)") }
-        if let idleGate { await idleGate.pass() }
+        let gate = lock.withLock {
+            _calls.append("idle \(repoId) \(days)")
+            return idleGate
+        }
+        if let gate { await gate.pass() }
         if let setIdleError { throw setIdleError }
         idleDaysValue = days
     }

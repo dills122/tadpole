@@ -406,7 +406,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     private func readAgainIfWithdrawn(after ticket: Int) async {
         feed.ended(ticket)
         guard !withdrawn.isEmpty, listIsCurrent, !isPaused, !feed.isReading else { return }
-        await refresh()
+        await feed.readAgain { [weak self] in await self?.refresh() }
     }
 
     /// What wording `answer` gives, built off the main actor. `presentation` is nil when the inputs are the ones on

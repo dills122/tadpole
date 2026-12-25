@@ -23,6 +23,8 @@ final class FeedTasks: Sendable {
         case pending
         /// The least time between two reads that events start.
         case spacing
+        /// A read one read asked for after it (`readAgain`).
+        case again
     }
 
     private let tasks = OSAllocatedUnfairLock(initialState: [Slot: Task<Void, Never>]())
@@ -161,6 +163,18 @@ public final class ScreenFeed<Value: Sendable> {
 
     /// The newest read has begun and not ended.
     public var isReading: Bool { newestIsRunning }
+
+    /// Runs `read` in a task of the feed's own and waits for it. For a read that asks for another: its caller may be a
+    /// task the feed has cancelled by then (a fired poll whose slot the next wait took), and a read asked from there is
+    /// never sent.
+    public func readAgain(_ read: @escaping @MainActor () async -> Void) async {
+        let task = Task {
+            guard !Task.isCancelled else { return }
+            await read()
+        }
+        tasks.set(.again, task)
+        await task.value
+    }
 
     /// Returns when the newest read has ended, at once when none is running. A read that a newer one replaced calls
     /// this before it returns, so `await refresh()` still means "the list is current when I come back": an event's
