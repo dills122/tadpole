@@ -400,6 +400,31 @@ final class WorktreesFollowTests: XCTestCase {
         await Wait.until("the poll reads") { self.source.loads == 3 }
     }
 
+    /// Both waits end before either task runs, as after a wake: the gathered read goes first and is the only one.
+    func testAPollDueTheSameMomentAsTheGatheredReadDoesNotReadToo() async throws {
+        let unmeasured = try WorktreeTableStateTests().withSpace(try list(), private: 0)
+        let held = HeldSleeps()
+        let model = makeModel()
+        var asked: [Duration] = []
+        model.pollSleeper = { wait in
+            asked.append(wait)
+            await held.sleeper(wait)
+        }
+        follow(model)
+        await Wait.until("the first read") { self.source.loads == 1 }
+        source.answer(1, .success(unmeasured))
+        await Wait.until("the poll waits") { held.isWaiting }
+        await send(try changed(row))
+        await Wait.until("gathering") { self.waits.count(self.gather) == 1 }
+        waits.release(gather)
+        held.release()
+        await settle()
+        XCTAssertEqual(source.loads, 2, "one list request")
+        source.answer(2, .success(unmeasured))
+        await Wait.until("it waits again") { held.isWaiting }
+        XCTAssertEqual(asked, [.seconds(3), .seconds(3)], "the poll that did not read is not spent")
+    }
+
     // MARK: What a hint newly holds
 
     /// The table adds only what is new, so a burst does not rebuild the held set once per event.

@@ -61,7 +61,7 @@ final class WorktreesCoordinatorTests: XCTestCase {
     private let repo = "repo_a1b2c3"
     private let row = "wt_feat01"
     private let other = "wt_feat02"
-    private let source = WorktreesReturnSource()
+    private var source = WorktreesReturnSource()
     private let waits = HeldWaits()
 
     override func tearDown() async throws {
@@ -242,16 +242,17 @@ final class WorktreesCoordinatorTests: XCTestCase {
         await assertNoPreview(of: row, in: app)
     }
 
-    /// The sheet's own "Force remove", offered after Git refused, follows the same rule as the row's.
-    func testForceEscalationWaitsForACurrentListAndAnUnchangedRow() async throws {
-        let performer = GitRefuses()
+    /// Opens the table, asks to remove `row` and confirms: Git refuses, so the sheet offers force. Events and the
+    /// waits behind them are the test's.
+    private func refusedRemoval(
+        _ performer: GitRefuses
+    ) async throws -> (AppModel, WorktreesModel, AsyncStream<ClientEvent>.Continuation) {
         var environment = AppEnvironment.testing(
             client: absentClient("tp-999"), reposSource: FakeReposSource(empty: false), worktreesSource: source,
             worktreeRemoval: performer, forceRemoval: performer)
         environment.refreshPolicy = RefreshPolicy(sleeper: waits.sleeper)
         let app = AppModel(environment: environment)
         await app.repos.refresh()
-        defer { app.workspace.stop() }
         let (events, heard) = AsyncStream<ClientEvent>.makeStream()
         app.workspace.worktreesEvents = { events }
         let model = try await openAndAnswer(app)
@@ -259,7 +260,13 @@ final class WorktreesCoordinatorTests: XCTestCase {
         await app.requestRemoveWorktree(worktreeId: row)
         await app.removeFlow.normal.confirm()
         XCTAssertTrue(app.removeFlow.canEscalate, "a current list and an unchanged row")
+        return (app, model, heard)
+    }
 
+    /// The row changes while the sheet is up, and the read that follows answers with `rows`.
+    private func changeWithSheetUp(
+        _ app: AppModel, _ model: WorktreesModel, _ heard: AsyncStream<ClientEvent>.Continuation, then rows: [Worktree]
+    ) async throws {
         heard.yield(try changed(row))
         await settle()
         XCTAssertFalse(app.removeFlow.canEscalate, "the row changed while the sheet was up")
@@ -270,9 +277,64 @@ final class WorktreesCoordinatorTests: XCTestCase {
         await Wait.until("gathering") { self.waits.count(gather) == 1 }
         waits.release(gather)
         await Wait.until("the trailing read") { self.source.calls.count == 2 }
-        source.answer(2, .success(try list()))
+        source.answer(2, .success(rows))
         await Wait.until("the row is released") { !model.table.isHeld(self.row) }
-        XCTAssertTrue(app.removeFlow.canEscalate)
+    }
+
+    /// The list with `row` as the service might report it next.
+    private func list(rowPresence: String) throws -> [Worktree] {
+        let result: WorktreesListResult = try golden("worktrees.list") { r in
+            var all = r["worktrees"] as! [[String: Any]]
+            let at = all.firstIndex { $0["id"] as? String == "wt_feat01" }!
+            all[at]["presence"] = rowPresence
+            r["worktrees"] = all
+        }
+        return result.worktrees
+    }
+
+    private func assertNoForce(_ app: AppModel, _ why: String, file: StaticString = #filePath, line: UInt = #line) async {
+        XCTAssertFalse(app.removeFlow.canEscalate, why, file: file, line: line)
+        await app.removeFlow.escalateToForce()
+        XCTAssertFalse(app.removeFlow.force.isOpen, why, file: file, line: line)
+    }
+
+    /// A new list releases the hold; what it says about the row still decides.
+    func testForceEscalationNeedsTheRowInTheCurrentListAndRemovable() async throws {
+        let gone = try list().filter { $0.id != row }
+        for (name, rows) in [("gone", gone), ("folder missing", try list(rowPresence: "missing"))] {
+            let source = WorktreesReturnSource()
+            self.source = source
+            let performer = GitRefuses()
+            let (app, model, heard) = try await refusedRemoval(performer)
+            defer {
+                app.workspace.stop()
+                source.failRest()
+                waits.releaseAll()
+            }
+            try await changeWithSheetUp(app, model, heard, then: rows)
+            await assertNoForce(app, name)
+            XCTAssertEqual(performer.forcePreviews, 0, name)
+        }
+    }
+
+    /// The repository is removed while the sheet is up: there is no table left to say the row may be removed.
+    func testForceEscalationIsWithheldOnceTheTableIsGone() async throws {
+        let performer = GitRefuses()
+        let (app, _, _) = try await refusedRemoval(performer)
+        defer { app.workspace.stop() }
+        app.workspace.repositoriesListed([])
+        XCTAssertNil(app.workspace.worktrees)
+        await assertNoForce(app, "no table")
+        XCTAssertEqual(performer.forcePreviews, 0)
+    }
+
+    /// The sheet's own "Force remove", offered after Git refused, follows the same rule as the row's.
+    func testForceEscalationWaitsForACurrentListAndAnUnchangedRow() async throws {
+        let performer = GitRefuses()
+        let (app, model, heard) = try await refusedRemoval(performer)
+        defer { app.workspace.stop() }
+        try await changeWithSheetUp(app, model, heard, then: try list())
+        XCTAssertTrue(app.removeFlow.canEscalate, "the new list still has the row")
 
         let failing = Task { await model.refresh() }
         await Wait.until("the next read") { self.source.calls.count == 3 }
