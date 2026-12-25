@@ -45,7 +45,7 @@
 <p class="eyebrow">Download</p>
 <h1>Download Tadpole</h1>
 <div class="alpha" role="note">
-<p><span class="alpha-label">Early alpha</span>There is no stable release yet. Every release so far is an alpha, marked <em>Pre-release</em> on GitHub. As of 24 December 2026 the newest is <a href="https://github.com/dills122/tadpole/releases/tag/v0.1.0-alpha.6"><strong>0.1.0-alpha.6</strong></a>, published on 24 December 2026 as a signed and notarized disk image.</p>
+<p><span class="alpha-label">Early alpha</span>There is no stable release yet. The newest pre-release is <a href="https://github.com/dills122/tadpole/releases/tag/v0.1.0-alpha.7"><strong>0.1.0-alpha.7</strong></a> (build 662), published on 24 December 2026 as a signed and notarized disk image.</p>
 </div>
 <div class="actions">
 <a class="btn btn--primary" href="https://github.com/dills122/tadpole/releases">Open the releases on GitHub</a>
@@ -83,13 +83,13 @@
 <ol class="steps">
 <li>
 <h3>Download three files</h3>
-<p>From the newest release's <em>Assets</em>, download <code>Tadpole-&lt;version&gt;.dmg</code>, <code>SHA256SUMS</code> and the software bill of materials (<code>.sbom.cdx.json</code>, the list of libraries inside) into one empty folder. The checksum check needs all three.</p>
+<p>Download the <a href="https://github.com/dills122/tadpole/releases/download/v0.1.0-alpha.7/Tadpole-0.1.0-alpha.7.dmg">Tadpole 0.1.0-alpha.7 disk image</a>, <a href="https://github.com/dills122/tadpole/releases/download/v0.1.0-alpha.7/SHA256SUMS"><code>SHA256SUMS</code></a> and the <a href="https://github.com/dills122/tadpole/releases/download/v0.1.0-alpha.7/tadpole-0.1.0-alpha.7.sbom.cdx.json">software bill of materials</a> (the list of libraries inside) into one empty folder. The checksum check needs all three.</p>
 </li>
 <li>
 <h3>Check them before you open anything</h3>
 <p>In Terminal, in that folder:</p>
 <pre><code>shasum -a 256 -c SHA256SUMS
-xcrun stapler validate Tadpole-&lt;version&gt;.dmg</code></pre>
+xcrun stapler validate Tadpole-0.1.0-alpha.7.dmg</code></pre>
 <p>The first should print <code>OK</code> for the disk image and for the bill of materials: the files you have are the files that were published. The second should print <code>The validate action worked!</code>: Apple's notarization ticket is attached. Anything else: download again. <a href="/trust/#real">What these checks do and do not tell you.</a></p>
 </li>
 <li>
@@ -116,7 +116,7 @@ tadpole doctor</code></pre>
 <h2 id="updates">Updates</h2>
 <p><strong>Tadpole looks for an update only when you ask.</strong> Where to ask depends on the version you are running now:</p>
 <ul class="checklist">
-<li><strong>0.1.0-alpha.5 and later:</strong> choose <strong>Tadpole › Check for Updates…</strong>, or check at the bottom of the sidebar.</li>
+<li><strong>0.1.0-alpha.5 and later:</strong> choose <strong>Tadpole › Check for Updates…</strong>, or press <strong>Check for Updates</strong> at the bottom of the sidebar.</li>
 <li><strong>0.1.0-alpha.3 and alpha.4:</strong> press <strong>Check now</strong> in Settings.</li>
 <li><strong>0.1.0-alpha.2:</strong> press <strong>Check now</strong> in <strong>About Tadpole</strong>.</li>
 <li><strong>0.1.0-alpha.1</strong> cannot update itself: update by hand, as below.</li>
