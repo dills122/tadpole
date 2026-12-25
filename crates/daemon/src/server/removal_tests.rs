@@ -3474,6 +3474,8 @@ fn a_look_waiting_its_turn_when_its_repository_is_paused_never_starts() {
     held.server.prewarm_looks();
     super::waits::until("the look waits for its turn", || lane.waiting() > 0);
     ok(&held.server, "repos.pause", json!({"repo_id": repo}));
+    // So that a walk that should not start ends, and is counted.
+    held.release.send(()).unwrap();
     drop(turn);
     held.server.wait_for_looks_finished(1);
     assert_eq!(
@@ -3513,7 +3515,8 @@ fn a_resumed_repository_is_looked_at_again() {
     ok(&held.server, "repos.pause", json!({"repo_id": repo}));
     ok(&held.server, "repos.resume", json!({"repo_id": repo}));
     held.release.send(()).unwrap();
-    assert_ready(&held.server, &one, true, "after a resume");
+    let row = listed(&held.server, &one);
+    assert_eq!(row["cleanup"]["group"], "ready_to_remove", "{row}");
 }
 
 /// A caller waiting for a first look is not left waiting for work that was dropped.
