@@ -505,8 +505,23 @@ impl Inner {
             if pending.plan.set != plan.set {
                 if let Some(over) = result.as_mut().filter(|m| m.too_large) {
                     // Even a discarded walk spent the budget. Retain its retry
-                    // time and set, never its partial numbers or change events.
+                    // time and set, but discard its partial numbers. Mark only
+                    // previously measured rows still in the latest request so
+                    // store announces the loss of their displayed numbers.
                     over.rows.clear();
+                    if let Some(before) = st.cache.get(key) {
+                        for tree in &pending.plan.trees {
+                            if matches!(before.result.get(&tree.id), Some(SpaceState::Measured(_)))
+                            {
+                                over.rows.insert(
+                                    tree.id.clone(),
+                                    SpaceState::NotMeasured(NotMeasured::TooLarge {
+                                        limit: plan.opts.max_files,
+                                    }),
+                                );
+                            }
+                        }
+                    }
                 } else if st
                     .cache
                     .get(key)
@@ -1334,12 +1349,7 @@ mod tests {
         assert_eq!(ctl.peak.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn superseded_over_budget_walk_keeps_backoff_without_exposing_partial_numbers() {
-        let dir = tempfile::tempdir().unwrap();
-        let (repo, a, b) = two_worktrees(dir.path());
-        let both = [a.clone(), b];
-        let one = std::slice::from_ref(&a);
+    fn over_budget_with_b() -> (Arc<controlled::Control>, SpaceReporter) {
         let (ctl, mut r) = blocking(CACHE_TTL);
         let inner = Arc::get_mut(&mut r.inner).unwrap();
         let scan = std::mem::replace(&mut inner.scanner, Box::new(measure));
@@ -1350,6 +1360,48 @@ mod tests {
             }
             result
         });
+        (ctl, r)
+    }
+
+    #[test]
+    fn superseded_over_budget_walk_notifies_only_rows_losing_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let all = [a.clone(), b, wt("wt_c", &dir.path().join("c"))];
+        let (ctl, r) = over_budget_with_b();
+        let (first, events) = notifier();
+        r.peek(&repo, &all[..1], &a, first);
+        ctl.wait_started();
+        ctl.release();
+        assert_eq!(done(&events), ["wt_a"]);
+
+        let (old, old_events) = notifier();
+        r.peek(&repo, &all[..2], &a, old);
+        ctl.wait_started();
+        let (new, new_events) = notifier();
+        assert_eq!(private_of(&r.peek(&repo, &all, &a, new)), Some(1));
+        ctl.release();
+        assert_eq!(done(&new_events), ["wt_a"]);
+        assert!(matches!(
+            old_events.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+        let snapshot = r.snapshot_after(&repo, &all, read_order(), Box::new(|_| {}), notifier().0);
+        for row in &all {
+            assert!(all_zero(&snapshot.value(row)));
+        }
+        let mut wait = Duration::ZERO;
+        assert_eq!(r.removal_estimate(&repo, &all[..2], &a, &mut wait), 0);
+        assert_eq!(r.scans(), 2);
+    }
+
+    #[test]
+    fn superseded_over_budget_walk_keeps_backoff_without_exposing_partial_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let one = std::slice::from_ref(&a);
+        let (ctl, r) = over_budget_with_b();
         let (old, old_events) = notifier();
         r.peek(&repo, &both, &a, old);
         ctl.wait_started();
