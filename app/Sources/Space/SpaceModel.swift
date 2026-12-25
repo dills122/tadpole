@@ -24,6 +24,7 @@ public final class SpaceModel: SectionHost {
 
     @ObservationIgnored private let source: WorktreesSource
     @ObservationIgnored private let scanStore: SpaceScanStore
+    @ObservationIgnored private var measuring: Bool
     @ObservationIgnored private let fromLastTimeNotice: FromLastTimeNotice
     private var worktrees: [Worktree] { feed.state.value ?? [] }
 
@@ -49,6 +50,7 @@ public final class SpaceModel: SectionHost {
         self.source = source
         self.scanStore = SpaceScanStore(repoId: repoId, scanner: scanner)
         self.feed = ScreenFeed(pollInterval: pollInterval, maxPolls: maxPolls)
+        self.measuring = maxPolls > 0
         scanStore.onChange = { [weak self] in self?.rebuild() }
         scanStore.isOnScreen = true
     }
@@ -68,6 +70,9 @@ public final class SpaceModel: SectionHost {
     /// While a worktree still says "Measuring…", asks again after a short wait, a bounded number of times,
     /// so the numbers appear without the person doing anything.
     private func scheduleMeasuringPoll() {
+        // Scheduling counts the retry immediately. Keep the current answer's status through
+        // scan-only rebuilds until the next list arrives.
+        measuring = !feed.pollsExhausted
         feed.schedulePoll(awaiting: anyAwaitingSize) { [weak self] in await self?.refresh() }
     }
 
@@ -128,7 +133,7 @@ public final class SpaceModel: SectionHost {
     public func forgetScans() { scanStore.forgetScans() }
 
     private func rebuild() {
-        presentation = SpacePresentation.make(worktrees: worktrees, scans: scanStore.scans, measuring: !feed.pollsExhausted)
+        presentation = SpacePresentation.make(worktrees: worktrees, scans: scanStore.scans, measuring: measuring)
     }
 
     /// Refreshes now (unless `refreshNow` is false), then on every event that can change
