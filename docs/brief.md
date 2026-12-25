@@ -966,3 +966,13 @@ Space keeps a finished scan while the person moves around one repository ([#974]
 - **When:** only for Space scans the person asked for: at the start and end of a scan, and to check a retained result when Space is shown again or its list is refreshed while it is on screen.
 - **What is kept:** the inode number and birth time, in memory only.
 - **Not allowed:** reading contents, walking folders, logging, saving or sending these values, and any hidden read. A further new read needs its own decision.
+
+## 2026-12-25 Owner decision: when the Worktrees table may open a removal [S143]
+
+For [#999](https://github.com/dills122/tadpole/issues/999), the owner approved this rule, relayed by the coordinating orchestrator ([S143](sources.md)):
+
+- Removal is disabled while a row's identity or eligibility is uncertain: revoked, unanswered or disconnected.
+- After a failed refresh over a live connection, a row that was live and has not been revoked may still open the single **Remove** review. That is a fresh dry run, checked again before anything is removed.
+- Force removal and bulk removal wait for a current list. A cached list grants nothing.
+
+For the Worktrees table this is stricter than before: force removal could be opened after a failed refresh.
