@@ -967,12 +967,12 @@ Space keeps a finished scan while the person moves around one repository ([#974]
 - **What is kept:** the inode number and birth time, in memory only.
 - **Not allowed:** reading contents, walking folders, logging, saving or sending these values, and any hidden read. A further new read needs its own decision.
 
-## 2026-12-25 Owner decision: when the Worktrees table may open a removal [S143]
+## 2026-12-25 Owner decisions: expiring display checks, removal while uncertain, checkout reproduction [S144]
 
-For [#999](https://github.com/dills122/tadpole/issues/999), the owner approved this rule, relayed by the coordinating orchestrator ([S143](sources.md)):
+The owner approved three calls, relayed by the coordinating orchestrator ([S144](sources.md)) and recorded on [#992](https://github.com/dills122/tadpole/issues/992#issuecomment-8070813155):
 
-- Removal is disabled while a row's identity or eligibility is uncertain: revoked, unanswered or disconnected.
-- After a failed refresh over a live connection, a row that was live and has not been revoked may still open the single **Remove** review. That is a fresh dry run, checked again before anything is removed.
-- Force removal and bulk removal wait for a current list. A cached list grants nothing.
+- **A. Queued display-only checks may expire** after demand lapses. Other active clients, scans a person started and live removal checks are protected. A row that was not checked can never be selected. How long a check lasts is open until it is measured. Applies to [#1001](https://github.com/dills122/tadpole/issues/1001).
+- **B. Removal is disabled while identity or eligibility is uncertain**: revoked, unanswered or disconnected. The one exception: after a failed refresh with the service still connected, a row that was live and has not been revoked since may open the single **Remove** review. That is a fresh dry run, checked again before anything is removed. A cached list grants nothing; force and bulk removal wait for a current list. Applies to [#999](https://github.com/dills122/tadpole/issues/999) and [#1003](https://github.com/dills122/tadpole/issues/1003).
+- **C. The checkout failure is reproduced on its own, alongside alpha.8**, separate from [#998](https://github.com/dills122/tadpole/issues/998) and #999. Filed as [#1012](https://github.com/dills122/tadpole/issues/1012).
 
-For the Worktrees table this is stricter than before: force removal could be opened after a failed refresh.
+Only the Worktrees table part of B is implemented with this entry. There it is stricter than before: force removal could be opened after a failed refresh.
