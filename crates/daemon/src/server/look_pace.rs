@@ -1,10 +1,12 @@
-//! Spreads out the refreshes of looks that are already shown, so they do not arrive as one
-//! burst of CPU: the looks of every repository come of age together on the live loop's
-//! timer. Such a refresh ([`Lane`]) runs one at a time across repositories, and its walk
-//! rests as it goes ([`pacer`]). Nobody waits for one: the older look is on screen. A look
-//! somebody waits for (a first look, `worktrees.inspect`, anything a removal reads) takes
-//! neither.
+//! Spreads out the looks nobody waits for, so they do not arrive as one burst of CPU: the
+//! looks of every repository come of age together on the live loop's timer, and a large
+//! repository's first looks outlast the screen that asked for them. Such a background look
+//! takes turns ([`Lane`]), one at a time across repositories and in the order they asked,
+//! and its walk rests as it goes ([`pacer`]). A look somebody waits for (a first look asked
+//! for in the last half minute, a stale one inside its call's deadline,
+//! `worktrees.inspect`, anything a removal reads) takes neither.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,14 +24,22 @@ const LANE_CHECK: Duration = Duration::from_millis(50);
 /// reach it: a refresh that waits when it should not is then a hang their guard reports.
 pub(super) const LANE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 120 });
 
-/// The one place in which background refreshes take turns.
+/// The one place in which background looks take turns.
 #[derive(Default)]
 pub(super) struct Lane {
-    taken: Mutex<bool>,
+    turns: Mutex<Turns>,
     freed: Condvar,
     /// Refreshes waiting for a turn now (tests).
     #[cfg(test)]
     waiting: std::sync::atomic::AtomicUsize,
+}
+
+/// Who holds the lane, and who waits for it, first come first.
+#[derive(Default)]
+struct Turns {
+    taken: bool,
+    line: VecDeque<u64>,
+    next: u64,
 }
 
 /// The lane, held until dropped.
@@ -47,31 +57,39 @@ pub(super) enum Entry {
 impl Lane {
     pub(super) fn enter(self: &Arc<Self>, wanted: impl Fn() -> bool, limit: Duration) -> Entry {
         let deadline = Instant::now() + limit;
-        let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        let place = turns.next;
+        turns.next += 1;
+        turns.line.push_back(place);
+        let entry = loop {
             if wanted() {
-                return Entry::Wanted;
+                break Entry::Wanted;
             }
-            if !*taken {
-                *taken = true;
-                return Entry::Turn(Turn(Arc::clone(self)));
+            if !turns.taken && turns.line.front() == Some(&place) {
+                turns.taken = true;
+                break Entry::Turn(Turn(Arc::clone(self)));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Entry::Stuck;
+                break Entry::Stuck;
             }
             #[cfg(test)]
             self.waiting
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            taken = self
+            turns = self
                 .freed
-                .wait_timeout(taken, left.min(LANE_CHECK))
+                .wait_timeout(turns, left.min(LANE_CHECK))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
             #[cfg(test)]
             self.waiting
                 .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        }
+        };
+        turns.line.retain(|waiting| *waiting != place);
+        drop(turns);
+        // Whoever is first now may go.
+        self.freed.notify_all();
+        entry
     }
 
     /// How many refreshes are waiting for a turn. A waiter between two waits is not
@@ -84,8 +102,11 @@ impl Lane {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        *self.0.taken.lock().unwrap_or_else(PoisonError::into_inner) = false;
-        self.0.freed.notify_one();
+        let mut turns = self.0.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.taken = false;
+        drop(turns);
+        // All of them: only the first in line may go, and it need not be the one woken.
+        self.0.freed.notify_all();
     }
 }
 

@@ -359,8 +359,9 @@ struct LookQueue {
     /// The newest question asked about each path.
     asked: HashMap<PathBuf, Asked>,
     /// Queued paths a request is waiting for, whether their job is still pending or
-    /// already taken: without limit (`None`: never looked at) or until its deadline.
-    wanted: HashMap<PathBuf, Option<Instant>>,
+    /// already taken, and until when: a stale look until the request's deadline, a first
+    /// look for [`FIRST_LOOK_URGENT`] after it was last asked for.
+    wanted: HashMap<PathBuf, Instant>,
     /// A look somebody waits for is pending, so the worker does not dawdle.
     urgent: Arc<AtomicBool>,
     /// The stamp of the pause or removal that last emptied this queue
@@ -383,10 +384,8 @@ struct Asked {
 }
 
 /// Whether a request is still waiting for `path`, by [`LookQueue::wanted`].
-fn awaited(wanted: &HashMap<PathBuf, Option<Instant>>, path: &Path, now: Instant) -> bool {
-    wanted
-        .get(path)
-        .is_some_and(|until| until.is_none_or(|t| now < t))
+fn awaited(wanted: &HashMap<PathBuf, Instant>, path: &Path, now: Instant) -> bool {
+    wanted.get(path).is_some_and(|until| now < *until)
 }
 
 impl LookQueue {
@@ -662,6 +661,11 @@ impl Drop for OwnHold {
 
 /// How long a call with nothing looked at yet waits for the first looks, in all.
 const FIRST_LOOK_WAIT: Duration = Duration::from_secs(1);
+
+/// How long a first look a client asked for goes ahead of background work and is not
+/// paced [design choice, on trial]. Each new ask starts it again, so a screen that keeps
+/// reading keeps it; once nobody asks, what is left takes its turn (#1001).
+const FIRST_LOOK_URGENT: Duration = Duration::from_secs(30);
 
 /// How a handler wants a worktree looked at.
 #[derive(Clone, Copy)]
@@ -1289,9 +1293,10 @@ impl Looker {
     /// Skip any path that is already waiting or running.
     ///
     /// `request`: the deadline of the client call that asks, if one does. A row it asks
-    /// for that was never looked at (with its recorded activity) is waited for, and one
-    /// whose look is stale is waited for until the deadline: those go first and are not
-    /// paced. Every other look is a background one ([`super::look_pace`]).
+    /// for that was never looked at (with its recorded activity) is waited for, for
+    /// [`FIRST_LOOK_URGENT`], and one whose look is stale until the deadline: those go
+    /// first and are not paced. Every other look is a background one
+    /// ([`super::look_pace`]), and a call for nobody (`None`) changes no priority.
     pub(super) fn queue(
         &self,
         repo: &RepoRecord,
@@ -1300,7 +1305,8 @@ impl Looker {
         order: u64,
         request: Option<Instant>,
     ) {
-        let waits: Vec<Option<Option<Instant>>> = {
+        let now = Instant::now();
+        let waits: Vec<Option<Instant>> = {
             let glances = lock(&self.glances);
             let failed = lock(&self.failed);
             rows.iter()
@@ -1313,13 +1319,12 @@ impl Looker {
                         .get(&w.path)
                         .filter(|g| g.basis == Basis::of(w, settings))
                     {
-                        None => Some(None),
-                        Some(g) => (g.at.elapsed() >= self.stale_after).then_some(Some(deadline)),
+                        None => Some(now + FIRST_LOOK_URGENT),
+                        Some(g) => (g.at.elapsed() >= self.stale_after).then_some(deadline),
                     }
                 })
                 .collect()
         };
-        let now = Instant::now();
         let mut looks = lock(&self.looks);
         let q = looks.repos.entry(repo.id.as_str().to_owned()).or_default();
         for (w, wait) in rows.iter().zip(waits) {
@@ -1333,8 +1338,8 @@ impl Looker {
             if let Some(until) = wait.filter(|_| q.queued.contains(&w.path)) {
                 q.wanted
                     .entry(w.path.clone())
-                    // The longest wait anybody has asked for; `None` is without limit.
-                    .and_modify(|held| *held = held.zip(until).map(|(a, b)| a.max(b)))
+                    // The longest wait anybody has asked for.
+                    .and_modify(|held| *held = (*held).max(until))
                     .or_insert(until);
                 if awaited(&q.wanted, &w.path, now) {
                     q.urgent.store(true, Ordering::Relaxed);
