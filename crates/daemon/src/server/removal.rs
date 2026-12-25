@@ -1156,18 +1156,17 @@ enum Depth {
     Full,
 }
 
-/// One look at a worktree through the removal engine. Runs Git and the idle check.
+/// One look at a worktree through the removal engine. Runs Git and the idle check, so the
+/// look is counted as running inside the worktree (`_running`, issue #541).
 fn take_look(
     env: &RemovalEnv,
-    own: &Arc<OwnLooks>,
+    _running: &OwnLook,
     repo: &RepoRecord,
     w: &WorktreeRecord,
     settings: &Settings,
     now: i64,
     depth: Depth,
 ) -> Option<Glance> {
-    // Counted as running inside the worktree for as long as it reads it (issue #541).
-    let _look = own.look(&w.path);
     let clock = SystemClock;
     let remover = remover_with(env, &clock, settings.clone());
     let remover = match depth {
@@ -1462,6 +1461,11 @@ impl LookWorker {
             } else {
                 None
             };
+            // Counted as running inside the worktree until the read is over (issue #541).
+            // This waits while a removal or its dry run holds the worktree.
+            let running = self.own.look(&job.w.path);
+            // Asked after that wait: a newer question, a pause or a removal may have
+            // arrived during it, and then nothing is read (#1017).
             if self.superseded(&job) {
                 self.settle(&job.w.path);
                 continue;
@@ -1481,13 +1485,14 @@ impl LookWorker {
             });
             let after = take_look(
                 &env,
-                &self.own,
+                &running,
                 &job.repo,
                 &job.w,
                 &job.settings,
                 now_secs(),
                 Depth::Glance,
             );
+            drop(running);
             self.finish(&job, after);
         }
     }
@@ -1830,15 +1835,18 @@ impl Server {
                 return None;
             }
             let _preview = self.removal.own.preview();
+            let running = self.removal.own.look(&w.path);
             let glance = take_look(
                 &self.removal.env,
-                &self.removal.own,
+                &running,
                 repo,
                 w,
                 settings,
                 now,
                 Depth::Full,
-            )?;
+            );
+            drop(running);
+            let glance = glance?;
             lock(&self.removal.failed).remove(&w.path);
             // Not kept over a newer check if the policy moved while this one was made.
             let reg = self.registry();
