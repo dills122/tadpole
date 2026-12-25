@@ -320,6 +320,11 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     public var canReview: Bool {
         phase == .list && !selection.isEmpty && !isFromLastTime && listIsCurrent && selection.isDisjoint(with: changedRows)
     }
+    /// The review on screen may be confirmed. The sheet's button and `confirm` both read this, so they cannot disagree.
+    public var canConfirm: Bool {
+        guard case .reviewing(let review) = phase else { return false }
+        return review.canConfirm && listIsCurrent && !movedUnderReview(review.willRemove.map(\.id))
+    }
     /// The connection to the service was lost after the list in hand was read. Cleared by the next answer, not by the
     /// connection coming back: until then the list is still the one from before the outage.
     @ObservationIgnored private var connectionLost = false
@@ -717,8 +722,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// `shown` is the review on the sheet whose button was pressed: a press from an earlier sheet does nothing. Once the
     /// request is sent it is never cancelled or sent again, whatever happens to the list.
     public func confirm(_ shown: CleanupReview? = nil) async {
-        guard case .reviewing(let review) = phase, shown.map({ $0.ticket == review.ticket }) ?? true,
-              review.canConfirm, listIsCurrent, !movedUnderReview(review.willRemove.map(\.id))
+        guard case .reviewing(let review) = phase, shown.map({ $0.ticket == review.ticket }) ?? true, canConfirm
         else { return }
         let ids = review.willRemove.map(\.id)
         underReview = nil

@@ -673,6 +673,7 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         p.candidatesResult = .failure(ClientError.timeout)
         hung.open()
         await expect("one more read is asked") { reads(p) == 4 }
+        XCTAssertEqual(p.failedReads, 1, "the hung read did time out")
         XCTAssertFalse(m.canReview)
         p.candidatesResult = .success(try golden_())
         again.open()
@@ -744,7 +745,7 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         m.toggle(id)
         await m.review()
         func removeIsOn() -> Bool? {
-            CleanupSheet.spec(phase: m.phase, listIsCurrent: m.listIsCurrent)
+            CleanupSheet.spec(phase: m.phase, canConfirm: m.canConfirm)
                 .buttons.first { $0.id == "confirm" }?.isEnabled
         }
         XCTAssertEqual(removeIsOn(), true)
@@ -758,6 +759,8 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         await expect("the rows are being worded") { builds.log.count == 2 }
         XCTAssertFalse(try review(m).isStale)
         XCTAssertEqual(removeIsOn(), false, "a press now would do nothing")
+        await m.confirm()
+        XCTAssertEqual(removals(p), [])
         builds.letGo()
         await poll.value
         XCTAssertEqual(removeIsOn(), true)

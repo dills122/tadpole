@@ -31,6 +31,9 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
     private let lock = NSLock()
     private var _calls: [String] = []
     var calls: [String] { lock.withLock { _calls } }
+    private var _failedReads = 0
+    /// Candidate reads that ended with an error.
+    var failedReads: Int { lock.withLock { _failedReads } }
     var candidatesResult: Result<CandidatesResult, Error>
     var dryRunResult: Result<CleanupRemoveResult, Error>
     var realResult: Result<CleanupRemoveResult, Error>
@@ -67,6 +70,7 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
             return candidatesGate
         }
         if let gate { await gate.pass() }
+        if case .failure = candidatesResult { lock.withLock { _failedReads += 1 } }
         return try candidatesResult.get()
     }
 
