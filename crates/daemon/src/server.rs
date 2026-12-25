@@ -844,6 +844,14 @@ impl Server {
         self
     }
 
+    /// How many rows one registry hold judges.
+    #[must_use]
+    #[cfg(test)]
+    pub fn with_rows_per_hold(mut self, rows: usize) -> Self {
+        self.removal = std::mem::take(&mut self.removal).with_rows_per_hold(rows);
+        self
+    }
+
     /// How long a failed look is left alone before the next one starts (default ten
     /// seconds). Tests that model a failure followed by a retry ask for none.
     #[must_use]
@@ -963,6 +971,10 @@ impl Server {
     }
 
     fn registry(&self) -> MutexGuard<'_, Registry> {
+        #[cfg(test)]
+        self.removal
+            .holds
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         lock(&self.registry)
     }
 

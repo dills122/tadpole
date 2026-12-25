@@ -2762,6 +2762,186 @@ fn an_inspect_stuck_reading_a_lock_file_answers_with_what_applies_once_it_return
     }
 }
 
+/// A call reads its rows and queues their looks a repository at a time, not a row at a
+/// time, so how often it takes the registry does not grow with the rows (#998).
+#[test]
+fn a_call_takes_the_registry_no_more_often_for_more_rows() {
+    let holds = |rows: usize, looked: bool, method: &str| {
+        let sb = Sandbox::new();
+        let main = sb.repo("proj");
+        for i in 0..rows {
+            sb.merged(&main, &format!("wts/w{i}"), &format!("w{i}"));
+        }
+        let (server, _repo, _ids) = sb.enrolled_server(&main);
+        // Looked: every row has a fresh look to show. Not looked: none has one, and the
+        // call does not wait for it.
+        let server = if looked {
+            ok(&server, "worktrees.list", json!({}));
+            server.wait_for_looks_finished(server.looks_queued() as u64);
+            server
+        } else {
+            server.with_look_wait(Duration::ZERO)
+        };
+        let before = server.registry_holds();
+        ok(&server, method, json!({}));
+        let taken = server.registry_holds() - before;
+        server.wait_for_looks_finished(server.looks_queued() as u64);
+        taken
+    };
+    for method in ["worktrees.list", "cleanup.candidates", "repos.list"] {
+        for looked in [true, false] {
+            assert_eq!(
+                holds(3, looked, method),
+                holds(12, looked, method),
+                "{method}, looked: {looked}"
+            );
+        }
+    }
+}
+
+/// A long repository is judged a few rows at a time, so another call can take the registry
+/// in between, and reads the same.
+#[test]
+fn a_long_repository_is_judged_in_several_short_holds() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    for i in 0..12 {
+        sb.merged(&main, &format!("wts/w{i}"), &format!("w{i}"));
+    }
+    let (server, _repo, _ids) = sb.enrolled_server(&main);
+    let list = |server: &Server| {
+        let before = server.registry_holds();
+        let reply = ok(server, "worktrees.list", json!({}));
+        let groups: Vec<Value> = reply["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["cleanup"].clone())
+            .collect();
+        (server.registry_holds() - before, groups)
+    };
+    list(&server);
+    server.wait_for_looks_finished(server.looks_queued() as u64);
+    let (whole, groups) = list(&server);
+    let server = server.with_rows_per_hold(4);
+    let (short, same) = list(&server);
+    assert!(short > whole, "{short} holds, {whole} for the rows at once");
+    assert_eq!(same, groups);
+}
+
+/// What a batch read from the registry holds, and when it was read.
+fn read_batch(
+    server: &Server,
+) -> (
+    crate::registry::RepoRecord,
+    Vec<crate::registry::WorktreeRecord>,
+    crate::remove::Settings,
+    u64,
+) {
+    let reg = server.registry();
+    let repo = reg.repos().unwrap().remove(0);
+    let settings = Server::removal_settings(&reg, &repo).unwrap();
+    let mut rows = reg.worktrees(&repo.id).unwrap();
+    rows.retain(|w| !w.admin_id.is_empty());
+    (repo, rows, settings, crate::space_report::read_order())
+}
+
+/// A batch read before a change can reach the queue after one read later. The late one is
+/// not looked at, and what the newer one decided stands (#998).
+#[test]
+fn a_batch_delivered_late_does_not_replace_a_newer_decision() {
+    for (before, after, ready) in [(14, 60, false), (60, 14, true)] {
+        for newer in ["a list", "an inspect"] {
+            let sb = Sandbox::new();
+            let main = sb.repo("proj");
+            let one = sb.merged(&main, "wts/one", "one");
+            let (server, _repo, ids) = sb.enrolled_server(&main);
+            set_days(&server, before);
+            let (record, rows, settings, order) = read_batch(&server);
+            set_days(&server, after);
+            if newer == "a list" {
+                listed(&server, &one);
+                server.wait_for_looks_finished(server.looks_queued() as u64);
+            } else {
+                ok(
+                    &server,
+                    "worktrees.inspect",
+                    json!({"worktree_id": ids[&one]}),
+                );
+            }
+            let queued = server.looks_queued();
+            server
+                .looker()
+                .queue(&record, &rows, &settings, order, None);
+            assert_eq!(
+                server.looks_queued(),
+                queued,
+                "{newer}, {before} to {after} days: the late batch was queued"
+            );
+            assert_ready(&server, &one, ready, newer);
+        }
+    }
+}
+
+/// The same while the newer looks are still under way or waiting their turn: a late batch
+/// neither follows the one nor takes the other's place.
+#[test]
+fn a_late_batch_changes_no_look_under_way_or_waiting() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    for (before, after, ready) in [(14, 60, false), (60, 14, true)] {
+        let sb = Sandbox::new();
+        let main = sb.repo("proj");
+        let one = sb.merged(&main, "wts/one", "one");
+        let two = sb.merged(&main, "wts/two", "two");
+        {
+            let first = sb.server();
+            enroll(&first, &main);
+        }
+        let armed = Arc::new(AtomicBool::new(true));
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let started_tx = Mutex::new(started_tx);
+        let release_rx = Mutex::new(release_rx);
+        let server = sb.server_with_idle(Arc::new(move |_, _, _| {
+            let look = std::thread::current().name() == Some("tadpole-look");
+            if look && armed.swap(false, SeqCst) {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+            Idle::Yes
+        }));
+        set_days(&server, before);
+        let (record, rows, settings, order) = read_batch(&server);
+        set_days(&server, after);
+
+        server.prewarm_looks();
+        started_rx.recv().unwrap(); // one is under way, the other waits
+        let queued = server.looks_queued();
+        server
+            .looker()
+            .queue(&record, &rows, &settings, order, None);
+        assert_eq!(server.looks_queued(), queued, "{after} days: queued over");
+        release_tx.send(()).unwrap();
+        server.wait_for_looks_finished(queued as u64);
+
+        for path in [&one, &two] {
+            let row = listed(&server, path);
+            assert_eq!(
+                row["cleanup"]["group"] == "ready_to_remove",
+                ready,
+                "{after} days: {row}"
+            );
+        }
+        // Only the main checkout was still to be looked at.
+        assert_eq!(
+            server.looks_queued(),
+            queued + 1,
+            "{after} days: walked again"
+        );
+    }
+}
+
 /// Cleanup offers only repositories the service may touch; the list still shows the paused
 /// one and the one on an absent volume, as not looked at. Whether the volume is there is
 /// asked outside the registry lock (#998).
@@ -3129,10 +3309,72 @@ fn a_first_check_overtaken_by_a_change_is_asked_again_for_the_waiting_request() 
     assert_eq!(row["selectable"], true, "{reply}");
 }
 
-/// Queuing one row's look reads that row, not the repository: a refresh of N rows reads N
-/// records, not N squared (review of #987).
+/// An inspect that answers under a new period replaces the look under way, so the worker
+/// throws that one away without a word: the inspect announces the row itself (review of
+/// #1022).
 #[test]
-fn refreshing_a_list_reads_one_row_to_queue_one_look() {
+fn an_inspect_that_replaces_a_look_announces_the_row_it_changes() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let one = sb.merged(&main, "wts/one", "one");
+    let id = {
+        let (_first, _repo, ids) = sb.enrolled_server(&main);
+        ids[&one].clone()
+    };
+    let armed = Arc::new(AtomicBool::new(true));
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let started_tx = Mutex::new(started_tx);
+    let release_rx = Mutex::new(release_rx);
+    let server = sb
+        .server_with_idle(Arc::new(move |_, _, _| {
+            let look = std::thread::current().name() == Some("tadpole-look");
+            if look && armed.swap(false, SeqCst) {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+            Idle::Yes
+        }))
+        .with_look_wait(Duration::from_millis(20));
+
+    // The call gives up while the check is held, and shows the row as not looked at.
+    let reply = ok(&server, "cleanup.candidates", json!({}));
+    started_rx.recv().unwrap();
+    let row = &reply["candidates"][0]["worktree"]["cleanup"];
+    assert_eq!(row["reasons"], json!(["unavailable"]), "{reply}");
+    set_days(&server, 30);
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+    let announced = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+            .filter(|e| {
+                e["method"] == "events.worktreeChanged" && e["params"]["worktree_id"] == id.as_str()
+            })
+            .count()
+    };
+
+    ok(
+        &server,
+        "worktrees.inspect",
+        json!({"worktree_id": id.as_str()}),
+    );
+    assert_eq!(announced(), 1, "the row is shown differently now");
+    release_tx.send(()).unwrap();
+    server.wait_for_looks_finished(server.looks_queued() as u64);
+    assert_eq!(announced(), 0, "the replaced look adds nothing");
+    let reply = ok(&server, "cleanup.candidates", json!({}));
+    assert_eq!(
+        reply["candidates"][0]["worktree"]["cleanup"]["group"], "ready_to_remove",
+        "{reply}"
+    );
+}
+
+/// Queuing a repository's looks reads the repository once: a refresh of N rows reads its
+/// N+1 records, not N squared (review of #987; one batch since #998).
+#[test]
+fn refreshing_a_list_reads_the_repository_once_to_queue_its_looks() {
     for n in [2_usize, 6] {
         let sb = Sandbox::new();
         let main = sb.repo("proj");
@@ -3146,7 +3388,7 @@ fn refreshing_a_list_reads_one_row_to_queue_one_look() {
         server.age_looks(Duration::from_secs(60));
         let before = server.rows_read_to_queue();
         ok(&server, "cleanup.candidates", json!({}));
-        assert_eq!(server.rows_read_to_queue() - before, n, "{n} rows");
+        assert_eq!(server.rows_read_to_queue() - before, n + 1, "{n} rows");
         server.wait_for_looks_finished(server.looks_queued() as u64);
     }
 }
