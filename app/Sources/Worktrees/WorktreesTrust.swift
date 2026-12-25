@@ -35,6 +35,13 @@ struct WorktreesHeld: Equatable {
     func holds(_ id: String) -> Bool { all || rows.contains(id) }
 }
 
+/// What a hint held that was not held before.
+enum WorktreesNewlyHeld: Equatable {
+    case nothing
+    case row(String)
+    case everything
+}
+
 /// Which rows have changed since the list on screen was asked for. A list releases what was noted before it was asked
 /// for, and nothing noted since.
 struct WorktreesTrust {
@@ -45,13 +52,15 @@ struct WorktreesTrust {
 
     var held: WorktreesHeld { WorktreesHeld(all: everything != nil, rows: Set(rows.keys)) }
 
-    mutating func note(_ hint: WorktreesHint) {
+    @discardableResult
+    mutating func note(_ hint: WorktreesHint) -> WorktreesNewlyHeld {
         sequence += 1
         switch hint {
         case .row(let id): rows[id] = sequence
         case .everything: everything = sequence
         case .list: break
         }
+        return .nothing
     }
 
     /// A list that was asked for when `sequence` was `asked` is on screen.

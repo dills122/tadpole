@@ -355,6 +355,66 @@ final class WorktreesFollowTests: XCTestCase {
         XCTAssertEqual(source.loads, 2, "hiding stops the poll")
     }
 
+    /// Follows with a list whose sizes are missing, so a poll is waiting, then starts a read for a change.
+    private func pollWaitingBehindARead(_ model: WorktreesModel, _ held: HeldSleeps, _ unmeasured: [Worktree]) async throws {
+        follow(model)
+        await Wait.until("the first read") { self.source.loads == 1 }
+        source.answer(1, .success(unmeasured))
+        await Wait.until("the poll waits") { held.isWaiting }
+        await send(try changed(row))
+        await readGathered(2)
+        held.release() // the poll comes due with that read on its way
+        await settle()
+    }
+
+    func testAPollDueWhileAReadIsRunningLeavesItToAnswer() async throws {
+        let unmeasured = try WorktreeTableStateTests().withSpace(try list(), private: 0)
+        let held = HeldSleeps()
+        let model = makeModel()
+        var asked: [Duration] = []
+        model.pollSleeper = { wait in
+            asked.append(wait)
+            await held.sleeper(wait)
+        }
+        try await pollWaitingBehindARead(model, held, unmeasured)
+        XCTAssertEqual(source.loads, 2, "the running read is not replaced")
+        source.answer(2, .success(unmeasured))
+        await Wait.until("it waits again") { held.isWaiting }
+        XCTAssertFalse(model.table.isHeld(row), "the running read's list was applied")
+        XCTAssertEqual(asked, [.seconds(3), .seconds(3)], "a poll that did not read is not spent")
+        held.release()
+        await Wait.until("the poll reads") { self.source.loads == 3 }
+    }
+
+    func testAPollDueDuringAReadThatFailsWaitsAgain() async throws {
+        let unmeasured = try WorktreeTableStateTests().withSpace(try list(), private: 0)
+        let held = HeldSleeps()
+        let model = makeModel()
+        model.pollSleeper = held.sleeper
+        try await pollWaitingBehindARead(model, held, unmeasured)
+        XCTAssertEqual(source.loads, 2)
+        source.answer(2, .failure(ClientError.timeout))
+        await Wait.until("the failure") { model.loadError != nil }
+        await Wait.until("it waits again") { held.isWaiting }
+        held.release()
+        await Wait.until("the poll reads") { self.source.loads == 3 }
+    }
+
+    // MARK: What a hint newly holds
+
+    /// The table adds only what is new, so a burst does not rebuild the held set once per event.
+    func testAHintSaysOnlyWhatBecameNewlyHeld() {
+        var trust = WorktreesTrust()
+        XCTAssertEqual(trust.note(.row(row)), .row(row))
+        XCTAssertEqual(trust.note(.row(row)), .nothing)
+        XCTAssertEqual(trust.note(.list), .nothing)
+        XCTAssertEqual(trust.note(.everything), .everything)
+        XCTAssertEqual(trust.note(.everything), .nothing)
+        XCTAssertEqual(trust.note(.row(other)), .nothing, "every row is held already")
+        trust.accept(askedAt: trust.sequence)
+        XCTAssertEqual(trust.note(.row(row)), .row(row))
+    }
+
     // MARK: Lifetime
 
     func testAModelDroppedWhileFollowingIsFreed() async {

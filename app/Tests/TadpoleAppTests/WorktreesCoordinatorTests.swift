@@ -24,6 +24,36 @@ private struct NoDeletion: WorktreeRemovalPerformer, ForceRemovalPerformer {
     }
 }
 
+/// A removal Git refuses, and a force preview that only counts that it was asked. Nothing is deleted.
+private final class GitRefuses: WorktreeRemovalPerformer, ForceRemovalPerformer, @unchecked Sendable {
+    // Protected by `lock`.
+    private let lock = NSLock()
+    private var asked = 0
+    var forcePreviews: Int { lock.withLock { asked } }
+
+    func remove(worktreeId: String, dryRun: Bool) async throws -> WorktreeRemoveResult {
+        try golden("worktrees.remove") { r in
+            r["dry_run"] = dryRun
+            let refused: [String: Any] = [
+                "worktree_id": worktreeId, "path": "/Users/dev/code/acme-web-worktrees/fix-login", "status": "failed",
+                "reason": "git_refused", "estimated_bytes": 48_000_000, "measured_reclaimed_bytes": NSNull(),
+                "pending_free_bytes": 0,
+            ]
+            r["result"] = dryRun ? NSNull() as Any : refused
+        }
+    }
+
+    func preview(worktreeId: String) async throws -> WorktreeRemoveResult {
+        lock.withLock { asked += 1 }
+        throw ClientError.notConnected
+    }
+
+    func forceRemove(worktreeId: String, confirmPath: String) async throws -> RemovalResult {
+        XCTFail("force removal was requested")
+        throw ClientError.notConnected
+    }
+}
+
 /// #999: in the window, a row's actions come back only with a list the service was asked for after the row could
 /// last have changed.
 @MainActor
@@ -32,8 +62,21 @@ final class WorktreesCoordinatorTests: XCTestCase {
     private let row = "wt_feat01"
     private let other = "wt_feat02"
     private let source = WorktreesReturnSource()
+    private let waits = HeldWaits()
 
-    override func tearDown() async throws { source.failRest() }
+    override func tearDown() async throws {
+        waits.releaseAll()
+        source.failRest()
+    }
+
+    private func changed(_ worktreeId: String) throws -> ClientEvent {
+        let params: [String: Any] = [
+            "subscription_id": "sub_01", "seq": 1, "change": "updated", "repo_id": repo, "worktree_id": worktreeId,
+            "fields": ["local_changes"],
+        ]
+        return .notification(.worktreeChanged(try TadpoleCoding.makeDecoder().decode(
+            WorktreeChanged.self, from: JSONSerialization.data(withJSONObject: params))))
+    }
 
     private func list() throws -> [Worktree] {
         let result: WorktreesListResult = try golden("worktrees.list")
@@ -106,13 +149,9 @@ final class WorktreesCoordinatorTests: XCTestCase {
         }
     }
 
-    func testReturningAfterACleanupRemovalShowsNoRemovedRowAndNoActionOnTheRest() async throws {
-        let app = try await makeApp()
-        defer { app.workspace.stop() }
-        let model = try await openAndAnswer(app)
-        model.table.select(row)
-
-        XCTAssertTrue(app.workspace.navigate(to: .cleanup))
+    /// Removes `row` in Cleanup, through to Done, starting from the sidebar.
+    private func removeInCleanup(_ app: AppModel) async throws {
+        XCTAssertTrue(app.navigate(to: .cleanup))
         let cleanup = try XCTUnwrap(app.workspace.cleanup)
         // The window reads Cleanup itself; a second read here would only replace that one.
         await Wait.until("the Cleanup list") { cleanup.hasLoaded }
@@ -122,13 +161,58 @@ final class WorktreesCoordinatorTests: XCTestCase {
         await cleanup.confirm()
         guard case .finished = cleanup.phase else { return XCTFail("nothing was removed: \(cleanup.phase)") }
         await cleanup.dismissOutcome()
+    }
 
-        XCTAssertTrue(app.workspace.navigate(to: .worktrees))
+    /// #1016: the reply to the return read is held, then fails. The removed row is gone either way.
+    func testReturningAfterACleanupRemovalShowsNoRemovedRowAndNoActionOnTheRest() async throws {
+        let app = try await makeApp()
+        defer { app.workspace.stop() }
+        let model = try await openAndAnswer(app)
+        model.table.select(row)
+        model.table.search = "a"
+
+        try await removeInCleanup(app)
+
+        XCTAssertTrue(app.navigate(to: .worktrees))
+        XCTAssertTrue(app.workspace.worktrees === model)
+        XCTAssertEqual(model.table.search, "a")
         XCTAssertFalse(model.table.rows.map(\.id).contains(row), "the service removed it")
         XCTAssertFalse(model.table.visible.map(\.id).contains(row))
         XCTAssertNil(model.table.selection)
         await Wait.until("return read") { self.source.calls.count == 2 }
+        await assertNoPreview(of: row, in: app)
         await assertNoPreview(of: other, in: app)
+
+        source.answer(2, .failure(ClientError.timeout))
+        await Wait.until("the failed read") { model.loadError != nil }
+        XCTAssertFalse(model.table.rows.map(\.id).contains(row), "still gone when the read fails")
+        await assertNoPreview(of: other, in: app)
+    }
+
+    /// #1016: Space keeps its list while another section is open. After a removal that list is out of date.
+    func testSpaceReopenedAfterACleanupRemovalIsNotPaintedFromTheKeptList() async throws {
+        let space = WorktreesReturnSource()
+        let app = AppModel(environment: .testing(
+            client: absentClient("tp-999"), reposSource: FakeReposSource(empty: false),
+            cleanupPerformer: ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")]),
+            spaceSource: space, worktreesSource: source, worktreeRemoval: NoDeletion(), forceRemoval: NoDeletion()))
+        await app.repos.refresh()
+        defer {
+            app.workspace.stop()
+            space.failRest()
+        }
+        _ = try await openAndAnswer(app)
+        XCTAssertTrue(app.navigate(to: .space))
+        await Wait.until("the Space read") { space.calls.count == 1 }
+        space.answer(1, .success(try list()))
+        await Wait.until("the Space list") { app.workspace.space?.worktreesSnapshot != nil }
+
+        try await removeInCleanup(app)
+
+        XCTAssertTrue(app.navigate(to: .space))
+        let reopened = try XCTUnwrap(app.workspace.space)
+        await Wait.until("the second Space read") { space.calls.count == 2 }
+        XCTAssertFalse(reopened.presentation.sections.map(\.id).contains(row), "the service removed it")
     }
 
     func testAChangeHeardWhileTheListIsInFlightKeepsThatRowHeld() async throws {
@@ -139,13 +223,7 @@ final class WorktreesCoordinatorTests: XCTestCase {
         XCTAssertTrue(app.workspace.navigateToRepository(repo))
         let model = try XCTUnwrap(app.workspace.worktrees)
         await Wait.until("first read") { self.source.calls.count == 1 }
-        let params: [String: Any] = [
-            "subscription_id": "sub_01", "seq": 1, "change": "updated", "repo_id": repo, "worktree_id": row,
-            "fields": ["local_changes"],
-        ]
-        let changed = try TadpoleCoding.makeDecoder().decode(
-            WorktreeChanged.self, from: JSONSerialization.data(withJSONObject: params))
-        heard.yield(.notification(.worktreeChanged(changed)))
+        heard.yield(try changed(row))
         await settle()
         source.answer(1, .success(try list()))
         await Wait.until("first table") { model.lastUpdated != nil }
@@ -162,6 +240,49 @@ final class WorktreesCoordinatorTests: XCTestCase {
         _ = try await openAndAnswer(app)
         app.workspace.setConnected(false)
         await assertNoPreview(of: row, in: app)
+    }
+
+    /// The sheet's own "Force remove", offered after Git refused, follows the same rule as the row's.
+    func testForceEscalationWaitsForACurrentListAndAnUnchangedRow() async throws {
+        let performer = GitRefuses()
+        var environment = AppEnvironment.testing(
+            client: absentClient("tp-999"), reposSource: FakeReposSource(empty: false), worktreesSource: source,
+            worktreeRemoval: performer, forceRemoval: performer)
+        environment.refreshPolicy = RefreshPolicy(sleeper: waits.sleeper)
+        let app = AppModel(environment: environment)
+        await app.repos.refresh()
+        defer { app.workspace.stop() }
+        let (events, heard) = AsyncStream<ClientEvent>.makeStream()
+        app.workspace.worktreesEvents = { events }
+        let model = try await openAndAnswer(app)
+
+        await app.requestRemoveWorktree(worktreeId: row)
+        await app.removeFlow.normal.confirm()
+        XCTAssertTrue(app.removeFlow.canEscalate, "a current list and an unchanged row")
+
+        heard.yield(try changed(row))
+        await settle()
+        XCTAssertFalse(app.removeFlow.canEscalate, "the row changed while the sheet was up")
+        await app.removeFlow.escalateToForce()
+        XCTAssertFalse(app.removeFlow.force.isOpen)
+
+        let gather = Duration.milliseconds(150)
+        await Wait.until("gathering") { self.waits.count(gather) == 1 }
+        waits.release(gather)
+        await Wait.until("the trailing read") { self.source.calls.count == 2 }
+        source.answer(2, .success(try list()))
+        await Wait.until("the row is released") { !model.table.isHeld(self.row) }
+        XCTAssertTrue(app.removeFlow.canEscalate)
+
+        let failing = Task { await model.refresh() }
+        await Wait.until("the next read") { self.source.calls.count == 3 }
+        source.answer(3, .failure(ClientError.timeout))
+        await Wait.finishes("the failed read") { await failing.value }
+        XCTAssertNotNil(model.loadError)
+        XCTAssertFalse(app.removeFlow.canEscalate, "the list is not current")
+        await app.removeFlow.escalateToForce()
+        XCTAssertFalse(app.removeFlow.force.isOpen)
+        XCTAssertEqual(performer.forcePreviews, 0)
     }
 
     func testAHiddenWindowStopsListening() async throws {
