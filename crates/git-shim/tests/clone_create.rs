@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use tadpole_conformance::physical::IsolatedVolume;
 use tadpole_conformance::runner::{run_trace_with, GitProgram, PlainGit, RunOptions, Trace};
 use tadpole_core::backend::{backend_contract, JournalReader, StorageBackend};
 use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
@@ -60,9 +61,13 @@ struct Side {
 
 impl Side {
     fn new(setup: &dyn Fn(&Side)) -> Side {
+        Self::new_in(&std::env::temp_dir(), setup)
+    }
+
+    fn new_in(dir: &Path, setup: &dyn Fn(&Side)) -> Side {
         let tmp = tempfile::Builder::new()
             .prefix("shim-create")
-            .tempdir()
+            .tempdir_in(dir)
             .unwrap();
         let root = fs::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(root.join("home")).unwrap();
@@ -4363,7 +4368,30 @@ fn edit_the_source(side: &Side) {
     fs::write(side.repo().join("run.sh"), "#!/bin/sh\necho changed\n").unwrap();
 }
 
-/// Also tracks `Case.txt` and `case.txt`, which the volume folds into one file.
+/// Whether the volume under `dir` folds letter case.
+fn folds_case(dir: &Path) -> bool {
+    let probe = tempfile::Builder::new()
+        .prefix("CaSeProbe")
+        .tempfile_in(dir)
+        .unwrap();
+    let name = probe.path().file_name().unwrap().to_str().unwrap();
+    dir.join(name.to_lowercase()).exists()
+}
+
+/// A directory on a volume that folds letter case, for the tests in which two tracked
+/// names are one file. That is the temporary directory on a default Mac; where it is
+/// case-sensitive, a default APFS image stands in, kept as long as the second value.
+fn case_folding_dir() -> (PathBuf, Option<IsolatedVolume>) {
+    let tmp = std::env::temp_dir();
+    if folds_case(&tmp) {
+        return (tmp, None);
+    }
+    let image = IsolatedVolume::create(64).expect("hdiutil: a default APFS image");
+    assert!(folds_case(image.mount_path()), "default APFS folds case");
+    (image.mount_path().to_path_buf(), Some(image))
+}
+
+/// Also tracks `Case.txt` and `case.txt`, one file on a volume that folds case.
 fn track_a_case_pair(side: &Side) {
     for (name, text) in [("Case.txt", "upper\n"), ("case.txt", "lower\n")] {
         let blob_file = side.root.join("blob");
@@ -4381,9 +4409,8 @@ fn track_a_case_pair(side: &Side) {
     edit_the_source(side);
 }
 
-/// One creation through the shim in an enabled repository, with `on_fill` in the fill step.
-fn create_with_fill(setup: &dyn Fn(&Side), on_fill: &str) -> (Side, PathBuf, Out) {
-    let side = Side::new(setup);
+/// One creation through the shim in `side`, enabled, with `on_fill` in the fill step.
+fn create_with_fill(side: Side, on_fill: &str) -> (Side, PathBuf, Out) {
     side.write_marker(b"enabled\n");
     fill_git(&side, on_fill);
     let wt = side.root.join("wt");
@@ -4439,7 +4466,7 @@ fn assert_finished_clean(side: &Side, wt: &Path) {
 
 /// A fill that left nothing torn: it fails, and recovery writes what is missing.
 fn fails_then_settles(on_fill: &str) {
-    let (side, wt, out) = create_with_fill(&edit_the_source, on_fill);
+    let (side, wt, out) = create_with_fill(Side::new(&edit_the_source), on_fill);
     assert_failed_closed(&side, &wt, &out);
     settle(&side);
     assert_finished_clean(&side, &wt);
@@ -4448,7 +4475,7 @@ fn fails_then_settles(on_fill: &str) {
 /// A fill that left `sub/big.bin` cut short: those bytes are kept, and the creation
 /// finishes only after the file is removed.
 fn fails_and_keeps_the_torn_file(on_fill: &str) {
-    let (side, wt, out) = create_with_fill(&edit_the_source, on_fill);
+    let (side, wt, out) = create_with_fill(Side::new(&edit_the_source), on_fill);
     assert_failed_closed(&side, &wt, &out);
     let torn = fs::read(wt.join("sub/big.bin")).unwrap();
     assert!(
@@ -4509,13 +4536,14 @@ fn a_git_killed_by_a_signal_while_writing_fails_the_creation_and_keeps_its_bytes
 /// A real refusal of a colliding name says nothing about the paths Git never reached.
 #[test]
 fn a_fill_step_killed_after_a_case_collision_rewrites_nothing_and_fails() {
+    let (dir, _volume) = case_folding_dir();
     let (side, wt, out) = create_with_fill(
-        &track_a_case_pair,
+        Side::new_in(&dir, &track_a_case_pair),
         "tr '\\0' '\\n' > '{dir}/pending'\n  grep -i '^case\\.txt$' '{dir}/pending' | tr '\\n' '\\0' | {git} \"$@\"\n  kill -KILL $$",
     );
     assert_failed_closed(&side, &wt, &out);
     settle(&side);
-    // Recovery writes what is missing and never decides between the two spellings.
+    // Recovery never decides between the two spellings: it stays pending.
     assert!(!side.journal_text().contains("\tfinish\tdone"));
     assert!(!side.op_records().is_empty());
 }
@@ -4523,21 +4551,26 @@ fn a_fill_step_killed_after_a_case_collision_rewrites_nothing_and_fails() {
 #[test]
 fn a_refusal_git_never_made_followed_by_death_fails_the_creation() {
     let (side, wt, out) = create_with_fill(
-        &edit_the_source,
+        Side::new(&edit_the_source),
         "echo 'run.sh.other already exists, no checkout' >&2\n  kill -KILL $$",
     );
     assert_failed_closed(&side, &wt, &out);
 }
 
 #[test]
-fn a_fill_step_with_warnings_or_a_real_collision_still_creates_the_worktree() {
-    let (side, wt, out) = create_with_fill(&edit_the_source, "echo 'warning: noise' >&2");
+fn a_fill_step_with_warnings_still_creates_the_worktree() {
+    let (side, wt, out) =
+        create_with_fill(Side::new(&edit_the_source), "echo 'warning: noise' >&2");
     assert_eq!(out.code, Some(0), "{}", out.stderr);
     assert_finished_clean(&side, &wt);
     assert_eq!(fill_calls(&side), ["fill"]);
+}
 
-    // Git itself exits 1 here, and the colliding name is rewritten as plain Git does.
-    let (side, wt, out) = create_with_fill(&track_a_case_pair, ":");
+/// Git itself exits 1 here, and the colliding name is rewritten as plain Git does.
+#[test]
+fn a_fill_step_with_a_real_collision_still_creates_the_worktree() {
+    let (dir, _volume) = case_folding_dir();
+    let (side, wt, out) = create_with_fill(Side::new_in(&dir, &track_a_case_pair), ":");
     assert_eq!(out.code, Some(0), "{}", out.stderr);
     assert_eq!(side.coverage(&wt).ok(), Some(Coverage::Managed));
     assert_eq!(fill_calls(&side), ["fill", "rewrite"]);
