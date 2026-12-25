@@ -38,6 +38,7 @@ use tadpole_core::classify::merge::{self, MergeRequest, MergeVerdict, Note, Targ
 use tadpole_core::git::Git;
 use tadpole_core::types::{Coverage, PendingReason, RepoId};
 
+use super::removal::apply_look;
 use super::{id_with_prefix, lock, unknown_keys, Call, ErrorKind, Reply, RpcError, Server, Topic};
 use crate::enroll::{reach, EnrollError, EnrollOutcome, Reach};
 use crate::install_epoch;
@@ -537,6 +538,12 @@ impl Clock for At {
     }
 }
 
+/// Put a repository's counts in its view.
+fn set_counts(view: &mut Value, review: u64, ready: u64) {
+    view["counts"]["needs_review"] = json!(review);
+    view["counts"]["ready_to_remove"] = json!(ready);
+}
+
 /// What a repository's rows are built from besides their records. Read in the same registry
 /// hold as the records, so a reply is one view of both; the rows are then built with the
 /// registry free.
@@ -592,8 +599,8 @@ fn activity_value(policy: &InactivityPolicy, w: &WorktreeRecord, now: i64) -> Va
 
 /// The wire `merge` of one worktree, asked of Git through the core classifier (item
 /// 4.3), with its exact target and freshness. Only `worktrees.inspect` calls it; the list
-/// takes the merge state from the removal engine's classification instead (`classify_into`,
-/// the same look `cleanup.candidates` takes). The repository's `merge_target` setting names the target, else Git's own
+/// takes the merge state from the removal engine's classification instead (the same look
+/// `cleanup.candidates` takes). The repository's `merge_target` setting names the target, else Git's own
 /// default is detected. `stale` is true when the answer leans on a target that may be out
 /// of date or never fetched.
 fn merge_value(w: &WorktreeRecord, target_setting: Value, now: i64) -> Value {
@@ -861,17 +868,15 @@ impl Server {
 
     /// Put the `needs_review` and `ready_to_remove` counts into a repository view, from the
     /// same look `worktrees.list` takes. Takes no registry lock while it looks.
-    fn fill_review_counts(
-        &self,
-        view: &mut Value,
-        how: super::removal::Look,
-    ) -> Result<(), RpcError> {
+    fn fill_review_counts(&self, view: &mut Value) -> Result<(), RpcError> {
         let Some(id) = view["id"].as_str() else {
             return Ok(());
         };
-        let (review, ready) = self.review_counts(&RepoId::new(id), how)?;
-        view["counts"]["needs_review"] = json!(review);
-        view["counts"]["ready_to_remove"] = json!(ready);
+        let counted = self.counted(&RepoId::new(id))?;
+        let (review, ready) = counted.as_ref().map_or((0, 0), |c| {
+            self.review_counts(c, self.ask_counts(c, self.first_look_deadline()))
+        });
+        set_counts(view, review, ready);
         Ok(())
     }
 
@@ -919,13 +924,23 @@ impl Server {
             (repos, views)
         };
         // Git and the idle check run with no lock held.
-        // One deadline for the whole call, however many repositories are cold.
+        // One deadline for the whole call, however many repositories are cold, and every
+        // repository is asked about before any is waited for.
         let how = self.first_look_deadline();
-        for repo in &repos {
-            self.queue_stale_counts(&repo.id, how)?;
-        }
-        for view in &mut views {
-            self.fill_review_counts(view, how)?;
+        let counted = repos
+            .iter()
+            .map(|repo| self.counted(&repo.id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let asked: Vec<_> = counted
+            .iter()
+            .map(|c| c.as_ref().map(|c| self.ask_counts(c, how)))
+            .collect();
+        for ((view, counted), asking) in views.iter_mut().zip(&counted).zip(asked) {
+            let (review, ready) = counted
+                .as_ref()
+                .zip(asking)
+                .map_or((0, 0), |(c, a)| self.review_counts(c, a));
+            set_counts(view, review, ready);
         }
         let volumes: Vec<Value> = volumes_of(&repos, self.attention.free.as_ref())
             .iter()
@@ -1005,7 +1020,7 @@ impl Server {
         // The counts need a look at each worktree, so they are added with no lock held.
         result
             .and_then(|mut reply| {
-                self.fill_review_counts(&mut reply["repo"], self.first_look_deadline())?;
+                self.fill_review_counts(&mut reply["repo"])?;
                 Ok(reply)
             })
             .map(Reply::ok)
@@ -1027,7 +1042,7 @@ impl Server {
         };
         self.publish_repo("updated", &id);
         let mut view = view;
-        self.fill_review_counts(&mut view, self.first_look_deadline())?;
+        self.fill_review_counts(&mut view)?;
         Ok(Reply::ok(json!({ "repo": view })))
     }
 
@@ -1055,7 +1070,7 @@ impl Server {
         };
         self.publish_repo("updated", &id);
         view.and_then(|mut reply| {
-            self.fill_review_counts(&mut reply["repo"], self.first_look_deadline())?;
+            self.fill_review_counts(&mut reply["repo"])?;
             Ok(reply)
         })
         .map(Reply::ok)
@@ -1147,36 +1162,36 @@ impl Server {
                     continue;
                 }
                 let shown = RowSettings::read(&reg, &repo, settings.policy)?;
-                read.push((repo, settings, records, shown));
+                read.push((repo, records, shown));
             }
         }
-        let mut entries: Vec<_> = read
-            .into_iter()
-            .map(|(repo, settings, records, shown)| {
-                let values: Vec<Value> = records
+        let mut values: Vec<Vec<Value>> = read
+            .iter()
+            .map(|(repo, records, shown)| {
+                records
                     .iter()
-                    .map(|w| worktree_value(&repo, w, &shown, now))
-                    .collect();
-                (repo, settings, records, values)
+                    .map(|w| worktree_value(repo, w, shown, now))
+                    .collect()
             })
             .collect();
         // The same look `cleanup.candidates` takes, so the two screens agree.
         // One budget for the whole call: a worktree never looked at is waited for only
         // until it runs out, then shown as not looked at (the worker's event fills it in).
         let how = self.first_look_deadline();
-        for (repo, settings, records, _) in &entries {
-            self.queue_stale(repo, records, settings, how);
-        }
-        for (repo, settings, records, values) in &mut entries {
-            for (w, value) in records.iter().zip(values) {
-                self.classify_into(repo, w, settings, value, now, how);
+        let asked: Vec<_> = read
+            .iter()
+            .map(|(repo, records, _)| self.ask(repo, records.iter().collect(), how))
+            .collect();
+        for (asking, values) in asked.into_iter().zip(&mut values) {
+            for (value, look) in values.iter_mut().zip(self.answer(asking)) {
+                apply_look(value, look);
             }
         }
         // Space last: a scan it starts waits for every look queued above, the refreshes of
         // expired ones included.
-        let mut out = Vec::with_capacity(entries.iter().map(|e| e.2.len()).sum());
-        for (repo, _, records, values) in entries {
-            let space = self.space_snapshot(&repo, &records, order);
+        let mut out = Vec::with_capacity(read.iter().map(|e| e.1.len()).sum());
+        for ((repo, records, _), values) in read.iter().zip(values) {
+            let space = self.space_snapshot(repo, records, order);
             for (w, mut value) in records.iter().zip(values) {
                 value["space"] = space.value(w);
                 out.push(value);

@@ -939,7 +939,12 @@ fn a_shown_worktree_whose_look_failed_is_looked_at_again_by_the_next_pass() {
             .unwrap();
         let repo = reg.repo(&w.repo).unwrap().unwrap();
         let settings = Server::removal_settings(&reg, &repo).unwrap();
-        super::removal::LookJob { repo, w, settings }
+        super::removal::LookJob {
+            repo,
+            w,
+            settings,
+            order: crate::space_report::read_order(),
+        }
     };
     server.look_worker(&job.repo.id).finish(&job, None);
     next_look_change(&rx, &wid, "local_changes"); // the failure itself
