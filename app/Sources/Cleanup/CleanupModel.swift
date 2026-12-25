@@ -165,6 +165,12 @@ struct ReviewedFacts: Equatable, Sendable {
     let protections: [Protection]
     let cleanup: CleanupInfo
 
+    /// What `list` says may be removed, by worktree.
+    static func byId(_ list: CandidatesResult?) -> [String: ReviewedFacts] {
+        let rows = (list?.candidates ?? []).compactMap { row in ReviewedFacts(row).map { (row.worktree.id, $0) } }
+        return Dictionary(rows, uniquingKeysWith: { first, _ in first })
+    }
+
     /// Nil when there is no such row, or it may not be selected.
     init?(_ candidate: CleanupCandidate?) {
         guard let candidate, candidate.selectable else { return nil }
@@ -292,19 +298,11 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// What the review on its way, or on screen, was made from.
     @ObservationIgnored private var underReview: UnderReview?
 
-    /// What each reply said may be removed, kept until a list asked for after it arrived is shown (or its own is), whether
-    /// or not it may publish its rows. The rule is the one for events.
-    @ObservationIgnored private var heard: [Reply] = []
-    /// Rows on screen that one of those replies leaves out or shows differently. Worked out again when a reply arrives
-    /// and when a list is shown, so a row that was not on screen when its contradiction arrived is caught too.
-    private var withdrawn: Set<String> = []
-
-    private struct Reply {
-        /// `changes` when it arrived.
-        let at: Int
-        let ticket: Int
-        let removable: [String: ReviewedFacts]
-    }
+    /// Candidate reads asked and not yet shown, dropped or failed.
+    @ObservationIgnored private var openReads = 0
+    /// Reads have overlapped. Their replies can come in any order and disagree, so none of them makes the list fit to act
+    /// on; one asked after they have all ended does.
+    @ObservationIgnored private var readsOverlapped = false
 
     /// The screen is hidden or discarded: nothing is read until it is observed again.
     @ObservationIgnored private var isPaused = false
@@ -321,7 +319,6 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// asked for.
     public var canReview: Bool {
         phase == .list && !selection.isEmpty && !isFromLastTime && listIsCurrent && selection.isDisjoint(with: changedRows)
-            && selection.isDisjoint(with: withdrawn)
     }
     /// The connection to the service was lost after the list in hand was read. Cleared by the next answer, not by the
     /// connection coming back: until then the list is still the one from before the outage.
@@ -355,24 +352,39 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         clock.start()
         let mine = feed.begin()
         defer { feed.ended(mine) }  // a read that events asked for waits for this one
-        let lossesAtStart = connectionLosses
         let changesAtStart = changes
+        openReads += 1
+        readsOverlapped = openReads > 1
+        if readsOverlapped { listChanged() }
+        let settled = await readList(for: mine, askedAt: changesAtStart)
+        openReads -= 1
+        if settled { await refreshIdleDays(for: mine) }
+        // The last of overlapped reads asks once more, alone. A failed newest read does not: no retry loop.
+        guard readsOverlapped, openReads == 0, !isPaused, loadError == nil else { return }
+        readsOverlapped = false
+        feed.ended(mine)
+        await feed.readAgain { [weak self] in await self?.refresh() }
+    }
+
+    /// Asks for the list and shows the reply. False when the read is dropped: nothing more follows from it.
+    private func readList(for mine: Int, askedAt changesAtStart: Int) async -> Bool {
+        let lossesAtStart = connectionLosses
         let removalsAtStart = removals
         do {
             let answer = try await performer.candidates(repoId: repoId)
-            // One asked for before a removal was sent or ended is dropped: it could put a removed row back.
-            guard removals == removalsAtStart else { return }
-            // Confirm can be pressed before this answer is shown, or instead of it ever being shown. So what it takes
-            // away is taken now, whichever read may publish; what it gives waits until it is on screen.
-            record(answer, ticket: mine)
-            // A later refresh owns the rows; this answer is older than the one it will apply.
-            guard feed.accepts(mine) else { return await readAgainIfWithdrawn(after: mine) }
+            // A later refresh owns the outcome; this answer is older than the one it will apply. One asked for before a
+            // removal was sent or ended is dropped too: it could put a removed row back.
+            guard feed.accepts(mine), removals == removalsAtStart else { return false }
+            // Wording the rows takes a while (below), and Confirm can be pressed meanwhile: a reply in hand that says
+            // something else about what may go stops the list on screen being acted on now.
+            if listIsCurrent, ReviewedFacts.byId(answer) != ReviewedFacts.byId(candidates) { listIsCurrent = false }
+            compareUnderReview(with: answer)
             // The rows are worded off the main actor (issue #698): a poll every 3 s while sizes are measured rebuilt
             // every row on it (50 ms at 200 rows, 150 ms at 2,000 [measured, release]). An answer equal to the one
             // on screen is not worded again, and the view is not told anything changed.
             guard let built = await presentationFor(answer, losses: lossesAtStart, refresh: mine),
                   removals == removalsAtStart
-            else { return await readAgainIfWithdrawn(after: mine) }
+            else { return false }
             feed.succeeded(answer, at: refreshDate())
             let selectable = Set(answer.candidates.filter(\.selectable).map(\.worktree.id))
             // Observed values are set only when they change: an unchanged poll then redraws nothing.
@@ -381,7 +393,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
             if feed.isWaitingForNotice || showsFromLastTimeNotice { endNoticeWait(show: false) }
             // An answer read before a loss that landed after it is the list from before the outage.
             if lossesAtStart == connectionLosses { connectionLost = false }
-            note(answer, askedAt: changesAtStart, ticket: mine)
+            note(answer, askedAt: changesAtStart)
             if let fresh = built.presentation {
                 presentation = fresh.with(selection: selection)
                 builtInputs = built.inputs
@@ -390,9 +402,9 @@ public final class CleanupModel: MutatingFlow, SectionHost {
             }
             scheduleMeasuringPoll()
         } catch is CancellationError {
-            return  // a cancelled read is not a failure: nothing to show (ADR-4)
+            return false  // a cancelled read is not a failure: nothing to show (ADR-4)
         } catch {
-            guard feed.accepts(mine) else { return }
+            guard feed.accepts(mine) else { return false }
             feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
             // What is on screen may be old now; it is not acted on, nor kept for next time.
             listChanged()
@@ -400,16 +412,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
             if isFromLastTime { endNoticeWait(show: true) }
             rebuild()  // so the rows stop saying "Active now" (issue #526 F7)
         }
-        await refreshIdleDays(for: mine)
-        await readAgainIfWithdrawn(after: mine)
-    }
-
-    /// The reply that took a row away may be the last one due. Without a read asked after it, the row would stay
-    /// refused until something else asked.
-    private func readAgainIfWithdrawn(after ticket: Int) async {
-        feed.ended(ticket)
-        guard !withdrawn.isEmpty, listIsCurrent, !isPaused, !feed.isReading else { return }
-        await feed.readAgain { [weak self] in await self?.refresh() }
+        return true
     }
 
     /// What wording `answer` gives, built off the main actor. `presentation` is nil when the inputs are the ones on
@@ -509,39 +512,19 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     }
 
     /// An answer asked for at `askedAt` is in: what it was asked after is settled, and the review is compared with it.
-    private func note(_ answer: CandidatesResult, askedAt: Int, ticket: Int) {
+    private func note(_ answer: CandidatesResult, askedAt: Int) {
         let current = askedAt >= listChangedAt
         if current != listIsCurrent { listIsCurrent = current }
         let still = changedRows.filter { (rowChangedAt[$0] ?? 0) > askedAt }
         if still != changedRows { changedRows = still }
-        heard.removeAll { $0.ticket == ticket || $0.at <= askedAt }
-        withdrawContradicted()
         compareUnderReview(with: answer)
-    }
-
-    private func record(_ answer: CandidatesResult, ticket: Int) {
-        changes += 1
-        let removable = answer.candidates.compactMap { row in ReviewedFacts(row).map { (row.worktree.id, $0) } }
-        heard.append(Reply(at: changes, ticket: ticket, removable: Dictionary(removable, uniquingKeysWith: { first, _ in first })))
-        withdrawContradicted()
-        compareUnderReview(with: answer)
-    }
-
-    private func withdrawContradicted() {
-        let contradicted = Set((candidates?.candidates ?? []).compactMap { shown -> String? in
-            let id = shown.worktree.id
-            guard let facts = ReviewedFacts(shown), heard.contains(where: { $0.removable[id] != facts }) else { return nil }
-            return id
-        })
-        if contradicted != withdrawn { withdrawn = contradicted }
-        checkReview()
     }
 
     /// Rows the review was made from that `answer` leaves out or shows differently make it stale, for good.
     private func compareUnderReview(with answer: CandidatesResult) {
         guard var under = underReview else { return }
-        let rows = Dictionary(answer.candidates.map { ($0.worktree.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for (id, facts) in under.facts where ReviewedFacts(rows[id]) != facts { under.answeredDifferently.insert(id) }
+        let rows = ReviewedFacts.byId(answer)
+        for (id, facts) in under.facts where rows[id] != facts { under.answeredDifferently.insert(id) }
         underReview = under
         checkReview()
     }
@@ -550,9 +533,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     private func movedUnderReview(_ ids: [String]) -> Bool {
         guard let under = underReview else { return true }
         return listChangedAt > under.askedAt
-            || ids.contains {
-                (rowChangedAt[$0] ?? 0) > under.askedAt || under.answeredDifferently.contains($0) || withdrawn.contains($0)
-            }
+            || ids.contains { (rowChangedAt[$0] ?? 0) > under.askedAt || under.answeredDifferently.contains($0) }
     }
 
     private func checkReview() {
@@ -678,11 +659,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         session += 1
         let mine = session
         let ids = selection.sorted()
-        let rows = Dictionary(
-            (candidates?.candidates ?? []).map { ($0.worktree.id, $0) }, uniquingKeysWith: { first, _ in first })
-        underReview = UnderReview(
-            askedAt: changes,
-            facts: Dictionary(uniqueKeysWithValues: ids.compactMap { id in ReviewedFacts(rows[id]).map { (id, $0) } }))
+        let rows = ReviewedFacts.byId(candidates)
+        underReview = UnderReview(askedAt: changes, facts: rows.filter { selection.contains($0.key) })
         phase = .previewing
         do {
             let r = try await performer.remove(worktreeIds: ids, dryRun: true)

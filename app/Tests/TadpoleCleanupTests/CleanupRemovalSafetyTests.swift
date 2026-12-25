@@ -540,38 +540,139 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         }
     }
 
-    /// The reply to a read older than the list on screen is still word from the service.
-    func testALateReplyOlderThanTheListOnScreenTakesAwayAndIsAskedAbout() async throws {
-        for (what, newer) in try contradictions() {
-            for reviewOpen in [false, true] {
-                let p = try FakePerformer()
-                let m = await ticked(p)
-                let first = Gate(), again = Gate()
-                p.candidatesGate = first
-                let older = Task { await m.refresh() }
-                await expect("the older read is on its way") { reads(p) == 2 }
-                p.candidatesGate = nil
-                await m.refresh()
-                if reviewOpen { await m.review() }
-                p.candidatesGate = again
-                p.candidatesResult = .success(newer)
-                first.open()
-                await expect("it is asked about") { reads(p) == 4 }
-                if reviewOpen {
-                    XCTAssertTrue(try review(m).isStale, what)
-                    await m.confirm()
-                    XCTAssertEqual(removals(p), [], what)
-                } else {
-                    XCTAssertFalse(m.canReview, what)
+    // MARK: Every order of two overlapping reads
+
+    /// The second read is always asked before the first is shown.
+    private enum Order: CaseIterable {
+        case bothAsked_firstReplies, bothAsked_secondReplies
+        case askedWhileFirstIsWorded_firstWorded, askedWhileFirstIsWorded_secondShown
+    }
+
+    private enum Says: CaseIterable { case removable, notRemovable, gone }
+
+    /// What a reply says of the ticked row. The size differs each time, so that every reply has rows to word.
+    private func reply(_ says: Says, size: Int) throws -> CandidatesResult {
+        try answer { row, worktree in
+            var space = worktree["space"] as! [String: Any]
+            space["estimated_reclaimable_bytes"] = size
+            worktree["space"] = space
+            if says == .notRemovable { row["selectable"] = false }
+            return says != .gone
+        }
+    }
+
+    func testNoOrderOfTwoOverlappingReadsAuthorizesARemoval() async throws {
+        for order in Order.allCases {
+            for first in Says.allCases {
+                for second in Says.allCases {
+                    for reviewOpen in [false, true] {
+                        try await overlap(order, first, second, reviewOpen: reviewOpen)
+                    }
                 }
-                p.candidatesResult = .success(try golden_())
-                again.open()
-                await older.value
-                if !reviewOpen { XCTAssertTrue(m.canReview, what) }
-                if reviewOpen { XCTAssertTrue(try review(m).isStale, "stale stays stale: \(what)") }
-                XCTAssertEqual(reads(p), 4, "one more read, not a run of them")
             }
         }
+    }
+
+    private func overlap(_ order: Order, _ first: Says, _ second: Says, reviewOpen: Bool) async throws {
+        let what = "\(order), first \(first), second \(second), review open \(reviewOpen)"
+        let p = try FakePerformer()
+        let builds = CleanupPollTests.Builds()
+        let m = model(p)
+        m.presentationBuilder = builds.builder
+        await m.refresh()
+        m.toggle(id)
+        if reviewOpen { await m.review() }
+        let firstGate = Gate(), secondGate = Gate(), again = Gate()
+
+        /// Nothing may be reviewed or confirmed here.
+        func withheld(_ step: String) async throws {
+            if m.selection.isEmpty { m.toggle(id) }
+            XCTAssertFalse(m.canReview, "\(what): \(step)")
+            if reviewOpen {
+                XCTAssertTrue(try review(m).isStale, "\(what): \(step)")
+                await m.confirm()
+            } else {
+                await m.review()
+            }
+            XCTAssertEqual(removals(p), [], "\(what): \(step)")
+            XCTAssertEqual(dryRuns(p), reviewOpen ? 1 : 0, "\(what): \(step)")
+        }
+        func replyFirst() throws {
+            p.candidatesResult = .success(try reply(first, size: 1))
+            firstGate.open()
+        }
+        func replySecond() throws {
+            p.candidatesResult = .success(try reply(second, size: 2))
+            secondGate.open()
+        }
+
+        p.candidatesGate = firstGate
+        let older = Task { await m.refresh() }
+        await expect("\(what): the first read is asked") { reads(p) == 2 }
+        let wordsFirst = order == .askedWhileFirstIsWorded_firstWorded || order == .askedWhileFirstIsWorded_secondShown
+        if wordsFirst {
+            builds.hold(call: 2)
+            try replyFirst()
+            await expect("\(what): the first reply is being worded") { builds.log.count == 2 }
+        }
+        p.candidatesGate = secondGate
+        let newer = Task { await m.refresh() }
+        await expect("\(what): the second read is asked") { reads(p) == 3 }
+        p.candidatesGate = again
+        try await withheld("two reads open")
+
+        switch order {
+        case .bothAsked_firstReplies:
+            try replyFirst()
+            await older.value
+            try await withheld("the first is in")
+            try replySecond()
+        case .bothAsked_secondReplies:
+            try replySecond()
+            await newer.value
+            try await withheld("the second is shown")
+            try replyFirst()
+        case .askedWhileFirstIsWorded_firstWorded:
+            builds.letGo()
+            await older.value
+            try await withheld("the first is dropped")
+            try replySecond()
+        case .askedWhileFirstIsWorded_secondShown:
+            try replySecond()
+            await newer.value
+            try await withheld("the second is shown")
+            builds.letGo()
+        }
+        await expect("\(what): one read is asked alone") { reads(p) == 4 }
+        try await withheld("until it is shown")
+
+        p.candidatesResult = .success(try golden_())
+        again.open()
+        await older.value
+        await newer.value
+        m.cancel()
+        if m.selection.isEmpty { m.toggle(id) }
+        XCTAssertTrue(m.canReview, what)
+        XCTAssertEqual(reads(p), 4, "\(what): one more read, not a run of them")
+    }
+
+    /// A read that never answers ends by the client's timeout. It does not hold Review off after that.
+    func testAReadThatTimesOutDoesNotHoldReviewOffForGood() async throws {
+        let p = try FakePerformer()
+        let m = await ticked(p)
+        let hung = Gate()
+        p.candidatesGate = hung
+        let older = Task { await m.refresh() }
+        await expect("the read is on its way") { reads(p) == 2 }
+        p.candidatesGate = nil
+        await m.refresh()
+        XCTAssertFalse(m.canReview, "another read is still open")
+        p.candidatesResult = .failure(ClientError.timeout)
+        hung.open()
+        p.candidatesResult = .success(try golden_())
+        await older.value
+        XCTAssertTrue(m.canReview)
+        XCTAssertEqual(reads(p), 4)
     }
 
     func testAContradictionDuringTheDryRunStalesTheReviewItReturns() async throws {

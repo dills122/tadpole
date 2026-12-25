@@ -161,9 +161,6 @@ public final class ScreenFeed<Value: Sendable> {
         scheduleOwedRead()
     }
 
-    /// The newest read has begun and not ended.
-    public var isReading: Bool { newestIsRunning }
-
     /// Runs `read` in a task of the feed's own and waits for it. For a read that asks for another: its caller may be a
     /// task the feed has cancelled by then (a fired poll whose slot the next wait took), and a read asked from there is
     /// never sent.
