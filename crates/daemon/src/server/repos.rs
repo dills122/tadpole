@@ -537,6 +537,29 @@ impl Clock for At {
     }
 }
 
+/// What a repository's rows are built from besides their records. Read in the same registry
+/// hold as the records, so a reply is one view of both; the rows are then built with the
+/// registry free.
+pub(super) struct RowSettings {
+    idle: InactivityPolicy,
+    /// The stored override as it is, `null` when there is none.
+    merge_target: Value,
+}
+
+impl RowSettings {
+    /// `idle` is the period of [`Server::removal_settings`] for the same repository.
+    pub(super) fn read(
+        reg: &Registry,
+        repo: &RepoRecord,
+        idle: InactivityPolicy,
+    ) -> Result<Self, RpcError> {
+        Ok(Self {
+            idle,
+            merge_target: repo_setting(reg, &repo.id, "merge_target")?,
+        })
+    }
+}
+
 /// The wire `activity` of a worktree, from the core classifier (item 4.4): the
 /// repository's override, else the app default, else 30 days. The idle detector is not
 /// asked (it walks the directory), so this is only a placeholder until a look answers
@@ -545,22 +568,12 @@ impl Clock for At {
 /// needs the idle check. An old time stays as history (`unknown` with its day count, shown
 /// as "last used N days ago"), and a worktree nobody has observed is `unknown` with no
 /// count (issue #940).
-fn activity_value(
-    reg: &Registry,
-    repo: &RepoRecord,
-    w: &WorktreeRecord,
-    now: i64,
-) -> Result<Value, RpcError> {
-    let setting = reg.resolve_setting(Some(&repo.id), "inactivity_days")?;
-    let policy = InactivityPolicy::from_settings(
-        setting.app_default.and_then(|v| v.as_i64()),
-        setting.repo_override.and_then(|v| v.as_i64()),
-    );
+fn activity_value(policy: &InactivityPolicy, w: &WorktreeRecord, now: i64) -> Value {
     let observation = Observation {
         last_activity: w.last_activity,
         idle: None,
     };
-    let verdict = activity::assess(&observation, &policy, &At(now));
+    let verdict = activity::assess(&observation, policy, &At(now));
     let (state, days) = match verdict {
         Activity::Active(ActiveReason::WithinThreshold { inactive_days, .. }) => {
             ("active", Some(inactive_days))
@@ -570,11 +583,11 @@ fn activity_value(
         Activity::Active(ActiveReason::InUse(_)) => ("active", None),
         Activity::Unknown(_) => ("unknown", None),
     };
-    Ok(json!({
+    json!({
         "state": state,
         "last_observed": w.last_activity.map(rfc3339),
         "inactive_days": days,
-    }))
+    })
 }
 
 /// The wire `merge` of one worktree, asked of Git through the core classifier (item
@@ -628,18 +641,20 @@ fn merge_value(w: &WorktreeRecord, target_setting: Value, now: i64) -> Value {
     })
 }
 
+/// One row, before any look. Reads the worktree's lock file, so the registry must not be
+/// locked by the caller.
 pub(super) fn worktree_value(
-    reg: &Registry,
     repo: &RepoRecord,
     w: &WorktreeRecord,
+    settings: &RowSettings,
     now: i64,
-) -> Result<Value, RpcError> {
+) -> Value {
     let main = w.admin_id.is_empty();
     let (branch, commit, detached) = match &w.head {
         Head::Branch { name, commit } => (Some(name.clone()), commit.clone(), false),
         Head::Detached(c) => (None, Some(c.clone()), true),
     };
-    let activity = activity_value(reg, repo, w, now)?;
+    let activity = activity_value(&settings.idle, w, now);
     let mut protections = Vec::new();
     if main {
         protections.push("main");
@@ -647,8 +662,7 @@ pub(super) fn worktree_value(
     if lock_state(repo, w).0 {
         protections.push("locked");
     }
-    let merge_target = repo_setting(reg, &repo.id, "merge_target")?;
-    Ok(json!({
+    json!({
         "id": w.id.as_str(),
         "repo_id": repo.id.as_str(),
         "path": w.path.to_string_lossy(),
@@ -663,7 +677,7 @@ pub(super) fn worktree_value(
             "untracked": null, "ignored": null,
         },
         "merge": {
-            "state": "unknown", "target": merge_target,
+            "state": "unknown", "target": settings.merge_target,
             "checked_at": null, "stale": false,
         },
         "activity": activity,
@@ -671,7 +685,7 @@ pub(super) fn worktree_value(
         "cleanup": { "group": "current", "reasons": [] },
         // Filled from the repository snapshot after the request's looks are queued.
         "space": Value::Null,
-    }))
+    })
 }
 
 fn worktree_details(repo: &RepoRecord, w: &WorktreeRecord) -> Value {
@@ -1102,8 +1116,9 @@ impl Server {
             Some(_) => return Err(RpcError::invalid_params("repo_id", "Needs a repo id.")),
         };
         let now = now_secs();
-        // Registry first; Git and the idle check run after the lock is released.
-        let mut entries = Vec::new();
+        // Registry first, and only reads of it: repositories, rows and settings as they
+        // are together. Everything else runs after the lock is released.
+        let mut read = Vec::new();
         let order;
         {
             let reg = self.registry();
@@ -1120,13 +1135,20 @@ impl Server {
                 if records.is_empty() {
                     continue;
                 }
-                let values = records
-                    .iter()
-                    .map(|w| worktree_value(&reg, &repo, w, now))
-                    .collect::<Result<Vec<_>, _>>()?;
-                entries.push((repo, settings, records, values));
+                let shown = RowSettings::read(&reg, &repo, settings.policy)?;
+                read.push((repo, settings, records, shown));
             }
         }
+        let mut entries: Vec<_> = read
+            .into_iter()
+            .map(|(repo, settings, records, shown)| {
+                let values: Vec<Value> = records
+                    .iter()
+                    .map(|w| worktree_value(&repo, w, &shown, now))
+                    .collect();
+                (repo, settings, records, values)
+            })
+            .collect();
         // The same look `cleanup.candidates` takes, so the two screens agree.
         // One budget for the whole call: a worktree never looked at is waited for only
         // until it runs out, then shown as not looked at (the worker's event fills it in).
@@ -1173,13 +1195,14 @@ impl Server {
         let w = reg.worktree(&id)?.ok_or_else(not_found)?;
         let repo = reg.repo(&w.repo)?.ok_or_else(not_found)?;
         let now = now_secs();
-        let mut worktree = worktree_value(&reg, &repo, &w, now)?;
-        let target_setting = repo_setting(&reg, &repo.id, "merge_target")?;
         let settings = Self::removal_settings(&reg, &repo)?;
+        let shown = RowSettings::read(&reg, &repo, settings.policy)?;
         let siblings = reg.worktrees(&repo.id)?;
         let order = crate::space_report::read_order();
-        // Git can be slow: never ask it with the registry locked.
+        // Git and the lock file can be slow: never read them with the registry locked.
         drop(reg);
+        let mut worktree = worktree_value(&repo, &w, &shown, now);
+        let target_setting = shown.merge_target;
         // The list's look, then the merge answer with its exact target and freshness.
         self.classify_into(
             &repo,

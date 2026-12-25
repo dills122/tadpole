@@ -2599,6 +2599,153 @@ fn a_changed_merge_target_rejudges_kept_looks() {
     assert_ready(&server, &one, true, "default target again");
 }
 
+/// Git's lock file of a linked worktree made into a named pipe, so reading it is a real
+/// filesystem probe that lasts until the test lets go.
+struct LockFilePipe(PathBuf);
+
+impl LockFilePipe {
+    fn new(main: &Path, admin: &str) -> Self {
+        use std::os::unix::ffi::OsStrExt;
+        let path = main.join(".git/worktrees").join(admin).join("locked");
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        Self(path)
+    }
+
+    /// Blocks until something is inside its read of the file, and returns the end that
+    /// keeps it there; dropping it ends the read. The name is removed at once, so only
+    /// that one read is held and Git sees no lock afterwards.
+    fn wait_for_reader(self) -> std::fs::File {
+        use std::os::unix::fs::OpenOptionsExt;
+        let held = std::cell::OnceCell::new();
+        super::waits::until("a read of the lock file", || {
+            // Without a reader this fails at once (ENXIO) instead of blocking.
+            let writer = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&self.0);
+            if let Ok(f) = writer {
+                let _ = held.set(f);
+            }
+            held.get().is_some()
+        });
+        std::fs::remove_file(&self.0).unwrap();
+        held.into_inner().unwrap()
+    }
+}
+
+/// Lock files are read with the registry free (#998): a settings write, a settings read
+/// and a status call finish while a list is stuck in that read. The stuck call then
+/// answers under the period now in force, not the one it began under (#969).
+#[test]
+fn a_list_stuck_reading_a_lock_file_holds_up_no_other_call() {
+    use std::sync::mpsc;
+    for method in ["worktrees.list", "cleanup.candidates"] {
+        for (before, during, ready_after) in [(14, 60, false), (60, 14, true)] {
+            let sb = Sandbox::new();
+            let main = sb.repo("proj");
+            let one = sb.merged(&main, "wts/one", "one");
+            let (server, _repo, _ids) = sb.enrolled_server(&main);
+            set_days(&server, before);
+            assert_ready(&server, &one, !ready_after, "before");
+
+            let pipe = LockFilePipe::new(&main, "one");
+            let server = &server;
+            let params = match method {
+                "worktrees.list" => json!({}),
+                _ => json!({"groups": ["current", "needs_review", "ready_to_remove"]}),
+            };
+            std::thread::scope(|scope| {
+                let call = scope.spawn(|| ok(server, method, params));
+                let stuck = pipe.wait_for_reader();
+                let (done, others) = mpsc::channel();
+                scope.spawn(move || {
+                    set_days(server, during);
+                    ok(server, "settings.get", json!({}));
+                    ok(server, "diagnostics.status", json!({}));
+                    done.send(()).unwrap();
+                });
+                let finished = others.recv_timeout(super::waits::HANG_GUARD);
+                drop(stuck);
+                let reply = call.join().unwrap();
+                assert!(
+                    finished.is_ok(),
+                    "{method}: other calls waited for the lock file read"
+                );
+                let row = match method {
+                    "worktrees.list" => reply["worktrees"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|w| w["path"] == one.to_str().unwrap()),
+                    _ => reply["candidates"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|c| &c["worktree"])
+                        .find(|w| w["path"] == one.to_str().unwrap()),
+                }
+                .unwrap_or_else(|| panic!("{method}: no row in {reply}"));
+                assert_eq!(
+                    row["cleanup"]["group"] == "ready_to_remove",
+                    ready_after,
+                    "{method} {before} to {during}: {row}"
+                );
+                assert_eq!(row["protections"], json!(["locked"]), "{row}");
+            });
+        }
+    }
+}
+
+/// Cleanup offers only repositories the service may touch; the list still shows the paused
+/// one and the one on an absent volume, as not looked at. Whether the volume is there is
+/// asked outside the registry lock (#998).
+#[test]
+fn candidates_leave_out_paused_and_absent_repositories_that_the_list_still_shows() {
+    let sb = Sandbox::new();
+    let (kept, paused, away) = (sb.repo("kept"), sb.repo("paused"), sb.repo("away"));
+    let here = sb.merged(&kept, "wts/here", "here");
+    let held = sb.merged(&paused, "wts/held", "held");
+    let gone = sb.merged(&away, "wts/gone", "gone");
+    let (server, _, _) = sb.enrolled_server(&kept);
+    let (paused_id, _) = enroll(&server, &paused);
+    let (away_id, _) = enroll(&server, &away);
+    ok(&server, "repos.pause", json!({"repo_id": paused_id}));
+    std::fs::create_dir(sb.root.join("unmounted")).unwrap();
+    std::fs::rename(&away, sb.root.join("unmounted/away")).unwrap();
+    {
+        let mut reg = server.registry();
+        let rid = tadpole_core::types::RepoId::new(away_id);
+        let mut record = reg.repo(&rid).unwrap().expect("the repository");
+        record.volume = VolumeId(std::fs::metadata(&sb.root).unwrap().dev().wrapping_add(1));
+        record.volume_uuid = record.volume_uuid.map(|id| id ^ 1);
+        reg.upsert_repo(&record).unwrap();
+    }
+
+    let offered = ok(
+        &server,
+        "cleanup.candidates",
+        json!({"groups": ["current", "needs_review", "ready_to_remove"]}),
+    );
+    let paths: Vec<&str> = offered["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["worktree"]["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, [here.to_str().unwrap()]);
+    for path in [&held, &gone] {
+        let row = listed(&server, path);
+        assert_eq!(row["cleanup"]["group"], "needs_review", "{row}");
+        assert_eq!(row["cleanup"]["reasons"], json!(["unavailable"]), "{row}");
+    }
+    assert_eq!(
+        listed(&server, &here)["cleanup"]["group"],
+        "ready_to_remove"
+    );
+}
+
 /// Kept looks are dropped only where the answer could differ: nothing is walked again for
 /// a setting that does not decide eligibility, or an app default a repository overrides.
 #[test]
