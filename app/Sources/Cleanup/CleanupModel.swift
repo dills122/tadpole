@@ -292,9 +292,12 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// What the review on its way, or on screen, was made from.
     @ObservationIgnored private var underReview: UnderReview?
 
-    /// An answer that is in but whose rows are still being worded. It is not on screen yet, but what it takes away from
-    /// a review is taken at once.
-    @ObservationIgnored private var arriving: (ticket: Int, answer: CandidatesResult)?
+    /// Ticked or not, rows on screen that an answer not shown yet leaves out or shows differently. It may still be
+    /// being worded, or be behind a newer read that has not answered. What it takes away stays taken until an answer is
+    /// shown.
+    private var withdrawnRows: Set<String> = []
+    /// The read whose answer is on screen. An answer to an earlier one says nothing.
+    @ObservationIgnored private var shownTicket = 0
 
     /// The screen is hidden or discarded: nothing is read until it is observed again.
     @ObservationIgnored private var isPaused = false
@@ -311,6 +314,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// asked for.
     public var canReview: Bool {
         phase == .list && !selection.isEmpty && !isFromLastTime && listIsCurrent && selection.isDisjoint(with: changedRows)
+            && selection.isDisjoint(with: withdrawnRows)
     }
     /// The connection to the service was lost after the list in hand was read. Cleared by the next answer, not by the
     /// connection coming back: until then the list is still the one from before the outage.
@@ -349,13 +353,13 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         let removalsAtStart = removals
         do {
             let answer = try await performer.candidates(repoId: repoId)
-            // A later refresh owns the outcome; this answer is older than the one it will apply. One asked for before a
-            // removal was sent or ended is dropped too: it could put a removed row back.
-            guard feed.accepts(mine), removals == removalsAtStart else { return }
-            // Wording the rows takes a while (below), and Confirm can be pressed meanwhile. So what this answer takes
-            // away from a review is taken now; what it gives back waits until it is shown.
-            arriving = (mine, answer)
-            compareUnderReview(with: answer)
+            // One asked for before a removal was sent or ended is dropped: it could put a removed row back.
+            guard removals == removalsAtStart else { return }
+            // Confirm can be pressed before this answer is shown, or instead of it ever being shown. So what it takes
+            // away is taken now; what it gives waits until it is on screen.
+            if mine > shownTicket { withdraw(contradictedBy: answer) }
+            // A later refresh owns the outcome; this answer is older than the one it will apply.
+            guard feed.accepts(mine) else { return }
             // The rows are worded off the main actor (issue #698): a poll every 3 s while sizes are measured rebuilt
             // every row on it (50 ms at 200 rows, 150 ms at 2,000 [measured, release]). An answer equal to the one
             // on screen is not worded again, and the view is not told anything changed.
@@ -363,6 +367,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
                   removals == removalsAtStart
             else { return }
             feed.succeeded(answer, at: refreshDate())
+            shownTicket = mine
+            if !withdrawnRows.isEmpty { withdrawnRows = [] }
             let selectable = Set(answer.candidates.filter(\.selectable).map(\.worktree.id))
             // Observed values are set only when they change: an unchanged poll then redraws nothing.
             let kept = selection.intersection(selectable)
@@ -494,6 +500,16 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         if current != listIsCurrent { listIsCurrent = current }
         let still = changedRows.filter { (rowChangedAt[$0] ?? 0) > askedAt }
         if still != changedRows { changedRows = still }
+        compareUnderReview(with: answer)
+    }
+
+    private func withdraw(contradictedBy answer: CandidatesResult) {
+        let rows = Dictionary(answer.candidates.map { ($0.worktree.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let contradicted = (candidates?.candidates ?? []).compactMap { shown -> String? in
+            guard let facts = ReviewedFacts(shown), ReviewedFacts(rows[shown.worktree.id]) != facts else { return nil }
+            return shown.worktree.id
+        }
+        if !withdrawnRows.isSuperset(of: contradicted) { withdrawnRows.formUnion(contradicted) }
         compareUnderReview(with: answer)
     }
 
@@ -641,8 +657,6 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         underReview = UnderReview(
             askedAt: changes,
             facts: Dictionary(uniqueKeysWithValues: ids.compactMap { id in ReviewedFacts(rows[id]).map { (id, $0) } }))
-        // Made from the list on screen; a newer answer may be in already.
-        if let arriving, feed.accepts(arriving.ticket) { compareUnderReview(with: arriving.answer) }
         phase = .previewing
         do {
             let r = try await performer.remove(worktreeIds: ids, dryRun: true)

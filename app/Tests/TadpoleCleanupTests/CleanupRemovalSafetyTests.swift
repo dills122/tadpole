@@ -364,7 +364,7 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         }
     }
 
-    func testAReviewStartedWhileAContradictingAnswerIsWordedIsStale() async throws {
+    func testNoReviewStartsWhileAContradictingAnswerIsWorded() async throws {
         for (what, newer) in try contradictions() {
             let p = try FakePerformer()
             let builds = CleanupPollTests.Builds()
@@ -372,13 +372,80 @@ final class CleanupRemovalSafetyTests: XCTestCase {
             p.candidatesResult = .success(newer)
             let poll = Task { await m.refresh() }
             await expect("the rows are being worded") { builds.log.count == 2 }
+            XCTAssertFalse(m.canReview, what)
             await m.review()
-            XCTAssertTrue(try review(m).isStale, what)
             await m.confirm()
+            XCTAssertEqual(dryRuns(p), 0, what)
             XCTAssertEqual(removals(p), [], what)
             builds.letGo()
             await poll.value
         }
+    }
+
+    /// The newer read retires the older one's right to show its rows, not what it has already taken away.
+    func testAContradictionOutlivesANewerReadThatHasNotAnswered() async throws {
+        for (what, newer) in try contradictions() {
+            let p = try FakePerformer()
+            let builds = CleanupPollTests.Builds()
+            let m = await tickedWithHeldWording(p, builds)
+            p.candidatesResult = .success(newer)
+            let poll = Task { await m.refresh() }
+            await expect("the rows are being worded") { builds.log.count == 2 }
+            let gate = Gate()
+            p.candidatesGate = gate
+            let manual = Task { await m.refresh() }
+            await expect("the newer read is on its way") { reads(p) == 3 }
+            XCTAssertFalse(m.canReview, what)
+            builds.letGo()
+            await poll.value
+            XCTAssertFalse(m.canReview, "also after the older rows are thrown away: \(what)")
+            await m.review()
+            await m.confirm()
+            XCTAssertEqual(removals(p), [], what)
+
+            // The newer answer is the one that counts, and it lists the worktree as before.
+            p.candidatesResult = .success(try golden_())
+            gate.open()
+            await manual.value
+            XCTAssertTrue(m.canReview, what)
+        }
+    }
+
+    func testAnOlderReplyLandingBehindANewerReadStillTakesAway() async throws {
+        for (what, newer) in try contradictions() {
+            let p = try FakePerformer()
+            let m = await ticked(p)
+            let first = Gate()
+            p.candidatesGate = first
+            let older = Task { await m.refresh() }
+            await expect("the older read is on its way") { reads(p) == 2 }
+            let second = Gate()
+            p.candidatesGate = second
+            let later = Task { await m.refresh() }
+            await expect("the newer read is on its way") { reads(p) == 3 }
+            p.candidatesResult = .success(newer)
+            first.open()
+            await older.value
+            XCTAssertFalse(m.canReview, what)
+            await m.review()
+            XCTAssertEqual(dryRuns(p), 0, what)
+            p.candidatesResult = .success(try golden_())
+            second.open()
+            await later.value
+            XCTAssertTrue(m.canReview, what)
+        }
+    }
+
+    /// A worktree that changed but may still go is offered again once its new facts are on screen.
+    func testAChangedRowCanBeReviewedOnceItsNewFactsAreShown() async throws {
+        let p = try FakePerformer()
+        let m = await ticked(p)
+        p.candidatesResult = .success(try answer { _, worktree in
+            worktree["head"] = String(repeating: "b", count: 40)
+            return true
+        })
+        await m.refresh()
+        XCTAssertTrue(m.canReview)
     }
 
     // MARK: A closed screen
