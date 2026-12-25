@@ -1,6 +1,7 @@
 import XCTest
 import os
 import TadpoleClient
+import TadpoleCore
 @testable import TadpoleSpace
 import TadpoleTestSupport
 @testable import TadpoleWorktrees
