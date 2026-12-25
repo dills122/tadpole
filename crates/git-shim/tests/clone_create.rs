@@ -26,7 +26,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use tadpole_conformance::physical::IsolatedVolume;
 use tadpole_conformance::runner::{run_trace_with, GitProgram, PlainGit, RunOptions, Trace};
 use tadpole_core::backend::{backend_contract, JournalReader, StorageBackend};
 use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
@@ -4378,17 +4377,16 @@ fn folds_case(dir: &Path) -> bool {
     dir.join(name.to_lowercase()).exists()
 }
 
-/// A directory on a volume that folds letter case, for the tests in which two tracked
-/// names are one file. That is the temporary directory on a default Mac; where it is
-/// case-sensitive, a default APFS image stands in, kept as long as the second value.
-fn case_folding_dir() -> (PathBuf, Option<IsolatedVolume>) {
+/// Where a collision test runs: the temporary directory if it folds case, otherwise
+/// `/tmp` if that one does (a `TMPDIR` set to a case-sensitive volume). With neither, the
+/// temporary directory, where the two names are two files and the tests expect that.
+/// Nothing is mounted: disk images belong to the `measure` tier.
+fn collision_dir() -> PathBuf {
     let tmp = std::env::temp_dir();
-    if folds_case(&tmp) {
-        return (tmp, None);
-    }
-    let image = IsolatedVolume::create(64).expect("hdiutil: a default APFS image");
-    assert!(folds_case(image.mount_path()), "default APFS folds case");
-    (image.mount_path().to_path_buf(), Some(image))
+    [tmp.clone(), PathBuf::from("/tmp")]
+        .into_iter()
+        .find(|dir| folds_case(dir))
+        .unwrap_or(tmp)
 }
 
 /// Also tracks `Case.txt` and `case.txt`, one file on a volume that folds case.
@@ -4534,18 +4532,22 @@ fn a_git_killed_by_a_signal_while_writing_fails_the_creation_and_keeps_its_bytes
 }
 
 /// A real refusal of a colliding name says nothing about the paths Git never reached.
+/// Where the volume does not fold case there is no refusal, only the death.
 #[test]
 fn a_fill_step_killed_after_a_case_collision_rewrites_nothing_and_fails() {
-    let (dir, _volume) = case_folding_dir();
     let (side, wt, out) = create_with_fill(
-        Side::new_in(&dir, &track_a_case_pair),
+        Side::new_in(&collision_dir(), &track_a_case_pair),
         "tr '\\0' '\\n' > '{dir}/pending'\n  grep -i '^case\\.txt$' '{dir}/pending' | tr '\\n' '\\0' | {git} \"$@\"\n  kill -KILL $$",
     );
     assert_failed_closed(&side, &wt, &out);
     settle(&side);
-    // Recovery never decides between the two spellings: it stays pending.
-    assert!(!side.journal_text().contains("\tfinish\tdone"));
-    assert!(!side.op_records().is_empty());
+    if folds_case(&side.root) {
+        // Recovery never decides between the two spellings: it stays pending.
+        assert!(!side.journal_text().contains("\tfinish\tdone"));
+        assert!(!side.op_records().is_empty());
+    } else {
+        assert_finished_clean(&side, &wt);
+    }
 }
 
 #[test]
@@ -4566,12 +4568,18 @@ fn a_fill_step_with_warnings_still_creates_the_worktree() {
     assert_eq!(fill_calls(&side), ["fill"]);
 }
 
-/// Git itself exits 1 here, and the colliding name is rewritten as plain Git does.
+/// Where the two names are one file Git itself exits 1, and the colliding name is
+/// rewritten as plain Git does. Where they are two, nothing is refused.
 #[test]
 fn a_fill_step_with_a_real_collision_still_creates_the_worktree() {
-    let (dir, _volume) = case_folding_dir();
-    let (side, wt, out) = create_with_fill(Side::new_in(&dir, &track_a_case_pair), ":");
+    let side = Side::new_in(&collision_dir(), &track_a_case_pair);
+    let (side, wt, out) = create_with_fill(side, ":");
     assert_eq!(out.code, Some(0), "{}", out.stderr);
-    assert_eq!(side.coverage(&wt).ok(), Some(Coverage::Managed));
-    assert_eq!(fill_calls(&side), ["fill", "rewrite"]);
+    if folds_case(&side.root) {
+        assert_eq!(side.coverage(&wt).ok(), Some(Coverage::Managed));
+        assert_eq!(fill_calls(&side), ["fill", "rewrite"]);
+    } else {
+        assert_finished_clean(&side, &wt);
+        assert_eq!(fill_calls(&side), ["fill"]);
+    }
 }
