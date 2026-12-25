@@ -116,6 +116,34 @@ final class SettingsGroupsTests: XCTestCase {
         }
     }
 
+    // MARK: What VoiceOver is told
+
+    func testSavedIsSaidOnlyBesideTheNumberItSaved() throws {
+        let p = try present()
+        func saysSaved(_ field: SettingsField, days: String? = nil, minimum: [String: String] = [:]) -> Bool {
+            said(SettingsGroupsView(presentation: p, saved: field, daysText: days, minimumText: minimum)).contains("Saved")
+        }
+        XCTAssertTrue(saysSaved(.inactivityDays))
+        XCTAssertTrue(saysSaved(.inactivityDays, days: " 30 "), "typed back to the saved number")
+        for draft in ["60", "0", ""] {
+            XCTAssertFalse(saysSaved(.inactivityDays, days: draft), "the draft '\(draft)' was not saved")
+        }
+        let volume = SettingsField.minimum(volumeId: "vol_internal")
+        XCTAssertTrue(saysSaved(volume))
+        XCTAssertFalse(saysSaved(volume, minimum: ["vol_internal": "45"]))
+    }
+
+    func testTheLowSpaceGroupSaysWhatTodaysFoldLineSaid() throws {
+        let healthy = said(SettingsGroupsView(presentation: try present()))
+        XCTAssertTrue(healthy.contains("General"), "the tree was built")
+        XCTAssertFalse(healthy.contains("Below minimum"))
+        XCTAssertFalse(healthy.contains("No volume reported yet"))
+        let low = try present(volumes: { $0[0]["free_bytes"] = 1_000_000_000 })
+        XCTAssertTrue(said(SettingsGroupsView(presentation: low)).contains("Below minimum"), "in words, not only a symbol")
+        let none = try present(volumes: { $0.removeAll() })
+        XCTAssertTrue(said(SettingsGroupsView(presentation: none)).contains("No volume reported yet"))
+    }
+
     // MARK: The page
 
     func testThePageShowsTheLayoutItIsGiven() async throws {
@@ -127,9 +155,15 @@ final class SettingsGroupsTests: XCTestCase {
 
     // MARK: Helpers
 
-    private func present(serviceDown: Bool = false) throws -> SettingsPresentation {
+    private func present(
+        serviceDown: Bool = false, volumes edit: (inout [[String: Any]]) -> Void = { _ in }
+    ) throws -> SettingsPresentation {
         let settings: SettingsGetResult = try golden("settings.get")
-        let status: StatusResult = try golden("diagnostics.status")
+        let status: StatusResult = try golden("diagnostics.status") { result in
+            var volumes = result["volumes"] as! [[String: Any]]
+            edit(&volumes)
+            result["volumes"] = volumes
+        }
         return SettingsPresentation.make(
             app: settings.app, overrides: settings.repoOverrides, status: status, repos: [], shim: .first(dir: "/s"),
             serviceDown: serviceDown)
@@ -148,6 +182,31 @@ final class SettingsGroupsTests: XCTestCase {
         let screen = OffscreenScreen(view, width: 849, height: 1200)
         defer { screen.close() }
         return editableFields(screen.host).map(\.stringValue).sorted()
+    }
+
+    /// Every label and value in the hosted accessibility tree. SwiftUI builds the tree only when a client asks; this asks
+    /// for this test process alone, as an assistive app would, and changes no system setting.
+    private func said<V: View>(_ view: V) -> [String] {
+        let attribute = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: attribute)
+        defer { NSApplication.shared.accessibilitySetValue(false, forAttribute: attribute) }
+        let screen = OffscreenScreen(view, width: 849, height: 1200)
+        defer { screen.close() }
+        screen.settle(0.1)
+        // SwiftUI's nodes are not all `NSAccessibilityProtocol`, so each question is asked by selector.
+        func ask(_ node: NSObject, _ name: String) -> Any? {
+            let selector = NSSelectorFromString(name)
+            return node.responds(to: selector) ? node.perform(selector)?.takeUnretainedValue() : nil
+        }
+        var seen = Set<ObjectIdentifier>()
+        var queue: [NSObject] = [screen.host]
+        var words: [String] = []
+        while let node = queue.popLast() {
+            guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+            words += ["accessibilityLabel", "accessibilityValue"].compactMap { ask(node, $0) as? String }
+            queue += ask(node, "accessibilityChildren") as? [NSObject] ?? []
+        }
+        return words
     }
 
     /// Return, pressed in the field that holds `text`.
