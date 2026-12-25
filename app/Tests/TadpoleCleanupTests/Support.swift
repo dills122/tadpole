@@ -41,6 +41,8 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
     var realGate: Gate?
     /// When set, the candidates read waits here until the test opens it.
     var candidatesGate: Gate?
+    /// When set, the dry run waits here until the test opens it.
+    var dryRunGate: Gate?
 
     init(
         candidates: Result<CandidatesResult, Error>? = nil,
@@ -64,6 +66,7 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
     func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
         lock.withLock { _calls.append("remove \(worktreeIds.joined(separator: ",")) dry=\(dryRun)") }
         if !dryRun, let realGate { await realGate.pass() }
+        if dryRun, let dryRunGate { await dryRunGate.pass() }
         return try (dryRun ? dryRunResult : realResult).get()
     }
 

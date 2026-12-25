@@ -1,0 +1,469 @@
+import XCTest
+import TadpoleClient
+import TadpoleCore
+import TadpoleTestSupport
+@testable import TadpoleCleanup
+
+/// #1003: a bulk removal is reviewed and confirmed only from a list that answers for what the service holds now.
+@MainActor
+final class CleanupRemovalSafetyTests: XCTestCase {
+    private let repo = "repo_a1b2c3"
+    private let id = "wt_feat01"
+
+    // MARK: Events
+
+    private func decoded<P: Decodable>(_ type: P.Type, _ params: [String: Any]) throws -> P {
+        var full: [String: Any] = ["subscription_id": "made-up", "seq": 1]
+        full.merge(params) { $1 }
+        return try TadpoleCoding.makeDecoder().decode(P.self, from: JSONSerialization.data(withJSONObject: full))
+    }
+
+    private func worktreeEvent(
+        _ id: String, repo other: String? = nil, fields: [String] = ["local_changes"], change: String = "updated"
+    ) throws -> ClientEvent {
+        .notification(.worktreeChanged(try decoded(WorktreeChanged.self, [
+            "change": change, "repo_id": other ?? repo, "worktree_id": id, "fields": fields,
+        ])))
+    }
+
+    /// All that pause and resume publish.
+    private func repoEvent(_ other: String? = nil) throws -> ClientEvent {
+        .notification(.repoChanged(try decoded(RepoChanged.self, ["change": "updated", "repo_id": other ?? repo])))
+    }
+
+    private func settingsEvent(repo other: String? = nil) throws -> ClientEvent {
+        var params: [String: Any] = ["scope": other == nil ? "app" : "repo"]
+        if let other { params["repo_id"] = other }
+        return .notification(.settingsChanged(try decoded(SettingsChanged.self, params)))
+    }
+
+    private func resyncEvent() throws -> ClientEvent {
+        .notification(.resync(try decoded(Resync.self, ["reason": "events_dropped"])))
+    }
+
+    // MARK: Helpers
+
+    /// Waits for a state under a short hang guard, so that a wrong build fails here and goes on to open the gates it
+    /// holds. Only the guard reads a clock; nothing is asserted about time. `FakePerformer` records a call before it
+    /// waits at a gate, so the record says the call is on its way, and a call that is refused cannot hang the test.
+    private func expect(
+        _ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
+    ) async {
+        let giveUp = ContinuousClock.now.advanced(by: .seconds(10))
+        while !condition() {
+            if ContinuousClock.now > giveUp { return XCTFail("never happened: \(what)", file: file, line: line) }
+            await Task.yield()
+        }
+    }
+
+    private func reads(_ p: FakePerformer) -> Int { p.calls.filter { $0.hasPrefix("candidates") }.count }
+
+    private func model(_ p: FakePerformer) -> CleanupModel { CleanupModel(repoId: repo, performer: p, maxPolls: 0) }
+
+    /// Listed, the one selectable row ticked.
+    private func ticked(_ p: FakePerformer) async -> CleanupModel {
+        let m = model(p)
+        await m.refresh()
+        m.toggle(id)
+        return m
+    }
+
+    private func reviewing(_ p: FakePerformer) async -> CleanupModel {
+        let m = await ticked(p)
+        await m.review()
+        guard case .reviewing = m.phase else {
+            XCTFail("expected a review, got \(m.phase)")
+            return m
+        }
+        return m
+    }
+
+    private func review(_ m: CleanupModel, file: StaticString = #filePath, line: UInt = #line) throws -> CleanupReview {
+        guard case .reviewing(let r) = m.phase else {
+            XCTFail("expected a review, got \(m.phase)", file: file, line: line)
+            throw CancellationError()
+        }
+        return r
+    }
+
+    private func dryRuns(_ p: FakePerformer) -> Int { p.calls.filter { $0.hasSuffix("dry=true") }.count }
+    private func removals(_ p: FakePerformer) -> [String] { p.calls.filter { $0.hasSuffix("dry=false") } }
+    private func ids(_ m: CleanupModel) -> Set<String> { Set(m.presentation.groups.flatMap(\.rows).map(\.id)) }
+    private func golden_() throws -> CandidatesResult { try golden("cleanup.candidates") }
+
+    /// The golden answer with its first (selectable) row edited, or left out when `edit` returns false.
+    private func answer(_ edit: (inout [String: Any], inout [String: Any]) -> Bool) throws -> CandidatesResult {
+        try golden("cleanup.candidates") { r in
+            var list = r["candidates"] as! [[String: Any]]
+            var row = list[0]
+            var worktree = row["worktree"] as! [String: Any]
+            let keep = edit(&row, &worktree)
+            row["worktree"] = worktree
+            if keep { list[0] = row } else { list.removeFirst() }
+            r["candidates"] = list
+        }
+    }
+
+    // MARK: A list that may be old
+
+    func testAFailedRefreshTurnsReviewOffAndNothingIsSent() async throws {
+        let p = try FakePerformer()
+        let m = await ticked(p)
+        XCTAssertTrue(m.canReview)
+        p.candidatesResult = .failure(ClientError.timeout)
+        await m.refresh()
+        XCTAssertFalse(m.listIsCurrent)
+        XCTAssertFalse(m.canReview)
+        await m.review()
+        XCTAssertEqual(dryRuns(p), 0)
+        XCTAssertEqual(m.selection, [id], "a failed read takes no tick")
+        p.candidatesResult = .success(try golden_())
+        await m.refresh()
+        XCTAssertTrue(m.canReview, "the next good answer is enough")
+    }
+
+    func testAFailedRefreshUnderAnOpenReviewStopsTheRemoval() async throws {
+        let p = try FakePerformer()
+        let m = await reviewing(p)
+        p.candidatesResult = .failure(ClientError.timeout)
+        await m.refresh()
+        XCTAssertTrue(try review(m).isStale)
+        XCTAssertFalse(try review(m).canConfirm)
+        await m.confirm()
+        p.candidatesResult = .success(try golden_())
+        await m.refresh()
+        XCTAssertTrue(try review(m).isStale, "a later good answer does not bring the old review back")
+        await m.confirm()
+        XCTAssertEqual(removals(p), [])
+    }
+
+    func testADisconnectStalesTheReviewBeforeAndAfterTheNextAnswer() async throws {
+        let p = try FakePerformer()
+        let m = await reviewing(p)
+        m.setConnected(false)
+        m.setConnected(true)
+        XCTAssertTrue(try review(m).isStale)
+        await m.confirm()
+        await m.refresh()
+        XCTAssertTrue(try review(m).isStale)
+        await m.confirm()
+        XCTAssertEqual(removals(p), [])
+        m.cancel()
+        XCTAssertTrue(m.canReview, "a new review can start from the fresh answer")
+        await m.review()
+        await m.confirm()
+        XCTAssertEqual(removals(p), ["remove wt_feat01 dry=false"])
+    }
+
+    func testAReconnectOrResyncHintAloneStalesTheReview() async throws {
+        for event in [ClientEvent.connected, try resyncEvent()] {
+            let p = try FakePerformer()
+            let m = await reviewing(p)
+            XCTAssertEqual(m.hear(event), .now)
+            XCTAssertTrue(try review(m).isStale, "\(event)")
+            XCTAssertFalse(m.listIsCurrent)
+            await m.confirm()
+            XCTAssertEqual(removals(p), [])
+        }
+    }
+
+    // MARK: Events
+
+    func testAHintDuringTheDryRunStalesTheReviewItReturns() async throws {
+        for event in [try worktreeEvent(id), try repoEvent(), try settingsEvent(), try resyncEvent()] {
+            let p = try FakePerformer()
+            let gate = Gate()
+            p.dryRunGate = gate
+            let m = await ticked(p)
+            let preview = Task { await m.review() }
+            await expect("the dry run is sent") { dryRuns(p) == 1 }
+            _ = m.hear(event)
+            gate.open()
+            await preview.value
+            XCTAssertTrue(try review(m).isStale, "\(event)")
+            await m.confirm()
+            XCTAssertEqual(removals(p), [], "\(event)")
+        }
+    }
+
+    func testAnEventOnATickedRowTurnsReviewOffAtOnce() async throws {
+        for change in ["updated", "removed"] {
+            let p = try FakePerformer()
+            let m = await ticked(p)
+            XCTAssertEqual(m.hear(try worktreeEvent(id, change: change)), .spaced)
+            XCTAssertFalse(m.canReview, change)
+            await m.review()
+            XCTAssertEqual(dryRuns(p), 0)
+            await m.refresh()
+            XCTAssertTrue(m.canReview, "an answer asked for after the event is current")
+        }
+    }
+
+    func testAnAnswerAskedForBeforeAnEventDoesNotClearIt() async throws {
+        for event in [try worktreeEvent(id), try repoEvent()] {
+            let p = try FakePerformer()
+            let m = await ticked(p)
+            let gate = Gate()
+            p.candidatesGate = gate
+            let read = Task { await m.refresh() }
+            await expect("the read is on its way") { reads(p) == 2 }
+            _ = m.hear(event)
+            gate.open()
+            await read.value
+            XCTAssertFalse(m.canReview, "\(event)")
+            await m.refresh()
+            XCTAssertTrue(m.canReview, "\(event)")
+        }
+    }
+
+    func testAMeasuredSizeAloneChangesNothingAboutWhatMayGo() async throws {
+        let p = try FakePerformer()
+        let m = await ticked(p)
+        XCTAssertEqual(m.hear(try worktreeEvent(id, fields: ["space"])), .spaced)
+        XCTAssertTrue(m.canReview)
+        await m.review()
+        _ = m.hear(try worktreeEvent(id, fields: ["space"]))
+        p.candidatesResult = .success(try answer { _, worktree in
+            var space = worktree["space"] as! [String: Any]
+            space["private_bytes"] = 49_000_000
+            space["estimated_reclaimable_bytes"] = 49_000_000
+            worktree["space"] = space
+            return true
+        })
+        await m.refresh()
+        XCTAssertFalse(try review(m).isStale)
+        await m.confirm()
+        XCTAssertEqual(removals(p), ["remove wt_feat01 dry=false"])
+    }
+
+    func testAnAnswerThatDropsProtectsOrChangesAReviewedWorktreeStalesTheReview() async throws {
+        let changed: [(String, Bool, CandidatesResult)] = [
+            ("gone", false, try answer { _, _ in false }),
+            ("locked", false, try answer { row, worktree in
+                row["selectable"] = false
+                worktree["protections"] = ["locked"]
+                return true
+            }),
+            ("edited", true, try answer { _, worktree in
+                var local = worktree["local_changes"] as! [String: Any]
+                local["state"] = "changes"
+                local["unstaged"] = true
+                worktree["local_changes"] = local
+                return true
+            }),
+            ("moved HEAD", true, try answer { _, worktree in
+                worktree["head"] = String(repeating: "a", count: 40)
+                return true
+            }),
+        ]
+        for (what, keepsTick, result) in changed {
+            let p = try FakePerformer()
+            let m = await reviewing(p)
+            p.candidatesResult = .success(result)
+            await m.refresh()
+            XCTAssertTrue(try review(m).isStale, what)
+            XCTAssertEqual(m.selection, keepsTick ? [id] : [], what)
+            await m.confirm()
+            XCTAssertEqual(removals(p), [], what)
+        }
+    }
+
+    func testAPauseAndResumeElsewhereTakesTheTicksAndTheReview() async throws {
+        let p = try FakePerformer()
+        let m = await reviewing(p)
+        XCTAssertEqual(m.hear(try repoEvent()), .spaced)
+        XCTAssertTrue(try review(m).isStale, "at once, before any read")
+        p.candidatesResult = .success(try golden("cleanup.candidates") { $0["candidates"] = [[String: Any]]() })
+        await m.refresh()
+        XCTAssertTrue(m.selection.isEmpty)
+        _ = m.hear(try repoEvent())
+        p.candidatesResult = .success(try golden_())
+        await m.refresh()
+        XCTAssertTrue(m.selection.isEmpty, "resume ticks nothing again")
+        await m.confirm()
+        XCTAssertEqual(removals(p), [])
+    }
+
+    func testAPolicyChangeStalesTheReview() async throws {
+        for event in [try settingsEvent(), try settingsEvent(repo: repo)] {
+            let p = try FakePerformer()
+            let m = await reviewing(p)
+            XCTAssertEqual(m.hear(event), .spaced)
+            XCTAssertTrue(try review(m).isStale, "\(event)")
+        }
+    }
+
+    func testAReviewKeptWhileEventsAreNotHeardIsStale() async throws {
+        let p = try FakePerformer()
+        let m = await reviewing(p)
+        m.pause()
+        XCTAssertTrue(try review(m).isStale)
+        await m.refresh()
+        XCTAssertTrue(try review(m).isStale)
+        await m.confirm()
+        XCTAssertEqual(removals(p), [])
+        m.cancel()
+        XCTAssertTrue(m.canReview)
+    }
+
+    /// The window gives the model every event as it comes; none is merged with another before the model has seen it.
+    func testEveryEventOfABurstIsHeardBeforeAnyIsMerged() async throws {
+        let p = try FakePerformer()
+        let m = await ticked(p)
+        let waits = HeldWaits()
+        let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
+        m.follow(events, refreshNow: false, spacing: .seconds(10), sleeper: waits.sleeper)
+        continuation.yield(try worktreeEvent(id))
+        continuation.yield(try worktreeEvent("wt_feat03"))
+        await expect("both rows are heard of") { m.changedRows == [id, "wt_feat03"] }
+        XCTAssertFalse(m.canReview)
+        XCTAssertEqual(p.calls, ["candidates repo_a1b2c3"], "nothing is read for each row")
+        await expect("the burst is being gathered") { waits.count(ScreenFeed<CandidatesResult>.gatherWindow) == 1 }
+        waits.release(ScreenFeed<CandidatesResult>.gatherWindow)
+        await expect("the one read lands") { m.canReview }
+        XCTAssertEqual(p.calls.count, 2)
+        m.stop()
+        continuation.finish()
+        for _ in 0..<100 { await Task.yield() }  // a cancelled wait that had not begun begins now
+        waits.releaseAll()
+    }
+
+    // MARK: Sending
+
+    func testASecondPressAndAnOlderSheetsConfirmSendNothingMore() async throws {
+        let p = try FakePerformer()
+        let gate = Gate()
+        p.realGate = gate
+        let m = await reviewing(p)
+        let older = try review(m)
+        m.cancel()
+        await m.review()
+        let newer = try review(m)
+        // In tasks, so that a broken check parks at the gate and fails the test instead of hanging it.
+        let early = Task { await m.confirm(older) }
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertEqual(removals(p), [], "a press from a sheet that is gone confirms nothing")
+        let first = Task { await m.confirm(newer) }
+        await expect("the removal is sent") { !removals(p).isEmpty }
+        let second = Task { await m.confirm(newer) }
+        let third = Task { await m.confirm() }
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertEqual(removals(p).count, 1)
+        gate.open()
+        for press in [early, first, second, third] { await press.value }
+        XCTAssertEqual(removals(p).count, 1)
+    }
+
+    func testEventsALostConnectionAndAClosedWindowNeverCancelOrResendARemoval() async throws {
+        let p = try FakePerformer()
+        let gate = Gate()
+        p.realGate = gate
+        let m = await reviewing(p)
+        let removal = Task { await m.confirm() }
+        await expect("the removal is sent") { removals(p).count == 1 }
+        _ = m.hear(try repoEvent())
+        _ = m.hear(try worktreeEvent(id))
+        m.setConnected(false)
+        m.pause()
+        m.cancel()
+        m.dispose()
+        XCTAssertEqual(m.phase, .removing)
+        gate.open()
+        await removal.value
+        guard case .finished(.done) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertNotNil(m.resultLists)
+        XCTAssertEqual(removals(p).count, 1)
+    }
+
+    func testAnUnknownOutcomeUnticksWhatWasSentAndBlocksReviewUntilAFreshList() async throws {
+        for error in [ClientError.connectionLost, .timeout, .decoding("CleanupRemoveResult")] {
+            let p = try FakePerformer(
+                candidates: .success(try candidates(count: 2)),
+                dryRun: .success(try removeResult(
+                    dryRun: true, removed: [removal("wt_0", status: "removed")],
+                    skipped: [removal("wt_1", status: "skipped", reason: "busy")])),
+                real: .failure(error))
+            let m = model(p)
+            var windowTold = 0
+            m.didRemoveWorktrees = { windowTold += 1 }
+            await m.refresh()
+            m.toggle("wt_0")
+            m.toggle("wt_1")
+            await m.review()
+            await m.confirm()
+            XCTAssertEqual(removals(p), ["remove wt_0 dry=false"], "\(error)")
+            XCTAssertEqual(m.selection, ["wt_1"], "what was sent is unticked: \(error)")
+            XCTAssertFalse(m.listIsCurrent, "\(error)")
+            XCTAssertNil(m.candidatesSnapshot, "\(error)")
+            XCTAssertEqual(windowTold, 1, "what the window kept may name what is gone: \(error)")
+
+            p.candidatesResult = .failure(ClientError.timeout)
+            await m.dismissOutcome()
+            XCTAssertFalse(m.canReview, "\(error)")
+            await m.review()
+            XCTAssertEqual(dryRuns(p), 1, "\(error)")
+            p.candidatesResult = .success(try candidates(count: 2))
+            await m.refresh()
+            XCTAssertTrue(m.canReview, "\(error)")
+        }
+    }
+
+    func testAListAskedForBeforeTheRemovalNeverBringsTheRowBack() async throws {
+        let p = try FakePerformer()
+        let m = await reviewing(p)
+        let gate = Gate()
+        p.candidatesGate = gate
+        let old = Task { await m.refresh() }
+        await expect("the old read is on its way") { reads(p) == 2 }
+        await m.confirm()
+        XCTAssertFalse(ids(m).contains(id), "the service confirmed it is gone")
+        gate.open()
+        await old.value
+        XCTAssertFalse(ids(m).contains(id))
+        XCTAssertFalse(m.listIsCurrent)
+        XCTAssertNil(m.candidatesSnapshot)
+    }
+
+    func testAListAskedForWhileTheRemovalRunsIsDroppedToo() async throws {
+        let p = try FakePerformer()
+        let removalGate = Gate(), readGate = Gate()
+        p.realGate = removalGate
+        let m = await reviewing(p)
+        let removal = Task { await m.confirm() }
+        await expect("the removal is sent") { removals(p).count == 1 }
+        p.candidatesGate = readGate
+        let during = Task { await m.refresh() }
+        await expect("the read is on its way") { reads(p) == 2 }
+        removalGate.open()
+        await removal.value
+        readGate.open()
+        await during.value
+        XCTAssertFalse(ids(m).contains(id))
+        XCTAssertFalse(m.listIsCurrent)
+    }
+
+    // MARK: Healthy use
+
+    func testUnrelatedHintsAndOrdinaryReadsLeaveReviewAndConfirmWorking() async throws {
+        let p = try FakePerformer()
+        let m = await ticked(p)
+        XCTAssertNil(m.hear(try repoEvent("repo_other")))
+        XCTAssertNil(m.hear(try settingsEvent(repo: "repo_other")))
+        XCTAssertNil(m.hear(try worktreeEvent(id, repo: "repo_other")))
+        _ = m.hear(try worktreeEvent("wt_feat03"))
+        XCTAssertTrue(m.canReview)
+        let gate = Gate()
+        p.candidatesGate = gate
+        let read = Task { await m.refresh() }
+        await expect("the read is on its way") { reads(p) == 2 }
+        XCTAssertTrue(m.canReview, "an ordinary read on its way turns nothing off")
+        gate.open()
+        await read.value
+        await m.review()
+        _ = m.hear(try worktreeEvent("wt_feat03"))
+        await m.refresh()
+        XCTAssertFalse(try review(m).isStale)
+        await m.confirm()
+        XCTAssertEqual(removals(p), ["remove wt_feat01 dry=false"])
+    }
+}

@@ -393,6 +393,9 @@ struct CleanupReviewBody: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            if review.isStale {
+                UIToneLabel(CleanupReview.staleText, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping()
+            }
             Text(review.headline).font(UIType.font(.body).weight(.medium)).uiWrapping()
             CleanupSheetLines("Worktrees that would be removed", lines: review.willRemove) {
                 Text($0.text).font(UIType.font(.path)).uiPathLine().textSelection(.enabled)
@@ -477,6 +480,7 @@ public enum CleanupSheet {
             return SheetSpec(title: title, buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel),
                 SheetButtonSpec("confirm", confirmTitle, .destructive, enabled: review.canConfirm,
+                                help: review.isStale ? CleanupReview.staleText : nil,
                                 accessibilityLabel: confirmLabel(review, title: confirmTitle), symbol: SheetSymbol.deletes),
             ])
         case .removing:
@@ -499,7 +503,10 @@ public struct CleanupSheetView: View {
     private func perform(_ id: String) {
         switch id {
         case "cancel": model.cancel()
-        case "confirm": Task { await model.confirm() }
+        case "confirm":
+            // The review whose button was pressed, taken now: a later one is not confirmed by this press.
+            guard case .reviewing(let shown) = model.phase else { return }
+            Task { await model.confirm(shown) }
         case "done": Task { await model.dismissOutcome() }
         default: break
         }

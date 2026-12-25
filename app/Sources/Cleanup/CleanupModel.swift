@@ -55,7 +55,14 @@ public struct CleanupReview: Equatable, Sendable {
     public let wontRemove: [Line]
     public let headline: String
     public let estimateText: String?
-    public var canConfirm: Bool { !willRemove.isEmpty }
+    public var canConfirm: Bool { !willRemove.isEmpty && !isStale }
+    /// The list moved, or could not be read again, after this check began (#1003). It never goes back to false.
+    var isStale = false
+    /// Which press of Review made it, so a press from an earlier sheet confirms nothing.
+    var ticket = 0
+
+    static let staleText =
+        "The list changed or could not be read again, so nothing can be removed from this check. Cancel, then review again."
 
     static func make(_ r: CleanupRemoveResult) -> CleanupReview {
         let n = r.removed.count
@@ -141,6 +148,45 @@ enum CleanupWording {
     }
 }
 
+/// What a review was made from, for one worktree. Sizes and times are not in it: they move without changing whether the
+/// worktree may go.
+struct ReviewedFacts: Equatable, Sendable {
+    let repoId, path, head: String
+    let branch: String?
+    let detached: Bool
+    let kind: WorktreeKind
+    let presence: Presence
+    let coverage: Coverage
+    let localChanges: LocalChanges
+    let mergeState: MergeState
+    let mergeTarget: String?
+    let mergeStale: Bool
+    let activity: ActivityState
+    let protections: [Protection]
+    let cleanup: CleanupInfo
+
+    /// Nil when there is no such row, or it may not be selected.
+    init?(_ candidate: CleanupCandidate?) {
+        guard let candidate, candidate.selectable else { return nil }
+        let w = candidate.worktree
+        repoId = w.repoId
+        path = w.path
+        head = w.head
+        branch = w.branch
+        detached = w.detached
+        kind = w.kind
+        presence = w.presence
+        coverage = w.coverage
+        localChanges = w.localChanges
+        mergeState = w.merge.state
+        mergeTarget = w.merge.target
+        mergeStale = w.merge.stale
+        activity = w.activity.state
+        protections = w.protections
+        cleanup = w.cleanup
+    }
+}
+
 /// The cleanup screen: pick worktrees the daemon allows, preview (nothing is deleted),
 /// confirm. The confirm sends exactly the ids the preview said it would remove.
 @MainActor
@@ -184,7 +230,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     public private(set) var idleError: String?
     /// The last removal as three lists, until its result is dismissed.
     public private(set) var resultLists: CleanupResultLists?
-    /// The window can discard rows from before a confirmed removal, even if the next list fails.
+    /// The window can discard what it kept from before a removal that was confirmed, or sent with an unknown outcome,
+    /// even if the next list fails.
     @ObservationIgnored package var didRemoveWorktrees: (@MainActor () -> Void)?
     /// The time the Last active words are worked out at; moved on each minute once the list is loaded (issue #526 F7).
     public let clock: MinuteClock
@@ -227,8 +274,37 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// (`FromLastTimeNotice`), or at once when the refresh failed, so a quick answer shows no note that comes and goes
     /// (FIX-SECTION-SWAP). Selection stays off for the whole of `isFromLastTime` either way.
     public private(set) var showsFromLastTimeNotice = false
-    /// The list in hand is the service's latest answer and no removal has happened since.
-    @ObservationIgnored private var listIsCurrent = false
+    // MARK: What makes the list unfit to act on (#1003). Counted in the app; nothing is added to the wire.
+
+    /// The list in hand answers for what the service holds now, as far as the app can know: it was asked for after the
+    /// last change that concerns the whole list. A removal is reviewed and confirmed only from such a list.
+    public private(set) var listIsCurrent = false
+    /// Rows an event named after the list in hand was asked for.
+    public private(set) var changedRows: Set<String> = []
+    /// Goes up with everything that can make a list or a review wrong.
+    @ObservationIgnored private var changes = 0
+    /// `changes` at the last one that concerns the whole list.
+    @ObservationIgnored private var listChangedAt = 0
+    /// `changes` at the last event that named each row.
+    @ObservationIgnored private var rowChangedAt: [String: Int] = [:]
+    /// Removals sent and ended. A list asked for before one can name what it removed, so it is dropped.
+    @ObservationIgnored private var removals = 0
+    /// What the review on its way, or on screen, was made from.
+    @ObservationIgnored private var underReview: UnderReview?
+
+    private struct UnderReview {
+        /// `changes` when Review was pressed.
+        let askedAt: Int
+        let facts: [String: ReviewedFacts]
+        /// Rows a later answer left out or showed differently.
+        var answeredDifferently: Set<String> = []
+    }
+
+    /// A review may start: something is ticked, the list is current, and nothing has named a ticked row since it was
+    /// asked for.
+    public var canReview: Bool {
+        phase == .list && !selection.isEmpty && !isFromLastTime && listIsCurrent && selection.isDisjoint(with: changedRows)
+    }
     /// The connection to the service was lost after the list in hand was read. Cleared by the next answer, not by the
     /// connection coming back: until then the list is still the one from before the outage.
     @ObservationIgnored private var connectionLost = false
@@ -243,7 +319,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// selection and review off until the first refresh lands.
     public func seed(_ result: CandidatesResult) {
         guard feed.seeded(result) else { return }  // never over a list the service has already answered
-        listIsCurrent = false
+        listIsCurrent = false  // not the service's word
         rebuild()
         feed.startNotice(after: fromLastTimeNotice.wait) { [weak self] in
             guard let self, self.isFromLastTime else { return }
@@ -260,15 +336,21 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         owesListRead = false  // any read settles it
         clock.start()
         let mine = feed.begin()
+        defer { feed.ended(mine) }  // a read that events asked for waits for this one
         let lossesAtStart = connectionLosses
+        let changesAtStart = changes
+        let removalsAtStart = removals
         do {
             let answer = try await performer.candidates(repoId: repoId)
-            // A later refresh owns the outcome; this answer is older than the one it will apply.
-            guard feed.accepts(mine) else { return }
+            // A later refresh owns the outcome; this answer is older than the one it will apply. One asked for before a
+            // removal was sent or ended is dropped too: it could put a removed row back.
+            guard feed.accepts(mine), removals == removalsAtStart else { return }
             // The rows are worded off the main actor (issue #698): a poll every 3 s while sizes are measured rebuilt
             // every row on it (50 ms at 200 rows, 150 ms at 2,000 [measured, release]). An answer equal to the one
             // on screen is not worded again, and the view is not told anything changed.
-            guard let built = await presentationFor(answer, losses: lossesAtStart, refresh: mine) else { return }
+            guard let built = await presentationFor(answer, losses: lossesAtStart, refresh: mine),
+                  removals == removalsAtStart
+            else { return }
             feed.succeeded(answer, at: refreshDate())
             let selectable = Set(answer.candidates.filter(\.selectable).map(\.worktree.id))
             // Observed values are set only when they change: an unchanged poll then redraws nothing.
@@ -276,9 +358,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
             if kept != selection { selection = kept }
             if feed.isWaitingForNotice || showsFromLastTimeNotice { endNoticeWait(show: false) }
             // An answer read before a loss that landed after it is the list from before the outage.
-            let stillLive = lossesAtStart == connectionLosses
-            if stillLive { connectionLost = false }
-            listIsCurrent = stillLive
+            if lossesAtStart == connectionLosses { connectionLost = false }
+            note(answer, askedAt: changesAtStart)
             if let fresh = built.presentation {
                 presentation = fresh.with(selection: selection)
                 builtInputs = built.inputs
@@ -291,8 +372,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         } catch {
             guard feed.accepts(mine) else { return }
             feed.failed(LoadFailure(words: RepoActionWording.failure(error), details: RepoActionWording.developerDetails(error)))
-            // What is on screen may be old now; it is not kept for next time.
-            listIsCurrent = false
+            // What is on screen may be old now; it is not acted on, nor kept for next time.
+            listChanged()
             // A list from the last time that could not be refreshed: the screen says so now.
             if isFromLastTime { endNoticeWait(show: true) }
             rebuild()  // so the rows stop saying "Active now" (issue #526 F7)
@@ -339,11 +420,88 @@ public final class CleanupModel: MutatingFlow, SectionHost {
 
     /// Events are hints; a burst becomes one refresh and, at most, one trailing refresh.
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
-        let repoId = self.repoId
-        feed.observe(
-            events, refreshNow: refreshNow,
-            wants: { $0.affects(.cleanup(repoId: repoId)) },
-            refresh: { [weak self] in await self?.refresh() })
+        follow(
+            events, refreshNow: refreshNow, spacing: RefreshPolicy.Timing.standard.eventWindow,
+            sleeper: { try? await Task.sleep(for: $0) })
+    }
+
+    /// As `observe`, with the reads spaced by the caller's clock. `events` must be the service's own, unmerged: every one
+    /// is heard here before any read is made of them.
+    package func follow(
+        _ events: AsyncStream<ClientEvent>, refreshNow: Bool, spacing: Duration, sleeper: @escaping RefreshPolicy.Sleeper
+    ) {
+        feed.follow(
+            events, refreshNow: refreshNow, spacing: spacing, sleeper: sleeper,
+            demand: { [weak self] in self?.hear($0) },
+            read: { [weak self] in await self?.refresh() })
+    }
+
+    /// What one event makes unfit to act on, at once. Nil: it cannot change this list.
+    func hear(_ event: ClientEvent) -> ReadDemand? {
+        guard event.affects(.cleanup(repoId: repoId)) else { return nil }
+        switch event {
+        case .connected:
+            listChanged()
+            return .now
+        case .notification(let notification):
+            switch notification {
+            case .resync:
+                listChanged()
+                return .now
+            case .worktreeChanged(let change):
+                // A size alone changes nothing about what may go.
+                let sizeOnly = change.change == .updated && !change.fields.isEmpty && change.fields.allSatisfy { $0 == .space }
+                if !sizeOnly { rowChanged(change.worktreeId) }
+            // Pause and resume publish only the repository; the idle period and merge target are settings.
+            case .repoChanged, .settingsChanged:
+                listChanged()
+            case .attentionChanged:
+                break
+            }
+            return .spaced
+        }
+    }
+
+    private func listChanged() {
+        changes += 1
+        listChangedAt = changes
+        if listIsCurrent { listIsCurrent = false }
+        checkReview()
+    }
+
+    private func rowChanged(_ id: String) {
+        changes += 1
+        rowChangedAt[id] = changes
+        if !changedRows.contains(id) { changedRows.insert(id) }
+        checkReview()
+    }
+
+    /// An answer asked for at `askedAt` is in: what it was asked after is settled, and the review is compared with it.
+    private func note(_ answer: CandidatesResult, askedAt: Int) {
+        let current = askedAt >= listChangedAt
+        if current != listIsCurrent { listIsCurrent = current }
+        let still = changedRows.filter { (rowChangedAt[$0] ?? 0) > askedAt }
+        if still != changedRows { changedRows = still }
+        guard var under = underReview else { return }
+        let rows = Dictionary(answer.candidates.map { ($0.worktree.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (id, facts) in under.facts where ReviewedFacts(rows[id]) != facts { under.answeredDifferently.insert(id) }
+        underReview = under
+        checkReview()
+    }
+
+    /// Something happened since Review was pressed that concerns the whole list or one of `ids`.
+    private func movedUnderReview(_ ids: [String]) -> Bool {
+        guard let under = underReview else { return true }
+        return listChangedAt > under.askedAt
+            || ids.contains { (rowChangedAt[$0] ?? 0) > under.askedAt || under.answeredDifferently.contains($0) }
+    }
+
+    private func checkReview() {
+        guard case .reviewing(var review) = phase, !review.isStale, movedUnderReview(review.willRemove.map(\.id)) else {
+            return
+        }
+        review.isStale = true
+        phase = .reviewing(review)
     }
 
     /// The window's word on the connection to the service. A loss makes every row stop saying "Active now" at once, with
@@ -352,13 +510,15 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     public func setConnected(_ connected: Bool) {
         guard !connected else { return }
         connectionLosses += 1
+        listChanged()
         guard !connectionLost else { return }
         connectionLost = true
-        listIsCurrent = false
         rebuild()
     }
 
     public func stop() {
+        // Events are not heard from here on, so what is in hand is not acted on until it is read again.
+        listChanged()
         // A closed screen must not publish a late answer or restart its measuring poll.
         buildGeneration += 1
         // Answers on the way are dropped; a read started later without `observe` still applies (`refresh()` after a stop).
@@ -412,13 +572,14 @@ public final class CleanupModel: MutatingFlow, SectionHost {
             idleError = "Enter a whole number of days, 1 or more."
             return
         }
+        listChanged()  // the service is asked to judge differently
         do {
             try await performer.setIdleDays(repoId: repoId, days: days)
             idleError = nil
-            await refresh()
         } catch {
             idleError = RepoActionWording.failure(error)
         }
+        await refresh()  // also after a failure: whether it was applied is not known
     }
 
     public func setShowCurrent(_ on: Bool) {
@@ -451,11 +612,16 @@ public final class CleanupModel: MutatingFlow, SectionHost {
 
     /// Asks the daemon for a dry run of the selection. Deletes nothing.
     public func review() async {
-        guard phase == .list, !isFromLastTime, !selection.isEmpty else { return }
+        guard canReview else { return }
         session += 1
         let mine = session
-        phase = .previewing
         let ids = selection.sorted()
+        let rows = Dictionary(
+            (candidates?.candidates ?? []).map { ($0.worktree.id, $0) }, uniquingKeysWith: { first, _ in first })
+        underReview = UnderReview(
+            askedAt: changes,
+            facts: Dictionary(uniqueKeysWithValues: ids.compactMap { id in ReviewedFacts(rows[id]).map { (id, $0) } }))
+        phase = .previewing
         do {
             let r = try await performer.remove(worktreeIds: ids, dryRun: true)
             guard mine == session else { return }
@@ -465,7 +631,11 @@ public final class CleanupModel: MutatingFlow, SectionHost {
                 phase = .finished(.failed("The service did not treat that as a preview. Check the worktree list before trying again."))
                 return
             }
-            phase = .reviewing(CleanupReview.make(r))
+            var review = CleanupReview.make(r)
+            review.ticket = mine
+            // The reply to a check the list moved under authorizes nothing.
+            review.isStale = movedUnderReview(review.willRemove.map(\.id))
+            phase = .reviewing(review)
         } catch {
             guard mine == session else { return }
             phase = .finished(.failed(RepoActionWording.failure(error)))
@@ -484,6 +654,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     public func leaveReview() {
         guard phase != .removing else { return }
         session += 1
+        underReview = nil
         phase = .list
     }
 
@@ -503,23 +674,44 @@ public final class CleanupModel: MutatingFlow, SectionHost {
 
     /// Sends the real removal, only from a review that has something to remove, and only
     /// for the ids the review listed.
-    public func confirm() async {
-        guard case .reviewing(let review) = phase, review.canConfirm else { return }
+    /// `shown` is the review on the sheet whose button was pressed: a press from an earlier sheet does nothing. Once the
+    /// request is sent it is never cancelled or sent again, whatever happens to the list.
+    public func confirm(_ shown: CleanupReview? = nil) async {
+        guard case .reviewing(let review) = phase, shown.map({ $0.ticket == review.ticket }) ?? true,
+              review.canConfirm, listIsCurrent, !movedUnderReview(review.willRemove.map(\.id))
+        else { return }
         let ids = review.willRemove.map(\.id)
+        underReview = nil
+        removals += 1
         phase = .removing
         let mine = session
         do {
             let r = try await performer.remove(worktreeIds: ids, dryRun: false)
+            removals += 1
             guard mine == session else { return }
             selection = []
-            listIsCurrent = false  // the list in hand is from before this removal
+            listChanged()  // the list in hand is from before this removal
+            if !r.dryRun { drop(Set(r.removed.map(\.worktreeId))) }
             resultLists = .make(r)
             if !r.dryRun, !r.removed.isEmpty { didRemoveWorktrees?() }
             phase = .finished(CleanupWording.outcome(r))
         } catch {
+            removals += 1
             guard mine == session else { return }
+            // What was sent may be gone or not: it is unticked, and nothing from before is acted on or kept.
+            selection.subtract(ids)
+            selectionChanged()
+            listChanged()
+            didRemoveWorktrees?()
             phase = .finished(.failed(RepoActionWording.removalFailure(error, several: true)))
         }
+    }
+
+    /// Takes rows the service confirmed as removed out of the list at once, so a failed read cannot leave them on it.
+    private func drop(_ ids: Set<String>) {
+        guard !ids.isEmpty, let list = candidates else { return }
+        feed.replaceValue(list.without(ids))
+        rebuild()
     }
 
     /// Leaves the result and reloads the list.

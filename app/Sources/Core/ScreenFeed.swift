@@ -49,10 +49,10 @@ final class FeedTasks: Sendable {
         old?.cancel()
     }
 
-    func cancelAll() {
+    func cancelAll(keeping kept: Slot? = nil) {
         let all = tasks.withLock { state -> [Task<Void, Never>] in
-            let all = Array(state.values)
-            state = [:]
+            let all = state.filter { $0.key != kept }.map(\.value)
+            state = state.filter { $0.key == kept }
             return all
         }
         for task in all { task.cancel() }
@@ -236,7 +236,7 @@ public final class ScreenFeed<Value: Sendable> {
         demand: @escaping @MainActor (ClientEvent) -> ReadDemand?,
         read: @escaping @MainActor () async -> Void
     ) {
-        endObservation()
+        endObservation(keeping: .notice)  // the wait for a kept list's note is not part of the observation
         newest.resume()
         following = Following(spacing: spacing, sleeper: sleeper, read: read)
         tasks.set(
@@ -384,8 +384,10 @@ public final class ScreenFeed<Value: Sendable> {
 
     /// Ends the event loop, the coalescer, the poll and the notice wait, and leaves the tickets alone: a read already on
     /// its way still applies (Settings keeps this).
-    public func endObservation() {
-        tasks.cancelAll()
+    public func endObservation() { endObservation(keeping: nil) }
+
+    private func endObservation(keeping kept: FeedTasks.Slot?) {
+        tasks.cancelAll(keeping: kept)
         coalescer?.cancel()
         coalescer = nil
         following = nil

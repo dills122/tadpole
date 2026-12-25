@@ -47,9 +47,11 @@ extension ServerNotification {
             return true
         case .repoChanged(let change):
             switch scope {
-            case .status, .cleanup: return false
+            case .status: return false
             case .repoList, .settings: return true
             case .repository(let id): return change.repoId == id
+            // Pause and resume publish only this, and they change which worktrees are candidates (#1003).
+            case .cleanup(let id): return id == nil || change.repoId == id
             }
         case .worktreeChanged(let change):
             switch scope {
@@ -63,10 +65,12 @@ extension ServerNotification {
             case .status, .repoList, .settings: return true
             case .repository, .cleanup: return false
             }
-        case .settingsChanged:
+        case .settingsChanged(let change):
             switch scope {
             case .settings: return true
-            case .status, .repoList, .repository, .cleanup: return false
+            case .status, .repoList, .repository: return false
+            // The idle period and the merge target decide what is a candidate (#1003).
+            case .cleanup(let id): return id == nil || change.scope == .app || change.repoId == id
             }
         }
     }

@@ -976,3 +976,13 @@ The owner approved three calls, relayed by the coordinating orchestrator ([S144]
 - **C. The checkout failure is reproduced on its own, alongside alpha.8**, separate from [#998](https://github.com/dills122/tadpole/issues/998) and #999. Filed as [#1012](https://github.com/dills122/tadpole/issues/1012).
 
 Only the Worktrees table part of B is implemented with this entry. There it is stricter than before: force removal could be opened after a failed refresh.
+
+## 2026-12-25 Owner decisions: performance work paused, quality before more interface [S145]
+
+Relayed by the coordinating orchestrator ([S145](sources.md)).
+
+- **The performance work stops at [#1026](https://github.com/dills122/tadpole/pull/1026)** (`1856b328`). [#1001](https://github.com/dills122/tadpole/issues/1001) stays open and deferred, and [#1027](https://github.com/dills122/tadpole/pull/1027) was closed unmerged. Outstanding items are tracked on GitHub and are reprioritised on spikes or problems observed while using Tadpole locally. Recorded on [#992](https://github.com/dills122/tadpole/issues/992#issuecomment-8076288513) and [#1001](https://github.com/dills122/tadpole/issues/1001#issuecomment-8076278446).
+- **[#1003](https://github.com/dills122/tadpole/issues/1003) may proceed from `main` without #1001.** Normal safety and UI regression checks stay. Acceptance 2 of [#1017](https://github.com/dills122/tadpole/issues/1017) (events on pause and resume) is open safety work, not part of the deferral. The retry that does not stop while the app is hidden stays an open risk on [#1005](https://github.com/dills122/tadpole/issues/1005); no waiver was given.
+- **Less is more.** Quality comes before more interface: a control is fully working or it is left out, and incomplete or unverified interface is not exposed. State-machine and fuzz testing are to be used where they help.
+
+The owner did not decide how those tests are built, which screens they cover first or how much they may cost. Those are proposals until recorded as decisions.
