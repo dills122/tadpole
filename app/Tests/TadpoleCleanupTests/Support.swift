@@ -43,6 +43,8 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
     var candidatesGate: Gate?
     /// When set, the dry run waits here until the test opens it.
     var dryRunGate: Gate?
+    /// When set, the idle days change waits here until the test opens it.
+    var idleGate: Gate?
 
     init(
         candidates: Result<CandidatesResult, Error>? = nil,
@@ -74,6 +76,7 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
 
     func setIdleDays(repoId: String, days: Int) async throws {
         lock.withLock { _calls.append("idle \(repoId) \(days)") }
+        if let idleGate { await idleGate.pass() }
         if let setIdleError { throw setIdleError }
         idleDaysValue = days
     }

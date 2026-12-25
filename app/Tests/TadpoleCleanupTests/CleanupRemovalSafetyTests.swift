@@ -328,6 +328,124 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         waits.releaseAll()
     }
 
+    // MARK: An answer still being worded
+
+    /// The golden list with its selectable row left out, then with it no longer selectable.
+    private func contradictions() throws -> [(String, CandidatesResult)] {
+        [("left out", try answer { _, _ in false }),
+         ("unselectable", try answer { row, _ in row["selectable"] = false; return true })]
+    }
+
+    /// Listed and ticked, with the second wording of the rows held until `builds.letGo()`.
+    private func tickedWithHeldWording(_ p: FakePerformer, _ builds: CleanupPollTests.Builds) async -> CleanupModel {
+        let m = model(p)
+        m.presentationBuilder = builds.builder
+        await m.refresh()
+        m.toggle(id)
+        builds.hold(call: 2)
+        return m
+    }
+
+    func testAnAnswerThatContradictsAnOpenReviewStopsTheRemovalBeforeItsRowsAreWorded() async throws {
+        for (what, newer) in try contradictions() {
+            let p = try FakePerformer()
+            let builds = CleanupPollTests.Builds()
+            let m = await tickedWithHeldWording(p, builds)
+            await m.review()
+            p.candidatesResult = .success(newer)
+            let poll = Task { await m.refresh() }
+            await expect("the rows are being worded") { builds.log.count == 2 }
+            XCTAssertTrue(try review(m).isStale, what)
+            await m.confirm()
+            XCTAssertEqual(removals(p), [], what)
+            builds.letGo()
+            await poll.value
+            XCTAssertTrue(try review(m).isStale, what)
+        }
+    }
+
+    func testAReviewStartedWhileAContradictingAnswerIsWordedIsStale() async throws {
+        for (what, newer) in try contradictions() {
+            let p = try FakePerformer()
+            let builds = CleanupPollTests.Builds()
+            let m = await tickedWithHeldWording(p, builds)
+            p.candidatesResult = .success(newer)
+            let poll = Task { await m.refresh() }
+            await expect("the rows are being worded") { builds.log.count == 2 }
+            await m.review()
+            XCTAssertTrue(try review(m).isStale, what)
+            await m.confirm()
+            XCTAssertEqual(removals(p), [], what)
+            builds.letGo()
+            await poll.value
+        }
+    }
+
+    // MARK: A closed screen
+
+    func testAnIdleDaysChangeThatEndsAfterTheScreenClosedReadsNothing() async throws {
+        for failure in [ClientError.timeout, nil] {
+            for close in [CleanupModel.pause, CleanupModel.dispose] {
+                let p = try FakePerformer()
+                p.setIdleError = failure
+                let gate = Gate()
+                p.idleGate = gate
+                let m = model(p)
+                await m.refresh()
+                let change = Task { await m.setIdleDays(30) }
+                await expect("the change is on its way") { p.calls.contains("idle repo_a1b2c3 30") }
+                close(m)()
+                gate.open()
+                await change.value
+                XCTAssertEqual(reads(p), 1, String(describing: failure))
+                XCTAssertFalse(m.listIsCurrent, String(describing: failure))
+            }
+        }
+    }
+
+    func testAnIdleDaysChangeStillReadsAfterTheScreenCameBack() async throws {
+        let p = try FakePerformer()
+        p.setIdleError = ClientError.timeout
+        let gate = Gate()
+        p.idleGate = gate
+        let m = model(p)
+        await m.refresh()
+        let change = Task { await m.setIdleDays(30) }
+        await expect("the change is on its way") { p.calls.contains("idle repo_a1b2c3 30") }
+        m.pause()
+        let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
+        m.observe(events, refreshNow: false)
+        gate.open()
+        await change.value
+        XCTAssertEqual(reads(p), 2)
+        XCTAssertTrue(m.listIsCurrent)
+        m.stop()
+        continuation.finish()
+    }
+
+    // MARK: Taking removed rows out
+
+    func testConfirmedRowsLeaveWithoutTheOthersBeingWordedAgain() async throws {
+        let list = try candidates(count: 40)
+        let one = [removal("wt_3", status: "removed")]
+        let p = try FakePerformer(
+            candidates: .success(list), dryRun: .success(try removeResult(dryRun: true, removed: one)),
+            real: .success(try removeResult(dryRun: false, removed: one)))
+        let builds = CleanupPollTests.Builds()
+        let m = model(p)
+        m.presentationBuilder = builds.builder
+        await m.refresh()
+        m.toggle("wt_3")
+        await m.review()
+        await m.confirm()
+        XCTAssertEqual(builds.log.count, 1, "no row is worded again")
+        XCTAssertEqual(ids(m).count, 39)
+        XCTAssertEqual(
+            m.presentation,
+            CleanupPresentation.make(list.without(["wt_3"]), selection: [], sort: m.sort, current: true),
+            "the same as wording the shorter list from the start")
+    }
+
     // MARK: Sending
 
     func testASecondPressAndAnOlderSheetsConfirmSendNothingMore() async throws {

@@ -292,6 +292,13 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// What the review on its way, or on screen, was made from.
     @ObservationIgnored private var underReview: UnderReview?
 
+    /// An answer that is in but whose rows are still being worded. It is not on screen yet, but what it takes away from
+    /// a review is taken at once.
+    @ObservationIgnored private var arriving: (ticket: Int, answer: CandidatesResult)?
+
+    /// The screen is hidden or discarded: nothing is read until it is observed again.
+    @ObservationIgnored private var isPaused = false
+
     private struct UnderReview {
         /// `changes` when Review was pressed.
         let askedAt: Int
@@ -345,6 +352,10 @@ public final class CleanupModel: MutatingFlow, SectionHost {
             // A later refresh owns the outcome; this answer is older than the one it will apply. One asked for before a
             // removal was sent or ended is dropped too: it could put a removed row back.
             guard feed.accepts(mine), removals == removalsAtStart else { return }
+            // Wording the rows takes a while (below), and Confirm can be pressed meanwhile. So what this answer takes
+            // away from a review is taken now; what it gives back waits until it is shown.
+            arriving = (mine, answer)
+            compareUnderReview(with: answer)
             // The rows are worded off the main actor (issue #698): a poll every 3 s while sizes are measured rebuilt
             // every row on it (50 ms at 200 rows, 150 ms at 2,000 [measured, release]). An answer equal to the one
             // on screen is not worded again, and the view is not told anything changed.
@@ -430,6 +441,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     package func follow(
         _ events: AsyncStream<ClientEvent>, refreshNow: Bool, spacing: Duration, sleeper: @escaping RefreshPolicy.Sleeper
     ) {
+        isPaused = false
         feed.follow(
             events, refreshNow: refreshNow, spacing: spacing, sleeper: sleeper,
             demand: { [weak self] in self?.hear($0) },
@@ -482,6 +494,11 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         if current != listIsCurrent { listIsCurrent = current }
         let still = changedRows.filter { (rowChangedAt[$0] ?? 0) > askedAt }
         if still != changedRows { changedRows = still }
+        compareUnderReview(with: answer)
+    }
+
+    /// Rows the review was made from that `answer` leaves out or shows differently make it stale, for good.
+    private func compareUnderReview(with answer: CandidatesResult) {
         guard var under = underReview else { return }
         let rows = Dictionary(answer.candidates.map { ($0.worktree.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (id, facts) in under.facts where ReviewedFacts(rows[id]) != facts { under.answeredDifferently.insert(id) }
@@ -517,6 +534,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     }
 
     public func stop() {
+        isPaused = true
         // Events are not heard from here on, so what is in hand is not acted on until it is read again.
         listChanged()
         // A closed screen must not publish a late answer or restart its measuring poll.
@@ -579,6 +597,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         } catch {
             idleError = RepoActionWording.failure(error)
         }
+        // Closed while the service was asked: the next observation reads.
+        guard !isPaused else { return }
         await refresh()  // also after a failure: whether it was applied is not known
     }
 
@@ -621,6 +641,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         underReview = UnderReview(
             askedAt: changes,
             facts: Dictionary(uniqueKeysWithValues: ids.compactMap { id in ReviewedFacts(rows[id]).map { (id, $0) } }))
+        // Made from the list on screen; a newer answer may be in already.
+        if let arriving, feed.accepts(arriving.ticket) { compareUnderReview(with: arriving.answer) }
         phase = .previewing
         do {
             let r = try await performer.remove(worktreeIds: ids, dryRun: true)
@@ -711,8 +733,11 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// Takes rows the service confirmed as removed out of the list at once, so a failed read cannot leave them on it.
     private func drop(_ ids: Set<String>) {
         guard !ids.isEmpty, let list = candidates else { return }
-        feed.replaceValue(list.without(ids))
-        rebuild()
+        let remaining = list.without(ids)
+        feed.replaceValue(remaining)
+        // The rows that stay are not worded again here: at 2,000 rows that held up the result (see `presentationFor`).
+        builtInputs?.candidates = remaining
+        presentation = presentation.without(ids).with(selection: selection)
     }
 
     /// Leaves the result and reloads the list.
@@ -753,7 +778,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
 /// Everything the rows' words depend on. The selection is not in it: a row reads its checkbox from the selection, and
 /// the count beside "Review removal…" is set on the main actor (`with(selection:)`).
 struct CleanupBuildInputs: Equatable, Sendable {
-    let candidates: CandidatesResult
+    var candidates: CandidatesResult
     let showCurrent: Bool
     let sort: CleanupSort
     let measuring: Bool
