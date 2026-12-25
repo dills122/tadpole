@@ -55,7 +55,8 @@ public final class SpaceStorageModel {
     /// Everything the Space screen says about one worktree, worded only when it is asked for.
     public func section(_ id: String) -> SpacePresentation.Section? {
         guard let worktree = byId[id] else { return nil }
-        let title = worktree.branch ?? URL(fileURLWithPath: worktree.path).lastPathComponent
+        // From the text alone: a file URL made here would ask the disk, on the main actor (ADR-4).
+        let title = worktree.branch ?? (worktree.path as NSString).lastPathComponent
         return SpacePresentation.section(
             worktree, title: title, store.scans[id] ?? .notScanned, count: list.count, .shipped, measuring)
     }
