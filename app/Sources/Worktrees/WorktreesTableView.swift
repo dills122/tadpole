@@ -63,12 +63,14 @@ public struct WorktreesTable: View {
     let now: Date
     let isCurrent: Bool
     let isFromLastTime: Bool
+    let storage: WorktreeStorageSlot?
 
     public init(
         table: WorktreeTableState, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil,
         onRemove: ((String) -> Void)? = nil, onForceRemove: ((String) -> Void)? = nil, onRetry: (() -> Void)? = nil,
-        now: Date = Date(), isCurrent: Bool = true, isFromLastTime: Bool = false
+        now: Date = Date(), isCurrent: Bool = true, isFromLastTime: Bool = false, storage: WorktreeStorageSlot? = nil
     ) {
+        self.storage = storage
         self.table = table
         self.hasLoaded = hasLoaded
         self.loadError = loadError
@@ -395,6 +397,8 @@ extension WorktreesTable {
     static func coverageCell(_ row: WorktreeTableRow) -> some View {
         StatusView(StatusMapping.coverage(row.coverage.state, kind: row.kind, pendingReason: row.coverage.reason)).dimmed(row)
     }
+
+    static func storageCells(_ row: WorktreeTableRow) -> [(String, AnyView)] { [] }
 
     /// Every cell of `row`, named by column, exactly as the columns draw them (tests measure these).
     static func namedCells(_ row: WorktreeTableRow, now: Date = Date()) -> [(String, AnyView)] {

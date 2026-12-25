@@ -55,6 +55,8 @@ public enum SpaceDisplay: Equatable, Sendable {
         }
     }
 
+    public var sharedText: String { "" }
+
     /// Still waiting for the daemon's first measurement: the model asks again until it arrives.
     public var isMeasuring: Bool { self == .measuring }
 
@@ -113,6 +115,8 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
 
     /// The Branch column: the branch, or "detached 4f2a91c".
     public var branchText: String? { branch ?? detachedNote }
+
+    public var reclaimableCellText: String { "" }
 
     public var isProtected: Bool { !protections.isEmpty }
     public var isMainCheckout: Bool { kind == .main }

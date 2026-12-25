@@ -66,6 +66,7 @@ public final class WorktreesModel: SectionHost {
     @ObservationIgnored package var didPublishList: (@MainActor () -> Void)?
     /// Rises with every change heard: an answer asked for at an earlier count may be out of date.
     package var changeCount: Int { trust.sequence }
+    package var listed: (worktrees: [Worktree], measuring: Bool)? { nil }
     /// A followed table also reads on events, so its size polls are few and further apart.
     private static let followedPolls = 6
     private var followedPollLimit: Int { min(feed.maxPolls, Self.followedPolls) }

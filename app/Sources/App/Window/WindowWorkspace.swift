@@ -165,6 +165,8 @@ public final class WindowWorkspace {
     @ObservationIgnored var fromLastTimeNotice: FromLastTimeNotice = .standard
     /// Walks the ignored folders of a Space screen. Tests replace it, so that no real folder is read.
     @ObservationIgnored var spaceScanner: IgnoredScanner = FileSystemIgnoredScanner()
+    @ObservationIgnored var stagesWorktreesStorage = false
+    private(set) var storage: SpaceStorageModel?
 
     /// A screen's model is about to read (it came on screen), so `VisibleRefresh` does not read it again.
     @ObservationIgnored var didStartRead: @MainActor (VisibleRefresh.Target) -> Void = { _ in }

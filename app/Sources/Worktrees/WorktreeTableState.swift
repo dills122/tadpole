@@ -50,6 +50,10 @@ public final class WorktreeTableState {
     /// The person wants the inspector open (the toggle, Command-Option-I). Whether the panel is
     /// drawn also depends on a selected row: see `inspectorVisible`.
     public var showsInspector = false
+    public var offersStorage = false
+    public var showsStorage = false
+    public var storageIsShown: Bool { false }
+    @ObservationIgnored package var didToggleStorage: (@MainActor () -> Void)?
     /// Bumped by the Find command; the search field takes focus whenever it changes.
     public private(set) var searchFocusRequest = 0
 
