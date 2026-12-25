@@ -84,7 +84,7 @@
 //! it only through its existing fields: `blockers` is `[]`, `local_data` is all zero and
 //! `commits_at_risk` is `0`. The app writes the sentence from those (follow-up for the app).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -99,7 +99,7 @@ use tadpole_core::git::{Git, StatusCode, StatusEntry, StatusOptions, UntrackedMo
 use tadpole_core::types::RepoId;
 
 use super::look_pace::{pacer, Entry, Lane, LANE_WAIT};
-use super::repos::{now_secs, rfc3339};
+use super::repos::{now_secs, rfc3339, worktree_value, RowSettings};
 use super::{
     id_with_prefix, lock, unknown_keys, Call, ErrorKind, Hub, Reply, RpcError, Server, Topic,
 };
@@ -263,13 +263,79 @@ struct Looks {
     repos: HashMap<String, LookQueue>,
 }
 
+/// Jobs waiting, one a path, in the order they are to be taken, and found by path without
+/// a walk: a repository can have thousands waiting, and requests add to them with the
+/// registry held (#998).
+struct Pending<J> {
+    order: VecDeque<PathBuf>,
+    jobs: HashMap<PathBuf, J>,
+}
+
+impl<J> Default for Pending<J> {
+    fn default() -> Self {
+        Self {
+            order: VecDeque::new(),
+            jobs: HashMap::new(),
+        }
+    }
+}
+
+impl<J> Pending<J> {
+    fn is_empty(&self) -> bool {
+        self.jobs.is_empty()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.jobs.len()
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        self.jobs.contains_key(path)
+    }
+
+    /// The job waiting for `path`, to be replaced where it is.
+    fn get_mut(&mut self, path: &Path) -> Option<&mut J> {
+        self.jobs.get_mut(path)
+    }
+
+    /// Whether any waiting path passes `f`.
+    fn any(&self, f: impl Fn(&Path) -> bool) -> bool {
+        self.order.iter().any(|p| f(p))
+    }
+
+    /// `path` must not be waiting already.
+    fn push_back(&mut self, path: PathBuf, job: J) {
+        self.order.push_back(path.clone());
+        self.jobs.insert(path, job);
+    }
+
+    /// `path` must not be waiting already.
+    fn push_front(&mut self, path: PathBuf, job: J) {
+        self.order.push_front(path.clone());
+        self.jobs.insert(path, job);
+    }
+
+    /// Takes the first job whose path passes `first`, else the oldest.
+    fn take(&mut self, first: impl Fn(&Path) -> bool) -> Option<J> {
+        let at = self.order.iter().position(|p| first(p)).unwrap_or(0);
+        let path = self.order.remove(at)?;
+        self.jobs.remove(&path)
+    }
+
+    fn clear(&mut self) {
+        self.order.clear();
+        self.jobs.clear();
+    }
+}
+
 /// One repository's background looks: the pending jobs, the paths queued or running (one
 /// look per worktree at a time), and whether its worker thread is alive. One worker per
 /// repository means at most one worktree of a repository is walked at a time, however many
 /// screens ask, and a slow repository never holds up the first looks of another.
 #[derive(Default)]
 struct LookQueue {
-    pending: Vec<LookJob>,
+    pending: Pending<LookJob>,
     queued: HashSet<PathBuf>,
     running: bool,
     /// What the worker holds now, out of `pending`, and what it was asked under.
@@ -284,26 +350,23 @@ struct LookQueue {
     queued_total: usize,
 }
 
+/// Whether a request is still waiting for `path`, by [`LookQueue::wanted`].
+fn awaited(wanted: &HashMap<PathBuf, Option<Instant>>, path: &Path, now: Instant) -> bool {
+    wanted
+        .get(path)
+        .is_some_and(|until| until.is_none_or(|t| now < t))
+}
+
 impl LookQueue {
-    fn awaited(&self, path: &Path, now: Instant) -> bool {
-        self.wanted
-            .get(path)
-            .is_some_and(|until| until.is_none_or(|t| now < t))
-    }
-
     fn any_pending_awaited(&self, now: Instant) -> bool {
-        self.pending.iter().any(|j| self.awaited(&j.w.path, now))
-    }
-
-    fn has_pending(&self, path: &Path) -> bool {
-        self.pending.iter().any(|j| j.w.path == path)
+        self.pending.any(|p| awaited(&self.wanted, p, now))
     }
 
     /// Queue a look, unless the same question is already queued or being answered. A
     /// newer question replaces one not started yet, and follows one already started,
     /// whose answer is then thrown away (issue #969).
     fn add(&mut self, job: LookJob) {
-        if let Some(held) = self.pending.iter_mut().find(|j| j.w.path == job.w.path) {
+        if let Some(held) = self.pending.get_mut(&job.w.path) {
             *held = job;
             return;
         }
@@ -315,7 +378,7 @@ impl LookQueue {
             {
                 self.queued_total += 1;
             }
-            self.pending.push(job);
+            self.pending.push_back(job.w.path.clone(), job);
         }
     }
 }
@@ -1158,7 +1221,7 @@ impl Looker {
                     // The longest wait anybody has asked for; `None` is without limit.
                     .and_modify(|held| *held = held.zip(until).map(|(a, b)| a.max(b)))
                     .or_insert(until);
-                if q.awaited(&w.path, now) {
+                if awaited(&q.wanted, &w.path, now) {
                     q.urgent.store(true, Ordering::Relaxed);
                 }
             }
@@ -1257,18 +1320,13 @@ impl LookWorker {
             let (job, urgent, background) = {
                 let mut looks = lock(&self.looks);
                 let q = looks.repos.entry(self.repo.clone()).or_default();
-                if q.pending.is_empty() {
+                let now = Instant::now();
+                let wanted = &q.wanted;
+                let Some(job) = q.pending.take(|p| awaited(wanted, p, now)) else {
                     q.running = false;
                     return;
-                }
-                let now = Instant::now();
-                let next = q
-                    .pending
-                    .iter()
-                    .position(|j| q.awaited(&j.w.path, now))
-                    .unwrap_or(0);
-                let job = q.pending.remove(next);
-                let background = !q.awaited(&job.w.path, now);
+                };
+                let background = !awaited(&q.wanted, &job.w.path, now);
                 q.taking = Some((job.w.path.clone(), Basis::of(&job.w, &job.settings)));
                 q.urgent
                     .store(q.any_pending_awaited(now), Ordering::Relaxed);
@@ -1284,11 +1342,11 @@ impl LookWorker {
                         let q = looks.repos.entry(self.repo.clone()).or_default();
                         q.taking = None;
                         // A newer question may have followed while this one waited.
-                        if q.has_pending(&job.w.path) {
+                        if q.pending.contains(&job.w.path) {
                             drop(looks);
                             self.settle(&job.w.path);
                         } else {
-                            q.pending.insert(0, job);
+                            q.pending.push_front(job.w.path.clone(), job);
                         }
                         continue;
                     }
@@ -1374,7 +1432,7 @@ impl LookWorker {
         lock(&self.looks)
             .repos
             .get(&self.repo)
-            .is_some_and(|q| q.has_pending(path))
+            .is_some_and(|q| q.pending.contains(path))
     }
 
     /// The worker is done with the look it took. A path with a newer question queued stays
@@ -1382,7 +1440,7 @@ impl LookWorker {
     fn settle(&self, path: &Path) {
         if let Some(q) = lock(&self.looks).repos.get_mut(&self.repo) {
             q.taking = None;
-            if !q.has_pending(path) {
+            if !q.pending.contains(path) {
                 q.queued.remove(path);
                 q.wanted.remove(path);
             }
@@ -2556,7 +2614,7 @@ impl Server {
             rows: Vec<(usize, Value)>,
         }
         let now = now_secs();
-        let mut entries = Vec::new();
+        let mut read = Vec::new();
         let order;
         {
             let reg = self.registry();
@@ -2569,30 +2627,39 @@ impl Server {
                 })?],
             };
             for repo in repos {
-                if repo.management != Management::Enabled || reach(&repo) == Reach::VolumeOffline {
+                if repo.management != Management::Enabled {
                     continue;
                 }
                 let settings = Self::removal_settings(&reg, &repo)?;
                 let all = reg.worktrees(&repo.id)?;
-                let mut rows = Vec::new();
-                for (index, w) in all.iter().enumerate() {
-                    if w.admin_id.is_empty() {
-                        continue; // the main checkout is never a candidate
-                    }
-                    let value = super::repos::worktree_value(&reg, &repo, w, now)?;
-                    rows.push((index, value));
-                }
-                if rows.is_empty() {
+                // The main checkout is never a candidate.
+                if all.iter().all(|w| w.admin_id.is_empty()) {
                     continue;
                 }
-                entries.push(Entry {
+                let shown = RowSettings::read(&reg, &repo, settings.policy)?;
+                read.push((repo, settings, shown, all));
+            }
+        }
+        // Whether the volume is there is asked, and the rows are built, with the registry
+        // free: both read the file system.
+        let entries: Vec<Entry> = read
+            .into_iter()
+            .filter(|(repo, ..)| reach(repo) != Reach::VolumeOffline)
+            .map(|(repo, settings, shown, all)| {
+                let rows = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| !w.admin_id.is_empty())
+                    .map(|(index, w)| (index, worktree_value(&repo, w, &shown, now)))
+                    .collect();
+                Entry {
                     repo,
                     settings,
                     all,
                     rows,
-                });
-            }
-        }
+                }
+            })
+            .collect();
 
         // The same look `worktrees.list` shows (module docs of `look`): the last one, at
         // once, however old, refreshed in the background. One budget for the whole call, so
@@ -2944,6 +3011,41 @@ mod own_looks_tests {
         );
         drop(look);
         assert!(own.hold(&[p], Duration::ZERO).drained);
+    }
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+
+    /// The pending looks keep one job a path in the order they are to be taken: a newer
+    /// question takes the older one's place, a wanted one is taken out of turn, and one put
+    /// back goes to the front.
+    #[test]
+    fn pending_looks_keep_their_order_when_replaced_taken_or_put_back() {
+        let at = |n: &str| PathBuf::from(format!("/w/{n}"));
+        let mut pending = Pending::default();
+        assert!(pending.is_empty());
+        for (n, job) in [("a", 1), ("b", 2), ("c", 3), ("d", 4)] {
+            pending.push_back(at(n), job);
+        }
+        *pending.get_mut(&at("b")).unwrap() = 20;
+        assert_eq!(pending.len(), 4);
+        assert!(pending.contains(&at("b")) && !pending.contains(&at("e")));
+        assert!(pending.get_mut(&at("e")).is_none());
+        assert!(pending.any(|p| p == at("d")) && !pending.any(|p| p == at("e")));
+
+        assert_eq!(pending.take(|p| p == at("c")), Some(3), "the wanted one");
+        assert!(!pending.contains(&at("c")));
+        pending.push_front(at("e"), 5);
+        // Nothing wanted: the order they are in.
+        let rest: Vec<_> = std::iter::from_fn(|| pending.take(|_| false)).collect();
+        assert_eq!(rest, [5, 1, 20, 4]);
+        assert!(pending.is_empty());
+
+        pending.push_back(at("a"), 1);
+        pending.clear();
+        assert!(!pending.contains(&at("a")) && pending.take(|_| true).is_none());
     }
 }
 
