@@ -436,7 +436,7 @@ public final class AppModel {
         let task = Task<Void, Never> { [weak self] in
             guard let self else { return }
             defer { self.manualRefresh = nil; self.isRefreshing = false }
-            await self.dialogClosed()
+            await self.refreshLists(preservingWorktrees: true)
         }
         manualRefresh = task
         return task
@@ -580,8 +580,12 @@ public final class AppModel {
 
     /// After a dialog closes the lists are read again, whether or not anything changed.
     public func dialogClosed() async {
-        // A removal, pause or unenroll may have changed what a kept list says.
-        workspace.dropSnapshots()
+        await refreshLists(preservingWorktrees: false)
+    }
+
+    private func refreshLists(preservingWorktrees: Bool) async {
+        // A dialog may have changed a repository. A manual retry keeps the displayed table.
+        workspace.dropSnapshots(preservingWorktrees: preservingWorktrees)
         async let lists: Void = repos.refresh()
         async let screens: Void = workspace.refresh()
         async let status: Void = refreshStatus()

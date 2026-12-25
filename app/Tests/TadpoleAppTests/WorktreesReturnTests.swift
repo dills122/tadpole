@@ -84,13 +84,13 @@ final class WorktreesReturnTests: XCTestCase {
         let app = await open(source)
         let window = app.workspace
         defer { window.stop() }
-        weak var previous = window.worktrees
         await Wait.until("first read") { source.calls.count == 1 }
         source.answer(1, .success(list.worktrees))
         await Wait.until("first table") { window.worktrees?.lastUpdated != nil }
-        previous?.table.select("wt_main01")
+        window.worktrees?.table.select("wt_main01")
+        let previousReleased = { [weak model = window.worktrees] in model == nil }
         XCTAssertTrue(window.navigateToChooser(for: .worktrees))
-        await Wait.until("discarded model freed") { previous == nil }
+        await Wait.until("discarded model freed", previousReleased)
 
         XCTAssertTrue(window.navigateToRepository(repo))
         let model = try XCTUnwrap(window.worktrees)
@@ -138,14 +138,14 @@ final class WorktreesReturnTests: XCTestCase {
         source.answer(1, .success(list.worktrees))
         await Wait.until("first table") { window.worktrees?.lastUpdated != nil }
         XCTAssertTrue(window.navigateToRepository("repo_d4e5f6"))
-        weak var other = window.worktrees
-        XCTAssertTrue(other?.table.rows.isEmpty == true)
+        XCTAssertTrue(window.worktrees?.table.rows.isEmpty == true)
         await Wait.until("other read") { source.calls.count == 2 }
+        let otherReleased = { [weak model = window.worktrees] in model == nil }
         XCTAssertTrue(window.navigateToRepository(repo))
         let model = try XCTUnwrap(window.worktrees)
         XCTAssertEqual(model.table.rows.map(\.id), list.worktrees.map(\.id))
         source.answer(2, .success([]))
-        await Wait.until("late reply discarded") { other == nil }
+        await Wait.until("late reply discarded", otherReleased)
         await Wait.until("return read") { source.calls.count == 3 }
         source.answer(3, .failure(ClientError.timeout))
         await Wait.until("return failed") { model.loadError != nil }
@@ -176,16 +176,52 @@ final class WorktreesReturnTests: XCTestCase {
         let app = await open(source)
         let window = app.workspace
         defer { window.stop() }
-        weak var older = window.worktrees
         await Wait.until("old read") { source.calls.count == 1 }
+        let olderReleased = { [weak model = window.worktrees] in model == nil }
         XCTAssertTrue(window.navigateToRepository(repo))
         await Wait.until("new read") { source.calls.count == 2 }
         source.answer(2, .success(list.worktrees))
         await Wait.until("new list") { window.worktrees?.lastUpdated != nil }
         source.answer(1, .success([]))
-        await Wait.until("disposed read ended") { older == nil }
+        await Wait.until("disposed read ended", olderReleased)
         XCTAssertTrue(window.navigateToRepository(repo))
         XCTAssertEqual(window.worktrees?.table.rows.map(\.id), list.worktrees.map(\.id))
+    }
+
+    func testManualRefreshKeepsTheSelectedSeedThroughAFailedRetry() async throws {
+        let list: WorktreesListResult = try golden("worktrees.list")
+        let source = WorktreesReturnSource()
+        let app = await open(source)
+        let window = app.workspace
+        defer { window.stop() }
+        await Wait.until("first read") { source.calls.count == 1 }
+        source.answer(1, .success(list.worktrees))
+        await Wait.until("live") { window.worktrees?.lastUpdated != nil }
+        XCTAssertTrue(window.navigateToRepository(repo))
+        let model = try XCTUnwrap(window.worktrees)
+        model.table.select("wt_feat01")
+        await Wait.until("return read") { source.calls.count == 2 }
+        source.answer(2, .failure(ClientError.timeout))
+        await Wait.until("return failed") { model.loadError != nil }
+
+        let retry = Task { await app.refreshAll() }
+        await Wait.until("manual refresh") { source.calls.count == 3 }
+        XCTAssertEqual(model.table.selection, "wt_feat01")
+        XCTAssertTrue(model.table.inspectorVisible)
+        source.answer(3, .failure(ClientError.timeout))
+        await retry.value
+        XCTAssertNotNil(model.loadError)
+        XCTAssertEqual(model.table.rows.map(\.id), list.worktrees.map(\.id))
+        XCTAssertEqual(model.table.selectedRow?.id, "wt_feat01")
+        XCTAssertTrue(model.table.inspectorVisible)
+        await assertRemovalBlocked(app)
+
+        let dialog = Task { await app.dialogClosed() }
+        await Wait.until("read after possible mutation") { source.calls.count == 4 }
+        XCTAssertTrue(model.table.rows.isEmpty)
+        source.answer(4, .failure(ClientError.timeout))
+        await dialog.value
+        await assertRemovalBlocked(app)
     }
 
     func testALiveListKeepsTheExistingPreviewPolicyAfterARefreshFailure() async throws {

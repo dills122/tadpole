@@ -253,6 +253,11 @@ public final class WindowWorkspace {
                 let model = CleanupModel(
                     repoId: repoId, performer: cleanupPerformer,
                     fromLastTimeNotice: fromLastTimeNotice)
+                model.didRemoveWorktrees = { [weak self, weak model] in
+                    guard let self, let model, self.cleanup === model else { return }
+                    if self.lastWorktrees?.seed.repoId == repoId { self.lastWorktrees = nil }
+                    if self.worktrees?.repoId == repoId { self.worktrees?.discardSeed() }
+                }
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
                 // With the window hidden nothing is read now: `updateObservation` reads it when the window is shown.
@@ -426,6 +431,10 @@ public final class WindowWorkspace {
             observing[key] = wanted
             unread.remove(key)
             guard let wanted else { continue }
+            // A paused table may return before the main queue delivers its expiry timer.
+            if key == .worktrees, let lastWorktrees, lastWorktrees.expires <= worktreesNow() {
+                discardWorktreesSeed()
+            }
             let shown = key.isShown(on: section)
             // A window restored with a Cleanup sheet still up owes the list; it does not read behind the sheet.
             let covered = shown && key == .cleanup && cleanup?.oweReadIfCovered() == true
@@ -539,8 +548,8 @@ public final class WindowWorkspace {
     }
 
     /// Forgets the kept lists: something may have changed (a removal, a pause, an unenroll), or the window is going.
-    func dropSnapshots() {
-        discardWorktreesSeed()
+    func dropSnapshots(preservingWorktrees: Bool = false) {
+        if !preservingWorktrees { discardWorktreesSeed() }
         spaceSnapshots = [:]
         cleanupSnapshots = [:]
     }

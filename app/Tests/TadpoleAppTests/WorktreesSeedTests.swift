@@ -1,4 +1,5 @@
 import XCTest
+import TadpoleCleanup
 import TadpoleClient
 import TadpoleTestSupport
 @testable import TadpoleWorktrees
@@ -104,6 +105,59 @@ final class WorktreesSeedTests: XCTestCase {
             XCTAssertTrue(window.navigateToRepository(repo))
             XCTAssertFalse(try XCTUnwrap(window.worktrees).hasLoaded)
         }
+    }
+
+    func testResumingAPausedSeedChecksExpiryBeforeTheTimerFires() async throws {
+        for inSpace in [true, false] {
+            let window = try await loadedWindow()
+            defer { window.stop() }
+            if !inSpace { window.setVisible(false) }
+            XCTAssertTrue(window.navigateToRepository(repo, section: inSpace ? .space : .worktrees))
+            let model = try XCTUnwrap(window.worktrees)
+            XCTAssertTrue(model.hasLoaded)
+            window.worktreesNow = { .now.advanced(by: .seconds(3600)) }
+            if inSpace {
+                XCTAssertTrue(window.navigate(to: .worktrees))
+            } else {
+                window.setVisible(true)
+            }
+            XCTAssertFalse(model.hasLoaded)
+            XCTAssertTrue(model.table.rows.isEmpty)
+            XCTAssertFalse(model.canRequestRemoval)
+        }
+    }
+
+    func testConfirmedCleanupRemovalDropsBothPausedAndReusableRows() async throws {
+        let list: WorktreesListResult = try golden("worktrees.list")
+        let performer = ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")])
+        let source = WorktreesReturnSource()
+        let window = WindowWorkspace(
+            client: absentClient("tp-995"), cleanupPerformer: performer, worktreesSource: source)
+        defer { window.stop() }
+        window.repositoriesListed([repo], roots: [(repo, root)])
+        XCTAssertTrue(window.navigateToRepository(repo))
+        await Wait.until("first read") { source.calls.count == 1 }
+        source.answer(1, .success(list.worktrees))
+        await Wait.until("live") { window.worktrees?.lastUpdated != nil }
+        await window.openRepository(repo, section: .cleanup)
+        let paused = try XCTUnwrap(window.worktrees)
+        let cleanup = try XCTUnwrap(window.cleanup)
+        cleanup.toggle("wt_feat01")
+        await cleanup.review()
+        XCTAssertTrue(paused.table.rows.contains { $0.id == "wt_feat01" })
+        await cleanup.confirm()
+        XCTAssertFalse(try XCTUnwrap(cleanup.resultLists).removed.isEmpty)
+        XCTAssertTrue(paused.table.rows.isEmpty)
+        performer.failNext = true
+        await cleanup.dismissOutcome()
+        XCTAssertTrue(window.navigate(to: .overview))
+        XCTAssertTrue(window.navigateToRepository(repo))
+        let reopened = try XCTUnwrap(window.worktrees)
+        XCTAssertFalse(reopened.hasLoaded)
+        await Wait.until("return read") { source.calls.count == 2 }
+        source.answer(2, .failure(ClientError.timeout))
+        await Wait.until("return failed") { reopened.loadError != nil }
+        XCTAssertTrue(reopened.table.rows.isEmpty)
     }
 
     func testReconnectCanCacheOnlyAfterTheNewRootAndListAgreeInEitherOrder() async throws {
