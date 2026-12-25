@@ -1778,10 +1778,10 @@ impl Server {
     /// Queues at once every row of a request whose look is missing or stale, linked
     /// worktrees first, so the request's one budget is waited once and not row by row.
     /// Then `look` waits for each.
-    pub(super) fn queue_stale(
+    pub(super) fn queue_stale<'a>(
         &self,
         repo: &RepoRecord,
-        rows: &[WorktreeRecord],
+        rows: impl IntoIterator<Item = &'a WorktreeRecord>,
         settings: &Settings,
         how: Look,
     ) {
@@ -1794,7 +1794,7 @@ impl Server {
         let mut due: Vec<WorktreeRecord> = {
             let glances = lock(&self.removal.glances);
             let failed = lock(&self.removal.failed);
-            rows.iter()
+            rows.into_iter()
                 .filter(|w| !failed.contains_key(&w.path))
                 .filter(|w| {
                     glances
@@ -2552,12 +2552,15 @@ impl Server {
             settings: Settings,
             /// Every worktree of the repository, the main checkout included.
             all: Vec<WorktreeRecord>,
-            rows: Vec<(WorktreeRecord, Value)>,
+            // Index into `all`, in the registry's original order.
+            rows: Vec<(usize, Value)>,
         }
         let now = now_secs();
         let mut entries = Vec::new();
+        let order;
         {
             let reg = self.registry();
+            order = crate::space_report::read_order();
             let repos = match &only {
                 None => reg.repos()?,
                 Some(id) => vec![reg.repo(&RepoId::new(id.clone()))?.ok_or_else(|| {
@@ -2572,12 +2575,15 @@ impl Server {
                 let settings = Self::removal_settings(&reg, &repo)?;
                 let all = reg.worktrees(&repo.id)?;
                 let mut rows = Vec::new();
-                for w in &all {
+                for (index, w) in all.iter().enumerate() {
                     if w.admin_id.is_empty() {
                         continue; // the main checkout is never a candidate
                     }
                     let value = super::repos::worktree_value(&reg, &repo, w, now)?;
-                    rows.push((w.clone(), value));
+                    rows.push((index, value));
+                }
+                if rows.is_empty() {
+                    continue;
                 }
                 entries.push(Entry {
                     repo,
@@ -2596,8 +2602,8 @@ impl Server {
         // shown here: `cleanup.remove` re-reads everything.
         let how = self.first_look_deadline();
         for e in &entries {
-            let rows: Vec<WorktreeRecord> = e.rows.iter().map(|(w, _)| w.clone()).collect();
-            self.queue_stale(&e.repo, &rows, &e.settings, how);
+            let rows = e.rows.iter().map(|(index, _)| &e.all[*index]);
+            self.queue_stale(&e.repo, rows, &e.settings, how);
         }
         let mut candidates = Vec::new();
         let mut combined = 0u64;
@@ -2607,10 +2613,10 @@ impl Server {
             let looked: Vec<Option<Glance>> = e
                 .rows
                 .iter()
-                .map(|(w, _)| self.look(&e.repo, w, &e.settings, now, how))
+                .map(|(index, _)| self.look(&e.repo, &e.all[*index], &e.settings, now, how))
                 .collect();
-            for ((w, mut value), glance) in e.rows.into_iter().zip(looked) {
-                self.fill_space(&mut value, &e.repo, &e.all, &w);
+            let space = self.space_snapshot(&e.repo, &e.all, order);
+            for ((index, mut value), glance) in e.rows.into_iter().zip(looked) {
                 let (group, selectable) = match glance {
                     Some(g) => {
                         apply_classification(
@@ -2633,6 +2639,7 @@ impl Server {
                 if !wanted.contains(&group) {
                     continue;
                 }
+                value["space"] = space.value(&e.all[index]);
                 if selectable {
                     // The row's own cached space figure; a worktree not measured yet
                     // counts as zero, the documented "not measured" value.
