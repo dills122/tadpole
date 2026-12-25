@@ -3656,7 +3656,10 @@ fn background_looks_of_two_repositories_take_turns() {
     };
 
     queue("long");
-    let mut order = vec![walked.recv().unwrap()];
+    let first = walked
+        .recv_timeout(super::waits::HANG_GUARD)
+        .expect("no look started");
+    let mut order = vec![first];
     queue("short");
     let lane = server.look_lane();
     super::waits::until("the other repository waits", || lane.waiting() > 0);
