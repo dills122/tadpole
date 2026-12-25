@@ -108,6 +108,21 @@ public struct HelpInfoSectionView: View {
     }
 
     private func buttons(_ links: [AboutLink]) -> some View {
+        HelpLinkButtons(links: links, open: open)
+    }
+}
+
+/// The same named actions in Settings and in the Help menu, even without an open repository.
+public struct HelpLinkButtons: View {
+    let links: [AboutLink]
+    let open: (String) -> Void
+
+    public init(links: [AboutLink], open: @escaping (String) -> Void) {
+        self.links = links
+        self.open = open
+    }
+
+    public var body: some View {
         ForEach(links) { link in
             Button(link.title) { open(link.id) }
                 .help(link.url.absoluteString)

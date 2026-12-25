@@ -4,6 +4,7 @@ import XCTest
 import TadpoleClient
 @testable import TadpoleRepos
 import TadpoleTestSupport
+import TadpoleUI
 
 /// UI-3 (docs/design/app-ui.md 4.6.2): the Overview as cards. A card is at least 64 pt tall, its
 /// chevron sits on its trailing edge and its actions menu just left of it, cards do not overlap, and
@@ -52,7 +53,7 @@ final class OverviewLayoutTests: XCTestCase {
     }
 
     func cards(_ p: ReposPresentation) -> Laid {
-        lay(ReposListView(presentation: p, onSelect: { _ in }, onRowAction: { _, _ in }))
+        lay(ReposListView(presentation: p, onSelect: { _ in }, onRowAction: { _, _ in }, showsPausedDetails: true))
     }
 
     func testEveryCardIsAtLeastSixtyFourTallAndTheyDoNotOverlap() throws {
@@ -136,5 +137,57 @@ final class OverviewLayoutTests: XCTestCase {
         let row = try XCTUnwrap(p.groups.flatMap(\.rows).first)
         XCTAssertEqual(row.management, .paused)
         XCTAssertTrue(row.spokenValue.contains("Paused"))
+        let note = try XCTUnwrap(row.pausedNote)
+        XCTAssertTrue(note.contains("plain Git"))
+        XCTAssertTrue(note.contains("Existing ones keep working"))
+        XCTAssertEqual(row.resumeLabel, "Resume \(row.name)")
+
+        let laid = cards(p)
+        let card = try XCTUnwrap(laid.frames["card:\(row.id)"])
+        let resume = try XCTUnwrap(laid.frames["resume:\(row.id)"])
+        XCTAssertFalse(resume.isEmpty)
+        XCTAssertTrue(card.contains(resume))
+
+        // Control-Return on the list's cursor opens the same actions as the ellipsis.
+        XCTAssertEqual(UIListCursor.command(for: .return, modifiers: .control), .showMenu)
+        var requests: [String] = []
+        let items = RepoRowView.menuItems(row) { kind, id in
+            XCTAssertEqual(kind, .resume)
+            requests.append(id)
+        }
+        XCTAssertTrue(requests.isEmpty)
+        let item = try XCTUnwrap(items.compactMap { $0 }.first)
+        XCTAssertEqual(item.title, "Resume…")
+        item.action()
+        XCTAssertEqual(requests, [row.id])
+    }
+
+    func testResumeIsOnlyOfferedForPausedRowsWithAnAction() throws {
+        let p = try presentation()
+        let rows = p.groups.flatMap(\.rows)
+        let enabled = try XCTUnwrap(rows.first { $0.management == .enabled })
+        let paused = try XCTUnwrap(rows.first { $0.management == .paused })
+        XCTAssertNil(enabled.pausedNote)
+        XCTAssertNil(cards(p).frames["resume:\(enabled.id)"])
+        let chooser = lay(ReposListView(
+            presentation: p, onSelect: { _ in }, onRowAction: { _, _ in }, showsPausedDetails: false))
+        XCTAssertNil(chooser.frames["resume:\(paused.id)"])
+        XCTAssertNotNil(chooser.frames["menu:\(paused.id)"])
+    }
+
+    func testPausedCardsAreNotInferredFromAnUnansweredList() throws {
+        let p = try presentation()
+        let paused = try XCTUnwrap(p.groups.flatMap(\.rows).first { $0.management == .paused })
+        func resumeFrame(_ presentation: ReposPresentation, loaded: Bool, error: String? = nil) -> CGRect? {
+            let view = ReposListView(
+                presentation: presentation, hasLoaded: loaded, loadError: error,
+                onSelect: { _ in }, onRowAction: { _, _ in }, showsPausedDetails: true)
+            return lay(view).frames["resume:\(paused.id)"]
+        }
+        XCTAssertNil(resumeFrame(p, loaded: false))
+        XCTAssertNil(resumeFrame(p, loaded: false, error: "No answer"))
+        XCTAssertNil(resumeFrame(.empty, loaded: true))
+        XCTAssertNil(resumeFrame(p, loaded: true, error: "Refresh failed"))
+        XCTAssertNotNil(resumeFrame(p, loaded: true))
     }
 }

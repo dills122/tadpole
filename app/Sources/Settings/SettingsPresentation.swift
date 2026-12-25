@@ -61,6 +61,31 @@ public struct AttentionLine: Equatable, Sendable, Identifiable {
     }
 }
 
+/// Launchers can show the local check before Settings has opened, even without a service answer.
+package struct LauncherShimInfo: Sendable {
+    package let summary: String?
+    package let marker: String?
+    package let detail: String
+    package let copyPath: AttentionAction?
+
+    package static func read(using probe: ShimProbe) async -> Self {
+        await BlockingWork.run { Self(probe.check()) }
+    }
+
+    private init(_ state: ShimState) {
+        let line = SettingsPresentation.shimSummary(state)
+        let warns = SettingsPresentation.shimNeedsLook(state)
+        summary = warns ? nil : line
+        marker = warns ? line : nil
+        detail = SettingsPresentation.shimText(state)
+        if case .notFirst(let dir, _) = state {
+            copyPath = SettingsPresentation.shimPathAction(dir)
+        } else {
+            copyPath = nil
+        }
+    }
+}
+
 /// Everything the settings screen shows, as plain values. A pure function of what the
 /// service reported and of the shim check; nothing here decides policy.
 public struct SettingsPresentation: Equatable, Sendable {
@@ -256,6 +281,12 @@ public struct SettingsPresentation: Equatable, Sendable {
     static let shimCaveat =
         "This app checks its own PATH. A terminal or an agent program can have a different one."
 
+    static func shimPathAction(_ dir: String) -> AttentionAction {
+        // Keep the detected directory literal, including any embedded single quotes.
+        let literal = dir.replacingOccurrences(of: "'", with: "'\\''")
+        return .copy(title: "Copy the PATH line", text: "export PATH='\(literal)':\"$PATH\"")
+    }
+
     static func missedDetail(count: Int) -> String {
         let tail = "If new worktrees keep showing up here, check that the Tadpole shim is first on PATH for the program that makes them."
         return count == 1
@@ -329,7 +360,7 @@ public struct SettingsPresentation: Equatable, Sendable {
                 id: "shim", source: .shim, title: "The Tadpole shim is not first on PATH",
                 detail: "\(first ?? "Another git") runs before the shim in \(dir), so new worktrees will not use Tadpole.",
                 note: shimCaveat,
-                actions: [.copy(title: "Copy the PATH line", text: "export PATH=\"\(dir):$PATH\"")]))
+                actions: [shimPathAction(dir)]))
         case .notFound:
             out.append(AttentionLine(
                 id: "shim", source: .shim, title: "No Tadpole shim is installed",

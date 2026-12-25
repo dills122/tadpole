@@ -424,6 +424,7 @@ public final class AppModel {
 
     /// The toolbar's Refresh and the menu's Cmd-R: read every open list again.
     public private(set) var isRefreshing = false
+    private(set) var manualRefreshRevision = 0 // A fast refresh can start and finish between SwiftUI updates.
     @ObservationIgnored private var manualRefresh: Task<Void, Never>?
 
     public func refreshAll() async { await beginManualRefresh().value }
@@ -432,6 +433,7 @@ public final class AppModel {
     func beginManualRefresh() -> Task<Void, Never> {
         personAsked()
         if let manualRefresh { return manualRefresh }
+        manualRefreshRevision += 1
         isRefreshing = true
         let task = Task<Void, Never> { [weak self] in
             guard let self else { return }

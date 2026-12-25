@@ -53,6 +53,12 @@ public final class AboutModel {
         opener.open(link.url)
     }
 
+    /// Opens the system pane only. Changing the login item still requires a separate action.
+    public func openLoginItemsSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") else { return }
+        opener.open(url)
+    }
+
     /// "Finish Updating…": the app's own guide for finishing the update.
     public func finishUpdating() { onFinishUpdating() }
 

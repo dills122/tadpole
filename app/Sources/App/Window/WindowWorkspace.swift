@@ -118,7 +118,7 @@ public final class WindowWorkspace {
     @ObservationIgnored private let cleanupPerformer: CleanupPerformer
     @ObservationIgnored private let spaceSource: WorktreesSource
     @ObservationIgnored private let worktreesSource: WorktreesSource
-    @ObservationIgnored private(set) var isVisible = true
+    private(set) var isVisible = true
     @ObservationIgnored private var hasLiveConnection = true
     /// The models that are listening to the service now. A model that is not here is paused.
     @ObservationIgnored private var observing: [SectionHostKey: any SectionHost] = [:]
@@ -128,7 +128,7 @@ public final class WindowWorkspace {
     /// The one owner of the service's status, shared with the app (ADR-5.1).
     @ObservationIgnored private let status: StatusStore
     @ObservationIgnored private let loginItem: LoginItemControl
-    @ObservationIgnored private let shimProbe: ShimProbe
+    @ObservationIgnored let shimProbe: ShimProbe
     /// Spaces out the events each screen hears while it listens (issue #929).
     @ObservationIgnored private let refreshPolicy: RefreshPolicy
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.

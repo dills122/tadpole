@@ -14,6 +14,7 @@ public struct ReposView: View {
     let onRowRequest: (RepoActionKind, String) -> Void
     /// False where the window's toolbar already has the Enroll button (the Overview).
     let showsEnrollRow: Bool
+    let showsPausedDetails: Bool
 
     /// `onSelect` receives a repository id when its row is clicked. Nil leaves rows inert.
     ///
@@ -22,13 +23,14 @@ public struct ReposView: View {
     public init(
         model: ReposModel, onSelect: ((String) -> Void)? = nil,
         onEnroll: @escaping () -> Void, onRowRequest: @escaping (RepoActionKind, String) -> Void,
-        showsEnrollRow: Bool = true
+        showsEnrollRow: Bool = true, showsPausedDetails: Bool = false
     ) {
         self.model = model
         self.onSelect = onSelect
         self.onEnroll = onEnroll
         self.onRowRequest = onRowRequest
         self.showsEnrollRow = showsEnrollRow
+        self.showsPausedDetails = showsPausedDetails
     }
 
     public var body: some View {
@@ -38,7 +40,7 @@ public struct ReposView: View {
                 presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
                 loadErrorDetails: model.loadErrorDetails, onSelect: onSelect, onEnroll: onEnroll,
                 onRowAction: onRowRequest,
-                onRetry: { Task { await model.refresh() } })
+                onRetry: { Task { await model.refresh() } }, showsPausedDetails: showsPausedDetails)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .updatedAt(model.lastUpdated)
@@ -63,11 +65,13 @@ public struct ReposListView: View {
     let onEnroll: (() -> Void)?
     let onRowAction: ((RepoActionKind, String) -> Void)?
     let onRetry: (() -> Void)?
+    let showsPausedDetails: Bool
 
     public init(
         presentation: ReposPresentation, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil,
         onSelect: ((String) -> Void)? = nil, onEnroll: (() -> Void)? = nil,
-        onRowAction: ((RepoActionKind, String) -> Void)? = nil, onRetry: (() -> Void)? = nil
+        onRowAction: ((RepoActionKind, String) -> Void)? = nil, onRetry: (() -> Void)? = nil,
+        showsPausedDetails: Bool = false
     ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
@@ -77,6 +81,7 @@ public struct ReposListView: View {
         self.onEnroll = onEnroll
         self.onRowAction = onRowAction
         self.onRetry = onRetry
+        self.showsPausedDetails = showsPausedDetails && loadError == nil
     }
 
     /// What the body shows: the one rule is `ListContent` in the shared kernel (issue #723; Space #669, Worktrees #526 F8).
@@ -123,7 +128,7 @@ public struct ReposListView: View {
                     sections: presentation.groups.map { UIListSection(id: $0.id, rows: $0.rows) },
                     onActivate: onSelect, onMenu: onRowAction.map { perform in { id, anchor in showMenu(id, anchor, perform) } },
                     // What a card's builder captures, so a card is redrawn when it becomes (or stops being) actionable (Y).
-                    rowInputs: [onSelect != nil, onRowAction != nil], expands: false,
+                    rowInputs: [onSelect != nil, onRowAction != nil, showsPausedDetails], expands: false,
                     rowHeight: .selfSizing(minimum: RepoRowView.minHeight),
                     rowSpacing: UISpacing.betweenRows, sectionSpacing: UISpacing.betweenSections - UISpacing.betweenRows
                 ) { section in
@@ -131,7 +136,8 @@ public struct ReposListView: View {
                 } row: { row, context in
                     RepoRowView(
                         row: row, isHovered: context.isHovered,
-                        onSelect: onSelect.map { open in { open(row.id) } }, onRowAction: onRowAction)
+                        onSelect: onSelect.map { open in { open(row.id) } }, onRowAction: onRowAction,
+                        showsPausedDetails: showsPausedDetails)
                 }
             }
         }
@@ -177,6 +183,12 @@ private extension View {
 }
 
 extension ReposPresentation.RepoRow {
+    var pausedNote: String? {
+        management == .paused ? "New worktrees in this repository use plain Git. Existing ones keep working." : nil
+    }
+
+    var resumeLabel: String { "Resume \(name)" }
+
     /// What VoiceOver reads after the name: the status chips, the path, the worktree count and the
     /// coverage and cleanup counts, in the order they are drawn.
     var spokenValue: String {
@@ -217,18 +229,32 @@ struct RepoRowView: View {
     /// Opens the repository; nil leaves the card inert.
     let onSelect: (() -> Void)?
     let onRowAction: ((RepoActionKind, String) -> Void)?
+    var showsPausedDetails = false
 
     /// Room kept inside a selectable card, left of the chevron, for the actions menu.
     private static let menuColumn: CGFloat = UIShape.iconColumn + UISpacing.betweenRows
 
     var body: some View {
-        cardBody
-            .background(
-                RoundedRectangle(cornerRadius: UIShape.cardRadius).fill(Color.primary.opacity(0.05))
-            )
-            .overlay(RoundedRectangle(cornerRadius: UIShape.cardRadius).strokeBorder(Color.primary.opacity(0.08)))
-            .clipShape(RoundedRectangle(cornerRadius: UIShape.cardRadius))
-            .reportFrame("card:\(row.id)")
+        VStack(alignment: .leading, spacing: 0) {
+            cardBody
+            // A sibling of the open-repository button so its accessibility action stays separate.
+            if showsPausedDetails, let note = row.pausedNote, let onRowAction {
+                HStack(spacing: UISpacing.betweenRows) {
+                    Text(note).uiExplanation()
+                    Spacer(minLength: 0)
+                    let resume = Self.managementItem(row, onRowAction)
+                    UIListRowButton(resume.title, style: .bordered, accessibilityLabel: row.resumeLabel, action: resume.action)
+                        .reportFrame("resume:\(row.id)")
+                }
+                .padding([.horizontal, .bottom], UISpacing.scale[2])
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: UIShape.cardRadius).fill(Color.primary.opacity(0.05))
+        )
+        .overlay(RoundedRectangle(cornerRadius: UIShape.cardRadius).strokeBorder(Color.primary.opacity(0.08)))
+        .clipShape(RoundedRectangle(cornerRadius: UIShape.cardRadius))
+        .reportFrame("card:\(row.id)")
     }
 
     @ViewBuilder private var cardBody: some View {
@@ -276,12 +302,20 @@ struct RepoRowView: View {
     /// 64 pt (docs/design/app-ui.md 4.6.2).
     static let minHeight: CGFloat = 64
 
+    /// The visible Resume button and the keyboard menu open the same review sheet.
+    private static func managementItem(
+        _ row: ReposPresentation.RepoRow, _ perform: @escaping (RepoActionKind, String) -> Void
+    ) -> UIRowMenuItem {
+        let id = row.id
+        return row.management == .enabled
+            ? UIRowMenuItem("Pause…") { perform(.pause, id) } : UIRowMenuItem("Resume…") { perform(.resume, id) }
+    }
+
     /// The "…" menu: Pause or Resume, then Remove from Tadpole, each opening its review sheet.
     static func menuItems(_ row: ReposPresentation.RepoRow, _ perform: @escaping (RepoActionKind, String) -> Void) -> [UIRowMenuItem?] {
         let id = row.id
         return [
-            row.management == .enabled
-                ? UIRowMenuItem("Pause…") { perform(.pause, id) } : UIRowMenuItem("Resume…") { perform(.resume, id) },
+            managementItem(row, perform),
             nil,
             UIRowMenuItem("Remove from Tadpole…") { perform(.remove, id) },
         ]

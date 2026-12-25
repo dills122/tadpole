@@ -107,7 +107,15 @@ final class PresentationTests: XCTestCase {
             line.detail, "/usr/bin/git runs before the shim in /opt/tadpole/bin, so new worktrees will not use Tadpole.")
         XCTAssertEqual(line.note, "This app checks its own PATH. A terminal or an agent program can have a different one.",
                        "says whose PATH was checked")
-        XCTAssertEqual(line.actions, [.copy(title: "Copy the PATH line", text: "export PATH=\"/opt/tadpole/bin:$PATH\"")])
+        XCTAssertEqual(line.actions, [.copy(title: "Copy the PATH line", text: "export PATH='/opt/tadpole/bin':\"$PATH\"")])
+    }
+
+    func testShimPathCopyQuotesTheDirectoryLiterallyAndExpandsOnlyPath() throws {
+        let dir = #"/Volumes/Build$Tools/Pat's "bin"\$(date)"#
+        let p = try present(shim: .notFirst(shimDir: dir, firstGit: "/usr/bin/git"))
+        let line = try XCTUnwrap(p.attention.first { $0.source == .shim })
+        let expected = #"export PATH='/Volumes/Build$Tools/Pat'\''s "bin"\$(date)':"$PATH""#
+        XCTAssertEqual(line.actions, [.copy(title: "Copy the PATH line", text: expected)])
     }
 
     func testShimMissingIsAttentionWithInstallCommand() throws {

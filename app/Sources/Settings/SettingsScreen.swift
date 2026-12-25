@@ -40,9 +40,11 @@ public struct SettingsScreen: View {
                 SettingsEverydayView(
                     presentation: model.presentation, saved: model.saved, isSaving: model.isSaving,
                     onStartAtLogin: { on in Task { await model.setStartAtLogin(on) } },
-                    onInactivityDays: { d in Task { await model.setInactivityDays(d) } })
-            } else if model.loadError == nil {
-                LoadingRow("Loading settings")
+                    onInactivityDays: { d in Task { await model.setInactivityDays(d) } }, info: info)
+            } else {
+                if model.loadError == nil { LoadingRow("Loading settings") }
+                // This local action remains available before the service answers.
+                if let info { LoginItemsButton(info: info) }
             }
             // Updates and Help and information need no service: shown even while it is down and the form could not load.
             if let updates {
@@ -249,16 +251,18 @@ public struct SettingsEverydayView: View {
     let isSaving: Bool
     let onStartAtLogin: (Bool) -> Void
     let onInactivityDays: (Int) -> Void
+    let info: AboutModel?
 
     public init(
         presentation: SettingsPresentation, saved: SettingsField?, isSaving: Bool, onStartAtLogin: @escaping (Bool) -> Void,
-        onInactivityDays: @escaping (Int) -> Void
+        onInactivityDays: @escaping (Int) -> Void, info: AboutModel? = nil
     ) {
         self.presentation = presentation
         self.saved = saved
         self.isSaving = isSaving
         self.onStartAtLogin = onStartAtLogin
         self.onInactivityDays = onInactivityDays
+        self.info = info
     }
 
     public var body: some View {
@@ -287,6 +291,7 @@ public struct SettingsEverydayView: View {
                 Spacer(minLength: 0)
             }
             Text(presentation.startup.shortText).uiExplanation()
+            if let info { LoginItemsButton(info: info) }
         }
     }
 
@@ -306,6 +311,16 @@ public struct SettingsEverydayView: View {
                 Text("Waiting for the Tadpole service to say how many days.").uiExplanation()
             }
         }
+    }
+}
+
+struct LoginItemsButton: View {
+    let info: AboutModel
+
+    func open() { info.openLoginItemsSettings() }
+
+    var body: some View {
+        Button("Open Login Items Settings", action: open)
     }
 }
 
