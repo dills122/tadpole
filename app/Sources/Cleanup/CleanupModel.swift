@@ -184,6 +184,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     public private(set) var idleError: String?
     /// The last removal as three lists, until its result is dismissed.
     public private(set) var resultLists: CleanupResultLists?
+    /// The window can discard rows from before a confirmed removal, even if the next list fails.
+    @ObservationIgnored package var didRemoveWorktrees: (@MainActor () -> Void)?
     /// The time the Last active words are worked out at; moved on each minute once the list is loaded (issue #526 F7).
     public let clock: MinuteClock
     private var candidates: CandidatesResult? { feed.state.value }
@@ -512,6 +514,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
             selection = []
             listIsCurrent = false  // the list in hand is from before this removal
             resultLists = .make(r)
+            if !r.dryRun, !r.removed.isEmpty { didRemoveWorktrees?() }
             phase = .finished(CleanupWording.outcome(r))
         } catch {
             guard mine == session else { return }

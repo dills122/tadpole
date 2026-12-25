@@ -3,7 +3,7 @@ import TadpoleClient
 
 /// A column of the worktrees table (docs/design/app-ui.md 4.6.3). Every one sorts.
 public enum WorktreeColumn: String, CaseIterable, Sendable, Codable {
-    case branch, coverage, changes, cleanup, space, lastActive, merge, reclaimable, path
+    case branch, coverage, changes, cleanup, space, shared, lastActive, merge, reclaimable, path
 
     public var title: String {
         switch self {
@@ -12,6 +12,7 @@ public enum WorktreeColumn: String, CaseIterable, Sendable, Codable {
         case .changes: return "Changes"
         case .cleanup: return "Cleanup"
         case .space: return "Space"
+        case .shared: return "Shared"
         case .lastActive: return "Last active"
         case .merge: return "Merge"
         case .reclaimable: return "Reclaimable"
@@ -90,6 +91,9 @@ public enum WorktreeTableQuery {
             case .included: return .rank(2)
             }
         case .space: return row.space.privateBytes.map { .number(Double($0)) }
+        case .shared:
+            guard case .measured(_, let bytes, _, _) = row.space else { return nil }
+            return .rank(bytes)
         case .reclaimable: return row.space.reclaimableBytes.map { .number(Double($0)) }
         case .lastActive: return row.lastActive.map { .number($0.timeIntervalSince1970) }
         }
@@ -117,6 +121,43 @@ public enum WorktreeTableQuery {
 
     // MARK: Filters and search
 
+    public enum Scope: CaseIterable, Hashable, Sendable {
+        case all, ready, needsReview
+
+        public func matches(_ row: WorktreeTableRow) -> Bool {
+            switch self {
+            case .all: return true
+            case .ready: return row.cleanup == .readyToRemove
+            case .needsReview: return row.cleanup == .needsReview
+            }
+        }
+    }
+
+    /// Cleanup is a single choice. Each of the other two filters narrows any choice.
+    public struct Filters: Equatable, Sendable {
+        public var scope: Scope = .all
+        public var hasChanges = false
+        public var notCovered = false
+
+        public init() {}
+
+        /// The original table represents Ready as a third toggle.
+        var chips: Set<Chip> {
+            get {
+                var result: Set<Chip> = []
+                if hasChanges { result.insert(.hasChanges) }
+                if notCovered { result.insert(.notCovered) }
+                if scope == .ready { result.insert(.readyToRemove) }
+                return result
+            }
+            set {
+                hasChanges = newValue.contains(.hasChanges)
+                notCovered = newValue.contains(.notCovered)
+                scope = newValue.contains(.readyToRemove) ? .ready : .all
+            }
+        }
+    }
+
     /// The three questions people ask, as shortcuts (4.6.3). Chips narrow the list: with several on, a
     /// row must match every one.
     public enum Chip: String, CaseIterable, Sendable {
@@ -134,7 +175,7 @@ public enum WorktreeTableQuery {
             switch self {
             case .notCovered: return row.coverage.state == .missed
             case .hasChanges: return row.changes == .changes
-            case .readyToRemove: return row.cleanup == .readyToRemove
+            case .readyToRemove: return Scope.ready.matches(row)
             }
         }
     }
@@ -147,14 +188,44 @@ public enum WorktreeTableQuery {
         return words.allSatisfy { haystack.contains($0) }
     }
 
+    /// Search once per row. Each count includes the other filters, as if that control were on.
+    static func query(
+        _ rows: [WorktreeTableRow], search: String, filters: Filters
+    ) -> (rows: [WorktreeTableRow], counts: [Chip: Int], scopes: [Scope: Int]) {
+        let words = search.lowercased().split(whereSeparator: \.isWhitespace)
+        var counts: [Chip: Int] = [:]
+        var scopes: [Scope: Int] = [:]
+        var shown: [WorktreeTableRow] = []
+        for row in rows where words.allSatisfy({ row.searchText.contains($0) }) {
+            let missed = Chip.notCovered.matches(row)
+            let changed = Chip.hasChanges.matches(row)
+            let coverageOK = !filters.notCovered || missed
+            let changesOK = !filters.hasChanges || changed
+            if coverageOK && changesOK {
+                scopes[.all, default: 0] += 1
+                if Scope.ready.matches(row) { scopes[.ready, default: 0] += 1 }
+                if Scope.needsReview.matches(row) { scopes[.needsReview, default: 0] += 1 }
+            }
+            guard filters.scope.matches(row) else { continue }
+            if changesOK && missed { counts[.notCovered, default: 0] += 1 }
+            if coverageOK && changed { counts[.hasChanges, default: 0] += 1 }
+            if coverageOK && changesOK { shown.append(row) }
+        }
+        counts[.readyToRemove] = scopes[.ready]
+        return (shown, counts, scopes)
+    }
+
     public static func filtered(_ rows: [WorktreeTableRow], search: String, chips: Set<Chip>) -> [WorktreeTableRow] {
-        rows.filter { row in matches(row, search: search) && chips.allSatisfy { $0.matches(row) } }
+        var filters = Filters()
+        filters.chips = chips
+        return query(rows, search: search, filters: filters).rows
     }
 
     /// How many rows each chip would show on top of the current search and the other chips.
     public static func count(_ chip: Chip, in rows: [WorktreeTableRow], search: String, otherChips: Set<Chip>) -> Int {
-        let others = otherChips.subtracting([chip])
-        return rows.filter { row in matches(row, search: search) && others.allSatisfy { $0.matches(row) } && chip.matches(row) }.count
+        var filters = Filters()
+        filters.chips = otherChips
+        return query(rows, search: search, filters: filters).counts[chip] ?? 0
     }
 
     // MARK: Footer

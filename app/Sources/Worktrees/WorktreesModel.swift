@@ -14,8 +14,12 @@ public final class WorktreesModel: SectionHost {
     public let table: WorktreeTableState
     /// The last prepared answer, how far to trust it, and the tasks that keep it fresh (ADR-2, ADR-3).
     @ObservationIgnored let feed: ScreenFeed<WorktreesRefreshSnapshot>
-    /// The service has answered once. A failed read never makes this true.
-    public var hasLoaded: Bool { feed.state.hasValue }
+    /// A live or cached list is available. A failed read never makes this true on its own.
+    public var hasLoaded: Bool { feed.state.origin == .live || (isFromLastTime && !table.rows.isEmpty) }
+    /// Withdrawing the displayed rows cannot authorize a removal. Only a successful
+    /// scoped list clears the cached origin, including for an identical or empty reply.
+    public var isFromLastTime: Bool { feed.state.origin == .cached }
+    public var canRequestRemoval: Bool { feed.state.origin == .live }
     /// The last successful read; a failed refresh keeps this time and the previous data.
     public var lastUpdated: Date? { feed.state.lastSuccess }
     @ObservationIgnored var refreshDate: @Sendable () -> Date = { Date() }
@@ -25,7 +29,7 @@ public final class WorktreesModel: SectionHost {
             table.setActivityCurrent(activityIsCurrent)
         }
     }
-    public var activityIsCurrent: Bool { hasLiveConnection && loadError == nil }
+    public var activityIsCurrent: Bool { !isFromLastTime && hasLiveConnection && loadError == nil }
     public func setConnected(_ connected: Bool) { hasLiveConnection = connected }
     /// Set when the last refresh failed. The previous list stays on screen.
     public var loadError: String? { feed.state.lastFailure?.words }
@@ -45,7 +49,23 @@ public final class WorktreesModel: SectionHost {
     /// service's numbers, not from what the table shows, so giving up does not undo itself.
     @ObservationIgnored private var anyAwaitingSize = false
     private var snapshot: WorktreesRefreshSnapshot? { feed.state.value }
-    @ObservationIgnored private var refreshTask: Task<WorktreesRefreshSnapshot, Error>?
+    private typealias Answer = (snapshot: WorktreesRefreshSnapshot, seed: WorktreesSeed?)
+    @ObservationIgnored private var refreshTask: Task<Answer, Error>?
+    @ObservationIgnored package var keepSeed: (@MainActor (WorktreesSeed?) -> Void)?
+    @ObservationIgnored private var mayCacheCurrentRead = false
+
+    package func seed(_ seed: WorktreesSeed) {
+        guard seed.repoId == repoId, hasLiveConnection, feed.seeded(.empty) else { return }
+        table.setActivityCurrent(false)
+        table.setPreparedRows(seed.rows, ordered: seed.orderedRows, sort: seed.sort)
+    }
+
+    /// The table alone holds the provisional rows. Dropping them must also prevent
+    /// an earlier read from writing the same data back into the window's cache.
+    package func discardSeed() {
+        mayCacheCurrentRead = false
+        if isFromLastTime, !table.rows.isEmpty { table.setRows([]) }
+    }
 
     /// `pollInterval` and `maxPolls` bound how long the model keeps asking for space that the
     /// daemon's one-second first look has not measured yet (issue #260); a change event ends the
@@ -66,22 +86,28 @@ public final class WorktreesModel: SectionHost {
         let mine = feed.begin()
         refreshTask?.cancel()
         let source = self.source, repoId = self.repoId
-        let previous = snapshot, sort = table.sort, givenUp = feed.pollsExhausted
-        let worker = Task.detached {
+        // A seed is a projection, never a service answer for incremental row reuse.
+        let previous = feed.state.origin == .live ? snapshot : nil
+        let sort = table.sort, givenUp = feed.pollsExhausted
+        let prepareSeed = keepSeed != nil
+        mayCacheCurrentRead = prepareSeed
+        let worker = Task.detached { () async throws -> Answer in
             try Task.checkCancellation()
             let worktrees = try await source.load(repoId: repoId)
-            return try WorktreesRefreshSnapshot.make(
+            let answer = try WorktreesRefreshSnapshot.make(
                 worktrees: worktrees, previous: previous, sort: sort, measuringGivenUp: givenUp)
+            return (answer, prepareSeed ? try WorktreesSeed(answer, repoId: repoId) : nil)
         }
         refreshTask = worker
         defer { if feed.accepts(mine) { refreshTask = nil } }
         do {
-            var answer = try await result(of: worker)
+            let prepared = try await result(of: worker)
+            var answer = prepared.snapshot
             while feed.accepts(mine), !Task.isCancelled, answer.sort != table.sort {
                 let value = answer, sort = table.sort
-                let reorder = Task.detached { try value.sorted(by: sort) }
+                let reorder = Task.detached { () throws -> Answer in (try value.sorted(by: sort), nil) }
                 refreshTask = reorder
-                answer = try await result(of: reorder)
+                answer = try await result(of: reorder).snapshot
             }
             guard feed.accepts(mine), !Task.isCancelled else { return }
             anyAwaitingSize = answer.anyAwaitingSize
@@ -91,6 +117,7 @@ public final class WorktreesModel: SectionHost {
             }
             feed.succeeded(answer, at: refreshDate())
             table.setActivityCurrent(activityIsCurrent)
+            if mayCacheCurrentRead { keepSeed?(prepared.seed) }
             scheduleMeasuringPoll()
         } catch {
             guard feed.accepts(mine), !Task.isCancelled, !(error is CancellationError) else { return }
@@ -99,7 +126,7 @@ public final class WorktreesModel: SectionHost {
         }
     }
 
-    private func result(of worker: Task<WorktreesRefreshSnapshot, Error>) async throws -> WorktreesRefreshSnapshot {
+    private func result(of worker: Task<Answer, Error>) async throws -> Answer {
         try await withTaskCancellationHandler {
             try await worker.value
         } onCancel: {
@@ -136,5 +163,9 @@ public final class WorktreesModel: SectionHost {
     public func pause() { stop() }
 
     /// The screen is discarded. The table's own choices go with the model.
-    public func dispose() { stop() }
+    public func dispose() {
+        stop()
+        keepSeed = nil
+        discardSeed()
+    }
 }

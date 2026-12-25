@@ -388,6 +388,28 @@ final class SpaceMeasuringTests: XCTestCase {
         m.stop()
     }
 
+    func testMeasuringStaysVisibleUntilTheLastPollAnswers() async throws {
+        let source = SequenceSource([try unmeasured()])
+        let m = SpaceModel(repoId: "r", source: source, maxPolls: 1)
+        let retry = Gate()
+        m.pollSleeper = { _ in await retry.pass() }
+        defer { m.stop() }
+
+        await m.refresh()
+        await retry.reached()
+        XCTAssertEqual(source.loads, 1)
+        XCTAssertEqual(Set(m.presentation.sections.map(\.privateText)), ["Measuring…"])
+        m.forgetScans()  // A scan-only rebuild must keep the same measurement status.
+        XCTAssertEqual(Set(m.presentation.sections.map(\.privateText)), ["Measuring…"])
+
+        retry.open()
+        await Wait.until("the last poll answers") {
+            source.loads == 2 && m.presentation.sections.first?.privateText == "Space not measured"
+        }
+        XCTAssertEqual(source.loads, 2)
+        XCTAssertEqual(Set(m.presentation.sections.map(\.privateText)), ["Space not measured"])
+    }
+
     func testWhenTheAppIsNotAskingAnymoreTheWordsChangeToNotMeasured() async throws {
         let m = SpaceModel(repoId: "r", source: SequenceSource([try unmeasured()]), pollInterval: .seconds(600), maxPolls: 0)
         await m.refresh()
