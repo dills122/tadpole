@@ -367,6 +367,7 @@ public struct WorktreesTable: View {
                         coverageColumn(compact: compact)
                             .customizationID("coverage").disabledCustomizationBehavior([.reorder, .visibility])
                     })
+                    .background(ColumnRefit(shown: shown).accessibilityHidden(true))
             } else {
                 withRowActions(
                     Table(rows, selection: selection, sortOrder: sortOrder, columnCustomization: columns) {
@@ -455,7 +456,8 @@ public struct WorktreesTable: View {
                 Text(WorktreeTableQuery.onlyMainCheckoutNote).uiExplanation()
             }
             Text(table.footer).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.content).uiNumeric()
-            if table.storageIsShown { Text(PlainWords.snapshotCaveat).uiExplanation() }
+            // A least width: with none, the window's zero proposal wraps this a letter to a line and grows the window (#692).
+            if table.storageIsShown { Text(PlainWords.snapshotCaveat).uiExplanation().frame(minWidth: 320) }
         }
     }
 }

@@ -130,6 +130,17 @@ extension WorktreesTableLayoutTests {
         XCTAssertLessThan(minimum(storageState(rows)), minimum(state(rows)) + 120)
     }
 
+    func testTheColumnRefitViewIsFreedWithItsTable() async throws {
+        weak var anchor: NSView?
+        try autoreleasepool {
+            let h = host(storageState(try golden().map { WorktreeTableRow.make($0) }), width: 1100)
+            anchor = try XCTUnwrap(all(ColumnRefit.Anchor.self, in: h).first)
+            held.windows.forEach { $0.contentView = nil }
+        }
+        held.windows = []
+        await Wait.until("the bridge view is freed") { anchor == nil }
+    }
+
     func testTheStorageColumnsHoldTheirLongestWords() throws {
         let template = WorktreeTableRow.make(try golden()[1])
         let main = WorktreeTableRow.make(try XCTUnwrap(golden().first { $0.kind == .main }))
