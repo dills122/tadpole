@@ -375,7 +375,8 @@ public final class WindowWorkspace {
     private func updateStorage() {
         if section == .worktrees, storage == nil, let worktrees, worktrees.table.offersStorage {
             let model = SpaceStorageModel(repoId: worktrees.repoId, scanner: spaceScanner)
-            if let list = worktrees.listed { model.update(list.worktrees, measuring: list.measuring) }
+            // The list the table had before this read on return: a scan it does not name waits for that read.
+            if let list = worktrees.listed { model.seed(list.worktrees, measuring: list.measuring) }
             if let keptScans, keptScans.repoId == worktrees.repoId { model.restore(keptScans.scans) }
             storage = model
         }

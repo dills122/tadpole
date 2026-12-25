@@ -65,6 +65,9 @@ public final class SpaceScanStore {
     public private(set) var scans: [String: ScanState] = [:]
     @ObservationIgnored private let scanner: IgnoredScanner
     @ObservationIgnored private var paths: [String: String]?
+    /// The caller has read its list since it made this store. Until then the list may be older than a kept scan
+    /// (a seed, or one read before another screen did the scanning), so a kept scan it does not name stays pending.
+    @ObservationIgnored private var hasFreshList = false
     @ObservationIgnored private var disposed = false
     /// The legacy screen caches its presentation, including the service's own size measurements.
     @ObservationIgnored var onChange: (() -> Void)?
@@ -117,35 +120,38 @@ public final class SpaceScanStore {
         self.scanner = scanner
     }
 
-    /// The legacy Space screen offers explicit scans on a seeded list too. A seed alone never
+    /// A list from before. Explicit scans are offered on it too, and it alone never
     /// causes a disk read. A pending restore still needs a visible check of the actual checkout.
     func seed(_ list: [Worktree]) {
         guard !disposed else { return }
-        apply(list)
+        apply(list, fresh: false)
         if isOnScreen, !unverified.isEmpty { scheduleCheck() }
     }
 
     public func update(_ list: [Worktree]) async {
         guard !disposed else { return }
-        apply(list)
+        apply(list, fresh: true)
         await checkRetained()
     }
 
     /// The caller read its list again: it is applied at once and, on screen, what is kept is checked in the background.
     func listed(_ list: [Worktree]) {
         guard !disposed else { return }
-        apply(list)
+        apply(list, fresh: true)
         if isOnScreen { scheduleCheck() }
     }
 
-    private func apply(_ list: [Worktree]) {
+    private func apply(_ list: [Worktree], fresh: Bool) {
         checking?.cancel()
         let present = Dictionary(
             list.filter { $0.presence == .present }.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
         paths = present
         for (id, run) in running where present[id] != run.path { cancelWalk(id) }
         for (id, checkout) in walked where present[id] != checkout.path { drop(id) }
-        unverified = unverified.filter { present[$0.key] == $0.value.path }
+        if fresh {
+            hasFreshList = true
+            unverified = unverified.filter { present[$0.key] == $0.value.path }
+        }
         onChange?()
     }
 
@@ -177,7 +183,8 @@ public final class SpaceScanStore {
         let ticket = checks.begin()
         reading?.cancel()
         reading = nil
-        let waiting = unverified
+        // Only what the list names: a kept scan still waiting for a fresh list is not asked about.
+        let waiting = unverified.filter { paths?[$0.key] == $0.value.path }
         let shown = walked
         let asked = Set(waiting.values.map(\.path) + shown.values.map(\.path))
         guard !asked.isEmpty else { return }
@@ -282,7 +289,7 @@ public final class SpaceScanStore {
     public func restore(_ kept: [String: KeptScan]) -> Task<Void, Never> {
         guard !disposed else { return Task {} }
         for (id, scan) in kept where scan.repoId == repoId && scan.worktreeId == id && scans[id] == nil {
-            guard paths == nil || paths?[id] == scan.path else { continue }
+            guard !hasFreshList || paths?[id] == scan.path else { continue }
             unverified[id] = scan
         }
         return scheduleCheck()
@@ -296,6 +303,7 @@ public final class SpaceScanStore {
         walked = [:]
         unverified = [:]
         paths = nil
+        hasFreshList = false
         onChange?()
     }
 

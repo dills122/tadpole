@@ -32,15 +32,25 @@ public final class SpaceStorageModel {
     }
     var checking: Task<Void, Never>? { store.checking }
 
-    /// `measuring` is true while the table is still asking the service for sizes it has not measured yet (#260).
+    /// A list the caller has just read. `measuring` is true while the table is still asking the service for sizes it
+    /// has not measured yet (#260).
     public func update(_ list: [Worktree], measuring: Bool = false) {
-        self.list = list
-        byId = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        self.measuring = measuring
+        take(list, measuring: measuring)
         store.listed(list)
     }
 
-    public func seed(_ list: [Worktree], measuring: Bool = false) { update(list, measuring: measuring) }
+    /// The list the caller already had when it made this model. It may be older than a kept scan, so a scan it does
+    /// not name waits for the next `update`.
+    public func seed(_ list: [Worktree], measuring: Bool = false) {
+        take(list, measuring: measuring)
+        store.seed(list)
+    }
+
+    private func take(_ list: [Worktree], measuring: Bool) {
+        self.list = list
+        byId = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.measuring = measuring
+    }
 
     /// Everything the Space screen says about one worktree, worded only when it is asked for.
     public func section(_ id: String) -> SpacePresentation.Section? {
@@ -56,10 +66,19 @@ public final class SpaceStorageModel {
     /// How far the scans got, beside the buttons: the rows themselves do not say.
     public var status: String {
         if canStop { return "Scanning ignored folders…" }
-        let done = list.filter { worktree in
-            if case .done? = store.scans[worktree.id] { true } else { false }
-        }.count
-        return done == 0 ? "Ignored folders not scanned" : "Ignored folders scanned in \(done) of \(list.count) worktrees"
+        var scanned = 0
+        var failed = 0
+        for worktree in list {
+            switch store.scans[worktree.id] {
+            case .done(let scan) where scan.unavailableReason == nil: scanned += 1
+            case .done, .failed: failed += 1
+            case .notScanned, .scanning, nil: break
+            }
+        }
+        let of = "of \(list.count) worktrees"
+        if failed == 0 { return scanned == 0 ? "Ignored folders not scanned" : "Ignored folders scanned in \(scanned) \(of)" }
+        if scanned == 0 { return "Could not scan ignored folders in \(failed) \(of)" }
+        return "Ignored folders scanned in \(scanned) \(of); could not scan \(failed)"
     }
 
     public func scan(worktreeId: String) async { await store.scan(worktreeId: worktreeId) }
