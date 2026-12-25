@@ -52,6 +52,9 @@ public extension SettingsPresentation {
         volumes.isEmpty ? "No volume reported yet" : volumes.map { "\($0.name): \($0.freeText)" }.joined(separator: " · ")
     }
 
+    /// Said on the folded line and on the row of a volume under its minimum.
+    static let belowMinimumWords = "Below minimum"
+
     /// A volume is below its minimum: a marker on the folded line, and the section opens itself.
     var lowSpaceNeedsLook: Bool { volumes.contains(where: \.isBelowMinimum) }
 
@@ -74,7 +77,7 @@ public extension SettingsPresentation {
         case .lowSpace:
             // A volume below its minimum first; else a saved "decline new worktrees" that has no effect yet (#371), whose
             // sentence is inside the fold and must not be hidden without a mark.
-            if lowSpaceNeedsLook { return "Below minimum" }
+            if lowSpaceNeedsLook { return Self.belowMinimumWords }
             return lowSpaceMode == .decline ? "Saved choice has no effect yet" : nil
         case .shim: return shimNeedsLook ? shimSummary : nil
         case .paused, .cleanup, .updateNote, .help: return nil

@@ -259,6 +259,7 @@ final class PageWidthTests: XCTestCase {
         let presentation = SettingsPresentation.make(
             app: nil, overrides: [], status: nil, repos: [], shim: .first(dir: "/s"), serviceDown: false)
         assertFillsColumn(SettingsContentView(presentation: presentation), "Settings form")
+        assertFillsColumn(SettingsGroupsView(presentation: presentation), "Settings groups")
     }
 
     /// The Launchers rows put Set Up and Undo at the column's right edge at every width.
