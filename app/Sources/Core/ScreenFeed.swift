@@ -39,6 +39,16 @@ final class FeedTasks: Sendable {
 
     func cancel(_ slot: Slot) { set(slot, nil) }
 
+    /// Moves a running task to another slot without cancelling it, and cancels the one that was there.
+    func move(_ from: Slot, to: Slot) {
+        let old = tasks.withLock { state -> Task<Void, Never>? in
+            let old = state[to]
+            state[to] = state.removeValue(forKey: from)
+            return old
+        }
+        old?.cancel()
+    }
+
     func cancelAll() {
         let all = tasks.withLock { state -> [Task<Void, Never>] in
             let all = Array(state.values)
@@ -255,18 +265,20 @@ public final class ScreenFeed<Value: Sendable> {
             .pending,
             Task { [weak self] in
                 await sleeper(wait)
-                guard !Task.isCancelled else { return }
-                self?.readOwed()
+                guard !Task.isCancelled, let read = self?.startOwedRead() else { return }
+                // No turn in between: the read has begun before anything else, a due poll included, can run.
+                await read()
             })
     }
 
-    private func readOwed() {
-        guard let following else { return }
+    /// The gathered events become their read, which the caller runs at once.
+    private func startOwedRead() -> (@MainActor () async -> Void)? {
+        guard let following else { return nil }
         gathering = false
         owesRead = false
         owedNow = false
         spacingOpen = true
-        let sleeper = following.sleeper, spacing = following.spacing, read = following.read
+        let sleeper = following.sleeper, spacing = following.spacing
         tasks.set(
             .spacing,
             Task { [weak self] in
@@ -275,8 +287,9 @@ public final class ScreenFeed<Value: Sendable> {
                 self?.spacingOpen = false
                 self?.scheduleOwedRead()
             })
-        // Not in the gathering task: `begin()` cancels that one.
-        tasks.set(.read, Task { await read() })
+        // This task now holds the read: `begin()` and the next gather cancel what is in the gathering slot.
+        tasks.move(.pending, to: .read)
+        return following.read
     }
 
     // MARK: Measuring polls
