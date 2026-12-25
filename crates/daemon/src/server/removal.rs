@@ -359,6 +359,9 @@ struct LookQueue {
     wanted: HashMap<PathBuf, Option<Instant>>,
     /// A look somebody waits for is pending, so the worker does not dawdle.
     urgent: Arc<AtomicBool>,
+    /// The stamp of the pause or removal that last emptied this queue
+    /// ([`LookQueue::drop_queued`]): work read before it is refused.
+    dropped_before: u64,
     /// Looks ever queued here (tests).
     #[cfg(test)]
     queued_total: usize,
@@ -420,7 +423,9 @@ impl LookQueue {
     /// a later read has asked already. A newer question replaces one not started yet,
     /// and follows one already started, whose answer is then thrown away (issue #969).
     fn add(&mut self, job: LookJob) {
-        if !self.note(&job.w.path, &Basis::of(&job.w, &job.settings), job.order) {
+        if job.order < self.dropped_before
+            || !self.note(&job.w.path, &Basis::of(&job.w, &job.settings), job.order)
+        {
             return;
         }
         if let Some(held) = self.pending.get_mut(&job.w.path) {
@@ -438,6 +443,17 @@ impl LookQueue {
             }
             self.pending.push_back(job.w.path.clone(), job);
         }
+    }
+
+    /// The repository was paused or removed, at `order`: forgets what waits, and refuses
+    /// what was read before then however late it arrives (#1017). A look already running
+    /// is left to end, and its answer is not kept.
+    fn drop_queued(&mut self, order: u64) {
+        self.dropped_before = order;
+        self.pending.clear();
+        self.queued.clear();
+        self.wanted.clear();
+        self.urgent.store(false, Ordering::Relaxed);
     }
 }
 
@@ -1432,8 +1448,9 @@ impl LookWorker {
                         let mut looks = lock(&self.looks);
                         let q = looks.repos.entry(self.repo.clone()).or_default();
                         q.taking = None;
-                        // A newer question may have followed while this one waited.
-                        if q.pending.contains(&job.w.path) {
+                        // A newer question may have followed while this one waited, or
+                        // the repository's work was dropped.
+                        if q.pending.contains(&job.w.path) || job.order < q.dropped_before {
                             drop(looks);
                             self.settle(&job.w.path);
                         } else {
@@ -1515,12 +1532,13 @@ impl LookWorker {
     }
 
     /// Whether a newer question about the job's path is queued behind it, or has been
-    /// answered without it.
+    /// answered without it, or the repository's work was dropped since the job was read.
     fn superseded(&self, job: &LookJob) -> bool {
-        lock(&self.looks)
-            .repos
-            .get(&self.repo)
-            .is_some_and(|q| q.pending.contains(&job.w.path) || q.replaced(&job.w.path, job.order))
+        lock(&self.looks).repos.get(&self.repo).is_some_and(|q| {
+            job.order < q.dropped_before
+                || q.pending.contains(&job.w.path)
+                || q.replaced(&job.w.path, job.order)
+        })
     }
 
     /// The worker is done with the look it took. A path with a newer question queued stays
@@ -2001,10 +2019,13 @@ impl Server {
                 if Instant::now() >= wait_until {
                     return;
                 }
-                let queued = lock(&self.removal.looks)
-                    .repos
-                    .get(repo.id.as_str())
-                    .is_some_and(|q| q.queued.contains(&w.path));
+                let queued = || {
+                    lock(&self.removal.looks)
+                        .repos
+                        .get(repo.id.as_str())
+                        .is_some_and(|q| q.queued.contains(&w.path))
+                };
+                let was_queued = queued();
                 let held = lock(&self.removal.glances)
                     .get(&w.path)
                     .map(|g| (g.at, g.basis.clone()));
@@ -2014,7 +2035,7 @@ impl Server {
                 }) {
                     break;
                 }
-                if !queued {
+                if !was_queued {
                     let overtaken = !asked_again
                         && held
                             .is_some_and(|(_, basis)| policy().is_some_and(|p| basis.policy != p));
@@ -2031,7 +2052,9 @@ impl Server {
                 if left.is_zero() {
                     return;
                 }
-                if *now_seen == seen {
+                // Asked again with the counter held: a pause empties the queue without
+                // finishing a look, and takes the counter before it wakes the waiters.
+                if *now_seen == seen && queued() {
                     drop(
                         wake.wait_timeout(now_seen, left)
                             .unwrap_or_else(std::sync::PoisonError::into_inner),
@@ -2134,6 +2157,21 @@ impl Server {
         for (repo, w) in &shown {
             announce(&mut hub, repo, &w.id);
         }
+    }
+
+    /// Drops the queued looks of a repository that was paused or removed (#1017). Call it
+    /// in the registry hold that wrote the change, so that every batch read before the
+    /// change carries an older stamp.
+    pub(super) fn drop_looks(&self, repo: &RepoId) {
+        lock(&self.removal.looks)
+            .repos
+            .entry(repo.as_str().to_owned())
+            .or_default()
+            .drop_queued(crate::space_report::read_order());
+        // Callers waiting for one of them stop now.
+        let (counter, wake) = &*self.removal.settled;
+        drop(lock(counter));
+        wake.notify_all();
     }
 
     /// Stops the service's own looks of `paths` and waits for the running ones to end, so
@@ -2313,6 +2351,12 @@ impl Server {
     fn queue_looks(&self, repo: &RepoRecord, rows: &[&WorktreeRecord], request: Option<Instant>) {
         let (settings, found, order) = {
             let reg = self.registry();
+            // Read again in the hold that stamps the batch: the caller's record may be
+            // from before a pause or removal, whose dropped work must stay dropped (#1017).
+            let managed = reg.repo(&repo.id);
+            if !managed.is_ok_and(|r| r.is_some_and(|r| r.management == Management::Enabled)) {
+                return;
+            }
             let Ok(settings) = Self::removal_settings(&reg, repo) else {
                 return;
             };
