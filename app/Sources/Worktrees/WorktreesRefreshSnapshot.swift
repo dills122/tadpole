@@ -58,7 +58,8 @@ struct WorktreesRefreshSnapshot: Sendable {
     let rowsChanged: Bool
 
     static func make(
-        worktrees: [Worktree], previous: Self?, sort: [WorktreeSort], measuringGivenUp: Bool
+        worktrees: [Worktree], previous: Self?, sort: [WorktreeSort], measuringGivenUp: Bool,
+        namesDetachedFolders: Bool = false
     ) throws -> Self {
         try Task.checkCancellation()
         var previousIndices: [String: Int] = [:]
@@ -86,6 +87,7 @@ struct WorktreesRefreshSnapshot: Sendable {
                 rows.append(WorktreeTableRow.make(worktree, measuringGivenUp: measuringGivenUp, presentation: presented))
             }
         }
+        if namesDetachedFolders { rows = WorktreeTableRow.namingDetachedFolders(rows) }
         let presentation = WorktreesPresentation(rows: presentationRows)
         let rowsChanged = previous?.rows != rows
         let orderedRows: [WorktreeTableRow]

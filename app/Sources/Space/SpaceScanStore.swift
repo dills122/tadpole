@@ -131,6 +131,13 @@ public final class SpaceScanStore {
         await checkRetained()
     }
 
+    /// The caller read its list again: it is applied at once and, on screen, what is kept is checked in the background.
+    func listed(_ list: [Worktree]) {
+        guard !disposed else { return }
+        apply(list)
+        if isOnScreen { scheduleCheck() }
+    }
+
     private func apply(_ list: [Worktree]) {
         checking?.cancel()
         let present = Dictionary(

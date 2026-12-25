@@ -14,6 +14,8 @@ struct WorktreeInspector: View {
     var isWaiting = false
     /// The list is not current (a failed refresh): force removal waits, the single review does not.
     var isStale = false
+    /// The storage part, while the table shows storage (#1002).
+    var storage: AnyView?
     @State private var advancedOpen = false
     @State private var showsDetails = false
 
@@ -44,6 +46,7 @@ struct WorktreeInspector: View {
                 VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
                     header(row)
                     details(row)
+                    storage
                     serviceWords(row)
                     actions(row)
                 }

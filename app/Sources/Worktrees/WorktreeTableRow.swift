@@ -55,7 +55,13 @@ public enum SpaceDisplay: Equatable, Sendable {
         }
     }
 
-    public var sharedText: String { "" }
+    public var sharedText: String {
+        switch self {
+        case .measured(_, let s, _, _): return ByteFormat.string(s)
+        case .measuring: return Self.measuringWords
+        case .notMeasured: return "Unknown"
+        }
+    }
 
     /// Still waiting for the daemon's first measurement: the model asks again until it arrives.
     public var isMeasuring: Bool { self == .measuring }
@@ -76,9 +82,9 @@ public enum SpaceDisplay: Equatable, Sendable {
 public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     public let id: String
     /// The branch, or for a detached HEAD the folder's name (issue #261: the row says which worktree it is).
-    public let title: String
+    public private(set) var title: String
     /// The worktree's folder name, in bold in the Worktree column.
-    public let folder: String
+    public private(set) var folder: String
     /// "detached 4f2a91c" for a detached HEAD, otherwise nil.
     public let detachedNote: String?
     public let branch: String?
@@ -116,7 +122,22 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     /// The Branch column: the branch, or "detached 4f2a91c".
     public var branchText: String? { branch ?? detachedNote }
 
-    public var reclaimableCellText: String { "" }
+    /// What the Reclaimable column says: never a figure for the main checkout (#604).
+    public var reclaimableCellText: String { isMainCheckout ? PlainWords.notRemovableWords : space.reclaimableText }
+
+    /// Checkouts with no branch at one commit are titled by enough of their folders to tell them apart (#986).
+    static func namingDetachedFolders(_ rows: [WorktreeTableRow]) -> [WorktreeTableRow] {
+        let folders = DetachedFolders.endings(
+            rows.filter { $0.branch == nil }.map { (id: $0.id, commit: $0.shortHead, path: $0.path) })
+        guard !folders.isEmpty else { return rows }
+        return rows.map { row in
+            guard let folder = folders[row.id] else { return row }
+            var named = row
+            named.title = folder
+            named.folder = folder
+            return named
+        }
+    }
 
     public var isProtected: Bool { !protections.isEmpty }
     public var isMainCheckout: Bool { kind == .main }

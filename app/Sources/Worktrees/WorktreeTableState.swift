@@ -50,9 +50,13 @@ public final class WorktreeTableState {
     /// The person wants the inspector open (the toggle, Command-Option-I). Whether the panel is
     /// drawn also depends on a selected row: see `inspectorVisible`.
     public var showsInspector = false
+    /// The composing app offers the storage columns (#1002). Off unless it does.
     public var offersStorage = false
-    public var showsStorage = false
-    public var storageIsShown: Bool { false }
+    /// The person's choice, kept while the repository is open.
+    public var showsStorage = false {
+        didSet { if showsStorage != oldValue { didToggleStorage?() } }
+    }
+    public var storageIsShown: Bool { offersStorage && showsStorage }
     @ObservationIgnored package var didToggleStorage: (@MainActor () -> Void)?
     /// Bumped by the Find command; the search field takes focus whenever it changes.
     public private(set) var searchFocusRequest = 0
@@ -218,14 +222,21 @@ public final class WorktreeTableState {
         } else {
             sort = [WorktreeSort(column)] + sort.filter { $0.column != column }
         }
-        store.save(sort)
+        remember()
     }
 
     /// Sets the whole order (the table's own sort binding writes here).
     public func setSort(_ new: [WorktreeSort]) {
         guard !new.isEmpty, new != sort else { return }
         sort = new
-        store.save(sort)
+        remember()
+    }
+
+    /// Sorts on the storage-only columns last as long as the screen: with the columns switched off again, or never
+    /// offered at the next launch, rows would be ordered by something that is not there.
+    private func remember() {
+        let kept = sort.filter { $0.column != .shared && $0.column != .reclaimable }
+        if !kept.isEmpty { store.save(kept) }
     }
 
     /// True while some worktree is still waiting for its first space measurement.

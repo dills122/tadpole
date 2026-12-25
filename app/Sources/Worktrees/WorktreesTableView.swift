@@ -28,9 +28,14 @@ public struct WorktreesTableView: View {
     let model: WorktreesModel
     let onRemove: ((String) -> Void)?
     let onForceRemove: ((String) -> Void)?
+    let storage: WorktreeStorageSlot?
 
-    public init(model: WorktreesModel, onRemove: ((String) -> Void)? = nil, onForceRemove: ((String) -> Void)? = nil) {
+    public init(
+        model: WorktreesModel, storage: WorktreeStorageSlot? = nil, onRemove: ((String) -> Void)? = nil,
+        onForceRemove: ((String) -> Void)? = nil
+    ) {
         self.model = model
+        self.storage = storage
         self.onRemove = onRemove
         self.onForceRemove = onForceRemove
     }
@@ -46,7 +51,7 @@ public struct WorktreesTableView: View {
             onForceRemove: model.canRequestRemoval ? onForceRemove : nil,
             onRetry: { Task { await model.refresh() } },
             now: model.clock.now, isCurrent: model.activityIsCurrent,
-            isFromLastTime: model.isFromLastTime && model.hasLoaded)
+            isFromLastTime: model.isFromLastTime && model.hasLoaded, storage: storage)
     }
 }
 
@@ -154,7 +159,9 @@ public struct WorktreesTable: View {
                     tableView
                     if table.inspectorVisible {
                         Divider()
-                        SelectedInspector(table: table, now: now, onRemove: onRemove, onForceRemove: onForceRemove)
+                        SelectedInspector(
+                            table: table, now: now, onRemove: onRemove, onForceRemove: onForceRemove,
+                            detail: table.storageIsShown ? storage?.detail : nil)
                             .frame(width: Self.inspectorWidth)
                             .frame(maxHeight: .infinity, alignment: .top)
                             .background(.background)
@@ -202,6 +209,12 @@ public struct WorktreesTable: View {
                         .strokeBorder(SearchBoxStyle.border(focused: searchFocused).color, lineWidth: SearchBoxStyle.border(focused: searchFocused).width))
                 .frame(maxWidth: 360)
                 Spacer(minLength: 0)
+                if table.offersStorage {
+                    Toggle(isOn: $table.showsStorage) { Label("Storage", systemImage: "internaldrive") }
+                        .toggleStyle(.button)
+                        .help(table.showsStorage ? "Hide the storage columns" : "Show what each worktree holds on disk")
+                        .uiReportFrame("worktrees.storage")
+                }
                 Toggle(isOn: Binding(get: { table.inspectorVisible }, set: { table.showsInspector = $0 })) {
                     Label("Inspector", systemImage: "sidebar.right")
                 }
@@ -223,6 +236,7 @@ public struct WorktreesTable: View {
                 }
                 Spacer(minLength: 0)
             }
+            if table.storageIsShown, let storage { storage.toolbar() }
         }
     }
 
@@ -268,12 +282,11 @@ public struct WorktreesTable: View {
 
     @State private var branchIsVisible = false
     @State private var sizeIsVisible = true
+    @State private var storageCount = 0
 
     private var tableView: some View {
         GeometryReader { viewport in
-            tableContent(
-                showsBranch: Self.branchVisibility(paneWidth: viewport.size.width, wasVisible: branchIsVisible),
-                showsSize: Self.sizeVisibility(paneWidth: viewport.size.width, wasVisible: sizeIsVisible))
+            tableContent(width: viewport.size.width)
                 .frame(width: viewport.size.width, height: viewport.size.height)
         }
             .onGeometryChange(for: Bool?.self) { proxy in
@@ -286,15 +299,39 @@ public struct WorktreesTable: View {
             } action: { next in
                 if let next, next != sizeIsVisible { sizeIsVisible = next }
             }
+            .onGeometryChange(for: ClosedRange<Int>.self) { proxy in
+                StorageColumns.bounds(paneWidth: proxy.size.width)
+            } action: { bounds in
+                let next = StorageColumns.clamp(storageCount, to: bounds)
+                if next != storageCount { storageCount = next }
+            }
     }
 
-    private func tableContent(showsBranch: Bool, showsSize: Bool) -> some View {
+    /// Which columns a pane this wide shows, by their customization ids. Storage keeps identity and reasons and takes
+    /// the others as they fit; without it the table is as before.
+    private func shownColumns(width: CGFloat) -> [String: Bool] {
+        if table.storageIsShown {
+            let count = StorageColumns.count(paneWidth: width, was: storageCount)
+            let fit = Set(StorageColumns.optional.prefix(count))
+            var shown = ["size": false]
+            for id in StorageColumns.optional { shown[id] = fit.contains(id) }
+            return shown
+        }
+        return [
+            "branch": Self.branchVisibility(paneWidth: width, wasVisible: branchIsVisible),
+            "size": Self.sizeVisibility(paneWidth: width, wasVisible: sizeIsVisible),
+            "private": false, "shared": false, "reclaimable": false, "lastActive": true,
+        ]
+    }
+
+    private func tableContent(width: CGFloat) -> some View {
         let rows = table.visible
+        let shown = shownColumns(width: width)
+        let compact = shown["branch"] != true
         let columns = Binding(
             get: {
                 var columns = columnCustomization
-                columns[visibility: "branch"] = showsBranch ? .visible : .hidden
-                columns[visibility: "size"] = showsSize ? .visible : .hidden
+                for (id, visible) in shown { columns[visibility: id] = visible ? .visible : .hidden }
                 return columns
             },
             set: { columnCustomization = $0 })
@@ -306,32 +343,61 @@ public struct WorktreesTable: View {
                         Button("Clear filters") { table.clearFilters() }
                     }
                 }
-            } else {
-                // Keep the native table alive as the inspector, sidebar or window changes its width.
+            } else if table.offersStorage {
+                // Keep the native table alive as storage, the inspector, sidebar or window changes its width.
                 // Column visibility is available on macOS 14.0 and preserves scroll and selection.
-                Table(rows, selection: selection, sortOrder: sortOrder, columnCustomization: columns) {
-                    worktreeColumn(compact: !showsBranch)
-                        .customizationID("worktree").disabledCustomizationBehavior([.reorder, .visibility])
-                    branchColumn
-                        .customizationID("branch").disabledCustomizationBehavior([.reorder, .visibility])
-                    sizeColumn(compact: !showsBranch)
-                        .customizationID("size").disabledCustomizationBehavior([.reorder, .visibility])
-                    lastActiveColumn(compact: !showsBranch)
-                        .customizationID("lastActive").disabledCustomizationBehavior([.reorder, .visibility])
-                    stateColumn(compact: !showsBranch)
-                        .customizationID("state").disabledCustomizationBehavior([.reorder, .visibility])
-                    coverageColumn(compact: !showsBranch)
-                        .customizationID("coverage").disabledCustomizationBehavior([.reorder, .visibility])
-                }
-                .contextMenu(forSelectionType: String.self) { ids in
-                    if let id = ids.first, let row = table.rows.first(where: { $0.id == id }) {
-                        RowActions(row: row, onRemove: onRemove, isWaiting: table.isHeld(row.id))
-                    }
-                }
-                .frame(minHeight: 160)
-                .accessibilityLabel("Worktrees")
+                withRowActions(
+                    Table(rows, selection: selection, sortOrder: sortOrder, columnCustomization: columns) {
+                        worktreeColumn(compact: compact)
+                            .customizationID("worktree").disabledCustomizationBehavior([.reorder, .visibility])
+                        branchColumn
+                            .customizationID("branch").disabledCustomizationBehavior([.reorder, .visibility])
+                        sizeColumn(compact: compact)
+                            .customizationID("size").disabledCustomizationBehavior([.reorder, .visibility])
+                        privateColumn
+                            .customizationID("private").disabledCustomizationBehavior([.reorder, .visibility])
+                        sharedColumn
+                            .customizationID("shared").disabledCustomizationBehavior([.reorder, .visibility])
+                        reclaimableColumn
+                            .customizationID("reclaimable").disabledCustomizationBehavior([.reorder, .visibility])
+                        lastActiveColumn(compact: compact)
+                            .customizationID("lastActive").disabledCustomizationBehavior([.reorder, .visibility])
+                        stateColumn(compact: compact)
+                            .customizationID("state").disabledCustomizationBehavior([.reorder, .visibility])
+                        coverageColumn(compact: compact)
+                            .customizationID("coverage").disabledCustomizationBehavior([.reorder, .visibility])
+                    })
+            } else {
+                withRowActions(
+                    Table(rows, selection: selection, sortOrder: sortOrder, columnCustomization: columns) {
+                        worktreeColumn(compact: compact)
+                            .customizationID("worktree").disabledCustomizationBehavior([.reorder, .visibility])
+                        branchColumn
+                            .customizationID("branch").disabledCustomizationBehavior([.reorder, .visibility])
+                        sizeColumn(compact: compact)
+                            .customizationID("size").disabledCustomizationBehavior([.reorder, .visibility])
+                        lastActiveColumn(compact: compact)
+                            .customizationID("lastActive").disabledCustomizationBehavior([.reorder, .visibility])
+                        stateColumn(compact: compact)
+                            .customizationID("state").disabledCustomizationBehavior([.reorder, .visibility])
+                        coverageColumn(compact: compact)
+                            .customizationID("coverage").disabledCustomizationBehavior([.reorder, .visibility])
+                    })
             }
         }
+    }
+
+    private func withRowActions(_ view: some View) -> some View {
+        view
+            .contextMenu(forSelectionType: String.self) { ids in
+                if let id = ids.first, let row = table.rows.first(where: { $0.id == id }) {
+                    RowActions(
+                        row: row, onRemove: onRemove, isWaiting: table.isHeld(row.id),
+                        scan: table.storageIsShown ? storage?.scanAction(row.id) : nil)
+                }
+            }
+            .frame(minHeight: 160)
+            .accessibilityLabel("Worktrees")
     }
 
     // MARK: Columns
@@ -368,12 +434,28 @@ public struct WorktreesTable: View {
         .width(min: 104, ideal: compact ? 104 : 112)
     }
 
+    private var privateColumn: some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
+        TableColumn("Private", sortUsing: WorktreeComparator(column: .space)) { Self.privateCell($0) }
+            .width(min: StorageColumns.minimumWidth("private"), ideal: StorageColumns.minimumWidth("private"))
+    }
+
+    private var sharedColumn: some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
+        TableColumn("Shared", sortUsing: WorktreeComparator(column: .shared)) { Self.sharedCell($0) }
+            .width(min: StorageColumns.minimumWidth("shared"), ideal: StorageColumns.minimumWidth("shared"))
+    }
+
+    private var reclaimableColumn: some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
+        TableColumn("Reclaimable", sortUsing: WorktreeComparator(column: .reclaimable)) { Self.reclaimableCell($0) }
+            .width(min: StorageColumns.minimumWidth("reclaimable"), ideal: StorageColumns.minimumWidth("reclaimable"))
+    }
+
     private var footer: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             if table.hasOnlyTheMainCheckout {
                 Text(WorktreeTableQuery.onlyMainCheckoutNote).uiExplanation()
             }
             Text(table.footer).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.content).uiNumeric()
+            if table.storageIsShown { Text(PlainWords.snapshotCaveat).uiExplanation() }
         }
     }
 }
@@ -398,7 +480,29 @@ extension WorktreesTable {
         StatusView(StatusMapping.coverage(row.coverage.state, kind: row.kind, pendingReason: row.coverage.reason)).dimmed(row)
     }
 
-    static func storageCells(_ row: WorktreeTableRow) -> [(String, AnyView)] { [] }
+    static func privateCell(_ row: WorktreeTableRow) -> some View {
+        StorageCell(column: "Private", text: row.space.cellText, isNumber: row.space.privateBytes != nil, help: row.space.help)
+            .dimmed(row)
+    }
+
+    static func sharedCell(_ row: WorktreeTableRow) -> some View {
+        StorageCell(column: "Shared", text: row.space.sharedText, isNumber: row.space.privateBytes != nil, help: row.space.help)
+            .dimmed(row)
+    }
+
+    static func reclaimableCell(_ row: WorktreeTableRow) -> some View {
+        StorageCell(
+            column: "Reclaimable", text: row.reclaimableCellText,
+            isNumber: !row.isMainCheckout && row.space.privateBytes != nil,
+            help: row.isMainCheckout ? "This is the main checkout. Tadpole never removes it." : row.space.help
+        )
+        .dimmed(row)
+    }
+
+    static func storageCells(_ row: WorktreeTableRow) -> [(String, AnyView)] {
+        [("private", AnyView(privateCell(row))), ("shared", AnyView(sharedCell(row))),
+         ("reclaimable", AnyView(reclaimableCell(row)))]
+    }
 
     /// Every cell of `row`, named by column, exactly as the columns draw them (tests measure these).
     static func namedCells(_ row: WorktreeTableRow, now: Date = Date()) -> [(String, AnyView)] {
@@ -509,6 +613,25 @@ struct SpaceCell: View {
     }
 }
 
+/// A storage column's cell: right-aligned in digits of equal width, and it says which number it is to VoiceOver. Words
+/// where there is no number ("Measuring…", "Unknown", "Not removable") are in secondary text.
+struct StorageCell: View {
+    let column: String
+    let text: String
+    let isNumber: Bool
+    let help: String
+
+    var body: some View {
+        Text(text)
+            .font(UIType.font(.body))
+            .uiRowWords(isNumber ? HierarchicalShapeStyle.primary : UITextColor.content)
+            .uiNumeric()
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .help(help)
+            .accessibilityLabel("\(column): \(text)")
+    }
+}
+
 /// A filter chip: its words, how many rows it would show, and whether it is on. A button, so it
 /// looks like one: a faint pill that fills when on.
 struct FilterChip: View {
@@ -545,8 +668,14 @@ struct RowActions: View {
     let row: WorktreeTableRow
     let onRemove: ((String) -> Void)?
     var isWaiting = false
+    /// Measures this worktree's ignored folders, while the table shows storage and it can be done now.
+    var scan: (@MainActor () -> Void)?
 
     var body: some View {
+        if let scan {
+            Button("Scan ignored folders") { scan() }
+            Divider()
+        }
         if let onRemove, !row.isMainCheckout {
             Button("Remove…") { onRemove(row.id) }.disabled(row.removeBlockedReason != nil || isWaiting)
             Divider()
@@ -563,12 +692,14 @@ private struct SelectedInspector: View {
     let now: Date
     let onRemove: ((String) -> Void)?
     let onForceRemove: ((String) -> Void)?
+    let detail: (@MainActor (String) -> AnyView)?
 
     var body: some View {
         let row = table.selectedRow(at: now)
         WorktreeInspector(
             row: row, onRemove: onRemove, onForceRemove: onForceRemove,
-            isWaiting: row.map { table.isHeld($0.id) } ?? false, isStale: !table.activityIsCurrent)
+            isWaiting: row.map { table.isHeld($0.id) } ?? false, isStale: !table.activityIsCurrent,
+            storage: row.flatMap { row in detail?(row.id) })
     }
 }
 

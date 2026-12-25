@@ -108,6 +108,15 @@ public enum PlainWords {
 
     /// The one word for space the service has not measured yet (issue #260): the Worktrees table, the inspector,
     /// the Space screen and Cleanup all say exactly this, never `0 B` and never a blank.
+    /// What the Reclaimable column says for the main checkout. Tadpole never removes it, so a figure there, even
+    /// "about 0 B", would read as a measured estimate of something that can be freed (issue #604).
+    public static let notRemovableWords = "Not removable"
+
+    /// Under the storage numbers. The owner's decision of 2026-12-08 on issue #210: the real-snapshot check has not
+    /// run, so "freed" is not promised.
+    public static let snapshotCaveat =
+        "On a Mac with Time Machine local snapshots, the space actually freed by a removal can be lower than these numbers."
+
     public static let measuringWords = "Measuring…"
 
     /// All three numbers zero: the service has not measured this worktree (it is not "0 B").

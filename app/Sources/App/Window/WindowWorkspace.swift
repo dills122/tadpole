@@ -165,7 +165,11 @@ public final class WindowWorkspace {
     @ObservationIgnored var fromLastTimeNotice: FromLastTimeNotice = .standard
     /// Walks the ignored folders of a Space screen. Tests replace it, so that no real folder is read.
     @ObservationIgnored var spaceScanner: IgnoredScanner = FileSystemIgnoredScanner()
-    @ObservationIgnored var stagesWorktreesStorage = false
+    /// The storage columns of the Worktrees table are staged behind a switch (#1002), read once here and used when a
+    /// repository is opened.
+    @ObservationIgnored var stagesWorktreesStorage = WorktreesStorage.isStaged()
+    /// The ignored-folder scans behind the table's storage detail. It lasts as the Space screen's model does: until
+    /// Space, Cleanup or another repository takes over.
     private(set) var storage: SpaceStorageModel?
 
     /// A screen's model is about to read (it came on screen), so `VisibleRefresh` does not read it again.
@@ -236,6 +240,8 @@ public final class WindowWorkspace {
         // late answer or failure cannot land on a screen nobody is looking at, nor lock navigation.
         // Here the model is not removing and has no undismissed result: that is `navigationLocked`.
         if target != .cleanup { cleanup?.leaveReview() }
+        // Before the Space screen is built: it takes over the finished scans (#974).
+        if target == .space || target == .cleanup { closeStorage() }
         switch target {
         case .overview, .launcherCoverage:
             break
@@ -309,6 +315,7 @@ public final class WindowWorkspace {
         if target.needsRepository, worktrees != nil {
             worktrees?.dispose()
             worktrees = nil
+            closeStorage()
             closeRepoScreens()
         }
         return navigate(to: target)
@@ -328,12 +335,14 @@ public final class WindowWorkspace {
         guard !navigationLocked else { return false }
         recheck(repoId)
         worktrees?.dispose()
+        closeStorage()
         closeRepoScreens()
         if keptScans?.repoId != repoId { keptScans = nil }
         let detail = WorktreesModel(repoId: repoId, source: worktreesSource)
         detail.pause()
         detail.setConnected(hasLiveConnection)
         worktrees = detail
+        if stagesWorktreesStorage { offerStorage(detail) }
         configureSeed(for: detail)
         if let lastWorktrees, lastWorktrees.seed.repoId == repoId {
             if lastWorktrees.expires > worktreesNow(), matches(lastWorktrees.seed) {
@@ -343,6 +352,41 @@ public final class WindowWorkspace {
             }
         }
         return navigate(to: target.needsRepository ? target : .worktrees)
+    }
+
+    /// The storage surface is composed here: the table says what it lists and what the person asked to see, and the
+    /// scans follow. Neither feature knows the other.
+    private func offerStorage(_ detail: WorktreesModel) {
+        detail.table.offersStorage = true
+        detail.table.didToggleStorage = { [weak self, weak detail] in
+            guard let self, let detail, self.worktrees === detail else { return }
+            // No walk goes on where its Stop button cannot be seen.
+            if !detail.table.showsStorage { self.storage?.stopScans() }
+            self.updateStorage()
+        }
+        detail.didPublishList = { [weak self, weak detail] in
+            guard let self, let detail, self.worktrees === detail, let list = detail.listed else { return }
+            self.storage?.update(list.worktrees, measuring: list.measuring)
+        }
+    }
+
+    /// Opens the scans on the table's section, and says whether they are on view. Nothing is read from disk, and nothing
+    /// kept is checked, unless the columns are shown.
+    private func updateStorage() {
+        if section == .worktrees, storage == nil, let worktrees, worktrees.table.offersStorage {
+            let model = SpaceStorageModel(repoId: worktrees.repoId, scanner: spaceScanner)
+            if let list = worktrees.listed { model.update(list.worktrees, measuring: list.measuring) }
+            if let keptScans, keptScans.repoId == worktrees.repoId { model.restore(keptScans.scans) }
+            storage = model
+        }
+        storage?.isOnScreen = isVisible && section == .worktrees && worktrees?.table.showsStorage == true
+    }
+
+    private func closeStorage() {
+        guard let storage else { return }
+        keptScans = (storage.repoId, storage.finishedScans)
+        storage.dispose()
+        self.storage = nil
     }
 
     private func matches(_ seed: WorktreesSeed) -> Bool {
@@ -432,6 +476,7 @@ public final class WindowWorkspace {
     /// read there can start a walk and a space scan for a screen nobody sees. Subscribes before the first fetch.
     private func updateObservation() {
         space?.isOnScreen = isVisible && section == .space
+        updateStorage()
         if lastWorktrees == nil, !isVisible || section != .worktrees, worktrees?.isFromLastTime == true {
             worktrees?.discardSeed()
         }
@@ -548,6 +593,7 @@ public final class WindowWorkspace {
         cleanupSnapshots[repoId] = nil
         if keptScans?.repoId == repoId { keptScans = nil }
         if let space, space.repoId == repoId { space.forgetScans() }
+        if let storage, storage.repoId == repoId { storage.forgetScans() }
     }
 
     /// Drops every screen of a removed repository. It waits while a cleanup removal or its result holds the window:
@@ -557,6 +603,7 @@ public final class WindowWorkspace {
         guard !navigationLocked, holdsRemovedRepository, let repoId = worktrees?.repoId else { return false }
         worktrees?.dispose()
         worktrees = nil
+        closeStorage()
         closeRepoScreens()
         // `closeRepoScreens` keeps the lists for the next open; there is none for a removed repository.
         spaceSnapshots[repoId] = nil
@@ -584,6 +631,7 @@ public final class WindowWorkspace {
         cleanup = nil
         settings = nil
         worktreesRoots = nil
+        closeStorage()
         keptScans = nil
         dropSnapshots()
     }

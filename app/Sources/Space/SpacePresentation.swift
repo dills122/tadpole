@@ -70,10 +70,8 @@ public struct SpacePresentation: Equatable, Sendable {
     /// Whether a scan is running, so "Stop" is on.
     public var canStop: Bool { sections.contains(where: \.isScanning) }
 
-    /// Shown under the table and in the (i) popover, not part of `noticeLines`. The owner's decision of
-    /// 2026-12-08 on issue #210: the real-snapshot check has not run, so "freed" is not promised.
-    public static let snapshotCaveat =
-        "On a Mac with Time Machine local snapshots, the space actually freed by a removal can be lower than these numbers."
+    /// Shown under the table and in the (i) popover, not part of `noticeLines`.
+    public static let snapshotCaveat = PlainWords.snapshotCaveat
 
     /// How long a bar is, 0 to 1, against the largest row. Zero, negative and "no largest" are empty;
     /// a number is never above full.
@@ -112,35 +110,17 @@ public struct SpacePresentation: Equatable, Sendable {
 
     // MARK: Section
 
-    /// The titles of the worktrees with no branch, by id. The commit alone cannot tell two of them apart (issue #973),
-    /// so each also says its folder, with as many parents as it takes to be unlike every other one at the same commit.
+    /// The titles of the worktrees with no branch, by id (`DetachedFolders`).
     private static func detachedTitles(_ worktrees: [Worktree]) -> [String: String] {
         let detached = worktrees.filter { $0.branch == nil }.map {
-            (id: $0.id, commit: String($0.head.prefix(7)), parts: $0.path.split(separator: "/"))
+            (id: $0.id, commit: String($0.head.prefix(7)), path: $0.path)
         }
-        func ending(_ commit: String, _ parts: [Substring], _ count: Int) -> String {
-            "\(commit)/\(parts.suffix(count).joined(separator: "/"))"
-        }
-        // How many at each commit end in the same folders. One pass: the list is worded again at every scan step.
-        var endings: [String: Int] = [:]
-        for d in detached {
-            for count in stride(from: 1, through: d.parts.count, by: 1) {
-                endings[ending(d.commit, d.parts, count), default: 0] += 1
-            }
-        }
-        var titles: [String: String] = [:]
-        for d in detached {
-            func shared(_ count: Int) -> Bool { endings[ending(d.commit, d.parts, count), default: 0] > 1 }
-            var count = 1
-            while count < d.parts.count, shared(count) { count += 1 }
-            // Still shared means this whole path ends another one: it is shown from the root.
-            let folder = (shared(count) ? "/" : "") + d.parts.suffix(count).joined(separator: "/")
-            titles[d.id] = "detached at \(d.commit) · \(folder)"
-        }
-        return titles
+        let folders = DetachedFolders.endings(detached)
+        return Dictionary(
+            detached.map { ($0.id, "detached at \($0.commit) · \(folders[$0.id] ?? "")") }, uniquingKeysWith: { _, last in last })
     }
 
-    private static func section(
+    static func section(
         _ w: Worktree, title: String, _ state: ScanState, count: Int, _ settings: BuildAdviceSettings, _ measuringNow: Bool
     ) -> Section {
         let scan: IgnoredScan? = { if case .done(let s) = state { return s } else { return nil } }()
@@ -170,9 +150,8 @@ public struct SpacePresentation: Equatable, Sendable {
             barFraction: 0)
     }
 
-    /// What the Reclaimable column says. The main checkout is never removed by Tadpole, so a figure there, even
-    /// "about 0 B", would read as a measured estimate of something that can be freed (issue #604).
-    public static let notRemovableWords = "Not removable"
+    /// What the Reclaimable column says for the main checkout (#604).
+    public static let notRemovableWords = PlainWords.notRemovableWords
 
     private static func reclaimable(_ w: Worktree, measured: Bool) -> String {
         guard measured else { return "" }
