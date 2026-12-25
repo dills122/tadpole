@@ -292,15 +292,18 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// What the review on its way, or on screen, was made from.
     @ObservationIgnored private var underReview: UnderReview?
 
-    /// Rows an answer left out or showed differently from the list on screen, whether or not it may publish its rows.
-    /// The rule is the one for events: it holds until an answer asked for after it is shown (or its own is).
-    private var withdrawn: [String: Withdrawal] = [:]
+    /// What each reply said may be removed, kept until a list asked for after it arrived is shown (or its own is), whether
+    /// or not it may publish its rows. The rule is the one for events.
+    @ObservationIgnored private var heard: [Reply] = []
+    /// Rows on screen that one of those replies leaves out or shows differently. Worked out again when a reply arrives
+    /// and when a list is shown, so a row that was not on screen when its contradiction arrived is caught too.
+    private var withdrawn: Set<String> = []
 
-    private struct Withdrawal: Equatable {
-        /// `changes` when the answer arrived.
+    private struct Reply {
+        /// `changes` when it arrived.
         let at: Int
-        /// The read it answered; nil when more than one has taken the row away.
-        let ticket: Int?
+        let ticket: Int
+        let removable: [String: ReviewedFacts]
     }
 
     /// The screen is hidden or discarded: nothing is read until it is observed again.
@@ -318,7 +321,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// asked for.
     public var canReview: Bool {
         phase == .list && !selection.isEmpty && !isFromLastTime && listIsCurrent && selection.isDisjoint(with: changedRows)
-            && selection.allSatisfy { withdrawn[$0] == nil }
+            && selection.isDisjoint(with: withdrawn)
     }
     /// The connection to the service was lost after the list in hand was read. Cleared by the next answer, not by the
     /// connection coming back: until then the list is still the one from before the outage.
@@ -361,7 +364,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
             guard removals == removalsAtStart else { return }
             // Confirm can be pressed before this answer is shown, or instead of it ever being shown. So what it takes
             // away is taken now, whichever read may publish; what it gives waits until it is on screen.
-            withdraw(contradictedBy: answer, ticket: mine)
+            record(answer, ticket: mine)
             // A later refresh owns the rows; this answer is older than the one it will apply.
             guard feed.accepts(mine) else { return await readAgainIfWithdrawn(after: mine) }
             // The rows are worded off the main actor (issue #698): a poll every 3 s while sizes are measured rebuilt
@@ -378,7 +381,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
             if feed.isWaitingForNotice || showsFromLastTimeNotice { endNoticeWait(show: false) }
             // An answer read before a loss that landed after it is the list from before the outage.
             if lossesAtStart == connectionLosses { connectionLost = false }
-            note(answer, askedAt: changesAtStart, ticket: mine, selectable: selectable)
+            note(answer, askedAt: changesAtStart, ticket: mine)
             if let fresh = built.presentation {
                 presentation = fresh.with(selection: selection)
                 builtInputs = built.inputs
@@ -506,30 +509,32 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     }
 
     /// An answer asked for at `askedAt` is in: what it was asked after is settled, and the review is compared with it.
-    private func note(_ answer: CandidatesResult, askedAt: Int, ticket: Int, selectable: Set<String>) {
+    private func note(_ answer: CandidatesResult, askedAt: Int, ticket: Int) {
         let current = askedAt >= listChangedAt
         if current != listIsCurrent { listIsCurrent = current }
         let still = changedRows.filter { (rowChangedAt[$0] ?? 0) > askedAt }
         if still != changedRows { changedRows = still }
-        let held = withdrawn.filter { selectable.contains($0.key) && $0.value.ticket != ticket && $0.value.at > askedAt }
-        if held != withdrawn { withdrawn = held }
+        heard.removeAll { $0.ticket == ticket || $0.at <= askedAt }
+        withdrawContradicted()
         compareUnderReview(with: answer)
     }
 
-    private func withdraw(contradictedBy answer: CandidatesResult, ticket: Int) {
-        let rows = Dictionary(answer.candidates.map { ($0.worktree.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let contradicted = (candidates?.candidates ?? []).compactMap { shown -> String? in
-            guard let facts = ReviewedFacts(shown), ReviewedFacts(rows[shown.worktree.id]) != facts else { return nil }
-            return shown.worktree.id
-        }
-        if !contradicted.isEmpty {
-            changes += 1
-            for id in contradicted {
-                let another = withdrawn[id].map { $0.ticket != ticket } ?? false
-                withdrawn[id] = Withdrawal(at: changes, ticket: another ? nil : ticket)
-            }
-        }
+    private func record(_ answer: CandidatesResult, ticket: Int) {
+        changes += 1
+        let removable = answer.candidates.compactMap { row in ReviewedFacts(row).map { (row.worktree.id, $0) } }
+        heard.append(Reply(at: changes, ticket: ticket, removable: Dictionary(removable, uniquingKeysWith: { first, _ in first })))
+        withdrawContradicted()
         compareUnderReview(with: answer)
+    }
+
+    private func withdrawContradicted() {
+        let contradicted = Set((candidates?.candidates ?? []).compactMap { shown -> String? in
+            let id = shown.worktree.id
+            guard let facts = ReviewedFacts(shown), heard.contains(where: { $0.removable[id] != facts }) else { return nil }
+            return id
+        })
+        if contradicted != withdrawn { withdrawn = contradicted }
+        checkReview()
     }
 
     /// Rows the review was made from that `answer` leaves out or shows differently make it stale, for good.
@@ -546,7 +551,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         guard let under = underReview else { return true }
         return listChangedAt > under.askedAt
             || ids.contains {
-                (rowChangedAt[$0] ?? 0) > under.askedAt || under.answeredDifferently.contains($0) || withdrawn[$0] != nil
+                (rowChangedAt[$0] ?? 0) > under.askedAt || under.answeredDifferently.contains($0) || withdrawn.contains($0)
             }
     }
 

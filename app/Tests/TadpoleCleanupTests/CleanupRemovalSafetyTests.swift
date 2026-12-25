@@ -495,6 +495,51 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         m.stop()
     }
 
+    /// A reply can contradict a row that is not on screen yet: one a newer read is about to show as removable.
+    func testAContradictionOfARowNotShownYetStillTakesItAway() async throws {
+        for (what, contradiction) in try contradictions() {
+            for heldWhileWorded in [true, false] {
+                let when = "\(what), \(heldWhileWorded ? "while worded" : "before the newer reply")"
+                let unselectable = try answer { row, _ in row["selectable"] = false; return true }
+                let p = try FakePerformer(candidates: .success(unselectable))
+                let builds = CleanupPollTests.Builds()
+                let m = model(p)
+                m.presentationBuilder = builds.builder
+                await m.refresh()
+
+                let first = Gate(), second = Gate(), third = Gate()
+                p.candidatesGate = first
+                let older = Task { await m.refresh() }
+                await expect("the older read is on its way") { reads(p) == 2 }
+                p.candidatesResult = .success(try golden_())
+                if heldWhileWorded { builds.hold(call: 2) }
+                p.candidatesGate = heldWhileWorded ? nil : second
+                let newer = Task { await m.refresh() }
+                await expect("the newer read is under way") {
+                    heldWhileWorded ? builds.log.count == 2 : reads(p) == 3
+                }
+                p.candidatesResult = .success(contradiction)
+                first.open()
+                await older.value
+
+                p.candidatesGate = third
+                p.candidatesResult = .success(try golden_())
+                if heldWhileWorded { builds.letGo() } else { second.open() }
+                await expect("a read is asked after the contradiction") { reads(p) == 4 }
+                m.toggle(id)
+                XCTAssertEqual(m.selection, [id], when)
+                XCTAssertFalse(m.canReview, when)
+                await m.review()
+                await m.confirm()
+                XCTAssertEqual(dryRuns(p), 0, when)
+                XCTAssertEqual(removals(p), [], when)
+                third.open()
+                await newer.value
+                XCTAssertTrue(m.canReview, when)
+            }
+        }
+    }
+
     /// The reply to a read older than the list on screen is still word from the service.
     func testALateReplyOlderThanTheListOnScreenTakesAwayAndIsAskedAbout() async throws {
         for (what, newer) in try contradictions() {
