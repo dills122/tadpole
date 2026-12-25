@@ -125,7 +125,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TadpoleCleanupTests",
-            dependencies: ["TadpoleCleanup", "TadpoleClient", "TadpoleUI", "TadpoleTestSupport"],
+            dependencies: ["TadpoleCleanup", "TadpoleClient", "TadpoleCore", "TadpoleUI", "TadpoleTestSupport"],
             path: "Tests/TadpoleCleanupTests"
         ),
         .testTarget(

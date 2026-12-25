@@ -408,6 +408,18 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         }
     }
 
+    /// The removal may skip what the check listed. The tick goes with it, and the bar says so before any new list.
+    func testARemovalThatSkipsEverythingLeavesTheBarWithNothingTicked() async throws {
+        let p = try FakePerformer(real: .success(try removeResult(
+            dryRun: false, skipped: [removal(id, status: "skipped", reason: "busy")])))
+        let m = await reviewing(p)
+        await m.confirm()
+        XCTAssertEqual(removals(p), ["remove wt_feat01 dry=false"])
+        XCTAssertEqual(m.selection, [])
+        XCTAssertEqual(m.presentation.selectionText, "Nothing selected")
+        XCTAssertFalse(m.presentation.canReview)
+    }
+
     func testAListAskedForBeforeTheRemovalNeverBringsTheRowBack() async throws {
         let p = try FakePerformer()
         let m = await reviewing(p)

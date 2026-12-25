@@ -690,6 +690,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
             removals += 1
             guard mine == session else { return }
             selection = []
+            selectionChanged()  // also when nothing was removed, so no row below is taken out
             listChanged()  // the list in hand is from before this removal
             if !r.dryRun { drop(Set(r.removed.map(\.worktreeId))) }
             resultLists = .make(r)
