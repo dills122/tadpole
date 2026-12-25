@@ -9,7 +9,7 @@ Note for the owner: Cloudflare Pages serves every file in the output directory, 
 | `index.html`, `how-it-works/`, `download/`, `trust/`, `faq/`, `404.html` | The pages. Plain HTML and CSS, no JavaScript, no external fonts or analytics. Each page carries its own copy of the header and footer; change all six together. |
 | `assets/` | `style.css` (tokens at the top), the logo (copied from `docs/brand/svg` on `main`), and `img/`: the menu bar popover pictures (copied from `docs/usability/popover-readability/` on `main`) and the brand social preview. |
 | `design-note.md` | Purpose, audience, type scale, colour tokens with measured contrast, spacing, motion and the hero idea. Read it before changing the look. |
-| `appcast.xml` | The Sparkle update feed. **A placeholder: the release script overwrites it on every release.** Never edit it by hand. |
+| `appcast.xml` | The signed Sparkle update feed. Never edit it by hand. |
 | `_headers` | Cloudflare Pages response headers (a strict content security policy, `nosniff`, no referrer). |
 
 ## One-time Cloudflare Pages setup (owner, in the dashboard)
@@ -25,7 +25,7 @@ You do these clicks once. Nothing here needs a token, an API key or a secret, an
 7. Project > **Settings** > **Build** > **Branch control**: set **Preview branch** to **None**. Otherwise every other branch and pull request in this repository (this repository has a great many `ao/` branches) would start a Pages build and use up your free builds.
 8. Check: open https://tadpole.shrimpworks.dev/ and https://tadpole.shrimpworks.dev/appcast.xml.
 
-The release script (later) commits only `appcast.xml` to `site` and pushes `site`. It never pushes to `main`. Each push to `site` is one Pages build.
+After a release is published, the Appcast workflow commits only `appcast.xml` to `site`. Each push to `site` is one Pages build.
 
 ## Vendor facts checked on 2026-12-09
 

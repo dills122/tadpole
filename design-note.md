@@ -51,6 +51,17 @@ part of the alpha path" (`docs/how-it-works.md`), only Apple Git 2.50.1 was comp
 | The checks table on `/trust/` is for 0.1.0-alpha.6 | Run on one Mac on 2026-12-24 on the three files, downloaded without signing in, without opening the image: `shasum -a 256 -c SHA256SUMS` (both `OK`), `xcrun stapler validate`, `codesign --verify --strict`, `spctl -a -t open --context context:primary-signature` (`accepted`, `source=Notarized Developer ID`), and `gh attestation verify` for each file (from `release.yml` at the tag, commit `1784bfa7`) [measured]. The bill of materials was not compared with `Cargo.lock` again |
 | Creating a worktree takes about two to three times as long as with plain Git in tests with small files; large worktrees are created a little faster than before | `docs/release-notes/0.1.0-alpha.6.md`. The Gate 1 times on `/how-it-works/` are kept and marked as older. `docs/how-it-works.md` and `docs/install.md` on `main` still say about three times |
 
+**Release update on 2026-12-24** for 0.1.0-alpha.7 (build 662, tag `v0.1.0-alpha.7`, commit
+`a22f97d8`). The alpha.6 checks and earlier timings above are historical.
+
+- `/download/` links to the three GitHub release files. Anonymous downloads matched the published
+  sizes and SHA-256 digests. Both entries in `SHA256SUMS` passed [measured]. The update instructions
+  for alpha.5 and alpha.6 follow the alpha.7 release notes.
+- `/trust/` reports checks on one Mac [measured]. The disk image and app passed Developer ID,
+  Gatekeeper and stapled notarization checks. `gh attestation verify` verified all three files
+  against `release.yml` at the tag. The signed feed and disk image verified with the public key
+  in the tagged source. The app in the read-only image reported build 662.
+
 ## Audience
 
 Developers on Apple silicon Macs who keep many Git worktrees of one repository open, above all
