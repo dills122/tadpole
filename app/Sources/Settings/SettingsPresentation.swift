@@ -282,7 +282,9 @@ public struct SettingsPresentation: Equatable, Sendable {
         "This app checks its own PATH. A terminal or an agent program can have a different one."
 
     static func shimPathAction(_ dir: String) -> AttentionAction {
-        .copy(title: "Copy the PATH line", text: "export PATH=\"\(dir):$PATH\"")
+        // Keep the detected directory literal, including any embedded single quotes.
+        let literal = dir.replacingOccurrences(of: "'", with: "'\\''")
+        return .copy(title: "Copy the PATH line", text: "export PATH='\(literal)':\"$PATH\"")
     }
 
     static func missedDetail(count: Int) -> String {

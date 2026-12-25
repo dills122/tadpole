@@ -343,7 +343,7 @@ struct AttentionLinesList: View {
     }
 }
 
-/// A check starts on becoming visible or starting a manual refresh. Repeated navigation
+/// A check starts on becoming visible, returning from setup or starting a manual refresh. Repeated navigation
 /// and the service finishing its own refresh do not start another disk read.
 struct LauncherShimLoad {
     private var newest = NewestAnswer()
@@ -369,7 +369,7 @@ struct LauncherShimLoad {
 }
 
 /// The local probe is independent of the service badge and the settings form. It reads Git and the
-/// shim from disk, so only check on entry or manual refresh, away from the main actor.
+/// shim from disk, so check away from the main actor only when the page is visible.
 struct LauncherShimSection: View {
     let model: AppModel
     let read: @MainActor () async -> LauncherShimInfo
@@ -377,7 +377,8 @@ struct LauncherShimSection: View {
     @State private var folds = SettingsFolds()
 
     private var visibleRevision: Int? {
-        guard model.section == .launcherCoverage, model.workspace.isVisible else { return nil }
+        // Setup can install a shim without starting the service or changing window visibility.
+        guard model.section == .launcherCoverage, model.workspace.isVisible, !model.windowSetupOpen else { return nil }
         return model.manualRefreshRevision
     }
 

@@ -80,6 +80,23 @@ final class LaunchersPageAppTests: XCTestCase {
         XCTAssertEqual(probe.count, 3)
         XCTAssertTrue(model.navigate(to: .launcherCoverage))
         await expectChecks(4)
+
+        // Setup can install the shim without starting the service or hiding the main window.
+        model.openSetup()
+        screen.settle()
+        XCTAssertTrue(model.windowSetupOpen)
+        XCTAssertEqual(probe.count, 4)
+        XCTAssertTrue(model.setup.close())
+        await expectChecks(5)
+
+        model.openSetup()
+        screens.show(false)
+        screen.settle()
+        XCTAssertTrue(model.setup.close())
+        screen.settle()
+        XCTAssertEqual(probe.count, 5, "dismissing setup while hidden must not start a probe")
+        screens.show(true)
+        await expectChecks(6)
         XCTAssertNil(model.workspace.settings)
         await model.stop()
     }
@@ -123,6 +140,7 @@ final class LaunchersPageAppTests: XCTestCase {
             (.installed(dir: "/tools"), false),
             (.notFirst(shimDir: "/tools", firstGit: "/other/git"), true),
             (.notFirst(shimDir: "/tools", firstGit: nil), true),
+            (.notFirst(shimDir: "/Volumes/Build$Tools/Pat's bin", firstGit: "/usr/bin/git"), true),
             (.notFound(firstGit: nil), true),
         ]
         for (state, warns) in cases {
