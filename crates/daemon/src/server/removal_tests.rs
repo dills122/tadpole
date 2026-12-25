@@ -3392,3 +3392,156 @@ fn refreshing_a_list_reads_the_repository_once_to_queue_its_looks() {
         server.wait_for_looks_finished(server.looks_queued() as u64);
     }
 }
+
+/// A server whose first background look stops inside the idle check until told to go on,
+/// with the count of background looks that reached it.
+struct HeldLook {
+    server: Server,
+    started: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+    walked: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+fn held_look(sb: &Sandbox) -> HeldLook {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let (started_tx, started) = std::sync::mpsc::channel::<()>();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let started_tx = Mutex::new(started_tx);
+    let release_rx = Mutex::new(release_rx);
+    let walked = Arc::new(AtomicUsize::new(0));
+    let count = walked.clone();
+    let server = sb.server_with_idle(Arc::new(move |_, _, _| {
+        if std::thread::current().name() == Some("tadpole-look") && count.fetch_add(1, SeqCst) == 0
+        {
+            started_tx.lock().unwrap().send(()).unwrap();
+            release_rx.lock().unwrap().recv().unwrap();
+        }
+        Idle::Yes
+    }));
+    HeldLook {
+        server,
+        started,
+        release,
+        walked,
+    }
+}
+
+/// Two merged worktrees in a repository an earlier run of the daemon enrolled, so nothing
+/// has been looked at. Returns its id and the worktree paths.
+fn two_unlooked(sb: &Sandbox) -> (String, [PathBuf; 2]) {
+    let main = sb.repo("proj");
+    let one = sb.merged(&main, "wts/one", "one");
+    let two = sb.merged(&main, "wts/two", "two");
+    let first = sb.server();
+    let (repo, _ids) = enroll(&first, &main);
+    (repo, [one, two])
+}
+
+/// Once a repository is paused or removed, no queued look of it starts (#1017).
+#[test]
+fn pausing_or_removing_a_repository_starts_no_queued_look() {
+    use std::sync::atomic::Ordering::SeqCst;
+    for method in ["repos.pause", "repos.remove"] {
+        let sb = Sandbox::new();
+        let (repo, _paths) = two_unlooked(&sb);
+        let held = held_look(&sb);
+        held.server.prewarm_looks();
+        held.started.recv().unwrap(); // one is under way, the other waits
+        ok(&held.server, method, json!({"repo_id": repo}));
+        assert_eq!(held.server.looks_pending(), 0, "{method}: still queued");
+        held.release.send(()).unwrap();
+        held.server.wait_for_looks_finished(1);
+        assert_eq!(
+            held.walked.load(SeqCst),
+            1,
+            "{method}: another look started"
+        );
+    }
+}
+
+/// A look that already waits for its turn has not started: a pause stops it too.
+#[test]
+fn a_look_waiting_its_turn_when_its_repository_is_paused_never_starts() {
+    use super::look_pace::Entry;
+    use std::sync::atomic::Ordering::SeqCst;
+    let sb = Sandbox::new();
+    let (repo, _paths) = two_unlooked(&sb);
+    let held = held_look(&sb);
+    let lane = held.server.look_lane();
+    let Entry::Turn(turn) = lane.enter(|| false, Duration::ZERO) else {
+        panic!("the lane was not free");
+    };
+    held.server.prewarm_looks();
+    super::waits::until("the look waits for its turn", || lane.waiting() > 0);
+    ok(&held.server, "repos.pause", json!({"repo_id": repo}));
+    drop(turn);
+    held.server.wait_for_looks_finished(1);
+    assert_eq!(
+        held.walked.load(SeqCst),
+        0,
+        "a paused repository was walked"
+    );
+}
+
+/// A batch read before a pause can reach the queue after it, and a list that read the
+/// repository before the pause can ask after it. Neither queues anything (#1017).
+#[test]
+fn work_read_before_a_pause_is_not_queued_after_it() {
+    let sb = Sandbox::new();
+    let (repo, _paths) = two_unlooked(&sb);
+    let server = sb.server();
+    let (record, rows, settings, order) = read_batch(&server);
+    ok(&server, "repos.pause", json!({"repo_id": repo}));
+
+    server
+        .looker()
+        .queue(&record, &rows, &settings, order, None);
+    assert_eq!(server.looks_queued(), 0, "the late batch was queued");
+
+    let asked = server.ask(&record, rows.iter().collect(), server.first_look_deadline());
+    assert_eq!(server.looks_queued(), 0, "the stale caller queued looks");
+    drop(asked);
+}
+
+/// Dropping queued work does not stop the repository from being looked at again.
+#[test]
+fn a_resumed_repository_is_looked_at_again() {
+    let sb = Sandbox::new();
+    let (repo, [one, _two]) = two_unlooked(&sb);
+    let held = held_look(&sb);
+    held.server.prewarm_looks();
+    held.started.recv().unwrap();
+    ok(&held.server, "repos.pause", json!({"repo_id": repo}));
+    ok(&held.server, "repos.resume", json!({"repo_id": repo}));
+    held.release.send(()).unwrap();
+    assert_ready(&held.server, &one, true, "after a resume");
+}
+
+/// A caller waiting for a first look is not left waiting for work that was dropped.
+#[test]
+fn a_pause_releases_a_caller_waiting_for_a_first_look() {
+    let sb = Sandbox::new();
+    let (repo, _paths) = two_unlooked(&sb);
+    let HeldLook {
+        server,
+        started,
+        release,
+        walked: _,
+    } = held_look(&sb);
+    // Longer than the hang guard: only the pause can release the list.
+    let server = server.with_look_wait(super::waits::HANG_GUARD * 5);
+    let (answered_tx, answered) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            answered_tx
+                .send(ok(&server, "worktrees.list", json!({"repo_id": repo})))
+                .unwrap();
+        });
+        started.recv().unwrap();
+        ok(&server, "repos.pause", json!({"repo_id": repo}));
+        let list = answered.recv_timeout(super::waits::HANG_GUARD);
+        // Let the running look end whatever happened, so a failure does not hang.
+        release.send(()).unwrap();
+        list.expect("the list still waits");
+    });
+}
