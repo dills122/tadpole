@@ -159,6 +159,9 @@ public final class ScreenFeed<Value: Sendable> {
         scheduleOwedRead()
     }
 
+    /// The newest read has begun and not ended.
+    public var isReading: Bool { newestIsRunning }
+
     /// Returns when the newest read has ended, at once when none is running. A read that a newer one replaced calls
     /// this before it returns, so `await refresh()` still means "the list is current when I come back": an event's
     /// read can start while a dialog's read is in flight, and the dialog's answer is the one that gets dropped (#754).

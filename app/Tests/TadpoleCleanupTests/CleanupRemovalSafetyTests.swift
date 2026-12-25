@@ -436,6 +436,108 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         }
     }
 
+    /// A newer read already on its way when the reply lands cannot undo it: it may have been answered first.
+    func testAReadAskedBeforeTheContradictionArrivedDoesNotUndoIt() async throws {
+        for (what, newer) in try contradictions() {
+            let p = try FakePerformer()
+            let m = await ticked(p)
+            let first = Gate(), second = Gate(), third = Gate()
+            p.candidatesGate = first
+            let older = Task { await m.refresh() }
+            await expect("the older read is on its way") { reads(p) == 2 }
+            p.candidatesGate = second
+            let later = Task { await m.refresh() }
+            await expect("the newer read is on its way") { reads(p) == 3 }
+            p.candidatesResult = .success(newer)
+            first.open()
+            await older.value
+
+            p.candidatesGate = third
+            p.candidatesResult = .success(try golden_())
+            second.open()
+            await expect("a read is asked after the contradiction") { reads(p) == 4 }
+            XCTAssertFalse(m.canReview, what)
+            third.open()
+            await later.value
+            XCTAssertTrue(m.canReview, what)
+        }
+    }
+
+    /// The reply to a read older than the list on screen is still word from the service.
+    func testALateReplyOlderThanTheListOnScreenTakesAwayAndIsAskedAbout() async throws {
+        for (what, newer) in try contradictions() {
+            for reviewOpen in [false, true] {
+                let p = try FakePerformer()
+                let m = await ticked(p)
+                let first = Gate(), again = Gate()
+                p.candidatesGate = first
+                let older = Task { await m.refresh() }
+                await expect("the older read is on its way") { reads(p) == 2 }
+                p.candidatesGate = nil
+                await m.refresh()
+                if reviewOpen { await m.review() }
+                p.candidatesGate = again
+                p.candidatesResult = .success(newer)
+                first.open()
+                await expect("it is asked about") { reads(p) == 4 }
+                if reviewOpen {
+                    XCTAssertTrue(try review(m).isStale, what)
+                    await m.confirm()
+                    XCTAssertEqual(removals(p), [], what)
+                } else {
+                    XCTAssertFalse(m.canReview, what)
+                }
+                p.candidatesResult = .success(try golden_())
+                again.open()
+                await older.value
+                if !reviewOpen { XCTAssertTrue(m.canReview, what) }
+                if reviewOpen { XCTAssertTrue(try review(m).isStale, "stale stays stale: \(what)") }
+                XCTAssertEqual(reads(p), 4, "one more read, not a run of them")
+            }
+        }
+    }
+
+    func testAContradictionDuringTheDryRunStalesTheReviewItReturns() async throws {
+        for (what, newer) in try contradictions() {
+            let p = try FakePerformer()
+            let m = await ticked(p)
+            let gate = Gate()
+            p.dryRunGate = gate
+            let check = Task { await m.review() }
+            await expect("the check is on its way") { dryRuns(p) == 1 }
+            p.candidatesResult = .success(newer)
+            await m.refresh()
+            gate.open()
+            await check.value
+            XCTAssertTrue(try review(m).isStale, what)
+            await m.confirm()
+            XCTAssertEqual(removals(p), [], what)
+        }
+    }
+
+    func testAFailedReadAfterAContradictionLeavesReviewOffAndAsksNoMore() async throws {
+        let p = try FakePerformer()
+        let m = await ticked(p)
+        let first = Gate(), second = Gate()
+        p.candidatesGate = first
+        let older = Task { await m.refresh() }
+        await expect("the older read is on its way") { reads(p) == 2 }
+        p.candidatesGate = second
+        let later = Task { await m.refresh() }
+        await expect("the newer read is on its way") { reads(p) == 3 }
+        p.candidatesResult = .success(try answer { _, _ in false })
+        first.open()
+        await older.value
+        p.candidatesResult = .failure(ClientError.timeout)
+        second.open()
+        await later.value
+        XCTAssertFalse(m.canReview)
+        XCTAssertEqual(reads(p), 3)
+        p.candidatesResult = .success(try golden_())
+        await m.refresh()
+        XCTAssertTrue(m.canReview)
+    }
+
     /// A worktree that changed but may still go is offered again once its new facts are on screen.
     func testAChangedRowCanBeReviewedOnceItsNewFactsAreShown() async throws {
         let p = try FakePerformer()
