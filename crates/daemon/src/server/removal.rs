@@ -2202,6 +2202,12 @@ impl Server {
         self.removal.own.waiting()
     }
 
+    /// Looks waiting for a removal to let go of their worktree. For tests.
+    #[cfg(test)]
+    pub(super) fn looks_held_off(&self) -> usize {
+        lock(&self.removal.own.state).looks_waiting
+    }
+
     /// Looks queued and not yet taken by a worker (tests).
     #[cfg(test)]
     pub(super) fn looks_pending(&self) -> usize {

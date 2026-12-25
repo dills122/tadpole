@@ -3547,3 +3547,49 @@ fn a_pause_releases_a_caller_waiting_for_a_first_look() {
         list.expect("the list still waits");
     });
 }
+
+/// A look that waits for a dry run to let go of its worktree has not started either: a pause
+/// or removal during that wait stops it (review of #1026).
+#[test]
+fn a_look_held_off_by_a_dry_run_never_starts_after_a_pause_or_removal() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::mpsc;
+    for method in ["repos.pause", "repos.remove"] {
+        let sb = Sandbox::new();
+        let main = sb.repo("proj");
+        let one = sb.merged(&main, "wts/one", "one");
+        let (repo, ids) = {
+            let first = sb.server();
+            enroll(&first, &main)
+        };
+        let armed = Arc::new(AtomicBool::new(true));
+        let walked = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let started_tx = Mutex::new(started_tx);
+        let release_rx = Mutex::new(release_rx);
+        let count = walked.clone();
+        let server = sb.server_with_idle(Arc::new(move |_, _, _| {
+            if std::thread::current().name() == Some("tadpole-look") {
+                count.fetch_add(1, SeqCst);
+            } else if armed.swap(false, SeqCst) {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+            Idle::Yes
+        }));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let dry_run = json!({"worktree_id": ids[&one], "dry_run": true});
+                rpc(&server, "worktrees.remove", dry_run)
+            });
+            started_rx.recv().unwrap(); // the dry run holds the worktree
+            server.prewarm_looks();
+            super::waits::until("the look is held off", || server.looks_held_off() == 1);
+            ok(&server, method, json!({"repo_id": repo}));
+            release_tx.send(()).unwrap();
+        });
+        server.wait_for_looks_finished(1);
+        assert_eq!(walked.load(SeqCst), 0, "{method}: the repository was read");
+    }
+}
