@@ -414,6 +414,18 @@ impl LookQueue {
         true
     }
 
+    /// The worker's next job, one somebody waits for first, and whether nobody waits for
+    /// it: then it takes its turn and rests as it goes ([`super::look_pace`]).
+    fn next(&mut self, now: Instant) -> Option<(LookJob, bool)> {
+        let wanted = &self.wanted;
+        let job = self.pending.take(|p| awaited(wanted, p, now))?;
+        let background = !awaited(&self.wanted, &job.w.path, now);
+        self.taking = Some((job.w.path.clone(), job.order));
+        self.urgent
+            .store(self.any_pending_awaited(now), Ordering::Relaxed);
+        Some((job, background))
+    }
+
     /// Whether a look read at `order` answers a question since replaced.
     fn replaced(&self, path: &Path, order: u64) -> bool {
         self.asked.get(path).is_some_and(|a| order < a.since)
@@ -1426,16 +1438,10 @@ impl LookWorker {
             let (job, urgent, background) = {
                 let mut looks = lock(&self.looks);
                 let q = looks.repos.entry(self.repo.clone()).or_default();
-                let now = Instant::now();
-                let wanted = &q.wanted;
-                let Some(job) = q.pending.take(|p| awaited(wanted, p, now)) else {
+                let Some((job, background)) = q.next(Instant::now()) else {
                     q.running = false;
                     return;
                 };
-                let background = !awaited(&q.wanted, &job.w.path, now);
-                q.taking = Some((job.w.path.clone(), job.order));
-                q.urgent
-                    .store(q.any_pending_awaited(now), Ordering::Relaxed);
                 (job, Arc::clone(&q.urgent), background)
             };
             let _turn = if background {
