@@ -1953,12 +1953,13 @@ impl Server {
     }
 
     /// Waits until each of `waiting` has an answer or the deadline passes. A check that
-    /// ended under a policy that has since changed is asked for once more.
+    /// ended under a policy that has since changed is asked for once more. Rows are waited
+    /// for one after another, so a wake costs one row however many are still open.
     fn wait_for(
         &self,
         repo: &RepoRecord,
         rows: &[&WorktreeRecord],
-        mut waiting: Vec<(usize, Option<Instant>)>,
+        waiting: Vec<(usize, Option<Instant>)>,
         wait_until: Instant,
     ) {
         #[cfg(test)]
@@ -1974,73 +1975,49 @@ impl Server {
                 .ok()
                 .map(|s| Policy::of(&s))
         };
-        let mut asked_again = HashSet::new();
         let (counter, wake) = &*self.removal.settled;
-        loop {
-            // Read before the checks: a look that ends while they run is not slept through.
-            let seen = *lock(counter);
-            let left = wait_until.saturating_duration_since(Instant::now());
-            if waiting.is_empty() || left.is_zero() {
-                return;
-            }
-            let (mut open, ended): (Vec<_>, Vec<_>) = {
-                let looks = lock(&self.removal.looks);
-                let queued = looks.repos.get(repo.id.as_str()).map(|q| &q.queued);
-                waiting
-                    .into_iter()
-                    .partition(|(at, _)| queued.is_some_and(|q| q.contains(&rows[*at].path)))
-            };
-            // Still queued, but with a newer look to show already.
-            let newer = {
-                let glances = lock(&self.removal.glances);
-                open.iter().any(|(at, old)| {
-                    glances
-                        .get(&rows[*at].path)
-                        .is_some_and(|g| Some(g.at) != *old)
-                })
-            };
-            if newer {
-                if let Some(policy) = policy() {
-                    let glances = lock(&self.removal.glances);
-                    open.retain(|(at, old)| {
-                        let w = rows[*at];
-                        !glances
-                            .get(&w.path)
-                            .is_some_and(|g| Some(g.at) != *old && g.basis.is(w, &policy))
-                    });
+        for (at, old) in waiting {
+            let w = rows[at];
+            let mut asked_again = false;
+            loop {
+                // Read before the checks: a look that ends while they run is not slept
+                // through.
+                let seen = *lock(counter);
+                let left = wait_until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return;
                 }
-            }
-            if let Some(policy) = (!ended.is_empty()).then(&policy).flatten() {
-                let again: Vec<_> = {
-                    let glances = lock(&self.removal.glances);
-                    ended
-                        .into_iter()
-                        .filter(|(at, _)| {
-                            glances
-                                .get(&rows[*at].path)
-                                .is_some_and(|g| g.basis.policy != policy)
-                                && asked_again.insert(*at)
-                        })
-                        .collect()
-                };
-                if !again.is_empty() {
-                    let batch: Vec<_> = again.iter().map(|(at, _)| rows[*at]).collect();
-                    self.queue_looks(repo, &batch, Some(wait_until));
-                    open.extend(again);
-                    waiting = open;
+                let queued = lock(&self.removal.looks)
+                    .repos
+                    .get(repo.id.as_str())
+                    .is_some_and(|q| q.queued.contains(&w.path));
+                let held = lock(&self.removal.glances)
+                    .get(&w.path)
+                    .map(|g| (g.at, g.basis.clone()));
+                // A newer look than the one there was to show, judged under what applies.
+                if held.as_ref().is_some_and(|(made, basis)| {
+                    Some(*made) != old && policy().is_some_and(|p| basis.is(w, &p))
+                }) {
+                    break;
+                }
+                if !queued {
+                    let overtaken = !asked_again
+                        && held
+                            .is_some_and(|(_, basis)| policy().is_some_and(|p| basis.policy != p));
+                    if !overtaken {
+                        break;
+                    }
+                    asked_again = true;
+                    self.queue_looks(repo, &[w], Some(wait_until));
                     continue;
                 }
-            }
-            waiting = open;
-            if waiting.is_empty() {
-                return;
-            }
-            let now_seen = lock(counter);
-            if *now_seen == seen {
-                drop(
-                    wake.wait_timeout(now_seen, left)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner),
-                );
+                let now_seen = lock(counter);
+                if *now_seen == seen {
+                    drop(
+                        wake.wait_timeout(now_seen, left)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    );
+                }
             }
         }
     }
