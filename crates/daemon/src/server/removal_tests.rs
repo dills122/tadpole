@@ -3426,6 +3426,14 @@ fn held_look(sb: &Sandbox) -> HeldLook {
     }
 }
 
+/// Waits for the signal that a held check has started. A test that can never get it fails
+/// here instead of hanging.
+fn wait_for_start(started: &std::sync::mpsc::Receiver<()>) {
+    started
+        .recv_timeout(super::waits::HANG_GUARD)
+        .expect("the held check never started");
+}
+
 /// Two merged worktrees in a repository an earlier run of the daemon enrolled, so nothing
 /// has been looked at. Returns its id and the worktree paths.
 fn two_unlooked(sb: &Sandbox) -> (String, [PathBuf; 2]) {
@@ -3446,7 +3454,7 @@ fn pausing_or_removing_a_repository_starts_no_queued_look() {
         let (repo, _paths) = two_unlooked(&sb);
         let held = held_look(&sb);
         held.server.prewarm_looks();
-        held.started.recv().unwrap(); // one is under way, the other waits
+        wait_for_start(&held.started); // one is under way, the other waits
         ok(&held.server, method, json!({"repo_id": repo}));
         assert_eq!(held.server.looks_pending(), 0, "{method}: still queued");
         held.release.send(()).unwrap();
@@ -3511,7 +3519,7 @@ fn a_resumed_repository_is_looked_at_again() {
     let (repo, [one, _two]) = two_unlooked(&sb);
     let held = held_look(&sb);
     held.server.prewarm_looks();
-    held.started.recv().unwrap();
+    wait_for_start(&held.started);
     ok(&held.server, "repos.pause", json!({"repo_id": repo}));
     ok(&held.server, "repos.resume", json!({"repo_id": repo}));
     held.release.send(()).unwrap();
@@ -3530,16 +3538,18 @@ fn a_pause_releases_a_caller_waiting_for_a_first_look() {
         release,
         walked: _,
     } = held_look(&sb);
-    // Longer than the hang guard: only the pause can release the list.
-    let server = server.with_look_wait(super::waits::HANG_GUARD * 5);
+    // Longer than the hang guard: only the pause can release the list in time.
+    let server = server.with_look_wait(super::waits::HANG_GUARD * 2);
     let (answered_tx, answered) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
+        // Owned here, so that a failure below disconnects it before the scope joins.
+        let release = release;
         scope.spawn(|| {
             answered_tx
                 .send(ok(&server, "worktrees.list", json!({"repo_id": repo})))
                 .unwrap();
         });
-        started.recv().unwrap();
+        wait_for_start(&started);
         ok(&server, "repos.pause", json!({"repo_id": repo}));
         let list = answered.recv_timeout(super::waits::HANG_GUARD);
         // Let the running look end whatever happened, so a failure does not hang.
@@ -3579,11 +3589,14 @@ fn a_look_held_off_by_a_dry_run_never_starts_after_a_pause_or_removal() {
             Idle::Yes
         }));
         std::thread::scope(|scope| {
+            // Owned here, so that a failure below disconnects it before the scope joins
+            // the dry run's thread, which waits for it.
+            let release_tx = release_tx;
             scope.spawn(|| {
                 let dry_run = json!({"worktree_id": ids[&one], "dry_run": true});
                 rpc(&server, "worktrees.remove", dry_run)
             });
-            started_rx.recv().unwrap(); // the dry run holds the worktree
+            wait_for_start(&started_rx); // the dry run holds the worktree
             server.prewarm_looks();
             super::waits::until("the look is held off", || server.looks_held_off() == 1);
             ok(&server, method, json!({"repo_id": repo}));
