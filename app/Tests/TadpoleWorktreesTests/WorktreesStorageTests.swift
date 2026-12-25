@@ -1,5 +1,6 @@
 import XCTest
 import TadpoleClient
+import TadpoleCore
 import TadpoleTestSupport
 @testable import TadpoleWorktrees
 
@@ -75,6 +76,53 @@ final class WorktreesStorageTests: XCTestCase {
     func testTheMainCheckoutIsNotRemovableWhateverItsNumbers() throws {
         let main = WorktreeTableRow.make(try XCTUnwrap(golden().first { $0.kind == .main }))
         XCTAssertEqual(main.reclaimableCellText, "Not removable")
+    }
+
+    /// `wt_feat01`, with that many files the service could not measure.
+    private func row(unmeasured files: Int) throws -> WorktreeTableRow {
+        let list: WorktreesListResult = try TadpoleTestSupport.golden("worktrees.list") { result in
+            result["worktrees"] = (result["worktrees"] as! [[String: Any]]).map { entry -> [String: Any] in
+                var w = entry
+                var space = w["space"] as! [String: Any]
+                space["unmeasurable"] = ["files": files, "allocated_upper_bound_bytes": 0]
+                w["space"] = space
+                return w
+            }
+        }
+        return WorktreeTableRow.make(try XCTUnwrap(list.worktrees.first { $0.id == "wt_feat01" }))
+    }
+
+    private let sharedWords =
+        "Disk space this worktree shares with other worktrees. Removing it does not free files another one still uses."
+    private let reclaimableWords =
+        "The service's estimate of the space removing this worktree would free. Files other worktrees still share are not counted."
+
+    func testEachStorageColumnSaysWhatItsOwnNumberIs() throws {
+        for files in [0, 2] {
+            let row = try row(unmeasured: files)
+            let caveat = PlainWords.unmeasuredFilesSentence(files)
+            XCTAssertEqual(WorktreesTable.privateStorage(row).help, PlainWords.measuredHelp + caveat)
+            XCTAssertEqual(WorktreesTable.sharedStorage(row).help, sharedWords + caveat)
+            XCTAssertEqual(WorktreesTable.reclaimableStorage(row).help, reclaimableWords + caveat)
+        }
+    }
+
+    func testAStorageColumnWithNoNumberSaysWhyAndTheMainCheckoutSaysItStays() throws {
+        let zero: WorktreesListResult = try TadpoleTestSupport.golden("worktrees.list") { result in
+            result["worktrees"] = (result["worktrees"] as! [[String: Any]]).map { entry -> [String: Any] in
+                var w = entry
+                w["space"] = ["shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0,
+                              "unmeasurable": ["files": 0, "allocated_upper_bound_bytes": 0]]
+                return w
+            }
+        }
+        let row = WorktreeTableRow.make(try XCTUnwrap(zero.worktrees.first { $0.id == "wt_feat01" }))
+        for cell in [WorktreesTable.privateStorage(row), WorktreesTable.sharedStorage(row), WorktreesTable.reclaimableStorage(row)] {
+            XCTAssertEqual(cell.help, "The Tadpole service is measuring this worktree.", cell.column)
+        }
+        let main = WorktreeTableRow.make(try XCTUnwrap(golden().first { $0.kind == .main }))
+        XCTAssertEqual(
+            WorktreesTable.reclaimableStorage(main).help, "This is the main checkout. Tadpole never removes it.")
     }
 
     func testOptionalColumnsComeBackInOrderOfUseAsThePaneWidens() {

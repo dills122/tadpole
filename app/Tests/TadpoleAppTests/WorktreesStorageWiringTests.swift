@@ -27,16 +27,19 @@ private final class Walks: IgnoredScanner, @unchecked Sendable {
     }
 }
 
-/// One list, counted.
+/// One list, counted. A test can change what the service answers.
 private final class CountedSource: WorktreesSource, @unchecked Sendable {
-    private let list: [Worktree]
-    private let calls = OSAllocatedUnfairLock(initialState: 0)
-    var loads: Int { calls.withLock { $0 } }
-    init(_ list: [Worktree]) { self.list = list }
+    private let state: OSAllocatedUnfairLock<(list: [Worktree], loads: Int)>
+    var loads: Int { state.withLock { $0.loads } }
+    init(_ list: [Worktree]) { state = OSAllocatedUnfairLock(initialState: (list, 0)) }
+
+    func answer(_ list: [Worktree]) { state.withLock { $0.list = list } }
 
     func load(repoId: String) async throws -> [Worktree] {
-        calls.withLock { $0 += 1 }
-        return list
+        state.withLock {
+            $0.loads += 1
+            return $0.list
+        }
     }
 }
 
@@ -75,7 +78,7 @@ final class WorktreesStorageWiringTests: XCTestCase {
         let source = CountedSource(list)
         let workspace = WindowWorkspace(
             client: absentClient("tp-1002"), cleanupPerformer: ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")]),
-            spaceSource: ScriptedSpaceSource(lists: [list]), worktreesSource: source)
+            spaceSource: source, worktreesSource: source)
         workspace.spaceScanner = walks
         workspace.stagesWorktreesStorage = staged
         return (workspace, source, list)
@@ -152,6 +155,51 @@ final class WorktreesStorageWiringTests: XCTestCase {
         let back = try XCTUnwrap(workspace.storage)
         await Wait.until("the table shows them again") { self.texts(back, list) == [nothingIgnored] }
         XCTAssertEqual(walks.count, count, "nothing is walked again by itself")
+        workspace.stop()
+    }
+
+    /// The table's list on the way back from Space is older than a scan made there: the scan waits for the new list.
+    func testAScanMadeInSpaceOfACheckoutTheTableHasNotReadYetIsShownWhenItHas() async throws {
+        let walks = Walks()
+        let (workspace, source, list) = try makeWorkspace(walks)
+        source.answer(list.filter { $0.id != "wt_feat01" })
+        _ = try await shown(workspace)
+        source.answer(list)
+        XCTAssertTrue(workspace.navigate(to: .space))
+        let space = try XCTUnwrap(workspace.space)
+        await Wait.until("Space lists it") { space.presentation.sections.contains { $0.id == "wt_feat01" } }
+        await space.scan(worktreeId: "wt_feat01")
+
+        XCTAssertTrue(workspace.navigate(to: .worktrees))
+        let back = try XCTUnwrap(workspace.storage)
+
+        await Wait.until("the table shows the scan") { back.section("wt_feat01")?.foldersText == nothingIgnored }
+        XCTAssertEqual(walks.count, 1)
+        workspace.stop()
+    }
+
+    /// The other way: Space paints its older list first, and the table's scan must outlast that.
+    func testAScanMadeInTheTableOfACheckoutSpacesOldListDoesNotNameIsShownThere() async throws {
+        let walks = Walks()
+        let (workspace, source, list) = try makeWorkspace(walks)
+        source.answer(list.filter { $0.id != "wt_feat01" })
+        _ = try await shown(workspace)
+        XCTAssertTrue(workspace.navigate(to: .space))
+        let first = try XCTUnwrap(workspace.space)
+        await Wait.until("Space has the older list") { first.worktreesSnapshot != nil }
+        source.answer(list)
+        XCTAssertTrue(workspace.navigate(to: .worktrees))
+        let storage = try XCTUnwrap(workspace.storage)
+        await Wait.until("the table lists it") { storage.section("wt_feat01") != nil }
+        await storage.scan(worktreeId: "wt_feat01")
+
+        XCTAssertTrue(workspace.navigate(to: .space))
+        let space = try XCTUnwrap(workspace.space)
+
+        await Wait.until("Space shows the scan") {
+            space.presentation.sections.contains { $0.id == "wt_feat01" && $0.foldersText == nothingIgnored }
+        }
+        XCTAssertEqual(walks.count, 1)
         workspace.stop()
     }
 

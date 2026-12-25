@@ -482,24 +482,26 @@ extension WorktreesTable {
         StatusView(StatusMapping.coverage(row.coverage.state, kind: row.kind, pendingReason: row.coverage.reason)).dimmed(row)
     }
 
-    static func privateCell(_ row: WorktreeTableRow) -> some View {
+    static func privateStorage(_ row: WorktreeTableRow) -> StorageCell {
         StorageCell(column: "Private", text: row.space.cellText, isNumber: row.space.privateBytes != nil, help: row.space.help)
-            .dimmed(row)
     }
 
-    static func sharedCell(_ row: WorktreeTableRow) -> some View {
+    static func sharedStorage(_ row: WorktreeTableRow) -> StorageCell {
         StorageCell(column: "Shared", text: row.space.sharedText, isNumber: row.space.privateBytes != nil, help: row.space.help)
-            .dimmed(row)
     }
 
-    static func reclaimableCell(_ row: WorktreeTableRow) -> some View {
+    static func reclaimableStorage(_ row: WorktreeTableRow) -> StorageCell {
         StorageCell(
             column: "Reclaimable", text: row.reclaimableCellText,
             isNumber: !row.isMainCheckout && row.space.privateBytes != nil,
-            help: row.isMainCheckout ? "This is the main checkout. Tadpole never removes it." : row.space.help
-        )
-        .dimmed(row)
+            help: row.isMainCheckout ? "This is the main checkout. Tadpole never removes it." : row.space.help)
     }
+
+    static func privateCell(_ row: WorktreeTableRow) -> some View { privateStorage(row).dimmed(row) }
+
+    static func sharedCell(_ row: WorktreeTableRow) -> some View { sharedStorage(row).dimmed(row) }
+
+    static func reclaimableCell(_ row: WorktreeTableRow) -> some View { reclaimableStorage(row).dimmed(row) }
 
     static func storageCells(_ row: WorktreeTableRow) -> [(String, AnyView)] {
         [("private", AnyView(privateCell(row))), ("shared", AnyView(sharedCell(row))),

@@ -1,4 +1,5 @@
 import XCTest
+import os
 import TadpoleClient
 import TadpoleTestSupport
 @testable import TadpoleSpace
@@ -11,6 +12,87 @@ final class SpaceStorageModelTests: XCTestCase {
         directories: [IgnoredDirectory(name: "node_modules", stats: DirectoryStats(
             files: 2, logicalBytes: 2000, allocatedBytes: 8192, hardLinkedFiles: 0, truncated: false))],
         looseFiles: nil, packageManagers: [.npm])
+
+    /// Every path is the same checkout each time it is asked, so a finished scan can be kept.
+    private let identities: @Sendable ([String]) async -> [String: CheckoutStamp] = { paths in
+        Dictionary(
+            paths.compactMap { path in
+                CheckoutStamp(path: path, lookUp: { _ in CheckoutStamp.Entry(path: "/") }).map { (path, $0) }
+            }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Git could not list the ignored folders of the `failing` paths.
+    private struct PartlyFailing: IgnoredScanner {
+        let failing: Set<String>
+        let result: IgnoredScan
+        func scan(worktreePath: String) async -> IgnoredScan {
+            failing.contains(worktreePath) ? .unavailable("made up") : result
+        }
+    }
+
+    private func scanned(_ list: [Worktree], failing: Set<String>) async -> SpaceStorageModel {
+        let model = SpaceStorageModel(repoId: "repo_a1b2c3", scanner: PartlyFailing(failing: failing, result: result))
+        model.readStamps = identities
+        model.isOnScreen = true
+        model.update(list)
+        await model.scanAll()
+        return model
+    }
+
+    func testAScanGitCouldNotListIsNotCountedAsScanned() async throws {
+        let list = try golden()
+        let one = await scanned(list, failing: [list[1].path])
+        XCTAssertEqual(
+            one.status, "Ignored folders scanned in \(list.count - 1) of \(list.count) worktrees; could not scan 1")
+
+        let every = await scanned(list, failing: Set(list.map(\.path)))
+        XCTAssertEqual(every.status, "Could not scan ignored folders in \(list.count) of \(list.count) worktrees")
+    }
+
+    /// A kept scan of `wt_feat01`, and a second model handed a list from before that checkout was there.
+    private func handedOver() async throws -> (SpaceStorageModel, [Worktree], [String: KeptScan], OSAllocatedUnfairLock<[String]>) {
+        let list = try golden()
+        let (first, _) = make(list)
+        first.readStamps = identities
+        await first.scan(worktreeId: "wt_feat01")
+        let kept = first.finishedScans
+        XCTAssertNotNil(kept["wt_feat01"])
+
+        let asked = OSAllocatedUnfairLock(initialState: [String]())
+        let second = SpaceStorageModel(repoId: "repo_a1b2c3", scanner: FakeScanner(log: ScanLog(), result: result, gate: nil))
+        second.readStamps = { [identities] paths in
+            asked.withLock { $0 += paths }
+            return await identities(paths)
+        }
+        second.seed(list.filter { $0.id != "wt_feat01" })
+        await second.restore(kept).value
+        second.isOnScreen = true
+        await second.checking?.value
+        return (second, list, kept, asked)
+    }
+
+    func testAKeptScanAnOlderListDoesNotNameWaitsForAFreshList() async throws {
+        let (model, list, kept, asked) = try await handedOver()
+        XCTAssertEqual(asked.withLock { $0 }, [], "no disk read for a checkout no list has named")
+        XCTAssertEqual(model.finishedScans, kept, "not lost if the screen goes now")
+
+        model.update(list)
+        await model.checking?.value
+
+        XCTAssertEqual(model.section("wt_feat01")?.directories.map(\.name), ["node_modules"])
+    }
+
+    func testAFreshListThatDoesNotNameAKeptScanDropsIt() async throws {
+        let (model, list, _, _) = try await handedOver()
+
+        model.update(list.filter { $0.id != "wt_feat01" })
+        await model.checking?.value
+        XCTAssertEqual(model.finishedScans, [:])
+
+        model.update(list)
+        await model.checking?.value
+        XCTAssertEqual(model.section("wt_feat01")?.foldersText, "Ignored folders not scanned")
+    }
 
     private func golden() throws -> [Worktree] {
         let list: WorktreesListResult = try TadpoleTestSupport.golden("worktrees.list")

@@ -40,6 +40,8 @@ public final class SpaceStorageModel {
         store.listed(list)
     }
 
+    public func seed(_ list: [Worktree], measuring: Bool = false) { update(list, measuring: measuring) }
+
     /// Everything the Space screen says about one worktree, worded only when it is asked for.
     public func section(_ id: String) -> SpacePresentation.Section? {
         guard let worktree = byId[id] else { return nil }
