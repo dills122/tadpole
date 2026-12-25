@@ -343,15 +343,20 @@ struct AttentionLinesList: View {
     }
 }
 
-/// A check starts on becoming visible, returning from setup or starting a manual refresh. Repeated navigation
-/// and the service finishing its own refresh do not start another disk read.
+/// A visible page checks on entry, on manual refresh, and when setup closes or its helper finishes later.
+/// Repeated navigation and the service finishing its own refresh do not start another disk read.
 struct LauncherShimLoad {
+    struct Revision: Equatable {
+        let manualRefresh: Int
+        let setupRunning: Bool
+    }
+
     private var newest = NewestAnswer()
-    private(set) var visibleRevision: Int?
+    private(set) var visibleRevision: Revision?
     private(set) var request: Int?
     private(set) var info: LauncherShimInfo?
 
-    mutating func update(visibleRevision: Int?) {
+    mutating func update(visibleRevision: Revision?) {
         guard self.visibleRevision != visibleRevision else { return }
         self.visibleRevision = visibleRevision
         guard visibleRevision != nil else {
@@ -376,10 +381,10 @@ struct LauncherShimSection: View {
     @State private var load = LauncherShimLoad()
     @State private var folds = SettingsFolds()
 
-    private var visibleRevision: Int? {
-        // Setup can install a shim without starting the service or changing window visibility.
+    private var visibleRevision: LauncherShimLoad.Revision? {
         guard model.section == .launcherCoverage, model.workspace.isVisible, !model.windowSetupOpen else { return nil }
-        return model.manualRefreshRevision
+        // After Stop waiting and Done, the helper can still install a shim without starting the service.
+        return .init(manualRefresh: model.manualRefreshRevision, setupRunning: model.setup.hasActiveRun)
     }
 
     var body: some View {

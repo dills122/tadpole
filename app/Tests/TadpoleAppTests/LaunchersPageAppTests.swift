@@ -101,20 +101,57 @@ final class LaunchersPageAppTests: XCTestCase {
         await model.stop()
     }
 
+    func testLaunchersRechecksWhenSetupFinishesAfterStopWaitingAndDone() async throws {
+        let runner = GuardWaitingRunner(), clock = GuardWaitClock()
+        let setup = SetupModel(runner: runner, picker: GuardWaitFolders(), clipboard: GuardWaitClipboard(), appPath: nil,
+                               need: .firstTime, now: { clock.instant }, waitSleeper: { _ in })
+        let probe = Probe(result: .notFound(firstGit: nil))
+        var environment = AppEnvironment.testing(client: absentClient("tp-late-shim"), setup: setup)
+        environment.shimProbe = probe
+        let model = AppModel(environment: environment)
+        XCTAssertTrue(model.navigate(to: .launcherCoverage))
+        model.openSetup()
+        let screen = HostProbe(MainSectionContent(model: model), width: 700)
+        defer { screen.close() }
+        screen.resize(CGSize(width: 700, height: 640))
+        for _ in 0..<5 { await setup.next() }
+        let run = Task { await setup.setUp() }
+        await Wait.until("setup helper started") { runner.entered }
+        clock.instant = clock.instant.advanced(by: SetupModel.stopWaitingDelay)
+        setup.requestStopWaiting()
+        setup.confirmStopWaiting()
+        await Wait.finishes("Stop waiting releases the app before the helper finishes") { await run.value }
+        XCTAssertTrue(setup.hasActiveRun)
+        XCTAssertTrue(setup.close())
+        screen.settle()
+        await Wait.until("Launchers reappears while setup is still running") { probe.count >= 1 }
+        XCTAssertEqual(probe.count, 1)
+
+        try runner.finish("run-done")
+        await Wait.until("helper finished") { !setup.hasActiveRun }
+        screen.settle()
+        await Wait.until("late setup completion rechecks the shim") { probe.count >= 2 }
+        XCTAssertEqual(probe.count, 2)
+        XCTAssertFalse(model.windowSetupOpen)
+        await model.stop()
+    }
+
     func testShimChecksOnlyOnArrivalAndRefreshAndRejectsOldAnswers() async throws {
         var load = LauncherShimLoad()
+        let initial = LauncherShimLoad.Revision(manualRefresh: 0, setupRunning: false)
+        let refreshed = LauncherShimLoad.Revision(manualRefresh: 1, setupRunning: false)
         load.update(visibleRevision: nil)
         XCTAssertNil(load.request)
-        load.update(visibleRevision: 0)
+        load.update(visibleRevision: initial)
         let first = try XCTUnwrap(load.request)
         XCTAssertNil(load.info, "no answer yet is not a missing shim")
-        load.update(visibleRevision: 0)
+        load.update(visibleRevision: initial)
         XCTAssertEqual(load.request, first, "reselecting Launchers does not start another read")
 
-        load.update(visibleRevision: 1)
+        load.update(visibleRevision: refreshed)
         let second = try XCTUnwrap(load.request)
         XCTAssertNotEqual(second, first)
-        load.update(visibleRevision: 1)
+        load.update(visibleRevision: refreshed)
         XCTAssertEqual(load.request, second, "the end of a manual refresh is not another request")
         let missing = await LauncherShimInfo.read(using: Probe(result: .notFound(firstGit: nil)))
         let installed = await LauncherShimInfo.read(using: Probe(result: .first(dir: "/tools")))
@@ -126,7 +163,7 @@ final class LaunchersPageAppTests: XCTestCase {
         XCTAssertNil(load.request)
         load.accept(missing, for: second)
         XCTAssertEqual(load.info?.detail, installed.detail)
-        load.update(visibleRevision: 1)
+        load.update(visibleRevision: refreshed)
         let third = try XCTUnwrap(load.request)
         XCTAssertNotEqual(third, second)
         load.accept(missing, for: third)
