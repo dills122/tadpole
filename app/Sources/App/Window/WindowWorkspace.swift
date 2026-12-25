@@ -261,6 +261,8 @@ public final class WindowWorkspace {
                 model.didRemoveWorktrees = { [weak self, weak model] in
                     guard let self, let model, self.cleanup === model else { return }
                     if self.lastWorktrees?.seed.repoId == repoId { self.lastWorktrees = nil }
+                    // The list Space kept names what was just removed (#1016).
+                    self.spaceSnapshots[repoId] = nil
                     if self.worktrees?.repoId == repoId {
                         self.worktrees?.removeRows(confirmed: Set(model.resultLists?.removed.map(\.id) ?? []))
                     }

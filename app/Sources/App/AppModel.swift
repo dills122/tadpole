@@ -158,6 +158,7 @@ public final class AppModel {
         // Only an update's relaunch asks this (#547): it also waits until the work's outcome sheet is closed.
         workGuard.outcomeOnScreen = { [weak self] in self?.workSheetOpen ?? false }
         visibleRefresh.onScreen = { [weak self] in self?.readsOnScreen() ?? [] }
+        removeFlow.listAllowsForce = { [weak self] in self?.listAllowsForce($0) ?? false }
         screens.changed = { [weak self] mainWindow in self?.screensChanged(mainWindow: mainWindow) }
         workspace.didStartRead = { [weak self] target in self?.visibleRefresh.noteRead(target) }
         workspace.didChangeScreens = { [weak self] in self?.visibleRefresh.evaluate() }
@@ -576,9 +577,14 @@ public final class AppModel {
     /// A worktree row's force remove button: a dry run only. Nothing is deleted before the
     /// exact path is typed and confirmed in the force dialog.
     public func requestForceRemove(worktreeId: String) async {
-        // A list that is not current (a failed refresh) leaves only the single review (owner decision 2026-12-25).
-        guard mayOpen(.removal), !isWaitingForList(worktreeId), workspace.worktrees?.activityIsCurrent != false else { return }
+        guard mayOpen(.removal), listAllowsForce(worktreeId) else { return }
         await removeFlow.openForce(worktreeId: worktreeId)
+    }
+
+    /// Force needs a current list and a row unchanged since that list was asked for (owner decision 2026-12-25). The
+    /// row's own action and the step offered after a refused removal both ask this.
+    private func listAllowsForce(_ worktreeId: String) -> Bool {
+        !isWaitingForList(worktreeId) && workspace.worktrees?.activityIsCurrent != false
     }
 
     /// The row changed, or may have, since the list on screen was asked for (#999).

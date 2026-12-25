@@ -92,8 +92,11 @@ public final class WorktreesModel: SectionHost {
     }
 
     private func note(_ hint: WorktreesHint) {
-        trust.note(hint)
-        table.setHeld(trust.held)
+        switch trust.note(hint) {
+        case .nothing: break
+        case .row(let id): table.hold(id)
+        case .everything: table.holdAll()
+        }
     }
 
     /// Something changed that no event says (the link dropped, a dialog closed, the repository moved): no row is acted

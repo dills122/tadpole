@@ -171,14 +171,17 @@ public final class RemoveFlowModel {
 
     public var isOpen: Bool { normal.isOpen || force.isOpen }
 
+    /// Whether the list on screen still allows force for this worktree (#999). The app sets it.
+    @ObservationIgnored public var listAllowsForce: @MainActor (_ worktreeId: String) -> Bool = { _ in true }
+
     /// Force is offered only once the service answered a normal removal with a certain refusal
     /// (`RemoveWorktreeModel.forceNote`). Never after a timeout, a lost connection, an unreadable reply
-    /// or a failed preview: the first removal may still be running (issue #525).
+    /// or a failed preview: the first removal may still be running (issue #525). Nor while the list is out of date.
     public var canEscalate: Bool {
-        if case .finished(.failed) = normal.phase, normal.forceNote != nil, normal.worktreeId != nil, !force.isOpen {
-            return true
-        }
-        return false
+        guard case .finished(.failed) = normal.phase, normal.forceNote != nil, let id = normal.worktreeId,
+              !force.isOpen
+        else { return false }
+        return listAllowsForce(id)
     }
 
     public func openNormal(worktreeId: String) async {

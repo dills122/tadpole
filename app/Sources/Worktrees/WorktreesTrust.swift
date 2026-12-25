@@ -56,11 +56,16 @@ struct WorktreesTrust {
     mutating func note(_ hint: WorktreesHint) -> WorktreesNewlyHeld {
         sequence += 1
         switch hint {
-        case .row(let id): rows[id] = sequence
-        case .everything: everything = sequence
-        case .list: break
+        case .row(let id):
+            let isNew = rows.updateValue(sequence, forKey: id) == nil
+            return isNew && everything == nil ? .row(id) : .nothing
+        case .everything:
+            let isNew = everything == nil
+            everything = sequence
+            return isNew ? .everything : .nothing
+        case .list:
+            return .nothing
         }
-        return .nothing
     }
 
     /// A list that was asked for when `sequence` was `asked` is on screen.

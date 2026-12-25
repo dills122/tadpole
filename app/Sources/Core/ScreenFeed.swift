@@ -94,6 +94,8 @@ public final class ScreenFeed<Value: Sendable> {
     @ObservationIgnored public private(set) var polls = 0
     /// A backoff wait is running.
     @ObservationIgnored private var pollPending = false
+    /// A backoff wait ran out while a read was on its way. Unless that read's reply settles it, the wait starts again.
+    @ObservationIgnored private var postponedPoll: (@MainActor () -> Void)?
 
     /// What `follow` was given, until observation ends.
     private struct Following {
@@ -141,6 +143,9 @@ public final class ScreenFeed<Value: Sendable> {
     public func ended(_ ticket: Int) {
         guard ticket == latestTicket else { return }
         releaseWaiters()
+        let again = postponedPoll
+        postponedPoll = nil
+        again?()
         scheduleOwedRead()
     }
 
@@ -296,9 +301,11 @@ public final class ScreenFeed<Value: Sendable> {
     }
 
     /// As `schedulePoll`, for a screen that also reads on events: each wait is twice the last, up to sixteen times
-    /// `pollInterval`, and only a wait that ran out counts against `limit`. A read an event started keeps the wait
-    /// that was running, so a busy repository cannot keep pushing it back.
+    /// `pollInterval`, and only a wait that led to a read counts against `limit`. A read an event started keeps the
+    /// wait that was running, so a busy repository cannot keep pushing it back; a wait that runs out while such a read
+    /// is on its way does not replace it.
     public func scheduleBackoffPoll(awaiting: Bool, limit: Int, refresh: @escaping @MainActor () async -> Void) {
+        postponedPoll = nil
         guard awaiting else {
             tasks.cancel(.poll)
             pollPending = false
@@ -313,11 +320,20 @@ public final class ScreenFeed<Value: Sendable> {
             .poll,
             Task { [weak self] in
                 await sleeper(wait)
-                guard !Task.isCancelled else { return }
-                self?.pollPending = false
-                self?.polls += 1
+                guard !Task.isCancelled, self?.takeDuePoll(limit: limit, refresh: refresh) == true else { return }
                 await refresh()
             })
+    }
+
+    /// The wait ran out. True when it should read now; false when a read is already on its way.
+    private func takeDuePoll(limit: Int, refresh: @escaping @MainActor () async -> Void) -> Bool {
+        pollPending = false
+        guard !newestIsRunning else {
+            postponedPoll = { [weak self] in self?.scheduleBackoffPoll(awaiting: true, limit: limit, refresh: refresh) }
+            return false
+        }
+        polls += 1
+        return true
     }
 
     /// The poll has asked as often as it may.
@@ -365,6 +381,7 @@ public final class ScreenFeed<Value: Sendable> {
         gathering = false
         spacingOpen = false
         pollPending = false
+        postponedPoll = nil
     }
 
     /// The explicit end of the feed. Same teardown as `pause()`; a model's `stop()` calls it. A feed that is freed

@@ -148,6 +148,16 @@ public final class WorktreeTableState {
         if held != new { held = new }
     }
 
+    /// One more row's actions wait.
+    func hold(_ id: String) {
+        if !held.rows.contains(id) { held.rows.insert(id) }
+    }
+
+    /// Every row's actions wait.
+    func holdAll() {
+        if !held.all { held.all = true }
+    }
+
     /// Rows the service has confirmed it removed: they are not shown again, whatever the next read does.
     func removeRows(_ ids: Set<String>) {
         guard rows.contains(where: { ids.contains($0.id) }) else { return }
