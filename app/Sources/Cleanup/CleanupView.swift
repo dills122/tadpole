@@ -467,7 +467,8 @@ public enum CleanupSheet {
         return n == 1 ? "\(title): \(first.text)" : "\(title): \(first.text), and \(n - 1) more"
     }
 
-    public static func spec(phase: CleanupModel.Phase) -> SheetSpec {
+    /// `listIsCurrent` is the model's: a reply in hand can hold the list for a moment without making the review stale.
+    public static func spec(phase: CleanupModel.Phase, listIsCurrent: Bool = true) -> SheetSpec {
         switch phase {
         case .list:
             return SheetSpec(title: "", buttons: [])
@@ -479,7 +480,7 @@ public enum CleanupSheet {
             let confirmTitle = "Remove \(n) Worktree\(n == 1 ? "" : "s")"
             return SheetSpec(title: title, buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel),
-                SheetButtonSpec("confirm", confirmTitle, .destructive, enabled: review.canConfirm,
+                SheetButtonSpec("confirm", confirmTitle, .destructive, enabled: review.canConfirm && listIsCurrent,
                                 help: review.isStale ? CleanupReview.staleText : nil,
                                 accessibilityLabel: confirmLabel(review, title: confirmTitle), symbol: SheetSymbol.deletes),
             ])
@@ -516,7 +517,7 @@ public struct CleanupSheetView: View {
         if model.phase == .list {
             Color.clear.frame(width: 1, height: 1)
         } else {
-            UISheet(CleanupSheet.spec(phase: model.phase), perform: perform) { content }
+            UISheet(CleanupSheet.spec(phase: model.phase, listIsCurrent: model.listIsCurrent), perform: perform) { content }
         }
     }
 

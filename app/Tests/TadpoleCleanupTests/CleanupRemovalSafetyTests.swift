@@ -667,9 +667,15 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         p.candidatesGate = nil
         await m.refresh()
         XCTAssertFalse(m.canReview, "another read is still open")
+        // The fake reads its reply after the gate, so the next one is set only once the follow-up is parked at its own.
+        let again = Gate()
+        p.candidatesGate = again
         p.candidatesResult = .failure(ClientError.timeout)
         hung.open()
+        await expect("one more read is asked") { reads(p) == 4 }
+        XCTAssertFalse(m.canReview)
         p.candidatesResult = .success(try golden_())
+        again.open()
         await older.value
         XCTAssertTrue(m.canReview)
         XCTAssertEqual(reads(p), 4)
@@ -726,6 +732,37 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         })
         await m.refresh()
         XCTAssertTrue(m.canReview)
+    }
+
+    /// The reviewed row is as before, but another may now be removed: the list is held while its rows are worded.
+    func testTheRemoveButtonIsOffWhileTheListIsHeld() async throws {
+        let p = try FakePerformer()
+        let builds = CleanupPollTests.Builds()
+        let m = model(p)
+        m.presentationBuilder = builds.builder
+        await m.refresh()
+        m.toggle(id)
+        await m.review()
+        func removeIsOn() -> Bool? {
+            CleanupSheet.spec(phase: m.phase, listIsCurrent: m.listIsCurrent)
+                .buttons.first { $0.id == "confirm" }?.isEnabled
+        }
+        XCTAssertEqual(removeIsOn(), true)
+        p.candidatesResult = .success(try golden("cleanup.candidates") { r in
+            var list = r["candidates"] as! [[String: Any]]
+            list[1]["selectable"] = true
+            r["candidates"] = list
+        })
+        builds.hold(call: 2)
+        let poll = Task { await m.refresh() }
+        await expect("the rows are being worded") { builds.log.count == 2 }
+        XCTAssertFalse(try review(m).isStale)
+        XCTAssertEqual(removeIsOn(), false, "a press now would do nothing")
+        builds.letGo()
+        await poll.value
+        XCTAssertEqual(removeIsOn(), true)
+        await m.confirm()
+        XCTAssertEqual(removals(p), ["remove wt_feat01 dry=false"])
     }
 
     // MARK: A closed screen
