@@ -3309,6 +3309,68 @@ fn a_first_check_overtaken_by_a_change_is_asked_again_for_the_waiting_request() 
     assert_eq!(row["selectable"], true, "{reply}");
 }
 
+/// An inspect that answers under a new period replaces the look under way, so the worker
+/// throws that one away without a word: the inspect announces the row itself (review of
+/// #1022).
+#[test]
+fn an_inspect_that_replaces_a_look_announces_the_row_it_changes() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let one = sb.merged(&main, "wts/one", "one");
+    let id = {
+        let (_first, _repo, ids) = sb.enrolled_server(&main);
+        ids[&one].clone()
+    };
+    let armed = Arc::new(AtomicBool::new(true));
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let started_tx = Mutex::new(started_tx);
+    let release_rx = Mutex::new(release_rx);
+    let server = sb
+        .server_with_idle(Arc::new(move |_, _, _| {
+            let look = std::thread::current().name() == Some("tadpole-look");
+            if look && armed.swap(false, SeqCst) {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+            Idle::Yes
+        }))
+        .with_look_wait(Duration::from_millis(20));
+
+    // The call gives up while the check is held, and shows the row as not looked at.
+    let reply = ok(&server, "cleanup.candidates", json!({}));
+    started_rx.recv().unwrap();
+    let row = &reply["candidates"][0]["worktree"]["cleanup"];
+    assert_eq!(row["reasons"], json!(["unavailable"]), "{reply}");
+    set_days(&server, 30);
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+    let announced = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+            .filter(|e| {
+                e["method"] == "events.worktreeChanged" && e["params"]["worktree_id"] == id.as_str()
+            })
+            .count()
+    };
+
+    ok(
+        &server,
+        "worktrees.inspect",
+        json!({"worktree_id": id.as_str()}),
+    );
+    assert_eq!(announced(), 1, "the row is shown differently now");
+    release_tx.send(()).unwrap();
+    server.wait_for_looks_finished(server.looks_queued() as u64);
+    assert_eq!(announced(), 0, "the replaced look adds nothing");
+    let reply = ok(&server, "cleanup.candidates", json!({}));
+    assert_eq!(
+        reply["candidates"][0]["worktree"]["cleanup"]["group"], "ready_to_remove",
+        "{reply}"
+    );
+}
+
 /// Queuing a repository's looks reads the repository once: a refresh of N rows reads its
 /// N+1 records, not N squared (review of #987; one batch since #998).
 #[test]

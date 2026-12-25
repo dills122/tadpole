@@ -1186,6 +1186,14 @@ fn remover_with<'a>(env: &RemovalEnv, clock: &'a SystemClock, settings: Settings
     }
 }
 
+fn kind_of(w: &WorktreeRecord) -> &'static str {
+    if w.admin_id.is_empty() {
+        "main"
+    } else {
+        "linked"
+    }
+}
+
 /// What a client sees of a look, to tell a look that changed something from one that did
 /// not (the time of the look is left out).
 fn shown(kind: &str, g: Option<&Glance>) -> Value {
@@ -1473,11 +1481,6 @@ impl LookWorker {
     /// that change is announced like any other. The answer to a question since replaced
     /// by a newer one is neither kept nor announced.
     pub(super) fn finish(&self, job: &LookJob, after: Option<Glance>) {
-        let kind = if job.w.admin_id.is_empty() {
-            "main"
-        } else {
-            "linked"
-        };
         let changed = {
             let mut served = lock(&self.served);
             if self.superseded(job) {
@@ -1485,7 +1488,7 @@ impl LookWorker {
                 self.settle(&job.w.path);
                 return;
             }
-            let now = shown(kind, after.as_ref());
+            let now = shown(kind_of(&job.w), after.as_ref());
             let changed = served.get(&job.w.path).is_some_and(|was| *was != now);
             if changed {
                 // What is announced is what the client will see when it reads again, so
@@ -1821,13 +1824,14 @@ impl Server {
             lock(&self.removal.failed).remove(&w.path);
             // Not kept over a newer check if the policy moved while this one was made.
             let reg = self.registry();
+            let mut changed = false;
             if Self::removal_settings(&reg, repo)
                 .is_ok_and(|s| Policy::of(&s) == glance.basis.policy)
             {
                 // It stands as of now: a batch read before this, and still on its way
                 // or waiting, must not replace it (#998). `served` is held so a worker
                 // cannot check and store around these two.
-                let _served = lock(&self.removal.served);
+                let mut served = lock(&self.removal.served);
                 if reg
                     .worktree(&w.id)
                     .is_ok_and(|r| r.is_some_and(|r| r.last_activity == w.last_activity))
@@ -1837,8 +1841,19 @@ impl Server {
                         .entry(repo.id.as_str().to_owned())
                         .or_default()
                         .note(&w.path, &glance.basis, crate::space_report::read_order());
+                    // A look this one replaces ends without a word, so a row shown
+                    // otherwise is announced from here.
+                    let now = shown(kind_of(w), Some(&glance));
+                    changed = served.get(&w.path).is_some_and(|was| *was != now);
+                    if changed {
+                        served.insert(w.path.clone(), now);
+                    }
                 }
                 store_glance(&self.removal.glances, &w.path, glance.clone());
+            }
+            drop(reg);
+            if changed {
+                announce(&mut lock(&self.hub), &repo.id, &w.id);
             }
             return Some(glance);
         }
@@ -1983,8 +1998,7 @@ impl Server {
                 // Read before the checks: a look that ends while they run is not slept
                 // through.
                 let seen = *lock(counter);
-                let left = wait_until.saturating_duration_since(Instant::now());
-                if left.is_zero() {
+                if Instant::now() >= wait_until {
                     return;
                 }
                 let queued = lock(&self.removal.looks)
@@ -2012,6 +2026,11 @@ impl Server {
                     continue;
                 }
                 let now_seen = lock(counter);
+                // Measured here: the checks above can wait for the registry.
+                let left = wait_until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return;
+                }
                 if *now_seen == seen {
                     drop(
                         wake.wait_timeout(now_seen, left)
@@ -2048,12 +2067,7 @@ impl Server {
                 let look = held
                     .filter(|g| policy.as_ref().is_some_and(|p| g.basis.is(w, p)))
                     .cloned();
-                let kind = if w.admin_id.is_empty() {
-                    "main"
-                } else {
-                    "linked"
-                };
-                served.insert(w.path.clone(), shown(kind, look.as_ref()));
+                served.insert(w.path.clone(), shown(kind_of(w), look.as_ref()));
                 if look.is_none()
                     && held.is_some_and(|g| policy.as_ref().is_some_and(|p| g.basis.policy != *p))
                 {
