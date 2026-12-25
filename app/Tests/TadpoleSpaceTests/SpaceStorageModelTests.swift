@@ -93,6 +93,14 @@ final class SpaceStorageModelTests: XCTestCase {
         XCTAssertEqual(model.status, "Ignored folders scanned in \(list.count) of \(list.count) worktrees")
     }
 
+    /// The toolbar sits on a page that does not scroll, so its words must not set a tall least height (#692).
+    func testTheToolbarKeepsASmallMinimumHeight() throws {
+        let (model, _) = make(try golden())
+        let probe = HostProbe(SpaceStorageToolbar(model: model), width: 600)
+        defer { probe.close() }
+        XCTAssertLessThan(probe.measure(width: 600).zeroByZero.height, 120)
+    }
+
     func testAWorktreeThatLeftTheListLosesItsResult() async throws {
         let list = try golden()
         let (model, _) = make(list)

@@ -96,6 +96,13 @@ extension WorktreesTableLayoutTests {
         XCTAssertEqual(s.selection, "wt_30")
         XCTAssertEqual(s.sort, [WorktreeSort(.branch)])
         XCTAssertEqual(s.search, "b-")
+        XCTAssertLessThanOrEqual(after.frame.width, scroll.contentView.bounds.width + 1, "no scroll sideways with storage on")
+
+        s.showsStorage = false
+        settle(h)
+
+        XCTAssertEqual(visibleTitles(try table(in: h)), Self.today)
+        XCTAssertLessThanOrEqual(after.frame.width, scroll.contentView.bounds.width + 1, "nor turned off again")
     }
 
     /// Asked for in a window already at its smallest, the columns are laid out again, not added beside.
@@ -109,6 +116,18 @@ extension WorktreesTableLayoutTests {
         XCTAssertTrue(visibleTitles(tableView).contains("Reclaimable"), "\(visibleTitles(tableView))")
         XCTAssertLessThanOrEqual(
             tableView.frame.width, scroll.contentView.bounds.width + 1, visibleTitles(tableView).joined(separator: ", "))
+    }
+
+    /// AppKit takes a window's minimum size from the zero proposal (#692, #694). Text that wraps with no least width
+    /// answers it with a very tall column, which grows the window past what the table needs.
+    func testStorageDoesNotRaiseThePagesMinimumHeight() throws {
+        let rows = try golden().map { WorktreeTableRow.make($0) }
+        func minimum(_ state: WorktreeTableState) -> CGFloat {
+            let probe = HostProbe(WorktreesTable(table: state), width: 600)
+            defer { probe.close() }
+            return probe.measure(width: 600).zeroByZero.height
+        }
+        XCTAssertLessThan(minimum(storageState(rows)), minimum(state(rows)) + 120)
     }
 
     func testTheStorageColumnsHoldTheirLongestWords() throws {
