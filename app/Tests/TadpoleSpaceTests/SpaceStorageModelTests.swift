@@ -175,6 +175,25 @@ final class SpaceStorageModelTests: XCTestCase {
         XCTAssertEqual(model.status, "Ignored folders scanned in \(list.count) of \(list.count) worktrees")
     }
 
+    /// Rows are worded on the main actor, before any scan is asked for. A file URL made from a path without a
+    /// directory hint asks the disk, so a slow volume would stop the window (ADR-4). The words come from the text.
+    func testWordingARowNeverAsksTheDisk() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources")
+        for file in [
+            "Space/SpaceStorageModel.swift", "Space/SpaceStorageViews.swift", "Space/SpacePresentation.swift",
+            "Core/DetachedFolders.swift",
+        ] {
+            let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            for asks in ["fileURLWithPath", "FileManager"] {
+                XCTAssertFalse(text.contains(asks), "\(file) uses \(asks)")
+            }
+        }
+        let (model, _) = make(try golden())
+        let detached = try XCTUnwrap(golden().first { $0.branch == nil })
+        XCTAssertEqual(model.section(detached.id)?.title, (detached.path as NSString).lastPathComponent)
+    }
+
     /// The toolbar sits on a page that does not scroll, so its words must not set a tall least height (#692).
     func testTheToolbarKeepsASmallMinimumHeight() throws {
         let (model, _) = make(try golden())
