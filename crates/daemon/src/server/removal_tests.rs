@@ -2698,6 +2698,70 @@ fn a_list_stuck_reading_a_lock_file_holds_up_no_other_call() {
     }
 }
 
+/// `worktrees.inspect` makes a new look once it has read the lock file. A newer idle
+/// period, merge target or activity saved while that read was stuck applies to its answer
+/// (#998).
+#[test]
+fn an_inspect_stuck_reading_a_lock_file_answers_with_what_applies_once_it_returns() {
+    use std::sync::mpsc;
+    for (changed, before, ready_after) in [
+        ("a longer idle period", 14, false),
+        ("a shorter idle period", 60, true),
+        ("the merge target", 14, false),
+        ("new activity", 14, false),
+    ] {
+        let sb = Sandbox::new();
+        let main = sb.repo("proj");
+        // Stays at the first commit, so it never holds the worktree's work.
+        sb.git(&main, &["branch", "behind"]);
+        let one = sb.merged(&main, "wts/one", "one");
+        let (server, repo, ids) = sb.enrolled_server(&main);
+        set_days(&server, before);
+        assert_ready(&server, &one, before == 14, "before");
+
+        let pipe = LockFilePipe::new(&main, "one");
+        let (server, repo, id) = (&server, &repo, ids[&one].clone());
+        std::thread::scope(|scope| {
+            let params = json!({ "worktree_id": id });
+            let call = scope.spawn(move || ok(server, "worktrees.inspect", params));
+            let stuck = pipe.wait_for_reader();
+            let (done, saved) = mpsc::channel();
+            let id = id.clone();
+            scope.spawn(move || {
+                match changed {
+                    "a longer idle period" => set_days(server, 60),
+                    "a shorter idle period" => set_days(server, 14),
+                    "the merge target" => {
+                        set_override(server, repo, "merge_target", json!("behind"))
+                    }
+                    _ => server
+                        .registry()
+                        .set_last_activity(&WorktreeId::new(id), Some(repos::now_secs()))
+                        .unwrap(),
+                }
+                done.send(()).unwrap();
+            });
+            let finished = saved.recv_timeout(super::waits::HANG_GUARD);
+            drop(stuck);
+            let reply = call.join().unwrap();
+            assert!(
+                finished.is_ok(),
+                "{changed}: the change waited for the lock file read"
+            );
+            let row = &reply["worktree"];
+            assert_eq!(
+                row["cleanup"]["group"] == "ready_to_remove",
+                ready_after,
+                "{changed}: {row}"
+            );
+            if changed == "the merge target" {
+                let target = row["merge"]["target"].as_str().unwrap_or_default();
+                assert!(target.ends_with("behind"), "{changed}: {row}");
+            }
+        });
+    }
+}
+
 /// Cleanup offers only repositories the service may touch; the list still shows the paused
 /// one and the one on an absent volume, as not looked at. Whether the volume is there is
 /// asked outside the registry lock (#998).

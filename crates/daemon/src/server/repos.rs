@@ -649,6 +649,17 @@ pub(super) fn worktree_value(
     settings: &RowSettings,
     now: i64,
 ) -> Value {
+    row_value(repo, w, settings, lock_state(repo, w).0, now)
+}
+
+/// [`worktree_value`] for a caller that has read the lock file already.
+fn row_value(
+    repo: &RepoRecord,
+    w: &WorktreeRecord,
+    settings: &RowSettings,
+    locked: bool,
+    now: i64,
+) -> Value {
     let main = w.admin_id.is_empty();
     let (branch, commit, detached) = match &w.head {
         Head::Branch { name, commit } => (Some(name.clone()), commit.clone(), false),
@@ -659,7 +670,7 @@ pub(super) fn worktree_value(
     if main {
         protections.push("main");
     }
-    if lock_state(repo, w).0 {
+    if locked {
         protections.push("locked");
     }
     json!({
@@ -1187,21 +1198,30 @@ impl Server {
                 ))
             }
         };
-        let reg = self.registry();
         let not_found = || {
             RpcError::new(ErrorKind::WorktreeNotFound, "The worktree id is unknown.")
                 .with_details(json!({ "worktree_ids": [id.as_str()], "field": "worktree_id" }))
         };
-        let w = reg.worktree(&id)?.ok_or_else(not_found)?;
-        let repo = reg.repo(&w.repo)?.ok_or_else(not_found)?;
+        let find = |reg: &Registry| -> Result<(WorktreeRecord, RepoRecord), RpcError> {
+            let w = reg.worktree(&id)?.ok_or_else(not_found)?;
+            let repo = reg.repo(&w.repo)?.ok_or_else(not_found)?;
+            Ok((w, repo))
+        };
+        // The lock file is read first, with the registry free, so a disk that is slow to
+        // answer holds up no other call. Everything the answer is judged by is read after
+        // it, in one hold: what was saved while that read waited applies.
+        let (w, repo) = find(&self.registry())?;
+        let locked = lock_state(&repo, &w).0;
+        let reg = self.registry();
+        let (w, repo) = find(&reg)?;
         let now = now_secs();
         let settings = Self::removal_settings(&reg, &repo)?;
         let shown = RowSettings::read(&reg, &repo, settings.policy)?;
         let siblings = reg.worktrees(&repo.id)?;
         let order = crate::space_report::read_order();
-        // Git and the lock file can be slow: never read them with the registry locked.
+        // Git can be slow: never ask it with the registry locked.
         drop(reg);
-        let mut worktree = worktree_value(&repo, &w, &shown, now);
+        let mut worktree = row_value(&repo, &w, &shown, locked, now);
         let target_setting = shown.merge_target;
         // The list's look, then the merge answer with its exact target and freshness.
         self.classify_into(
