@@ -279,6 +279,88 @@ final class SpaceReplacedCheckoutTests: XCTestCase {
         model.dispose()
     }
 
+    func testStoreWaitsForTheSuppliedListAndNeverRestoresAcrossRepositories() async throws {
+        let list = try trees([(checkout.path, head, "a")])
+        let log = ScanLog()
+        let scanner = FakeScanner(log: log, result: result)
+        let first = SpaceScanStore(repoId: "r", scanner: scanner)
+        first.isOnScreen = true
+        await first.update(list)
+        await first.scan(worktreeId: "wt_0")
+        let kept = first.finishedScans
+        XCTAssertNotNil(kept["wt_0"])
+        first.dispose()
+
+        for repo in ["r", "other"] {
+            let store = SpaceScanStore(repoId: repo, scanner: scanner)
+            let disk = Disk()
+            store.readStamps = { await disk.read($0) }
+            store.isOnScreen = true
+            await store.restore(kept).value
+            XCTAssertTrue(store.scans.isEmpty)
+            XCTAssertEqual(disk.reads, 0)
+            await store.update(list)
+            XCTAssertEqual(disk.reads, repo == "r" ? 1 : 0)
+            XCTAssertEqual(store.scans["wt_0"], repo == "r" ? .done(result) : nil)
+            store.dispose()
+        }
+        let walks = await log.paths.count
+        XCTAssertEqual(walks, 1)
+    }
+
+    func testStoreDiscardsLateWalkAndDoesNotStartAnotherAfterDisposal() async throws {
+        let gate = Gate()
+        let log = ScanLog()
+        let list = try trees([(checkout.path, head, "a")])
+        let scanner = FakeScanner(log: log, result: result, gate: gate)
+        await assertFreed("SpaceScanStore", build: { SpaceScanStore(repoId: "r", scanner: scanner) }) { store in
+            store.isOnScreen = true
+            await store.update(list)
+            let run = Task { await store.scan(worktreeId: "wt_0") }
+            await gate.reached()
+            store.dispose()
+            gate.open()
+            await run.value
+            await store.scan(worktreeId: "wt_0")
+            XCTAssertTrue(store.scans.isEmpty)
+            XCTAssertTrue(store.finishedScans.isEmpty)
+        }
+        let walks = await log.paths.count
+        XCTAssertEqual(walks, 1)
+    }
+
+    func testStoreSkipsHiddenRequests() async throws {
+        let log = ScanLog()
+        let disk = Disk()
+        let store = SpaceScanStore(repoId: "r", scanner: FakeScanner(log: log, result: result))
+        store.readStamps = { await disk.read($0) }
+        await store.update(try trees([(checkout.path, head, "a")]))
+        await store.scan(worktreeId: "wt_0")
+        await store.scanAll(worktreeIds: ["wt_0"])
+        XCTAssertEqual(disk.reads, 0)
+        let walks = await log.paths.count
+        XCTAssertEqual(walks, 0)
+        store.dispose()
+    }
+
+    func testStoreRejectsAWalkWhoseRowMoved() async throws {
+        let gate = Gate()
+        let disk = Disk()
+        let store = SpaceScanStore(repoId: "r", scanner: FakeScanner(log: ScanLog(), result: result, gate: gate))
+        store.readStamps = { await disk.read($0) }
+        await store.update(try trees([(checkout.path, head, "a")]))
+        store.isOnScreen = true
+        let run = Task { await store.scan(worktreeId: "wt_0") }
+        await gate.reached()
+        await store.update(try trees([("/made-up/moved", head, "a")]))
+        gate.open()
+        await run.value
+        XCTAssertEqual(disk.reads, 1, "the moved checkout gets no end check")
+        XCTAssertTrue(store.scans.isEmpty)
+        XCTAssertTrue(store.finishedScans.isEmpty)
+        store.dispose()
+    }
+
     func testACheckoutMadeAgainAtTheSamePathLosesItsScan() async throws {
         let model = try await model()
         await model.scan(worktreeId: "wt_0")

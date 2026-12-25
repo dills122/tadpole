@@ -100,12 +100,12 @@ public enum CargoTargetSharing {
     /// every worktree that sees the same config shares one folder. `configs` run nearest first;
     /// the nearest file that sets a key decides it. Only a plain path gives a verdict: a `~`
     /// path or a `{template}` is no verdict (never a warning). The environment is not read.
-    public static func isShared(worktreePath: String, configs: [CargoConfigFile]) -> Bool {
-        let root = resolved(worktreePath)
+    public static func isShared(worktreePath: String, configs: [CargoConfigFile], isCancelled: () -> Bool = { false }) -> Bool {
+        let root = resolved(worktreePath, isCancelled: isCancelled)
         func outside(_ pick: (CargoBuildKeys) -> String?) -> Bool {
             guard let file = configs.first(where: { pick($0.keys) != nil }), let value = pick(file.keys) else { return false }
             if value.hasPrefix("~") || value.contains("{") { return false }
-            let target = resolved(value.hasPrefix("/") ? value : file.baseDir + "/" + value)
+            let target = resolved(value.hasPrefix("/") ? value : file.baseDir + "/" + value, isCancelled: isCancelled)
             return !(target == root || target.hasPrefix(root + "/"))
         }
         return outside(\.targetDir) || outside(\.buildDir)
@@ -117,10 +117,11 @@ public enum CargoTargetSharing {
 
     /// Cargo may not have created the output yet. Resolve the deepest existing ancestor
     /// so a missing suffix doesn't hide a link in the worktree or the output path.
-    private static func resolved(_ path: String) -> String {
+    private static func resolved(_ path: String, isCancelled: () -> Bool) -> String {
         var ancestor = path as NSString
         var suffix: [String] = []
         while true {
+            guard !isCancelled() else { return path }
             if let real = realpath(ancestor as String, nil) {
                 defer { free(real) }
                 let base = String(cString: real)
@@ -169,11 +170,15 @@ public enum CargoConfigLoader {
 
     /// The first 64 KiB of a regular file, or nil. A pipe or device is never opened.
     public static func readFile(_ path: String) -> String? {
+        readFile(path, isCancelled: { false })
+    }
+
+    static func readFile(_ path: String, isCancelled: () -> Bool) -> String? {
         var s = stat()
-        guard stat(path, &s) == 0, (s.st_mode & S_IFMT) == S_IFREG,
+        guard !isCancelled(), stat(path, &s) == 0, (s.st_mode & S_IFMT) == S_IFREG, !isCancelled(),
               let h = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? h.close() }
-        guard let data = try? h.read(upToCount: maxBytes) else { return nil }
+        guard !isCancelled(), let data = try? h.read(upToCount: maxBytes) else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
 }
@@ -212,22 +217,29 @@ public struct BuildEvidence: Equatable, Sendable {
     /// config files. `directories` are the ignored folders relative to the worktree.
     static func gather(
         worktreePath: String, rootNames: Set<String>, directories: [String], homePath: String,
-        read: (String) -> String? = CargoConfigLoader.readFile
+        isCancelled: () -> Bool = { false }, read: ((String) -> String?)? = nil
     ) -> BuildEvidence {
         let fm = FileManager.default
         var e = BuildEvidence()
         e.goModule = rootNames.contains("go.mod") || rootNames.contains("go.work")
         e.hasCargoManifest = rootNames.contains("Cargo.toml")
         if e.hasCargoManifest {
-            let configs = CargoConfigLoader.load(worktreePath: worktreePath, homePath: homePath, read: read)
-            e.cargoTargetShared = CargoTargetSharing.isShared(worktreePath: worktreePath, configs: configs)
+            let configs = CargoConfigLoader.load(worktreePath: worktreePath, homePath: homePath) { path in
+                guard !isCancelled() else { return nil }
+                if let read { return read(path) }
+                return CargoConfigLoader.readFile(path, isCancelled: isCancelled)
+            }
+            guard !isCancelled() else { return e }
+            e.cargoTargetShared = CargoTargetSharing.isShared(worktreePath: worktreePath, configs: configs, isCancelled: isCancelled)
         }
         for d in directories.prefix(200) {
+            guard !isCancelled() else { return e }
             let last = (d as NSString).lastPathComponent
             let full = (worktreePath as NSString).appendingPathComponent(d)
             if last == ".gradle" { e.gradleDir = true }
             if !e.pythonVenv, last == ".venv" || last == "venv",
                fm.fileExists(atPath: full + "/pyvenv.cfg") { e.pythonVenv = true }
+            guard !isCancelled() else { return e }
             if !e.cmakeBuildDir, fm.fileExists(atPath: full + "/CMakeCache.txt") { e.cmakeBuildDir = true }
         }
         return e

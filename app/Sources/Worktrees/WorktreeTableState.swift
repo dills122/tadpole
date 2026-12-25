@@ -37,7 +37,15 @@ public final class WorktreeTableState {
     public private(set) var rows: [WorktreeTableRow] = []
     public private(set) var sort: [WorktreeSort] { didSet { rebuildQuery() } }
     public var search = "" { didSet { rebuildQuery() } }
-    public var chips: Set<WorktreeTableQuery.Chip> = [] { didSet { rebuildQuery() } }
+    public var filters = WorktreeTableQuery.Filters() { didSet { rebuildQuery() } }
+    public var scope: WorktreeTableQuery.Scope {
+        get { filters.scope }
+        set { filters.scope = newValue }
+    }
+    public var chips: Set<WorktreeTableQuery.Chip> {
+        get { filters.chips }
+        set { filters.chips = newValue }
+    }
     public var selection: String?
     /// The person wants the inspector open (the toggle, Command-Option-I). Whether the panel is
     /// drawn also depends on a selected row: see `inspectorVisible`.
@@ -57,16 +65,14 @@ public final class WorktreeTableState {
     /// The rows in the order shown: filtered by the search and the chips, then sorted.
     public private(set) var visible: [WorktreeTableRow] = []
     private var chipCounts: [WorktreeTableQuery.Chip: Int] = [:]
+    private var scopeCounts: [WorktreeTableQuery.Scope: Int] = [:]
 
     private func rebuildQuery() {
-        if preparedSort == sort, let preparedRows {
-            visible = WorktreeTableQuery.filtered(preparedRows, search: search, chips: chips)
-        } else {
-            visible = WorktreeTableQuery.sorted(WorktreeTableQuery.filtered(rows, search: search, chips: chips), by: sort)
-        }
-        chipCounts = Dictionary(uniqueKeysWithValues: WorktreeTableQuery.Chip.allCases.map {
-            ($0, WorktreeTableQuery.count($0, in: rows, search: search, otherChips: chips))
-        })
+        let ordered = preparedSort == sort ? preparedRows : nil
+        let result = WorktreeTableQuery.query(ordered ?? rows, search: search, filters: filters)
+        visible = ordered == nil ? WorktreeTableQuery.sorted(result.rows, by: sort) : result.rows
+        chipCounts = result.counts
+        scopeCounts = result.scopes
     }
 
     public var footer: String { WorktreeTableQuery.footer(all: rows, shown: visible) }
@@ -85,10 +91,20 @@ public final class WorktreeTableState {
     func setActivityCurrent(_ current: Bool) {
         if activityIsCurrent != current { activityIsCurrent = current }
     }
-    public var isFiltering: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty || !chips.isEmpty }
+    public var isFiltering: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filters != .init() }
+
+    /// Only ticks on rows hidden by this query count. The inspector highlight is independent.
+    public func hiddenTickCount(_ ticks: Set<String>) -> Int {
+        guard !ticks.isEmpty, visible.count != rows.count else { return 0 }
+        return ticks.intersection(rows.map(\.id)).subtracting(visible.map(\.id)).count
+    }
 
     public func count(_ chip: WorktreeTableQuery.Chip) -> Int {
         chipCounts[chip] ?? 0
+    }
+
+    public func count(_ scope: WorktreeTableQuery.Scope) -> Int {
+        scopeCounts[scope] ?? 0
     }
 
     /// New rows from the daemon. The selection stays on its worktree if it is still listed.
@@ -111,7 +127,11 @@ public final class WorktreeTableState {
     }
 
     public func toggle(_ chip: WorktreeTableQuery.Chip) {
-        if chips.contains(chip) { chips.remove(chip) } else { chips.insert(chip) }
+        switch chip {
+        case .hasChanges: filters.hasChanges.toggle()
+        case .notCovered: filters.notCovered.toggle()
+        case .readyToRemove: scope = scope == .ready ? .all : .ready
+        }
     }
 
     public func requestSearchFocus() { searchFocusRequest += 1 }
@@ -142,7 +162,7 @@ public final class WorktreeTableState {
 
     public func clearFilters() {
         search = ""
-        chips = []
+        filters = .init()
     }
 
     /// A header was clicked: that column leads. Clicking the leading column again reverses it. The

@@ -20,6 +20,15 @@ final class BuildEvidenceTests: XCTestCase {
         func ignoredPaths(worktreePath: String) throws -> [String] { paths }
     }
 
+    func testStopDuringCargoLookupPreventsFollowingReads() {
+        var reads = 0
+        let evidence = BuildEvidence.gather(
+            worktreePath: wt.path, rootNames: ["Cargo.toml"], directories: [".gradle"], homePath: home.path,
+            isCancelled: { reads > 0 }, read: { _ in reads += 1; return nil })
+        XCTAssertEqual(reads, 1)
+        XCTAssertFalse(evidence.gradleDir)
+    }
+
     func touch(_ url: URL, _ text: String = "x") throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try text.write(to: url, atomically: true, encoding: .utf8)

@@ -69,6 +69,13 @@ final class WorktreeTableStateTests: XCTestCase {
         XCTAssertEqual(store.load(), [WorktreeSort(.space, ascending: false), WorktreeSort(.path)])
         defaults.set(Data("garbage".utf8), forKey: "tadpole.worktrees.sort")
         XCTAssertNil(store.load(), "an unreadable value falls back to the default")
+        let obsolete = #"[{"column":"obsolete","ascending":true}]"#
+        defaults.set(Data(obsolete.utf8), forKey: "tadpole.worktrees.sort")
+        XCTAssertEqual(WorktreeTableState(store: store).sort, WorktreeSort.defaultOrder)
+        store.save([])
+        XCTAssertEqual(WorktreeTableState(store: store).sort, WorktreeSort.defaultOrder)
+        store.save([WorktreeSort(.shared, ascending: false)])
+        XCTAssertEqual(WorktreeTableState(store: store).sort, [WorktreeSort(.shared, ascending: false)])
     }
 
     // MARK: Selection, filters
