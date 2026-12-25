@@ -8,6 +8,40 @@ import TadpoleSettings
 import TadpoleSpace
 import TadpoleWorktrees
 
+/// A window owns at most one projection, and only while its service connection is unambiguous.
+/// Neither source keeps the projection (or the window) alive after a replacement.
+private final class LastWorktrees {
+    private final class Lifetime: Sendable {}
+    private let lifetime = Lifetime()
+    // Cover a full six-minute visible refresh interval, without keeping old paths indefinitely.
+    private static let seconds = 600
+    let seed: WorktreesSeed
+    let expires: ContinuousClock.Instant
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+    private let timer = DispatchSource.makeTimerSource(queue: .main)
+
+    @MainActor
+    init(_ seed: WorktreesSeed, now: ContinuousClock.Instant, discard: @escaping @MainActor () -> Void) {
+        self.seed = seed
+        expires = now.advanced(by: .seconds(Self.seconds))
+        let forget: @Sendable () -> Void = { [weak lifetime] in
+            MainActor.assumeIsolated {
+                if lifetime != nil { discard() }
+            }
+        }
+        pressure.setEventHandler(handler: forget)
+        timer.setEventHandler(handler: forget)
+        timer.schedule(deadline: .now() + .seconds(Self.seconds))
+        pressure.activate()
+        timer.activate()
+    }
+
+    deinit {
+        pressure.cancel()
+        timer.cancel()
+    }
+}
+
 /// The window's models that read the service, by a typed key (ADR-3.1). Each is a `SectionHost`, so the workspace loops
 /// over them to refresh, pause and dispose instead of switching on each section; what is special to one section is in
 /// this key and nowhere else.
@@ -100,6 +134,17 @@ public final class WindowWorkspace {
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
     @ObservationIgnored private var cleanupSnapshots: [String: CandidatesResult] = [:]
+    @ObservationIgnored private var lastWorktrees: LastWorktrees?
+    @ObservationIgnored var worktreesNow: () -> ContinuousClock.Instant = { .now }
+    @ObservationIgnored var worktreesSeedEnabled = true {
+        didSet {
+            if !worktreesSeedEnabled { discardWorktreesSeed() }
+            if let worktrees { configureSeed(for: worktrees) }
+        }
+    }
+    /// Nil until the first accepted repository list on this connection. A list that omitted
+    /// an id or gave it an ambiguous root is different from a list still on the way.
+    @ObservationIgnored private var worktreesRoots: [String: String]?
     /// The finished scans of the last Space screen, so a trip to another screen does not lose them (issue #974). One
     /// repository's at most, and none once another is opened. Refresh keeps them: the next list drops what is gone.
     @ObservationIgnored private var keptScans: (repoId: String, scans: [String: KeptScan])?
@@ -208,6 +253,11 @@ public final class WindowWorkspace {
                 let model = CleanupModel(
                     repoId: repoId, performer: cleanupPerformer,
                     fromLastTimeNotice: fromLastTimeNotice)
+                model.didRemoveWorktrees = { [weak self, weak model] in
+                    guard let self, let model, self.cleanup === model else { return }
+                    if self.lastWorktrees?.seed.repoId == repoId { self.lastWorktrees = nil }
+                    if self.worktrees?.repoId == repoId { self.worktrees?.discardSeed() }
+                }
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
                 // With the window hidden nothing is read now: `updateObservation` reads it when the window is shown.
@@ -273,7 +323,51 @@ public final class WindowWorkspace {
         detail.pause()
         detail.setConnected(hasLiveConnection)
         worktrees = detail
+        configureSeed(for: detail)
+        if let lastWorktrees, lastWorktrees.seed.repoId == repoId {
+            if lastWorktrees.expires > worktreesNow(), matches(lastWorktrees.seed) {
+                detail.seed(lastWorktrees.seed)
+            } else {
+                discardWorktreesSeed()
+            }
+        }
         return navigate(to: target.needsRepository ? target : .worktrees)
+    }
+
+    private func matches(_ seed: WorktreesSeed) -> Bool {
+        guard worktreesSeedEnabled, hasLiveConnection, let root = worktreesRoots?[seed.repoId] else { return false }
+        return root.utf8.elementsEqual(seed.root.utf8)
+    }
+
+    private func configureSeed(for detail: WorktreesModel) {
+        guard worktreesSeedEnabled, hasLiveConnection else {
+            detail.keepSeed = nil
+            return
+        }
+        detail.keepSeed = { [weak self, weak detail] seed in
+            guard let self, let detail, self.worktrees === detail else { return }
+            // The two reads can finish in either order after reconnect. Keep a provisional
+            // copy only until the first roots arrive. Opening always requires a match.
+            guard let seed, self.worktreesRoots == nil || self.matches(seed) else {
+                self.lastWorktrees = nil
+                return
+            }
+            self.lastWorktrees = LastWorktrees(seed, now: self.worktreesNow()) { [weak self] in
+                self?.evictWorktreesSeed()
+            }
+        }
+    }
+
+    /// Age and pressure evict only the reusable projection. Neither is evidence that
+    /// the repository changed or that a newer read should be discarded.
+    func evictWorktreesSeed() {
+        lastWorktrees = nil
+        if !isVisible || section != .worktrees { worktrees?.discardSeed() }
+    }
+
+    private func discardWorktreesSeed() {
+        lastWorktrees = nil
+        worktrees?.discardSeed()
     }
 
     @discardableResult
@@ -306,8 +400,13 @@ public final class WindowWorkspace {
     }
 
     func setConnected(_ connected: Bool) {
+        if !connected {
+            worktreesRoots = nil
+            discardWorktreesSeed()
+        }
         hasLiveConnection = connected
         worktrees?.setConnected(connected)
+        if let worktrees { configureSeed(for: worktrees) }
         cleanup?.setConnected(connected)
     }
 
@@ -322,6 +421,9 @@ public final class WindowWorkspace {
     /// read there can start a walk and a space scan for a screen nobody sees. Subscribes before the first fetch.
     private func updateObservation() {
         space?.isOnScreen = isVisible && section == .space
+        if lastWorktrees == nil, !isVisible || section != .worktrees, worktrees?.isFromLastTime == true {
+            worktrees?.discardSeed()
+        }
         for key in SectionHostKey.allCases {
             let wanted = isVisible && key.observes(whileOn: section) ? host(key) : nil
             if observing[key] === wanted { continue }
@@ -329,6 +431,10 @@ public final class WindowWorkspace {
             observing[key] = wanted
             unread.remove(key)
             guard let wanted else { continue }
+            // A paused table may return before the main queue delivers its expiry timer.
+            if key == .worktrees, let lastWorktrees, lastWorktrees.expires <= worktreesNow() {
+                discardWorktreesSeed()
+            }
             let shown = key.isShown(on: section)
             // A window restored with a Cleanup sheet still up owes the list; it does not read behind the sheet.
             let covered = shown && key == .cleanup && cleanup?.oweReadIfCovered() == true
@@ -383,7 +489,18 @@ public final class WindowWorkspace {
     /// (issue #972): its screens close and the chooser shows. Only "was there and is gone" counts, so a repository
     /// enrolled a moment ago, opened before a list has it, is left alone. A hidden window is left as it is and drops
     /// the screens when it is shown.
-    func repositoriesListed(_ ids: Set<String>) {
+    func repositoriesListed(_ ids: Set<String>, roots: [(id: String, path: String)] = []) {
+        let previousRoot = worktrees.flatMap { worktreesRoots?[$0.repoId] }
+        worktreesRoots = Dictionary(grouping: roots, by: \.id).compactMapValues { entries in
+            guard entries.count == 1, let entry = entries.first, ids.contains(entry.id), !entry.path.isEmpty else { return nil }
+            return entry.path
+        }
+        if let lastWorktrees, !matches(lastWorktrees.seed) { self.lastWorktrees = nil }
+        if let worktrees {
+            let currentRoot = worktreesRoots?[worktrees.repoId]
+            let changed = previousRoot.map { old in currentRoot?.utf8.elementsEqual(old.utf8) == false } ?? false
+            if currentRoot == nil || changed { worktrees.discardSeed() }
+        }
         let gone = listedRepoIds.subtracting(ids)
         listedRepoIds = ids
         let removed = removedRepoIds.union(gone).subtracting(ids)
@@ -431,7 +548,8 @@ public final class WindowWorkspace {
     }
 
     /// Forgets the kept lists: something may have changed (a removal, a pause, an unenroll), or the window is going.
-    func dropSnapshots() {
+    func dropSnapshots(preservingWorktrees: Bool = false) {
+        if !preservingWorktrees { discardWorktreesSeed() }
         spaceSnapshots = [:]
         cleanupSnapshots = [:]
     }
@@ -444,6 +562,7 @@ public final class WindowWorkspace {
         space = nil
         cleanup = nil
         settings = nil
+        worktreesRoots = nil
         keptScans = nil
         dropSnapshots()
     }
