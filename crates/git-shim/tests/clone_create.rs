@@ -4319,3 +4319,226 @@ fn reset_and_no_track_requests_plain_git_refuses_get_its_answer_and_leave_nothin
         assert_not_ours(&twin.shim, "wt", label);
     }
 }
+
+// ---------------------------------------------------------------------------
+// A fill step that ends badly (#1012)
+// ---------------------------------------------------------------------------
+
+/// Points the shim at a Git that runs `on_fill` (shell, inside the new worktree) before
+/// the fill step and is plain Git for everything else. `{git}` is the real Git and
+/// `{dir}` a scratch directory. `calls` there records the fill and any forced rewrite.
+fn fill_git(side: &Side, on_fill: &str) {
+    let d = side.root.join("fill");
+    fs::create_dir_all(&d).unwrap();
+    let git = common::sh_word(direct_git());
+    let on_fill = on_fill
+        .replace("{git}", &git)
+        .replace("{dir}", &d.display().to_string());
+    let script = format!(
+        "#!/bin/sh\nd='{d}'\ncase \"$*\" in\n*'checkout-index -z --stdin'*)\n  echo fill >> \"$d/calls\"\n  {on_fill}\n  ;;\n*'checkout-index -f -z --stdin'*) echo rewrite >> \"$d/calls\" ;;\nesac\nexec {git} \"$@\"\n",
+        d = d.display(),
+    );
+    let path = d.join("git.sh");
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        side.root.join("shim.conf"),
+        format!("real_git = {}\n", path.display()),
+    )
+    .unwrap();
+}
+
+fn fill_calls(side: &Side) -> Vec<String> {
+    fs::read_to_string(side.root.join("fill/calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Uncommitted edits in the source checkout, so the fill step has tracked files to write
+/// beside the fixture's symlink.
+fn edit_the_source(side: &Side) {
+    fs::write(side.repo().join("sub/big.bin"), vec![9u8; 300_000]).unwrap();
+    fs::write(side.repo().join("run.sh"), "#!/bin/sh\necho changed\n").unwrap();
+}
+
+/// Also tracks `Case.txt` and `case.txt`, which the volume folds into one file.
+fn track_a_case_pair(side: &Side) {
+    for (name, text) in [("Case.txt", "upper\n"), ("case.txt", "lower\n")] {
+        let blob_file = side.root.join("blob");
+        fs::write(&blob_file, text).unwrap();
+        let oid = side
+            .git(&["hash-object", "-w", blob_file.to_str().unwrap()])
+            .stdout
+            .trim()
+            .to_owned();
+        let entry = format!("100644,{oid},{name}");
+        side.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    }
+    side.git(&["commit", "-q", "-m", "case pair"]);
+    fs::write(side.repo().join("Case.txt"), "upper\n").unwrap();
+    edit_the_source(side);
+}
+
+/// One creation through the shim in an enabled repository, with `on_fill` in the fill step.
+fn create_with_fill(setup: &dyn Fn(&Side), on_fill: &str) -> (Side, PathBuf, Out) {
+    let side = Side::new(setup);
+    side.write_marker(b"enabled\n");
+    fill_git(&side, on_fill);
+    let wt = side.root.join("wt");
+    let out = side.run(
+        SHIM,
+        &side.repo(),
+        &["worktree", "add", "-d", wt.to_str().unwrap(), "HEAD"],
+        &[],
+    );
+    (side, wt, out)
+}
+
+/// The creation failed and nothing claims the tree is finished: the operation is
+/// pending, both locks stay, there is no marker, a commit is refused and no name was
+/// rewritten by force.
+fn assert_failed_closed(side: &Side, wt: &Path, out: &Out) {
+    assert_eq!(out.code, Some(128), "{}", out.stderr);
+    assert!(!side.journal_text().contains("\tfinish\tdone"));
+    assert!(!side.op_records().is_empty(), "the operation stays pending");
+    let coverage = side.coverage(wt);
+    assert!(
+        matches!(coverage, Ok(Coverage::Pending { .. })),
+        "{coverage:?}"
+    );
+    let admin = side.common().join("worktrees/wt");
+    assert!(admin.join("index.lock").exists(), "the index guard stays");
+    assert!(admin.join("locked").exists(), "the worktree lock stays");
+    assert!(!admin.join("tadpole-managed").exists());
+    assert_eq!(fill_calls(side), ["fill"], "no forced rewrite");
+    let commit = collect(
+        base_command(direct_git(), wt, &side.home())
+            .args(["commit", "-q", "--allow-empty", "-m", "x"])
+            .output()
+            .unwrap(),
+    );
+    assert_ne!(commit.code, Some(0), "a commit must be refused");
+}
+
+/// The next recovery pass, with a healthy Git.
+fn settle(side: &Side) {
+    let git = Git::new().scrubbed(side.home());
+    CloneBackend::new(std::sync::Arc::new(PathRepoResolver::with_git(git.clone())))
+        .with_git(git)
+        .recover_repo(&RepoId::new(side.repo().to_string_lossy()))
+        .unwrap();
+}
+
+fn assert_finished_clean(side: &Side, wt: &Path) {
+    assert_eq!(side.coverage(wt).ok(), Some(Coverage::Managed));
+    assert!(side.op_records().is_empty());
+    assert_eq!(side.git_in(wt, &["status", "--porcelain"]).stdout, "");
+}
+
+/// A fill that left nothing torn: it fails, and recovery writes what is missing.
+fn fails_then_settles(on_fill: &str) {
+    let (side, wt, out) = create_with_fill(&edit_the_source, on_fill);
+    assert_failed_closed(&side, &wt, &out);
+    settle(&side);
+    assert_finished_clean(&side, &wt);
+}
+
+/// A fill that left `sub/big.bin` cut short: those bytes are kept, and the creation
+/// finishes only after the file is removed.
+fn fails_and_keeps_the_torn_file(on_fill: &str) {
+    let (side, wt, out) = create_with_fill(&edit_the_source, on_fill);
+    assert_failed_closed(&side, &wt, &out);
+    let torn = fs::read(wt.join("sub/big.bin")).unwrap();
+    assert!(
+        !torn.is_empty() && torn.len() < 300_000,
+        "torn at {} bytes",
+        torn.len()
+    );
+    settle(&side);
+    assert_eq!(fs::read(wt.join("sub/big.bin")).unwrap(), torn);
+    assert!(!side.journal_text().contains("\tfinish\tdone"));
+    assert!(!side.op_records().is_empty());
+
+    fs::remove_file(wt.join("sub/big.bin")).unwrap();
+    settle(&side);
+    assert_finished_clean(&side, &wt);
+    assert_eq!(
+        fs::read(wt.join("sub/big.bin")).unwrap(),
+        vec![7u8; 300_000]
+    );
+}
+
+#[test]
+fn a_fill_step_that_exits_1_without_a_word_fails_the_creation() {
+    fails_then_settles("exit 1");
+}
+
+#[test]
+fn a_fill_step_that_exits_137_without_a_word_fails_the_creation() {
+    fails_then_settles("exit 137");
+}
+
+#[test]
+fn a_fill_step_killed_before_it_writes_fails_the_creation() {
+    fails_then_settles("kill -KILL $$");
+}
+
+#[test]
+fn a_fill_step_killed_after_one_path_fails_the_creation() {
+    fails_then_settles(
+        "tr '\\0' '\\n' > '{dir}/pending'\n  printf '%s\\0' \"$(head -n 1 '{dir}/pending')\" | {git} \"$@\"\n  kill -KILL $$",
+    );
+}
+
+#[test]
+fn a_fill_step_killed_inside_a_file_fails_the_creation_and_keeps_its_bytes() {
+    fails_and_keeps_the_torn_file(
+        "tr '\\0' '\\n' > '{dir}/pending'\n  grep -v '^sub/big.bin$' '{dir}/pending' | tr '\\n' '\\0' | {git} \"$@\"\n  {git} cat-file blob HEAD:sub/big.bin | head -c 1000 > sub/big.bin\n  kill -KILL $$",
+    );
+}
+
+/// The real Git dies by a real signal (SIGXFSZ, from a file size limit) while writing:
+/// no invented status or message.
+#[test]
+fn a_git_killed_by_a_signal_while_writing_fails_the_creation_and_keeps_its_bytes() {
+    fails_and_keeps_the_torn_file("ulimit -f 100\n  exec {git} \"$@\"");
+}
+
+/// A real refusal of a colliding name says nothing about the paths Git never reached.
+#[test]
+fn a_fill_step_killed_after_a_case_collision_rewrites_nothing_and_fails() {
+    let (side, wt, out) = create_with_fill(
+        &track_a_case_pair,
+        "tr '\\0' '\\n' > '{dir}/pending'\n  grep -i '^case\\.txt$' '{dir}/pending' | tr '\\n' '\\0' | {git} \"$@\"\n  kill -KILL $$",
+    );
+    assert_failed_closed(&side, &wt, &out);
+    settle(&side);
+    // Recovery writes what is missing and never decides between the two spellings.
+    assert!(!side.journal_text().contains("\tfinish\tdone"));
+    assert!(!side.op_records().is_empty());
+}
+
+#[test]
+fn a_refusal_git_never_made_followed_by_death_fails_the_creation() {
+    let (side, wt, out) = create_with_fill(
+        &edit_the_source,
+        "echo 'run.sh.other already exists, no checkout' >&2\n  kill -KILL $$",
+    );
+    assert_failed_closed(&side, &wt, &out);
+}
+
+#[test]
+fn a_fill_step_with_warnings_or_a_real_collision_still_creates_the_worktree() {
+    let (side, wt, out) = create_with_fill(&edit_the_source, "echo 'warning: noise' >&2");
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_finished_clean(&side, &wt);
+    assert_eq!(fill_calls(&side), ["fill"]);
+
+    // Git itself exits 1 here, and the colliding name is rewritten as plain Git does.
+    let (side, wt, out) = create_with_fill(&track_a_case_pair, ":");
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(side.coverage(&wt).ok(), Some(Coverage::Managed));
+    assert_eq!(fill_calls(&side), ["fill", "rewrite"]);
+}

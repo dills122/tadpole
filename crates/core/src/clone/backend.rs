@@ -2079,10 +2079,14 @@ impl Cx<'_> {
             return Ok(());
         }
         let (refused, other) = publish::refused_paths(&out.stderr);
+        // Git ends with 1 once it has been through its whole list, so refusals are
+        // then all it left undone. Another status, a signal or silence says nothing
+        // about the rest of the list: fail closed, and force nothing (#1012).
+        let only_refusals = out.code == Some(1) && !refused.is_empty() && !other;
         let sorted = publish::classify_refusals(wt, &refused, &before, &ours);
         // Another spelling of a file Git just wrote in this very run: plain
         // Git's own order, for these names only.
-        if !sorted.collisions.is_empty() {
+        if only_refusals && !sorted.collisions.is_empty() {
             self.git(
                 wt,
                 &["checkout-index", "-f", "-z", "--stdin"].map(OsStr::new),
@@ -2098,7 +2102,7 @@ impl Cx<'_> {
         if out.stderr.contains("No space left on device") {
             return Err(Fail::NoSpace);
         }
-        if other {
+        if !only_refusals {
             // Git reports a failed write without the system error and removes
             // the partial file. If the volume cannot hold what was needed, that
             // is a full disk.
