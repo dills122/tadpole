@@ -1038,6 +1038,7 @@ impl Server {
             // Marker first: if it cannot be written the repository stays as it was.
             write_marker(&repo.common_dir, Marker::Paused, MARKER_UNCHANGED)?;
             let repo = self.enroller.pause(&mut reg, &id).map_err(map_enroll)?;
+            self.drop_looks(&id);
             repo_value(&reg, &repo)?
         };
         self.publish_repo("updated", &id);
@@ -1090,7 +1091,10 @@ impl Server {
             let mut reg = self.registry();
             let rows = reg.worktrees(&id)?;
             match leave::leave(&mut reg, &id, false) {
-                Ok(left) => left.released_worktrees,
+                Ok(left) => {
+                    self.drop_looks(&id);
+                    left.released_worktrees
+                }
                 Err(LeaveError::NotFound(_)) => return Err(RpcError::repo_not_found(id.as_str())),
                 Err(LeaveError::Busy(why)) => {
                     let paths: Vec<&Path> =
