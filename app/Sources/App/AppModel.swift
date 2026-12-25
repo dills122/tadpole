@@ -158,6 +158,7 @@ public final class AppModel {
         // Only an update's relaunch asks this (#547): it also waits until the work's outcome sheet is closed.
         workGuard.outcomeOnScreen = { [weak self] in self?.workSheetOpen ?? false }
         visibleRefresh.onScreen = { [weak self] in self?.readsOnScreen() ?? [] }
+        removeFlow.listAllowsForce = { [weak self] in self?.tableOffersForce($0) ?? false }
         screens.changed = { [weak self] mainWindow in self?.screensChanged(mainWindow: mainWindow) }
         workspace.didStartRead = { [weak self] target in self?.visibleRefresh.noteRead(target) }
         workspace.didChangeScreens = { [weak self] in self?.visibleRefresh.evaluate() }
@@ -569,15 +570,31 @@ public final class AppModel {
 
     /// A worktree row's remove button: asks the daemon for a dry run only.
     public func requestRemoveWorktree(worktreeId: String) async {
-        guard mayOpen(.removal) else { return }
+        guard mayOpen(.removal), !isWaitingForList(worktreeId) else { return }
         await removeFlow.openNormal(worktreeId: worktreeId)
     }
 
     /// A worktree row's force remove button: a dry run only. Nothing is deleted before the
     /// exact path is typed and confirmed in the force dialog.
     public func requestForceRemove(worktreeId: String) async {
-        guard mayOpen(.removal) else { return }
+        // The row's own action comes from the table, so with no table there is no row to judge.
+        guard mayOpen(.removal), workspace.worktrees == nil || tableOffersForce(worktreeId) else { return }
         await removeFlow.openForce(worktreeId: worktreeId)
+    }
+
+    /// Force needs a current list that holds the row, unchanged since that list was asked for, and a row that can be
+    /// removed from here (owner decision 2026-12-25). The row's own action asks this, and so does the step offered
+    /// after a refused removal: that sheet can outlive the row and the table it came from.
+    private func tableOffersForce(_ worktreeId: String) -> Bool {
+        guard let worktrees = workspace.worktrees, worktrees.activityIsCurrent, !isWaitingForList(worktreeId),
+              let row = worktrees.table.rows.first(where: { $0.id == worktreeId })
+        else { return false }
+        return row.removeBlockedReason == nil
+    }
+
+    /// The row changed, or may have, since the list on screen was asked for (#999).
+    private func isWaitingForList(_ worktreeId: String) -> Bool {
+        workspace.worktrees?.table.isHeld(worktreeId) == true
     }
 
     /// After a dialog closes the lists are read again, whether or not anything changed.

@@ -118,12 +118,53 @@ public final class WorktreeTableState {
 
     /// The refresh worker has already sorted these values. Filtering keeps that order, and a
     /// later header click falls back to the person's new sort until the next refresh prepares it.
-    func setPreparedRows(_ new: [WorktreeTableRow], ordered: [WorktreeTableRow], sort: [WorktreeSort]) {
+    func setPreparedRows(
+        _ new: [WorktreeTableRow], ordered: [WorktreeTableRow], sort: [WorktreeSort],
+        query: WorktreeTableQuery.Prepared? = nil
+    ) {
         preparedRows = ordered
         preparedSort = sort
         rows = new
-        rebuildQuery()
+        // The person may have typed or filtered while it was worked out; then it is worked out again here.
+        if let query, query.search == search, query.filters == filters, self.sort == sort {
+            visible = query.rows
+            chipCounts = query.counts
+            scopeCounts = query.scopes
+        } else {
+            rebuildQuery()
+        }
         if let selection, !new.contains(where: { $0.id == selection }) { self.selection = nil }
+    }
+
+    /// The rows whose actions wait for a new list (#999). Set by `WorktreesModel`.
+    private var held = WorktreesHeld()
+    public func isHeld(_ id: String) -> Bool { held.holds(id) }
+    /// The menu command's test: a row is selected, can be removed, and is not waiting for a new list.
+    public var selectedRowRemovable: Bool {
+        selectedRow.map { $0.removeBlockedReason == nil && !isHeld($0.id) } ?? false
+    }
+    /// A hint that holds nothing new redraws nothing.
+    func setHeld(_ new: WorktreesHeld) {
+        if held != new { held = new }
+    }
+
+    /// One more row's actions wait.
+    func hold(_ id: String) {
+        if !held.rows.contains(id) { held.rows.insert(id) }
+    }
+
+    /// Every row's actions wait.
+    func holdAll() {
+        if !held.all { held.all = true }
+    }
+
+    /// Rows the service has confirmed it removed: they are not shown again, whatever the next read does.
+    func removeRows(_ ids: Set<String>) {
+        guard rows.contains(where: { ids.contains($0.id) }) else { return }
+        preparedRows?.removeAll { ids.contains($0.id) }
+        rows.removeAll { ids.contains($0.id) }
+        rebuildQuery()
+        if let selection, ids.contains(selection) { self.selection = nil }
     }
 
     public func toggle(_ chip: WorktreeTableQuery.Chip) {

@@ -135,6 +135,11 @@ public final class WindowWorkspace {
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
     @ObservationIgnored private var cleanupSnapshots: [String: CandidatesResult] = [:]
     @ObservationIgnored private var lastWorktrees: LastWorktrees?
+    /// The service's events for the worktree table. They are not spaced out here, since the table holds the actions of
+    /// what changed as soon as it hears of it, and spaces its own reads (#999). Tests replace it.
+    @ObservationIgnored var worktreesEvents: (@MainActor () -> AsyncStream<ClientEvent>)?
+    /// Off puts the table back on the observer the other screens use.
+    @ObservationIgnored var followsWorktreeEvents = true
     @ObservationIgnored var worktreesNow: () -> ContinuousClock.Instant = { .now }
     @ObservationIgnored var worktreesSeedEnabled = true {
         didSet {
@@ -256,7 +261,11 @@ public final class WindowWorkspace {
                 model.didRemoveWorktrees = { [weak self, weak model] in
                     guard let self, let model, self.cleanup === model else { return }
                     if self.lastWorktrees?.seed.repoId == repoId { self.lastWorktrees = nil }
-                    if self.worktrees?.repoId == repoId { self.worktrees?.discardSeed() }
+                    // The list Space kept names what was just removed (#1016).
+                    self.spaceSnapshots[repoId] = nil
+                    if self.worktrees?.repoId == repoId {
+                        self.worktrees?.removeRows(confirmed: Set(model.resultLists?.removed.map(\.id) ?? []))
+                    }
                 }
                 if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
@@ -443,7 +452,13 @@ public final class WindowWorkspace {
             } else if !covered, let target = key.refreshTarget {
                 didStartRead(target)
             }
-            wanted.observe(screenEvents(), refreshNow: shown && !covered)
+            if key == .worktrees, followsWorktreeEvents, let worktrees {
+                worktrees.follow(
+                    worktreesEvents?() ?? client.eventUpdates(), refreshNow: shown && !covered,
+                    spacing: refreshPolicy.timing.eventWindow, sleeper: refreshPolicy.sleeper)
+            } else {
+                wanted.observe(screenEvents(), refreshNow: shown && !covered)
+            }
         }
         readWhatTheShownSectionMissed()
     }
@@ -500,6 +515,7 @@ public final class WindowWorkspace {
             let currentRoot = worktreesRoots?[worktrees.repoId]
             let changed = previousRoot.map { old in currentRoot?.utf8.elementsEqual(old.utf8) == false } ?? false
             if currentRoot == nil || changed { worktrees.discardSeed() }
+            if changed { worktrees.holdActions() }
         }
         let gone = listedRepoIds.subtracting(ids)
         listedRepoIds = ids
@@ -549,7 +565,10 @@ public final class WindowWorkspace {
 
     /// Forgets the kept lists: something may have changed (a removal, a pause, an unenroll), or the window is going.
     func dropSnapshots(preservingWorktrees: Bool = false) {
-        if !preservingWorktrees { discardWorktreesSeed() }
+        if !preservingWorktrees {
+            discardWorktreesSeed()
+            worktrees?.holdActions()
+        }
         spaceSnapshots = [:]
         cleanupSnapshots = [:]
     }
