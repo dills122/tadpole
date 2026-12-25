@@ -95,6 +95,8 @@ public struct SettingsGroupsView: View {
             UISection(SettingsGroup.lowSpace.title) {
                 LowSpaceRows(
                     presentation: presentation, saved: saved, isSaving: isSaving, text: $minimumText, onMinimum: onMinimum)
+                // Today's folded line says this; without it only the general policy would be left.
+                if presentation.volumes.isEmpty { Text(presentation.lowSpaceSummary).uiExplanation() }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -117,7 +119,10 @@ public struct SettingsGroupsView: View {
                     .accessibilityHint(problem ?? "")
                 Button("Set days") { setDays(saved: days) }
                     .disabled(Self.daysToSave(typed, saved: days, isSaving: isSaving) == nil)
-                SavedMark(saved: saved, field: .inactivityDays)
+                // Beside a draft the mark would claim a number that was never saved, also after a late confirmation.
+                if typed.trimmingCharacters(in: .whitespaces) == String(days) {
+                    SavedMark(saved: saved, field: .inactivityDays)
+                }
                 Spacer(minLength: 0)
             }
             if let problem {

@@ -490,11 +490,13 @@ struct LowSpaceRows: View {
             ForEach(presentation.volumes) { v in
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     Text("\(v.name): \(v.freeText)").font(UIType.font(.body).weight(.medium)).uiPathLine()
+                    // In words: the symbol alone is not read by VoiceOver.
                     if v.isBelowMinimum {
-                        UIToneLabel(v.minimumText, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping()
-                    } else {
-                        Text(v.minimumText).uiExplanation()
+                        UIToneLabel(
+                            SettingsPresentation.belowMinimumWords, symbol: "exclamationmark.triangle", tone: .caution
+                        ).uiWrapping()
                     }
+                    Text(v.minimumText).uiExplanation()
                     HStack(spacing: UISpacing.betweenRows) {
                         UINumberField(
                             "Minimum free GB for \(v.name)",
@@ -512,7 +514,9 @@ struct LowSpaceRows: View {
                             .disabled(!SettingsContentView.canClearMinimum(isSaving: isSaving))
                             .accessibilityLabel(v.clearMinimumLabel)
                         }
-                        SavedMark(saved: saved, field: .minimum(volumeId: v.id))
+                        if minimum(v).trimmingCharacters(in: .whitespaces) == (v.minimumFieldText ?? "") {
+                            SavedMark(saved: saved, field: .minimum(volumeId: v.id))
+                        }
                         Spacer(minLength: 0)
                     }
                     if let why = problem(v) {
