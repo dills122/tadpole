@@ -105,6 +105,7 @@ struct MainSectionContent: View {
             titleBlock
             WorktreesTableView(
                 model: detail,
+                storage: model.workspace.storage.map { WorktreeStorageSlot(scans: $0) },
                 onRemove: { id in Task { await model.requestRemoveWorktree(worktreeId: id) } },
                 onForceRemove: { id in Task { await model.requestForceRemove(worktreeId: id) } })
         }

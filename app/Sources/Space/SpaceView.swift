@@ -67,7 +67,6 @@ public struct SpaceContentView: View {
     let onStop: () -> Void
     /// The failed first load's button: reads the list again (issue #669).
     let onRetry: (() -> Void)?
-    @State private var showsNotice = false
     @State private var isCompact = false
 
     public init(
@@ -108,7 +107,9 @@ public struct SpaceContentView: View {
                 InlineBanner(tone: .neutral, message: "This is the list from the last time you looked. Refreshing…")
                     .presenceMark("space.fromLastTime")
             }
-            toolbarRow
+            SpaceScanToolbar(
+                notice: presentation.notice, canScanAll: presentation.canScanAll, canStop: presentation.canStop,
+                onScanAll: onScanAll, onStop: onStop)
             switch Self.content(hasLoaded: hasLoaded, loadError: loadError, isEmpty: presentation.sections.isEmpty) {
             case .loading:
                 CenteredLoading("Loading worktrees")
@@ -150,32 +151,6 @@ public struct SpaceContentView: View {
         guard let section = presentation.sections.first(where: { $0.id == id }) else { return }
         let items = SpaceRowView.menuItems(for: section, onScan: onScan)
         if !items.isEmpty { UIRowMenu.popUp(UIRowMenu.make(items), at: anchor) }
-    }
-
-    /// "What these numbers are" behind an (i) button, and Scan all.
-    private var toolbarRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-            Button { showsNotice.toggle() } label: {
-                Label("What these numbers are", systemImage: "info.circle")
-            }
-            .buttonStyle(.borderless)
-            .popover(isPresented: $showsNotice, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    ForEach(presentation.notice, id: \.self) { Text($0).uiExplanation() }
-                    Text(SpacePresentation.snapshotCaveat).uiExplanation()
-                }
-                .padding(UISpacing.scale[3])
-                .frame(width: 360)
-            }
-            Spacer(minLength: UISpacing.betweenRows)
-            Button("Scan all") { onScanAll() }
-                .disabled(!presentation.canScanAll)
-                .help("Measure the folders Git ignores in every worktree, one after the other. Changes no file.")
-            Button("Stop") { onStop() }
-                .disabled(!presentation.canStop)
-                .accessibilityLabel("Stop scanning ignored folders")
-                .help("Stop the scan. Nothing from a stopped scan is kept; changes no file.")
-        }
     }
 
     private var header: some View {
@@ -294,12 +269,16 @@ struct SpaceBar: View {
 struct SpaceSectionView: View {
     let section: SpacePresentation.Section
     var showsHeader = true
+    /// Off where the path is already said beside this (the Worktrees inspector).
+    var showsPath = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             if showsHeader { Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine().help(section.title) }
-            Text(section.path).font(UIType.font(.path)).foregroundStyle(UITextColor.content).uiWrapping()
-                .textSelection(.enabled).help(section.path)
+            if showsPath {
+                Text(section.path).font(UIType.font(.path)).foregroundStyle(UITextColor.content).uiWrapping()
+                    .textSelection(.enabled).help(section.path)
+            }
             Text(section.physicalText).font(UIType.font(.callout)).uiWrapping()
             Text(section.scanText).uiExplanation()
             if let total = section.logicalTotalText { Text(total).font(UIType.font(.callout)).uiWrapping() }

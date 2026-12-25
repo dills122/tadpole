@@ -47,9 +47,33 @@ public enum SpaceDisplay: Equatable, Sendable {
         }
     }
 
+    /// The hover sentence of the Shared column.
+    var sharedHelp: String {
+        hover(measured: "Disk space this worktree shares with other worktrees. Removing it does not free files another one still uses.")
+    }
+
+    /// The hover sentence of the Reclaimable column.
+    var reclaimableHelp: String {
+        hover(measured: "The service's estimate of the space removing this worktree would free. Files other worktrees still share are not counted.")
+    }
+
+    /// `help`, with `words` about another number where there is one to speak of.
+    private func hover(measured words: String) -> String {
+        guard case .measured(_, _, _, let files) = self else { return help }
+        return words + PlainWords.unmeasuredFilesSentence(files)
+    }
+
     public var reclaimableText: String {
         switch self {
         case .measured(_, _, let r, _): return r > 0 ? ByteFormat.string(r) : "None"
+        case .measuring: return Self.measuringWords
+        case .notMeasured: return "Unknown"
+        }
+    }
+
+    public var sharedText: String {
+        switch self {
+        case .measured(_, let s, _, _): return ByteFormat.string(s)
         case .measuring: return Self.measuringWords
         case .notMeasured: return "Unknown"
         }
@@ -74,9 +98,9 @@ public enum SpaceDisplay: Equatable, Sendable {
 public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     public let id: String
     /// The branch, or for a detached HEAD the folder's name (issue #261: the row says which worktree it is).
-    public let title: String
+    public private(set) var title: String
     /// The worktree's folder name, in bold in the Worktree column.
-    public let folder: String
+    public private(set) var folder: String
     /// "detached 4f2a91c" for a detached HEAD, otherwise nil.
     public let detachedNote: String?
     public let branch: String?
@@ -113,6 +137,23 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
 
     /// The Branch column: the branch, or "detached 4f2a91c".
     public var branchText: String? { branch ?? detachedNote }
+
+    /// What the Reclaimable column says: never a figure for the main checkout (#604).
+    public var reclaimableCellText: String { isMainCheckout ? PlainWords.notRemovableWords : space.reclaimableText }
+
+    /// Checkouts with no branch at one commit are titled by enough of their folders to tell them apart (#986).
+    static func namingDetachedFolders(_ rows: [WorktreeTableRow]) -> [WorktreeTableRow] {
+        let folders = DetachedFolders.endings(
+            rows.filter { $0.branch == nil }.map { (id: $0.id, commit: $0.shortHead, path: $0.path) })
+        guard !folders.isEmpty else { return rows }
+        return rows.map { row in
+            guard let folder = folders[row.id] else { return row }
+            var named = row
+            named.title = folder
+            named.folder = folder
+            return named
+        }
+    }
 
     public var isProtected: Bool { !protections.isEmpty }
     public var isMainCheckout: Bool { kind == .main }

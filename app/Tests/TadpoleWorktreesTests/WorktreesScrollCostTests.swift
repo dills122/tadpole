@@ -26,8 +26,10 @@ final class WorktreesScrollCostTests: XCTestCase {
     }
 
     /// The window's Worktrees screen: the table fills the pane under the title and scrolls itself.
-    func probe(_ n: Int) throws -> ScrollCostProbe {
+    func probe(_ n: Int, storage: Bool = false) throws -> ScrollCostProbe {
         let state = WorktreeTableState(store: MemoryWorktreeSortStore())
+        state.offersStorage = storage
+        state.showsStorage = storage
         state.setRows(try rows(n))
         return ScrollCostProbe(
             VStack(alignment: .leading, spacing: 8) {
@@ -38,33 +40,38 @@ final class WorktreesScrollCostTests: XCTestCase {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
     }
 
-    func report(_ n: Int) throws -> ScrollCostProbe.Report {
-        let p = try probe(n)
+    func report(_ n: Int, storage: Bool = false) throws -> ScrollCostProbe.Report {
+        let p = try probe(n, storage: storage)
         defer { p.close() }
         XCTAssertTrue(p.isOffscreen)
-        let r = p.run("worktrees", rows: n)
+        let r = p.run(storage ? "worktrees-storage" : "worktrees", rows: n)
         if ScrollBudget.printsReports { print(r) }
         return r
     }
 
-    /// The table reuses its cells: scrolling 4,800 pt does not grow the AppKit views with the rows scrolled past.
+    /// The table reuses its cells: scrolling 4,800 pt does not grow the AppKit views with the rows scrolled past,
+    /// with or without the storage columns (#1002).
     func testScrollingReusesTheTablesCells() throws {
-        for n in ScrollBudget.rowCounts {
-            let r = try report(n)
-            XCTAssertGreaterThan(r.scrolledPoints, 4_000, "\(n) rows: the table scrolled (\(r.scrolledPoints) pt)")
-            XCTAssertLessThanOrEqual(r.viewsScrolled, r.viewsBuilt + 40, "\(n) rows: \(r)")
+        for storage in [false, true] {
+            for n in ScrollBudget.rowCounts {
+                let r = try report(n, storage: storage)
+                XCTAssertGreaterThan(r.scrolledPoints, 4_000, "\(n) rows: the table scrolled (\(r.scrolledPoints) pt)")
+                XCTAssertLessThanOrEqual(r.viewsScrolled, r.viewsBuilt + 40, "\(n) rows, storage \(storage): \(r)")
+            }
         }
     }
 
     /// Manual pre-release check (`scripts/check.sh scroll`).
     func testScrollingFitsTheFrameBudget() throws {
         try XCTSkipUnless(ScrollBudget.timingEnabled, "CPU-time budgets run in a release build with TADPOLE_SCROLL_BUDGETS=1")
-        for n in ScrollBudget.rowCounts {
-            let r = try report(n)
-            print(r)
-            XCTAssertLessThanOrEqual(r.cpuMedian, ScrollBudget.medianCPU, "\(n) rows: \(r)")
-            XCTAssertLessThanOrEqual(r.cpuP95, ScrollBudget.p95CPU, "\(n) rows: \(r)")
-            XCTAssertLessThanOrEqual(r.dragToEndCPU, ScrollBudget.dragToEndCPU, "\(n) rows: \(r)")
+        for storage in [false, true] {
+            for n in ScrollBudget.rowCounts {
+                let r = try report(n, storage: storage)
+                print(r)
+                XCTAssertLessThanOrEqual(r.cpuMedian, ScrollBudget.medianCPU, "\(n) rows: \(r)")
+                XCTAssertLessThanOrEqual(r.cpuP95, ScrollBudget.p95CPU, "\(n) rows: \(r)")
+                XCTAssertLessThanOrEqual(r.dragToEndCPU, ScrollBudget.dragToEndCPU, "\(n) rows: \(r)")
+            }
         }
     }
 }

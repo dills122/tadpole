@@ -66,6 +66,18 @@ public final class WorktreesModel: SectionHost {
     @ObservationIgnored package var didPublishList: (@MainActor () -> Void)?
     /// Rises with every change heard: an answer asked for at an earlier count may be out of date.
     package var changeCount: Int { trust.sequence }
+    /// The worktrees of the service's last answer, less those it has since confirmed removed, for what a composing
+    /// screen asks about them (#1002), and whether sizes are still being asked for. Nil before the first answer and
+    /// while the table shows a list from the last time.
+    package var listed: (worktrees: [Worktree], measuring: Bool)? {
+        guard feed.state.origin == .live, let snapshot else { return nil }
+        var worktrees = snapshot.worktrees
+        if mustApply {
+            let shown = Set(table.rows.map(\.id))
+            worktrees.removeAll { !shown.contains($0.id) }
+        }
+        return (worktrees, !snapshot.measuringGivenUp)
+    }
     /// A followed table also reads on events, so its size polls are few and further apart.
     private static let followedPolls = 6
     private var followedPollLimit: Int { min(feed.maxPolls, Self.followedPolls) }
@@ -150,12 +162,14 @@ public final class WorktreesModel: SectionHost {
         let sort = table.sort, search = table.search, filters = table.filters
         let givenUp = follows ? feed.polls >= followedPollLimit : feed.pollsExhausted
         let prepareSeed = keepSeed != nil
+        let namesDetachedFolders = table.offersStorage
         mayCacheCurrentRead = prepareSeed
         let worker = Task.detached { () async throws -> Answer in
             try Task.checkCancellation()
             let worktrees = try await source.load(repoId: repoId)
             let answer = try WorktreesRefreshSnapshot.make(
-                worktrees: worktrees, previous: previous, sort: sort, measuringGivenUp: givenUp)
+                worktrees: worktrees, previous: previous, sort: sort, measuringGivenUp: givenUp,
+                namesDetachedFolders: namesDetachedFolders)
             let query = WorktreeTableQuery.Prepared(rows: answer.orderedRows, search: search, filters: filters)
             return (answer, prepareSeed ? try WorktreesSeed(answer, repoId: repoId) : nil, query)
         }
