@@ -161,7 +161,11 @@ public final class AppModel {
         screens.changed = { [weak self] mainWindow in self?.screensChanged(mainWindow: mainWindow) }
         workspace.didStartRead = { [weak self] target in self?.visibleRefresh.noteRead(target) }
         workspace.didChangeScreens = { [weak self] in self?.visibleRefresh.evaluate() }
-        repos.onListed = { [weak self] ids in self?.workspace.repositoriesListed(ids) }
+        repos.onListed = { [weak self] ids in
+            guard let self else { return }
+            let roots = self.repos.presentation.groups.flatMap(\.rows).map { ($0.id, $0.path) }
+            self.workspace.repositoriesListed(ids, roots: roots)
+        }
         workspace.readRepositoryList = { [weak self] onlyIfPending in self?.repos.startRefresh(onlyIfPending: onlyIfPending) }
     }
 
@@ -554,6 +558,7 @@ public final class AppModel {
     /// Updating closes About, then shows the guide. Every button, menu item, shortcut and automatic offer that opens a
     /// sheet asks this; the requests below refuse on their own too, so a key equivalent that slips through does nothing.
     public func mayOpen(_ sheet: WindowSheet) -> Bool {
+        if sheet == .removal, workspace.worktrees?.isFromLastTime == true { return false }
         let up = openSheets
         return up.isEmpty || (sheet == .finishUpdating && up == [.about])
     }

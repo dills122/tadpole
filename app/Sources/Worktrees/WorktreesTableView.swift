@@ -36,11 +36,17 @@ public struct WorktreesTableView: View {
     }
 
     public var body: some View {
+        content.updatedAt(model.lastUpdated)
+    }
+
+    var content: WorktreesTable {
         WorktreesTable(
             table: model.table, hasLoaded: model.hasLoaded, loadError: model.loadError, loadErrorDetails: model.loadErrorDetails,
-            onRemove: onRemove, onForceRemove: onForceRemove, onRetry: { Task { await model.refresh() } },
-            now: model.clock.now, isCurrent: model.activityIsCurrent)
-        .updatedAt(model.lastUpdated)
+            onRemove: model.canRequestRemoval ? onRemove : nil,
+            onForceRemove: model.canRequestRemoval ? onForceRemove : nil,
+            onRetry: { Task { await model.refresh() } },
+            now: model.clock.now, isCurrent: model.activityIsCurrent,
+            isFromLastTime: model.isFromLastTime && model.hasLoaded)
     }
 }
 
@@ -56,11 +62,12 @@ public struct WorktreesTable: View {
     /// The time the Last active cells are worded at: the model's minute clock (issue #526 F7).
     let now: Date
     let isCurrent: Bool
+    let isFromLastTime: Bool
 
     public init(
         table: WorktreeTableState, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil,
         onRemove: ((String) -> Void)? = nil, onForceRemove: ((String) -> Void)? = nil, onRetry: (() -> Void)? = nil,
-        now: Date = Date(), isCurrent: Bool = true
+        now: Date = Date(), isCurrent: Bool = true, isFromLastTime: Bool = false
     ) {
         self.table = table
         self.hasLoaded = hasLoaded
@@ -71,6 +78,7 @@ public struct WorktreesTable: View {
         self.onRetry = onRetry
         self.now = now
         self.isCurrent = isCurrent
+        self.isFromLastTime = isFromLastTime
     }
 
     /// What the body shows: the one rule is `ListContent` in the shared kernel (issue #669, #526 F8).
@@ -85,6 +93,13 @@ public struct WorktreesTable: View {
     }
 
     static func failedMessage(_ reason: String) -> String { "Could not load the worktrees: \(reason)" }
+
+    var showsControls: Bool { hasLoaded ? !table.rows.isEmpty : loadError == nil }
+
+    func filterCount(_ chip: WorktreeTableQuery.Chip) -> Int? {
+        guard hasLoaded, !(isFromLastTime && chip == .readyToRemove) else { return nil }
+        return table.count(chip)
+    }
 
     @FocusState private var searchFocused: Bool
     @State private var columnCustomization = TableColumnCustomization<WorktreeTableRow>()
@@ -111,6 +126,11 @@ public struct WorktreesTable: View {
             if let loadError, Self.showsRefreshBanner(hasLoaded: hasLoaded, loadError: loadError) {
                 RefreshFailedBanner(loadError, details: loadErrorDetails)
             }
+            if isFromLastTime {
+                InlineBanner(tone: .neutral, message: "From last time · Updating")
+            }
+            // Keep search and focus in the same view across the first answer.
+            if showsControls { controls }
             switch Self.content(hasLoaded: hasLoaded, loadError: loadError, isEmpty: table.rows.isEmpty) {
             case .loading:
                 CenteredLoading("Loading worktrees")
@@ -121,7 +141,6 @@ public struct WorktreesTable: View {
             case .empty:
                 EmptyStateView(symbol: "tray", title: "No worktrees", message: "This repository has no worktrees yet.")
             case .rows:
-                controls
                 // The inspector is a column of its own beside the table: opening it narrows the table (which
                 // scrolls sideways if it must) and never covers a column. It starts at the table's header row.
                 HStack(alignment: .top, spacing: UISpacing.scale[2]) {
@@ -186,8 +205,9 @@ public struct WorktreesTable: View {
             HStack(spacing: UISpacing.betweenRows) {
                 ForEach(WorktreeTableQuery.Chip.allCases, id: \.self) { chip in
                     FilterChip(
-                        title: chip.title, count: table.count(chip), isOn: table.chips.contains(chip)
+                        title: chip.title, count: filterCount(chip), isOn: table.chips.contains(chip)
                     ) { table.toggle(chip) }
+                    .disabled(isFromLastTime && chip == .readyToRemove)
                 }
                 if table.isFiltering {
                     // A bordered button with primary words: accent-coloured link text measured 4.02:1 in light (issue #600).
@@ -484,7 +504,7 @@ struct SpaceCell: View {
 /// looks like one: a faint pill that fills when on.
 struct FilterChip: View {
     let title: String
-    let count: Int
+    let count: Int?
     let isOn: Bool
     let action: () -> Void
 
@@ -493,7 +513,7 @@ struct FilterChip: View {
             HStack(spacing: UISpacing.scale[0]) {
                 if isOn { Image(systemName: "checkmark").font(UIType.font(.subheadline).weight(.semibold)) }
                 Text(title)
-                Text("\(count)").foregroundStyle(UITextColor.content).uiNumeric()
+                if let count { Text("\(count)").foregroundStyle(UITextColor.content).uiNumeric() }
             }
             .font(UIType.chip)
             .padding(.horizontal, UIShape.chipHorizontalPadding)
@@ -504,7 +524,7 @@ struct FilterChip: View {
         }
         .buttonStyle(.plain)
         .uiPointer()
-        .accessibilityLabel("\(title), \(count)")
+        .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
         .accessibilityAddTraits(isOn ? .isSelected : [])
         .accessibilityHint(isOn ? "Turns this filter off" : "Shows only these worktrees")
     }
