@@ -3498,9 +3498,8 @@ fn work_read_before_a_pause_is_not_queued_after_it() {
         .queue(&record, &rows, &settings, order, None);
     assert_eq!(server.looks_queued(), 0, "the late batch was queued");
 
-    let asked = server.ask(&record, rows.iter().collect(), server.first_look_deadline());
+    let _asked = server.ask(&record, rows.iter().collect(), server.first_look_deadline());
     assert_eq!(server.looks_queued(), 0, "the stale caller queued looks");
-    drop(asked);
 }
 
 /// Dropping queued work does not stop the repository from being looked at again.
