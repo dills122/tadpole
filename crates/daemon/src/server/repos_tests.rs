@@ -452,6 +452,70 @@ fn private_space_reporter() -> &'static crate::space_report::SpaceReporter {
 }
 
 #[test]
+fn candidates_and_list_plan_and_probe_seeds_once_per_repository_per_call() {
+    use crate::space_report::{controlled::blocking, CACHE_TTL};
+    let sb = Sandbox::new();
+    let (ctl, reporter) = blocking(CACHE_TTL);
+    let reporter: &'static _ = Box::leak(Box::new(reporter));
+    let server = sb.server().with_space(reporter);
+    for name in ["first", "second"] {
+        let main = sb.repo(name);
+        for branch in ["left", "right"] {
+            sb.linked(&main, &format!("wts/{name}-{branch}"), branch);
+        }
+        ok(&server, "repos.enroll", json!({"path": s(&main)}));
+    }
+    let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
+    let groups = json!({"groups": ["current", "needs_review", "ready_to_remove"]});
+    let cold = ok(&server, "cleanup.candidates", groups.clone());
+    let rows = cold["candidates"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert!(rows
+        .iter()
+        .all(|v| v["worktree"]["space"]["private_bytes"] == 0));
+    for _ in 0..2 {
+        ctl.wait_started();
+        ctl.release();
+    }
+    // Each scan includes the main checkout, even though it cannot be a candidate.
+    let events: Vec<_> = (0..6).map(|_| next_space_event(&rx)).collect();
+    assert_eq!(reporter.planning_counts(), (2, 2));
+    let list = ok(&server, "worktrees.list", json!({}));
+    let all = list["worktrees"].as_array().unwrap();
+    assert_eq!(all.len(), 6);
+    for w in all {
+        assert_eq!(w["space"]["private_bytes"], 1);
+        assert!(events.iter().any(|e| e["params"]["worktree_id"] == w["id"]));
+    }
+    assert_eq!(reporter.planning_counts(), (4, 4));
+    let warm = ok(&server, "cleanup.candidates", groups);
+    let candidates = warm["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), rows.len());
+    for (before, after) in rows.iter().zip(candidates) {
+        assert_eq!(before["worktree"]["id"], after["worktree"]["id"]);
+        assert_eq!(after["worktree"]["space"]["private_bytes"], 1);
+    }
+    assert_eq!(reporter.planning_counts(), (6, 6));
+    let inspected = ok(
+        &server,
+        "worktrees.inspect",
+        json!({"worktree_id": all[0]["id"]}),
+    );
+    assert_eq!(inspected["worktree"]["space"], all[0]["space"]);
+    assert_eq!(reporter.planning_counts(), (7, 7));
+    let filtered = ok(
+        &server,
+        "cleanup.candidates",
+        json!({"groups": ["needs_review"]}),
+    );
+    for row in filtered["candidates"].as_array().unwrap() {
+        assert_eq!(row["worktree"]["cleanup"]["group"], "needs_review");
+    }
+    assert_eq!(reporter.planning_counts(), (9, 9));
+    assert_eq!(reporter.scans(), 2);
+}
+
+#[test]
 fn worktrees_list_never_waits_for_a_space_scan() {
     use crate::space_report::controlled::blocking;
     let sb = Sandbox::new();
