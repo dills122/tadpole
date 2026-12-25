@@ -101,6 +101,21 @@ final class SpaceStorageModelTests: XCTestCase {
         XCTAssertLessThan(probe.measure(width: 600).zeroByZero.height, 120)
     }
 
+    /// ADR-3: nothing keeps a disposed model, a walk it ran included.
+    func testADisposedModelIsFreed() async throws {
+        let list = try golden()
+        let result = result
+        await assertFreed("SpaceStorageModel", build: {
+            SpaceStorageModel(repoId: "repo_a1b2c3", scanner: FakeScanner(log: ScanLog(), result: result, gate: nil))
+        }, use: { model in
+            model.readStamps = { _ in [:] }
+            model.isOnScreen = true
+            model.update(list)
+            await model.scanAll()
+            model.dispose()
+        })
+    }
+
     func testAWorktreeThatLeftTheListLosesItsResult() async throws {
         let list = try golden()
         let (model, _) = make(list)

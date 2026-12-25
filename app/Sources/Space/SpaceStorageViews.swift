@@ -12,9 +12,8 @@ public struct SpaceStorageToolbar: View {
             SpaceScanToolbar(
                 notice: SpacePresentation.noticeLines, canScanAll: model.canScanAll, canStop: model.canStop,
                 onScanAll: { Task { await model.scanAll() } }, onStop: { model.stopScans() })
-            // One line: this sits on a page that does not scroll, where wrapping text would set the window's height (#692).
-            Text(model.status).font(UIType.font(.callout)).foregroundStyle(UITextColor.content).lineLimit(1)
-                .help(model.status)
+            // A least width: with none, the window's zero proposal wraps this a letter to a line and grows the window (#692).
+            Text(model.status).uiExplanation().frame(minWidth: 240)
         }
     }
 }

@@ -155,6 +155,20 @@ final class WorktreesStorageWiringTests: XCTestCase {
         workspace.stop()
     }
 
+    /// ADR-3: the window drops the model when the Space screen takes over; the table's callbacks must not keep it.
+    func testTheStorageModelIsFreedWhenTheSpaceScreenTakesOver() async throws {
+        let (workspace, _, _) = try makeWorkspace(Walks())
+        weak var model: SpaceStorageModel?
+        model = try await shown(workspace)
+        await model?.scanAll()
+        XCTAssertNotNil(model)
+
+        XCTAssertTrue(workspace.navigate(to: .space))
+
+        await Wait.until("the storage model is freed") { model == nil }
+        workspace.stop()
+    }
+
     func testSettingsKeepsARunningScanAndAnotherRepositoryScreenEndsIt() async throws {
         let walks = Walks(holding: 1)
         let (workspace, _, _) = try makeWorkspace(walks)
