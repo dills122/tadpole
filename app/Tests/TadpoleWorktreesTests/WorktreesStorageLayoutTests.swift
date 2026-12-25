@@ -98,6 +98,19 @@ extension WorktreesTableLayoutTests {
         XCTAssertEqual(s.search, "b-")
     }
 
+    /// Asked for in a window already at its smallest, the columns are laid out again, not added beside.
+    func testTurningStorageOnAtTheSmallestWindowDoesNotScrollSideways() throws {
+        let s = storageState(try golden().map { WorktreeTableRow.make($0) }, shown: false)
+        let h = host(s, width: 640)
+        s.showsStorage = true
+        settle(h)
+        let tableView = try table(in: h)
+        let scroll = try XCTUnwrap(tableView.enclosingScrollView)
+        XCTAssertTrue(visibleTitles(tableView).contains("Reclaimable"), "\(visibleTitles(tableView))")
+        XCTAssertLessThanOrEqual(
+            tableView.frame.width, scroll.contentView.bounds.width + 1, visibleTitles(tableView).joined(separator: ", "))
+    }
+
     func testTheStorageColumnsHoldTheirLongestWords() throws {
         let template = WorktreeTableRow.make(try golden()[1])
         let main = WorktreeTableRow.make(try XCTUnwrap(golden().first { $0.kind == .main }))
