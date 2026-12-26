@@ -163,11 +163,22 @@ final class ConnectionBannerTests: XCTestCase {
         XCTAssertEqual(ConnectionBanner.make(state: .idle, launchAgent: .enabled)?.title, "Connecting")
     }
 
+    /// The banner shows before setup too, when the program it names is not there.
+    func testEveryByHandStartAlsoSaysWhatToDoWithoutTheProgram() {
+        let down = ConnectionState.daemonDown(.socketMissing, attempt: 1)
+        for agent: LaunchAgentStatus in [.notRegistered, .requiresApproval, .enabled, .notFound] {
+            let said = ConnectionBanner.make(state: down, launchAgent: agent)?.message ?? ""
+            XCTAssertTrue(
+                said.hasSuffix("If that file is not there, open Tadpole.app and choose File > \(AppShortcuts.setUpTitle) to install it."),
+                "\(agent): \(said)")
+        }
+    }
+
     func testTheDownBannerSaysHowToStartTheServiceInEveryLaunchAgentState() {
         let down = ConnectionState.daemonDown(.socketMissing, attempt: 1)
         let manual = ConnectionBanner.make(state: down, launchAgent: .notFound)
         XCTAssertNil(manual?.action, "no button when there is nothing to register")
-        XCTAssertTrue(manual?.message.contains("`tadpole service start`") == true)
+        XCTAssertTrue(manual?.message.contains("`~/.tadpole/bin/tadpole service start`") == true)
         XCTAssertFalse(manual?.message.contains("tadpoled") == true)
         XCTAssertTrue(manual?.message.contains("Git keeps working") == true)
         let registrable = ConnectionBanner.make(state: down, launchAgent: .notRegistered)
@@ -179,7 +190,7 @@ final class ConnectionBannerTests: XCTestCase {
         // Whatever the launch agent says, the by-hand way is named, so the person is never left guessing.
         for agent in [LaunchAgentStatus.notFound, .notRegistered, .requiresApproval, .enabled] {
             XCTAssertTrue(ConnectionBanner.make(state: down, launchAgent: agent)?.message
-                .contains("run `tadpole service start` in a terminal") == true, "\(agent)")
+                .contains("run `~/.tadpole/bin/tadpole service start` in a terminal") == true, "\(agent)")
         }
     }
 

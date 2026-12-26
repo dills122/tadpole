@@ -329,6 +329,14 @@ public final class SetupModel: MutatingFlow {
     public var pathLineOffer: PathLineOffer { plan.map(SetupPresentation.pathLineOffer) ?? .unavailable(line: nil) }
     public var repositoryLooks: [RepositoryLook] { review.map(SetupPresentation.repositoryLooks) ?? [] }
 
+    /// What the shell files still need after this run.
+    private var shellOutcome: ShellOutcome {
+        guard supportsShells else { return .ready }
+        let lineInPlace = pathLineAdded || shellCandidates.contains { $0.action == "present" }
+        if !proposedFiles.isEmpty { return .pending(lineElsewhere: lineInPlace) }
+        return lineInPlace ? .ready : .unchanged
+    }
+
     /// True when the PATH line is in the shell file after this run (added now, or already there).
     public var pathLineAdded: Bool {
         guard let status = result?.step("path-line")?.status else { return false }
@@ -336,7 +344,10 @@ public final class SetupModel: MutatingFlow {
     }
 
     public var summary: SetupSummary? {
-        result.map { SetupPresentation.summary($0, pathLineAdded: pathLineAdded, usesLegacyShell: usesLegacyShell) }
+        result.map {
+            SetupPresentation.summary(
+                $0, pathLineAdded: pathLineAdded, usesLegacyShell: usesLegacyShell, shell: shellOutcome)
+        }
     }
 
     // MARK: Finishing an update
@@ -435,7 +446,17 @@ public final class SetupModel: MutatingFlow {
             if waitWasStopped || result == nil || summary?.needsAttention == true {
                 buttons.append(SheetButtonSpec("runAgain", SetupStrings.buttonRunAgain.text, .secondary, enabled: !hasActiveRun))
             }
-            buttons.append(SheetButtonSpec("done", SetupStrings.buttonDone.text, .primary, returnKey: true, escapeKey: true))
+            let review = SetupStrings.buttonReviewShells.text
+            if case .pending? = summary?.shell {
+                // The step that is left is the one Return takes; Done still closes on Escape.
+                buttons.append(SheetButtonSpec("done", SetupStrings.buttonDone.text, .cancel))
+                buttons.append(SheetButtonSpec("reviewShells", review, .primary, returnKey: true))
+            } else {
+                if supportsShells, summary?.needsAttention == false {
+                    buttons.append(SheetButtonSpec("reviewShells", review, .secondary))
+                }
+                buttons.append(SheetButtonSpec("done", SetupStrings.buttonDone.text, .primary, returnKey: true, escapeKey: true))
+            }
             return SheetSpec(title: title, buttons: buttons)
         }
     }
@@ -480,6 +501,7 @@ public final class SetupModel: MutatingFlow {
         case "setUp": Task { await setUp() }
         case "runAgain": Task { await runAgain() }
         case "copyReport": copyHealthReport()
+        case "reviewShells": Task { await reviewShells() }
         default: break
         }
     }

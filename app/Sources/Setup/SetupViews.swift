@@ -328,11 +328,9 @@ private struct ResultScreen: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let summary = model.summary {
-                InlineBanner(tone: summary.needsAttention ? .caution : .good, message: summary.body)
-                if model.supportsShells && !summary.needsAttention {
-                    Explanation("Your shell choices still need confirmation. Open new windows after making changes.")
-                    Button("Review shells…") { Task { await model.reviewShells() } }
-                }
+                InlineBanner(
+                    tone: summary.needsAttention ? .caution : summary.shell == .ready ? .good : .neutral,
+                    message: summary.body)
                 // When something did not work the steps come first: they say what and how to fix it. After a good run
                 // what to do next comes first and the steps are the record underneath.
                 if summary.needsAttention { steps(summary) }

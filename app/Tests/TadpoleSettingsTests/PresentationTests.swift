@@ -121,7 +121,18 @@ final class PresentationTests: XCTestCase {
     func testShimMissingIsAttentionWithInstallCommand() throws {
         let p = try present(shim: .notFound(firstGit: nil))
         let line = try XCTUnwrap(p.attention.first { $0.source == .shim })
-        XCTAssertTrue(line.detail.contains("tadpole shim install --dir"))
+        XCTAssertEqual(
+            line.detail,
+            "Nothing was found in ~/.tadpole/shimbin or on this app's PATH. Open Tadpole.app and choose File > Set Up Tadpole… to install it.")
+    }
+
+    func testServiceGuidanceNamesTheInstalledProgram() {
+        // Shown whenever the service is down, which includes before setup: it says what to do without the program too.
+        XCTAssertEqual(
+            ServiceGuidance.start,
+            "Run `~/.tadpole/bin/tadpole service start` in a terminal to start the Tadpole service. "
+                + "If that file is not there, open Tadpole.app and choose File > Set Up Tadpole… to install it.")
+        XCTAssertEqual(ServiceGuidance.stop, "Run `~/.tadpole/bin/tadpole service stop` to stop the service.")
     }
 
     func testShimFirstAddsNoAttention() throws {
@@ -134,7 +145,7 @@ final class PresentationTests: XCTestCase {
         let p = try present(serviceDown: true)
         let text = (p.attention.map { $0.title + $0.detail } + [p.shimText, p.pausedText, p.lowSpaceText, p.inactivityText]).joined(separator: " ")
         XCTAssertFalse(text.contains("tadpoled"))
-        XCTAssertTrue(p.attention.first?.detail.contains("`tadpole service start`") == true)
+        XCTAssertTrue(p.attention.first?.detail.contains("`~/.tadpole/bin/tadpole service start`") == true)
         XCTAssertEqual(p.attentionCount, p.attention.count)
     }
 

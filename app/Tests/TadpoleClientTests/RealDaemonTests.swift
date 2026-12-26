@@ -167,7 +167,7 @@ final class RealDaemonTests: XCTestCase {
         daemon.stop()
         try await waitFor("down banner") { self.model.banner?.title == "Tadpole service is not running" }
         let banner = try XCTUnwrap(model.banner)
-        XCTAssertTrue(banner.message.contains("run `tadpole service start` in a terminal"))
+        XCTAssertTrue(banner.message.contains("run `~/.tadpole/bin/tadpole service start` in a terminal"))
         XCTAssertTrue(banner.message.contains("Git keeps working"))
         XCTAssertNil(model.status)
     }
