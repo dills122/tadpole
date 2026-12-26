@@ -169,7 +169,7 @@ final class ConnectionBannerTests: XCTestCase {
         for agent: LaunchAgentStatus in [.notRegistered, .requiresApproval, .enabled, .notFound] {
             let said = ConnectionBanner.make(state: down, launchAgent: agent)?.message ?? ""
             XCTAssertTrue(
-                said.hasSuffix("If that file is not there, choose File > \(AppShortcuts.setUpTitle) to install it."),
+                said.hasSuffix("If that file is not there, open Tadpole.app and choose File > \(AppShortcuts.setUpTitle) to install it."),
                 "\(agent): \(said)")
         }
     }

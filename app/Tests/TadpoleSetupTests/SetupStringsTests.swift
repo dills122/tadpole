@@ -46,4 +46,18 @@ final class SetupStringsTests: XCTestCase {
         XCTAssertEqual(withUninstall, [.planUndoAll])
         XCTAssertFalse(SetupStrings.planUndoAll.text.contains("not available"))
     }
+
+    /// The app does not check what a person's Terminal runs: a PATH line written by hand is not one it recognises.
+    func testNothingSaysFlatlyThatTerminalUsesPlainGit() {
+        for s in SetupStrings.allCases where s.text.contains("Terminal") && s.text.contains("plain Git") {
+            XCTAssertTrue(s.text.contains(" may "), "\(s): \(s.text)")
+        }
+    }
+
+    /// A copy with no bundled program (a `swift run` one) cannot run setup, so the launcher rows do not send anyone there.
+    func testAMissingHelperPointsToTheAppAndNotToSetup() {
+        let said = LauncherStrings.problemProgramMissing.text
+        XCTAssertFalse(said.contains("setup"), said)
+        XCTAssertTrue(said.contains("Open Tadpole.app"), said)
+    }
 }

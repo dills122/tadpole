@@ -132,7 +132,7 @@ final class ShellChecklistTests: XCTestCase {
         XCTAssertEqual(
             summary.body,
             "Tadpole is installed. The shell files you chose have not been changed yet. Review them to finish. "
-                + "Until then, Terminal still uses plain Git.")
+                + "Until then, Terminal may still use plain Git.")
         XCTAssertFalse(summary.whatNow.contains(SetupStrings.whatNowTryIt.text))
         XCTAssertEqual(model.spec.title, "One step left")
         XCTAssertEqual(model.spec.buttons.first { $0.answersReturn }?.id, "reviewShells")

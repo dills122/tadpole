@@ -123,7 +123,7 @@ final class PresentationTests: XCTestCase {
         let line = try XCTUnwrap(p.attention.first { $0.source == .shim })
         XCTAssertEqual(
             line.detail,
-            "Nothing was found in ~/.tadpole/shimbin or on this app's PATH. Choose File > Set Up Tadpole… to install it.")
+            "Nothing was found in ~/.tadpole/shimbin or on this app's PATH. Open Tadpole.app and choose File > Set Up Tadpole… to install it.")
     }
 
     func testServiceGuidanceNamesTheInstalledProgram() {
@@ -131,7 +131,7 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(
             ServiceGuidance.start,
             "Run `~/.tadpole/bin/tadpole service start` in a terminal to start the Tadpole service. "
-                + "If that file is not there, choose File > Set Up Tadpole… to install it.")
+                + "If that file is not there, open Tadpole.app and choose File > Set Up Tadpole… to install it.")
         XCTAssertEqual(ServiceGuidance.stop, "Run `~/.tadpole/bin/tadpole service stop` to stop the service.")
     }
 
