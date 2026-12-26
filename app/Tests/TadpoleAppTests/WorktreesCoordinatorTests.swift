@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 import TadpoleCleanup
 import TadpoleClient
@@ -189,23 +191,99 @@ final class WorktreesCoordinatorTests: XCTestCase {
         await assertNoPreview(of: other, in: app)
     }
 
+    private func tables(in view: NSView) -> [NSTableView] {
+        ((view as? NSTableView).map { [$0] } ?? []) + view.subviews.flatMap { tables(in: $0) }
+    }
+
+    /// Lets SwiftUI finish its scheduled updates, without sleeping.
+    private func layout(_ host: NSView) async {
+        for _ in 0..<60 {
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+        }
+        host.layoutSubtreeIfNeeded()
+    }
+
+    /// The golden rows, then enough copies of one of them that the table scrolls.
+    private func longList() throws -> [Worktree] {
+        let result: WorktreesListResult = try golden("worktrees.list") { result in
+            let rows = result["worktrees"] as! [[String: Any]]
+            result["worktrees"] = rows + (0..<200).map { index -> [String: Any] in
+                var copy = rows[1]
+                copy["id"] = "wt_more\(index)"
+                copy["branch"] = "feature/example-\(index)"
+                return copy
+            }
+        }
+        return result.worktrees
+    }
+
+    /// #1016: the screen is built again on the way back, and still shows the same place and search. In both layouts.
+    func testReturningAfterACleanupRemovalKeepsTheSearchAndScrollPosition() async throws {
+        try await ScrollerStyle.with(.overlay) {
+            for stagesStorage in [false, true] {
+                source.failRest()
+                source = WorktreesReturnSource()
+                try await returnToTheSamePlace(stagesStorage: stagesStorage)
+            }
+        }
+    }
+
+    private func returnToTheSamePlace(stagesStorage: Bool) async throws {
+        let layoutName = stagesStorage ? "storage layout" : "current layout"
+        let app = try await makeApp()
+        defer { app.workspace.stop() }
+        app.workspace.stagesWorktreesStorage = stagesStorage
+        XCTAssertTrue(app.workspace.navigateToRepository(repo))
+        let model = try XCTUnwrap(app.workspace.worktrees)
+        await Wait.until("first read") { self.source.calls.count == 1 }
+        source.answer(1, .success(try longList()))
+        await Wait.until("first table") { model.lastUpdated != nil }
+        model.table.search = "a"
+        model.table.showsStorage = stagesStorage
+        // A selected row far from where the person scrolls to must not pull the table back to itself.
+        model.table.select(other)
+
+        let host = NSHostingView(rootView: MainSectionContent(model: app))
+        // In a window that is never ordered front: the screen finds its native table through its window.
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 840, height: 520), styleMask: [.titled], backing: .buffered,
+            defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil }
+        await layout(host)
+        let table = try XCTUnwrap(tables(in: host).first)
+        table.scrollRowToVisible(150)
+        await layout(host)
+        let offset = try XCTUnwrap(table.enclosingScrollView).contentView.bounds.minY
+        XCTAssertGreaterThan(offset, 1000, "exercise a deeply scrolled table, \(layoutName)")
+
+        try await removeInCleanup(app)
+        await layout(host)
+        XCTAssertTrue(tables(in: host).allSatisfy { $0 !== table }, "the screen was not rebuilt, \(layoutName)")
+        XCTAssertTrue(app.navigate(to: .worktrees))
+        await layout(host)
+
+        let back = try XCTUnwrap(tables(in: host).first)
+        XCTAssertEqual(model.table.search, "a", layoutName)
+        XCTAssertFalse(model.table.rows.map(\.id).contains(row), "the service removed it, \(layoutName)")
+        XCTAssertEqual(model.table.selection, other, layoutName)
+        XCTAssertEqual(back.numberOfRows, model.table.visible.count, layoutName)
+        // One row above the old place is gone, so allow for one row.
+        XCTAssertEqual(
+            try XCTUnwrap(back.enclosingScrollView).contentView.bounds.minY, offset,
+            accuracy: back.rect(ofRow: 0).height + back.intercellSpacing.height, layoutName)
+    }
+
     /// #1016: Space keeps its list while another section is open. After a removal that list is out of date.
     func testSpaceReopenedAfterACleanupRemovalIsNotPaintedFromTheKeptList() async throws {
         let space = WorktreesReturnSource()
-        let app = AppModel(environment: .testing(
-            client: absentClient("tp-999"), reposSource: FakeReposSource(empty: false),
-            cleanupPerformer: ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")]),
-            spaceSource: space, worktreesSource: source, worktreeRemoval: NoDeletion(), forceRemoval: NoDeletion()))
-        await app.repos.refresh()
+        let app = try await appWithSpaceList(space, cleanup: ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")]))
         defer {
             app.workspace.stop()
             space.failRest()
         }
-        _ = try await openAndAnswer(app)
-        XCTAssertTrue(app.navigate(to: .space))
-        await Wait.until("the Space read") { space.calls.count == 1 }
-        space.answer(1, .success(try list()))
-        await Wait.until("the Space list") { app.workspace.space?.worktreesSnapshot != nil }
 
         try await removeInCleanup(app)
 
@@ -213,6 +291,48 @@ final class WorktreesCoordinatorTests: XCTestCase {
         let reopened = try XCTUnwrap(app.workspace.space)
         await Wait.until("the second Space read") { space.calls.count == 2 }
         XCTAssertFalse(reopened.presentation.sections.map(\.id).contains(row), "the service removed it")
+    }
+
+    /// #1016: with no reply, any of the rows may be gone or not. None is hidden, none can be removed again before a new
+    /// list, and Space does not show the list from before.
+    func testALostRemovalReplyKeepsTheRowsHeldAndDropsTheSpaceList() async throws {
+        let space = WorktreesReturnSource()
+        let cleanup = ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")])
+        cleanup.loseReply = true
+        let app = try await appWithSpaceList(space, cleanup: cleanup)
+        defer {
+            app.workspace.stop()
+            space.failRest()
+        }
+        let model = try XCTUnwrap(app.workspace.worktrees)
+
+        try await removeInCleanup(app)
+
+        XCTAssertTrue(app.navigate(to: .space))
+        let reopened = try XCTUnwrap(app.workspace.space)
+        await Wait.until("the second Space read") { space.calls.count == 2 }
+        XCTAssertTrue(reopened.presentation.sections.isEmpty, "nothing from before the removal")
+        XCTAssertTrue(app.navigate(to: .worktrees))
+        XCTAssertTrue(model.table.rows.map(\.id).contains(row), "it may still exist")
+        await Wait.until("return read") { self.source.calls.count == 2 }
+        await assertNoPreview(of: row, in: app)
+        source.answer(2, .failure(ClientError.timeout))
+        await Wait.until("the failed read") { model.loadError != nil }
+        await assertNoPreview(of: row, in: app)
+    }
+
+    /// An app whose table and Space screen have both read the repository once.
+    private func appWithSpaceList(_ space: WorktreesReturnSource, cleanup: ScriptedCleanupPerformer) async throws -> AppModel {
+        let app = AppModel(environment: .testing(
+            client: absentClient("tp-999"), reposSource: FakeReposSource(empty: false), cleanupPerformer: cleanup,
+            spaceSource: space, worktreesSource: source, worktreeRemoval: NoDeletion(), forceRemoval: NoDeletion()))
+        await app.repos.refresh()
+        _ = try await openAndAnswer(app)
+        XCTAssertTrue(app.navigate(to: .space))
+        await Wait.until("the Space read") { space.calls.count == 1 }
+        space.answer(1, .success(try list()))
+        await Wait.until("the Space list") { app.workspace.space?.worktreesSnapshot != nil }
+        return app
     }
 
     func testAChangeHeardWhileTheListIsInFlightKeepsThatRowHeld() async throws {

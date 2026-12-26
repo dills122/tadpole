@@ -1,0 +1,62 @@
+import AppKit
+import SwiftUI
+
+/// The table's screen is built again each time its section is opened, so the native table starts at the top. This
+/// notes where it is scrolled to and puts the next one there (#1016).
+struct ScrollKeeper: NSViewRepresentable {
+    let table: WorktreeTableState
+    /// Rows that arrive after the table is made are another chance to find it.
+    let rows: Int
+
+    func makeNSView(context: Context) -> Anchor { Anchor(table) }
+
+    func updateNSView(_ anchor: Anchor, context: Context) {
+        // Another repository can be opened on the screen as it stands, and these views are then reused.
+        anchor.state = table
+        anchor.attachSoon()
+    }
+
+    final class Anchor: NSView {
+        var state: WorktreeTableState
+        private weak var clip: NSClipView?
+
+        init(_ state: WorktreeTableState) {
+            self.state = state
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            attachSoon()
+        }
+
+        func attachSoon() {
+            guard clip == nil else { return }
+            // On the next turn, when the table has its rows and its size.
+            Task { @MainActor [weak self] in self?.attach() }
+        }
+
+        /// Restores before it listens, so that the new table's starting place does not replace the kept one.
+        private func attach() {
+            guard clip == nil, let table = tableBehind, table.numberOfRows > 0,
+                let scroll = table.enclosingScrollView, scroll.contentView.bounds.height > 0
+            else { return }
+            let view = scroll.contentView
+            if let kept = state.scrollOrigin {
+                view.scroll(to: view.constrainBoundsRect(CGRect(origin: kept, size: view.bounds.size)).origin)
+                scroll.reflectScrolledClipView(view)
+            }
+            clip = view
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: view)
+        }
+
+        @objc private func moved() {
+            guard window != nil, let clip else { return }
+            state.scrollOrigin = clip.bounds.origin
+        }
+    }
+}
