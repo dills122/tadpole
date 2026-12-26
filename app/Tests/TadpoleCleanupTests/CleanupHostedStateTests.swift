@@ -198,20 +198,21 @@ final class CleanupHostedStateTests: XCTestCase {
         ])
     }
 
-    private func assertPasses(_ steps: [FuzzStep], file: StaticString = #filePath, line: UInt = #line) async {
-        if let report = await fuzz.report(steps, seed: nil) { XCTFail(report, file: file, line: line) }
-    }
-
     /// The original defect (issue #966, #980), with a move in each direction while rows are ticked, then back again.
     func testTickedRowsThatChangeGroupBothWaysAreDrawnAsTheyAreNow() async {
-        await assertPasses([
+        // The first preview reply after the second Review is the cancelled one's, arriving late.
+        let steps: [FuzzStep] = [
             .ask, .answer(0), .tick(0), .tick(2),
             .serviceRow(0, .blocked), .serviceRow(2, .ready), .ask, .answer(0),
             .tick(0), .tick(2), .tick(2), .tick(1), .review, .cancel,
             .serviceRow(0, .ready), .serviceRow(2, .pickable), .ask, .answer(0),
-            .tick(0), .tick(2), .selectAll, .clear, .selectAll, .review, .preview(0, .all), .confirm, .removal(.ok),
+            .tick(0), .tick(2), .selectAll, .clear, .selectAll, .review, .preview(0, .all), .preview(0, .all), .confirm, .removal(.ok),
             .done, .answer(0),
-        ])
+        ]
+        let outcome = await fuzz.run(steps)
+        if outcome.failure != nil { XCTFail(await fuzz.report(steps, seed: nil) ?? "failed once, then passed") }
+        // A list of events can also pass by doing nothing: this one must reach the removal and the late reply.
+        for what in ["late preview ignored", "removal sent", "removed"] { XCTAssertEqual(outcome.reached[what], 1, what) }
     }
 
     /// A shortened replay can start anywhere: each event a person makes on the page, first, before any list, and the
