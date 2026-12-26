@@ -75,6 +75,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -551,13 +552,15 @@ impl<'a> ForceRemover<'a> {
     }
 
     /// `git worktree remove --force -- <path>` in the primary checkout. One `--force`, never
-    /// two: a locked worktree is a hard block before this is reached.
+    /// two: a locked worktree is a hard block before this is reached. Its own process group,
+    /// as the plain removal has (issue #1014).
     fn git_force_remove(&self, repo_dir: &Path, path: &Path) -> Result<(), String> {
         let out = self
             .remover
             .forced_git_command(repo_dir)
             .args(force_args(path))
             .stdin(Stdio::null())
+            .process_group(0)
             .output()
             .map_err(|e| format!("could not run Git: {e}"))?;
         if out.status.success() {
@@ -855,7 +858,7 @@ mod tests {
     //! its contents are still there afterwards.
 
     use super::*;
-    use crate::testsupport::Sandbox;
+    use crate::testsupport::{removals_run, stop_group_during_removal, Sandbox};
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tadpole_core::classify::activity::ManualClock;
@@ -1770,6 +1773,31 @@ mod tests {
             other => panic!("expected withdrawal, got {other:?}"),
         }
         assert!(wt.join("more.txt").exists() && fx.registered(&main, &wt));
+    }
+
+    // ---- the service stops mid-removal (issue #1014) ---------------------------
+
+    #[test]
+    fn held_removal_child() {
+        let Some((sb, git)) = crate::testsupport::held_removal_child() else {
+            return;
+        };
+        let (main, wt) = (sb.root.join("main-repo"), sb.root.join("wt-feat"));
+        let fx = Fx(sb);
+        let clk = clock();
+        let r = fx.remover(&clk).with_git_program(&git);
+        let rq = req(&main, &wt);
+        let review = r.review(&rq).unwrap();
+        let _ = r.force_remove(&rq, &typed(&review));
+    }
+
+    #[test]
+    fn a_group_kill_does_not_cut_off_a_running_forced_removal() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        stop_group_during_removal(&fx, "force::tests::held_removal_child");
+        assert!(!wt.exists() && !fx.registered(&main, &wt));
+        assert_eq!(removals_run(&fx), 1);
     }
 
     // ---- the forced removal ----------------------------------------------------

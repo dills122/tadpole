@@ -7,13 +7,16 @@
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use tadpole_core::types::{Capability, Support, VolumeId};
 
 use crate::enroll::{EnrollOutcome, Enroller};
 use crate::registry::{Registry, RepoRecord};
+use crate::test_child::TestChild;
 
 /// Run plain Git in `cwd` with the scrubbed environment and return what it printed.
 pub fn try_git(home: impl AsRef<Path>, cwd: &Path, args: &[&str]) -> Output {
@@ -228,4 +231,128 @@ pub fn unfinished_creation(common_dir: &Path, op: &str, wt: &Path) {
         rec.push(0);
     }
     fs::write(ops.join(op), rec).unwrap();
+}
+
+// ---- a removal caught in the middle (#1014) ---------------------------------------------
+
+/// Set for a test's child process to the sandbox root it works in.
+const HELD_REMOVAL_ENV: &str = "TADPOLE_HELD_REMOVAL_ROOT";
+
+/// A deadlock guard only: every wait here is answered by a file or a process ending.
+const HELD_LIMIT: Duration = Duration::from_secs(30);
+
+/// In the child started by [`stop_group_during_removal`]: its sandbox and the Git that holds
+/// `worktree remove`. `None` in an ordinary run of the child test, which then does nothing.
+pub fn held_removal_child() -> Option<(Sandbox, PathBuf)> {
+    let root = PathBuf::from(std::env::var_os(HELD_REMOVAL_ENV)?);
+    let git = root.join("git-wrapper");
+    Some((Sandbox::reopen(root), git))
+}
+
+/// Runs `child_test` (which removes through [`held_removal_child`]'s Git) in its own process
+/// group, as launchd runs the service; waits until Git is inside `worktree remove`; sends
+/// that group `SIGTERM`, which is what launchd does when the job dies; then lets Git go on.
+/// Returns once Git has finished. Fails if the signal cut Git off.
+pub fn stop_group_during_removal(sb: &Sandbox, child_test: &str) {
+    let at = |name: &str| sb.root.join(name);
+    let root = sb.root.display();
+    sb.git_wrapper(&format!(
+        r#"" worktree remove "*)
+    echo "$*" >>'{root}/removals-run'
+    echo $$ >'{root}/blocked.tmp' && mv '{root}/blocked.tmp' '{root}/blocked'
+    n=0
+    while [ ! -e '{root}/go' ]; do
+        n=$((n + 1))
+        if [ "$n" -gt 600 ] || [ -e '{root}/abort' ] || [ ! -d '{root}' ]; then exit 1; fi
+        sleep 0.05
+    done
+    # Git keeps the pipes of the stopped parent, as it would with the real service.
+    /usr/bin/git "$@"
+    status=$?
+    echo $status >'{root}/done.tmp' && mv '{root}/done.tmp' '{root}/done'
+    exit $status
+    ;;"#
+    ));
+    // Declared first, so it runs last: nothing is left waiting when an assertion fails.
+    let _release = AbortHeldGit(sb.root.clone());
+    let mut child = TestChild::spawn(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", child_test, "--test-threads=1", "--nocapture"])
+            .env(HELD_REMOVAL_ENV, &sb.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    wait_until("the removal to reach Git", || {
+        let ended = child.try_wait().unwrap();
+        assert!(
+            ended.is_none(),
+            "the child ended before `worktree remove`: {ended:?}"
+        );
+        at("blocked").exists()
+    });
+    let held = held_pid(&sb.root).expect("the wrapper wrote its pid");
+
+    let group = i32::try_from(child.id()).unwrap();
+    // SAFETY: `TestChild` made the still-unreaped child the leader of this group.
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGTERM) }, 0);
+    let mut stopped = None;
+    wait_until("the service stand-in to stop", || {
+        stopped = child.try_wait().unwrap();
+        stopped.is_some()
+    });
+    assert_eq!(stopped.unwrap().signal(), Some(libc::SIGTERM));
+
+    fs::write(at("go"), "").unwrap();
+    wait_until("Git to finish", || {
+        // Read `done` again after the pid check: Git may end between the two.
+        let gone = !running(held);
+        let done = at("done").exists();
+        assert!(
+            done || !gone,
+            "the removal was cut off: Git died with the stopped process group"
+        );
+        done
+    });
+    assert_eq!(fs::read_to_string(at("done")).unwrap().trim(), "0");
+}
+
+/// How many times Git was asked to remove a worktree under [`stop_group_during_removal`].
+pub fn removals_run(sb: &Sandbox) -> usize {
+    fs::read_to_string(sb.root.join("removals-run")).map_or(0, |text| text.lines().count())
+}
+
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + HELD_LIMIT;
+    while !ready() {
+        assert!(Instant::now() < deadline, "gave up waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn held_pid(root: &Path) -> Option<i32> {
+    fs::read_to_string(root.join("blocked"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn running(pid: i32) -> bool {
+    // SAFETY: signal zero checks that a process exists and sends nothing.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Tells a still-held Git to give up, and waits for it to be gone.
+struct AbortHeldGit(PathBuf);
+
+impl Drop for AbortHeldGit {
+    fn drop(&mut self) {
+        let _ = fs::write(self.0.join("abort"), "");
+        let Some(pid) = held_pid(&self.0) else { return };
+        let deadline = Instant::now() + HELD_LIMIT;
+        while running(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
