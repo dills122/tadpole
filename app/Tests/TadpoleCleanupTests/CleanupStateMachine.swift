@@ -20,6 +20,9 @@ let fuzzRepo = "repo_a1b2c3"
 /// What a failed read says, in literal words.
 let fuzzReadFailure = "The Tadpole service did not answer in time. Check the list before trying again."
 
+/// What a review held for the list to be read says.
+let fuzzRecheck = "Checking the list again before anything can be removed."
+
 /// What a review that can no longer be confirmed says (treepool-671's candidate wording for #1003).
 let fuzzStaleReview =
     "The list changed or could not be read again, so nothing can be removed from this check. Cancel, then review again."
@@ -738,6 +741,11 @@ extension FuzzStep {
             // An answer asked for before the latest change, or overtaken by a newer read, brings nothing back.
             ("second change during the read",
              open + [.ask, .hint(.repository), .ignored(.answer(0))] + stays + read + [.confirm]),
+            // A busy repository: every read is answered and matches, and is already behind. Confirm is back after a
+            // quiet one.
+            ("change after change",
+             open + Array(repeating: [.ask, .hint(.repository), .ignored(.answer(0)), .ignored(.confirm)], count: 3)
+                 .flatMap { $0 } + read + [.confirm]),
             ("failed read", open + [.ask, .failRead(0)] + read + stays),
             ("overlapped read", open + [.ask, .ask, .ignored(.answer(0)), .answer(0), .answer(0)] + stays),
             ("hidden window", open + [.hidden, .shown] + read + stays),

@@ -400,11 +400,15 @@ struct CleanupRowView: View, Equatable {
 /// The lines of the review: what would be removed, what would not, and that branches are kept.
 struct CleanupReviewBody: View {
     let review: CleanupReview
+    /// The model holds Confirm off for a check that is not stale: the list is being read.
+    var rechecking = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             if review.isStale {
                 UIToneLabel(CleanupReview.staleText, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping()
+            } else if rechecking {
+                UIToneLabel(CleanupReview.recheckText, symbol: "arrow.clockwise", tone: .neutral).uiWrapping()
             }
             Text(review.headline).font(UIType.font(.body).weight(.medium)).uiWrapping()
             CleanupSheetLines("Worktrees that would be removed", lines: review.willRemove) {
@@ -491,7 +495,9 @@ public enum CleanupSheet {
             return SheetSpec(title: title, buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel),
                 SheetButtonSpec("confirm", confirmTitle, .destructive, enabled: canConfirm && review.canConfirm,
-                                help: review.isStale ? CleanupReview.staleText : nil,
+                                help: review.isStale
+                                    ? CleanupReview.staleText
+                                    : review.canConfirm && !canConfirm ? CleanupReview.recheckText : nil,
                                 accessibilityLabel: confirmLabel(review, title: confirmTitle), symbol: SheetSymbol.deletes),
             ])
         case .removing:
@@ -538,7 +544,7 @@ public struct CleanupSheetView: View {
         case .previewing:
             LoadingRow("Checking what would be removed. Nothing is deleted.", wraps: true)
         case .reviewing(let review):
-            CleanupReviewBody(review: review)
+            CleanupReviewBody(review: review, rechecking: review.canConfirm && !model.canConfirm)
         case .removing:
             LoadingRow("Removing")
         case .finished(let outcome):

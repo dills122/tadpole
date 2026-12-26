@@ -150,6 +150,14 @@ final class CleanupHostedStateTests: XCTestCase {
             var saysStale = false
             if case .reviewing = oracle.phase { saysStale = oracle.reviewStale }
             if tree.contains(where: { $0.says(fuzzStaleReview) }) != saysStale { return wrong("stale words should be drawn: \(saysStale)") }
+            // Remove is off for one of three reasons: the check is stale, the list is being read again, or there is
+            // nothing to remove. The first two are said in words.
+            var saysRecheck = false
+            if case .reviewing(let ids) = oracle.phase {
+                let nothingToRemove = ids.isEmpty
+                saysRecheck = !oracle.canConfirm && !oracle.reviewStale && !nothingToRemove
+            }
+            if tree.contains(where: { $0.says(fuzzRecheck) }) != saysRecheck { return wrong("recheck words should be drawn: \(saysRecheck)") }
             switch oracle.phase {
             case .list:
                 return cancel == nil && done == nil && remove == nil ? nil : wrong("there should be no sheet")
@@ -159,6 +167,7 @@ final class CleanupHostedStateTests: XCTestCase {
                 guard cancel == true, done == nil, let remove else { return wrong("Cancel and Remove") }
                 guard remove.name.hasPrefix("Remove \(ids.count) Worktree") else { return wrong("Remove names \(ids.count)") }
                 if oracle.reviewStale, remove.help != fuzzStaleReview { return wrong("a stale Remove says why") }
+                if saysRecheck, remove.help != fuzzRecheck { return wrong("a held Remove says why") }
                 return remove.isEnabled == oracle.canConfirm ? nil : wrong("Remove enabled should be \(oracle.canConfirm)")
             case .removing:
                 return cancel == false && done == nil && remove == nil ? nil : wrong("Cancel off, nothing else")
@@ -246,7 +255,10 @@ final class CleanupHostedStateTests: XCTestCase {
 
     /// Some of the model's cases as drawn: whenever Remove stays off for good, the sheet says why.
     func testAnOpenReviewAcrossARepositoryChangeAsDrawn() async {
-        let drawn = ["unrelated commit", "failed read", "overlapped read", "read never answered"]
+        let drawn = [
+            "unrelated commit", "reviewed row changed", "second change during the read", "change after change",
+            "failed read", "overlapped read", "read never answered",
+        ]
         let cases = FuzzStep.repositoryChanges.filter { drawn.contains($0.name) }
         XCTAssertEqual(cases.count, drawn.count)
         for (name, steps) in cases {

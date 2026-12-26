@@ -63,6 +63,9 @@ public struct CleanupReview: Equatable, Sendable {
 
     static let staleText =
         "The list changed or could not be read again, so nothing can be removed from this check. Cancel, then review again."
+    /// Shown while a check that could be confirmed is held for the list to be read (issue #1044). Remove is never off
+    /// without words.
+    static let recheckText = "Checking the list again before anything can be removed."
 
     static func make(_ r: CleanupRemoveResult) -> CleanupReview {
         let n = r.removed.count
