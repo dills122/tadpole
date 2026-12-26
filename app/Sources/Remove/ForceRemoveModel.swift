@@ -33,6 +33,10 @@ public struct ForceWarning: Equatable, Sendable {
     public let typePrompt: String
 
     public static func make(_ r: RemovalReview) -> ForceWarning {
+        // Something blocks force too: nothing will be deleted, so no deletion is described. The sheet lists why.
+        guard r.canConfirm else {
+            return ForceWarning(headline: "Cannot force remove \(r.path)", lines: ["Nothing was deleted."], typePrompt: "")
+        }
         var lines = [
             "This deletes the folder and everything in it, including files Git does not track.",
             "Git's own safety check is skipped. Anything in this worktree that is not saved elsewhere is lost, and this cannot be undone.",

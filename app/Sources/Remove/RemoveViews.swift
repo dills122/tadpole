@@ -20,12 +20,15 @@ public enum ForceRemoveSheet {
                 SheetButtonSpec("cancel", "Cancel", .cancel),
             ])
         case .reviewing(let review):
-            return SheetSpec(title: ForceWarning.make(review).headline, isWarning: true, buttons: [
-                SheetButtonSpec("cancel", "Cancel", .cancel),
-                SheetButtonSpec("confirm", "Force Remove", .destructive, enabled: canConfirm && review.canConfirm,
-                                help: canConfirm ? nil : "Type the full path first.",
-                                accessibilityLabel: "Force remove worktree \(review.path)", symbol: SheetSymbol.deletes),
-            ])
+            var buttons = [SheetButtonSpec("cancel", "Cancel", .cancel)]
+            // A blocked review has no path field, so it has no button to type the path for.
+            if review.canConfirm {
+                buttons.append(SheetButtonSpec("confirm", "Force Remove", .destructive, enabled: canConfirm,
+                                               help: canConfirm ? nil : "Type the full path first.",
+                                               accessibilityLabel: "Force remove worktree \(review.path)",
+                                               symbol: SheetSymbol.deletes))
+            }
+            return SheetSpec(title: ForceWarning.make(review).headline, isWarning: true, buttons: buttons)
         case .removing:
             return SheetSpec(title: "Force remove this worktree?", isWarning: true, buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel, enabled: false, help: "Removal has started and cannot be cancelled."),

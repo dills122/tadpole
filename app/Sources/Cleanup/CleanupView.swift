@@ -92,6 +92,7 @@ public struct CleanupListView: View {
                 EmptyStateView(
                     symbol: "checkmark.circle", title: "Nothing to clean up",
                     message: presentation.hiddenCurrentCount > 0 ? presentation.emptyText : nil)
+                    .presenceMark("cleanupNothing")
             } else {
                 Text(presentation.totalText).font(UIType.font(.body)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)
                 CleanupHeaderRow(sort: sort, onSort: onSort)

@@ -139,7 +139,7 @@ struct MainSectionContent: View {
             }
         case .cleanup:
             if let cleanup = model.workspace.cleanup {
-                CleanupView(model: cleanup)
+                CleanupSection(model: cleanup, notice: cleanupNotice)
             } else if model.workspace.worktrees == nil {
                 chooser("Choose a repository to clean up.")
             }
@@ -180,9 +180,15 @@ struct MainSectionContent: View {
         return LauncherShimSection(model: model) { await LauncherShimInfo.read(using: shimProbe) }
     }
 
-    private var repoName: String {
-        guard let id = model.workspace.worktrees?.repoId else { return "Repository" }
-        return model.repos.presentation.groups.flatMap(\.rows).first { $0.id == id }?.name ?? "Repository"
+    private var openRow: ReposPresentation.RepoRow? {
+        guard let id = model.workspace.worktrees?.repoId else { return nil }
+        return model.repos.presentation.groups.flatMap(\.rows).first { $0.id == id }
+    }
+
+    private var repoName: String { openRow?.name ?? "Repository" }
+
+    private var cleanupNotice: RepositoryNotice? {
+        openRow.flatMap { RepositoryNotice.make(management: $0.management, availability: $0.availability) }
     }
 
     /// The service is away and no list was read yet: say so, centred, instead of loading for ever.

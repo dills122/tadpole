@@ -249,9 +249,38 @@ final class RemovalTruthfulWordsTests: XCTestCase {
     func testAPreviewWithLocalFilesSaysRemoveWorktreeKeepsIt() throws {
         XCTAssertEqual(
             RemovalReview.make(try reply(untracked: 1).preview).keptNote,
-            "Remove Worktree keeps a worktree with uncommitted or untracked files.")
+            "Tadpole will not remove this worktree because it has uncommitted or untracked files. To delete it anyway, "
+                + "close this, select the worktree, and use Force remove, under Advanced in the Inspector.")
         XCTAssertNil(RemovalReview.make(try reply(ignored: 3).preview).keptNote)
         XCTAssertNil(RemovalReview.make(try reply(untracked: 1, blockers: ["busy"]).preview).keptNote)
+    }
+
+    /// #1019: Remove Worktree always keeps a worktree with local files, so its review offers no such button and says
+    /// nothing about deleting the folder.
+    func testAReviewWithLocalFilesOffersNoRemoveButtonAndDescribesNoDeletion() throws {
+        for dirty in [try reply(staged: 1), try reply(unstaged: 1), try reply(untracked: 1)] {
+            let review = RemovalReview.make(dirty.preview)
+            XCTAssertNil(RemoveWorktreeSheet.filesLine(review))
+            XCTAssertEqual(RemoveWorktreeSheet.spec(phase: .reviewing(review)).buttons.map(\.id), ["cancel"])
+        }
+    }
+
+    func testAReviewWithLocalFilesDoesNotSpeakOfLosingOrFreeingAnything() throws {
+        let dirty = RemovalReview.make(try reply(untracked: 1).preview)
+        XCTAssertEqual(RemoveWorktreeSheet.listHeading(dirty), "In this worktree:")
+        XCTAssertNil(RemoveWorktreeSheet.reclaimLine(dirty))
+        let clean = RemovalReview.make(try reply(ignored: 3).preview)
+        XCTAssertEqual(RemoveWorktreeSheet.listHeading(clean), "You would lose:")
+        XCTAssertEqual(RemoveWorktreeSheet.reclaimLine(clean), clean.reclaimText)
+        XCTAssertNotNil(clean.reclaimText)
+    }
+
+    func testAReviewThatNormalRemovalCanActOnKeepsItsButton() throws {
+        for clean in [try reply(), try reply(ignored: 3)] {
+            let review = RemovalReview.make(clean.preview)
+            XCTAssertNotNil(RemoveWorktreeSheet.filesLine(review))
+            XCTAssertEqual(RemoveWorktreeSheet.spec(phase: .reviewing(review)).buttons.map(\.id), ["cancel", "confirm"])
+        }
     }
 
     func testAPermanentBlockerIsNotJoinedByAnUnreachableClaim() throws {

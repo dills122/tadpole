@@ -50,6 +50,23 @@ final class ForceSheetSpecTests: XCTestCase {
         XCTAssertTrue(ForceRemoveSheet.spec(phase: m.phase, canConfirm: false).title.contains(reviewedPath))
     }
 
+    /// A blocked review has no path field, so it offers no Force Remove button, asks nothing and warns of no deletion.
+    func testABlockedReviewOffersOnlyCancelAndDescribesNoDeletion() async throws {
+        for blocker in ["main", "locked", "busy", "changing", "unavailable"] {
+            let p = try FakeForce(preview: .success(try removeReply(untracked: 1, blockers: [blocker])))
+            let m = ForceRemoveModel(performer: p)
+            await m.open(worktreeId: "wt_feat01")
+            guard case .reviewing(let review) = m.phase else { return XCTFail("\(m.phase)") }
+            let spec = ForceRemoveSheet.spec(phase: m.phase, canConfirm: m.canConfirm)
+            XCTAssertEqual(spec.buttons.map(\.id), ["cancel"], blocker)
+            XCTAssertTrue(spec.followsTheRules, blocker)
+            XCTAssertEqual(spec.title, "Cannot force remove \(reviewedPath)", blocker)
+            let words = ForceWarning.make(review)
+            XCTAssertEqual(words.headline, spec.title, blocker)
+            XCTAssertEqual(words.lines, ["Nothing was deleted."], blocker)
+        }
+    }
+
     func testThePreviewCanBeCancelledAndTheRemovalCannot() {
         XCTAssertEqual(ForceRemoveSheet.spec(phase: .previewing, canConfirm: false).buttons.map(\.id), ["cancel"])
         let removing = ForceRemoveSheet.spec(phase: .removing, canConfirm: true)
