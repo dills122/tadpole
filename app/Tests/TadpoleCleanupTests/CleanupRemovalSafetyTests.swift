@@ -170,7 +170,7 @@ final class CleanupRemovalSafetyTests: XCTestCase {
     // MARK: Events
 
     func testAHintDuringTheDryRunStalesTheReviewItReturns() async throws {
-        for event in [try worktreeEvent(id), try repoEvent(), try settingsEvent(), try resyncEvent()] {
+        for event in [try worktreeEvent(id), try settingsEvent(), try resyncEvent()] {
             let p = try FakePerformer()
             let gate = Gate()
             p.dryRunGate = gate
@@ -184,6 +184,38 @@ final class CleanupRemovalSafetyTests: XCTestCase {
             await m.confirm()
             XCTAssertEqual(removals(p), [], "\(event)")
         }
+    }
+
+    /// Issue #1044: a commit elsewhere in the repository holds Confirm until the list is read again, no longer.
+    func testARepositoryEventDuringTheDryRunHoldsConfirmUntilTheNextAnswer() async throws {
+        let p = try FakePerformer()
+        let gate = Gate()
+        p.dryRunGate = gate
+        let m = await ticked(p)
+        let preview = Task { await m.review() }
+        await expect("the dry run is sent") { dryRuns(p) == 1 }
+        _ = m.hear(try repoEvent())
+        gate.open()
+        await preview.value
+        XCTAssertFalse(try review(m).isStale)
+        XCTAssertFalse(m.canConfirm)
+        await m.confirm()
+        XCTAssertEqual(removals(p), [])
+        await m.refresh()
+        XCTAssertTrue(m.canConfirm)
+    }
+
+    /// The read is the one the event itself asks for, through the event feed, under the open review.
+    func testARepositoryEventReadsTheListAgainUnderAnOpenReview() async throws {
+        let p = try FakePerformer()
+        let m = await reviewing(p)
+        let (events, send) = AsyncStream<ClientEvent>.makeStream()
+        m.follow(events, refreshNow: false, spacing: .zero, sleeper: { _ in })
+        defer { m.dispose() }
+        send.yield(try repoEvent())
+        await expect("the list is read again and Confirm is back") { reads(p) == 2 && m.canConfirm }
+        await m.confirm()
+        XCTAssertEqual(removals(p).count, 1)
     }
 
     func testAnEventOnATickedRowTurnsReviewOffAtOnce() async throws {
@@ -272,9 +304,10 @@ final class CleanupRemovalSafetyTests: XCTestCase {
         let p = try FakePerformer()
         let m = await reviewing(p)
         XCTAssertEqual(m.hear(try repoEvent()), .spaced)
-        XCTAssertTrue(try review(m).isStale, "at once, before any read")
+        XCTAssertFalse(m.canConfirm, "at once, before any read")
         p.candidatesResult = .success(try golden("cleanup.candidates") { $0["candidates"] = [[String: Any]]() })
         await m.refresh()
+        XCTAssertTrue(try review(m).isStale, "the reviewed row is gone")
         XCTAssertTrue(m.selection.isEmpty)
         _ = m.hear(try repoEvent())
         p.candidatesResult = .success(try golden_())

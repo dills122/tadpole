@@ -66,6 +66,14 @@ final class CleanupStateMachineTests: XCTestCase {
         XCTAssertEqual(again.failure?.mismatch.check, failure.mismatch.check, "the short list replays the same failure")
     }
 
+    func testAnOpenReviewAcrossARepositoryChange() async {
+        for (name, steps) in FuzzStep.repositoryChanges {
+            let fuzz = CleanupFuzz(layer: "CleanupStateMachineTests") { ModelSubject() }
+            let failure = await fuzz.run(steps, scripted: true).failure
+            XCTAssertNil(failure.map { "step \($0.step) \($0.mismatch)" }, name)
+        }
+    }
+
     /// The rows after a removal already read as the next list does, so only the harness's own wait can tell that the
     /// newest read is still being worked on. It has to say so, not go on to the next event, and not cut the list down.
     func testAReplyThePageNeverFinishesIsReported() async {
