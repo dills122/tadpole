@@ -108,4 +108,35 @@ final class WorktreesLifetimeTests: XCTestCase {
                 anchor.removeFromSuperview()
             })
     }
+
+    /// SwiftUI can dismantle an anchor that is still in the window, with an attach queued and layouts to come.
+    func testADismantledScrollAnchorNeverAttaches() async {
+        let state = WorktreeTableState(store: MemoryWorktreeSortStore())
+        state.scrollOrigin = CGPoint(x: 0, y: 300)
+        let rows = ManyRows()
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered,
+            defer: true)
+        window.isReleasedWhenClosed = false
+        let table = nativeTable(in: window, x: 0, rows: rows)
+        let start = table.contentView.bounds.minY
+
+        await assertFreed(
+            "ScrollKeeper.Anchor, dismantled",
+            build: { ScrollKeeper.Anchor(state) },
+            use: { anchor in
+                anchor.frame = table.frame
+                window.contentView?.addSubview(anchor)  // queues an attach
+                ScrollKeeper.dismantleNSView(anchor, coordinator: ())
+                await turns()
+                anchor.needsLayout = true
+                anchor.layoutSubtreeIfNeeded()
+                anchor.attachSoon()
+                await turns()
+                XCTAssertEqual(table.contentView.bounds.minY, start, accuracy: 1, "nothing was restored")
+                scroll(table, to: 900)
+                XCTAssertEqual(state.scrollOrigin?.y ?? 0, 300, accuracy: 1, "nothing is recorded")
+                anchor.removeFromSuperview()
+            })
+    }
 }

@@ -16,11 +16,13 @@ struct ScrollKeeper: NSViewRepresentable {
         anchor.attachSoon()
     }
 
-    static func dismantleNSView(_ anchor: Anchor, coordinator: ()) { anchor.detach() }
+    static func dismantleNSView(_ anchor: Anchor, coordinator: ()) { anchor.dismantle() }
 
     final class Anchor: NSView {
         var state: WorktreeTableState
         private weak var clip: NSClipView?
+        /// SwiftUI is done with this anchor, though it may stay in the window a while.
+        private var isDismantled = false
 
         init(_ state: WorktreeTableState) {
             self.state = state
@@ -37,8 +39,14 @@ struct ScrollKeeper: NSViewRepresentable {
             if window == nil { detach() } else { attachSoon() }
         }
 
+        /// Stops for good: neither a queued attach nor a later layout listens again.
+        func dismantle() {
+            isDismantled = true
+            detach()
+        }
+
         /// Stops listening (ADR-8.1). The next attach takes up whatever table this then lies behind.
-        func detach() {
+        private func detach() {
             NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
             clip = nil
         }
@@ -56,7 +64,7 @@ struct ScrollKeeper: NSViewRepresentable {
 
         /// Restores before it listens, so that the new table's starting place does not replace the kept one.
         private func attach() {
-            guard clip == nil, let table = tableBehind, table.numberOfRows > 0,
+            guard !isDismantled, clip == nil, let table = tableBehind, table.numberOfRows > 0,
                 let scroll = table.enclosingScrollView, scroll.contentView.bounds.height > 0
             else { return }
             let view = scroll.contentView
