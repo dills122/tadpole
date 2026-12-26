@@ -986,3 +986,15 @@ Relayed by the coordinating orchestrator ([S145](sources.md)).
 - **Less is more.** Quality comes before more interface: a control is fully working or it is left out, and incomplete or unverified interface is not exposed. State-machine and fuzz testing are to be used where they help.
 
 The owner did not decide how those tests are built, which screens they cover first or how much they may cost. Those are proposals until recorded as decisions.
+
+## 2026-12-25 Owner decision: an unrelated repository change keeps a Cleanup review [S146]
+
+The owner approved building [#1044](https://github.com/dills122/tadpole/issues/1044), relayed by the coordinating orchestrator ([S146](sources.md)).
+
+- **A repository change turns Confirm off at once and the list is read again.** Confirm returns only if that read ran alone and shows the same reviewed facts for every row under review. A row that differs or is missing makes the review stale for good.
+- **Everything else still makes a review stale:** an event on a reviewed row, a settings change, a lost connection, a failed or overlapping read and a hidden window.
+- **Confirm must not stay off without a visible reason.** While the list is held, the sheet says “Checking the list again before anything can be removed.” (Added the same day: the first build left the gap silent, and a busy repository can keep the list held.)
+- **Kept as it was:** a timed read for unmeasured sizes that overlaps the re-read makes the review stale.
+
+Given up: a change that happens and is undone between two reads no longer makes a review stale.
+
