@@ -48,6 +48,9 @@ public struct ReposPresentation: Equatable, Sendable {
         public var ref: RepoRef { RepoRef(id: id, name: name, path: path, worktreeCount: worktreeCount) }
     }
 
+    /// The group of repositories whose volume the list does not name. Its `online` says nothing.
+    public static let unknownVolumeId = "unknown"
+
     public let groups: [VolumeGroup]
     /// Number of attention items the daemon reported, for the menu bar indicator.
     public let attentionCount: Int
@@ -79,7 +82,7 @@ public struct ReposPresentation: Equatable, Sendable {
         let orphans = zip(list.repos, rows).filter { !known.contains($0.0.volumeId) }.map(\.1)
         if !orphans.isEmpty {
             groups.append(VolumeGroup(
-                id: "unknown", title: "unknown volume", online: false,
+                id: unknownVolumeId, title: "unknown volume", online: false,
                 freeSpace: "free space unknown", note: nil, hasAttention: false, rows: orphans))
         }
         return ReposPresentation(groups: groups, attentionCount: attention.count)

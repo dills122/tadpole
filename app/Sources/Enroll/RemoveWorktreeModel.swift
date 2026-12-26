@@ -48,8 +48,8 @@ public struct RemovalReview: Equatable, Sendable {
     /// on the force path.
     public var processNote: String?
 
-    /// Set when the worktree holds uncommitted or untracked files: Remove Worktree will leave it
-    /// in place, so "You would lose" is not read as what this button does.
+    /// Set when the worktree holds uncommitted or untracked files: Remove Worktree would leave it
+    /// in place, so the sheet offers no such button and says where Force remove is (#1019).
     public var keptNote: String?
 
     /// The counts this review showed, to tell files that appeared after it from reviewed ones.
@@ -110,7 +110,8 @@ public struct RemovalReview: Equatable, Sendable {
                 ? "About \(ByteFormat.string(p.estimatedReclaimableBytes)) could be freed (an estimate)." : nil)
         review.localData = d
         if review.blockers.isEmpty, localChanges(d) != nil {
-            review.keptNote = "Remove Worktree keeps a worktree with uncommitted or untracked files."
+            review.keptNote = "Tadpole will not remove this worktree because it has uncommitted or untracked files. "
+                + "To delete it anyway, close this, select the worktree, and use Force remove, under Advanced in the Inspector."
         }
         return review
     }

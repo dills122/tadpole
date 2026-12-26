@@ -123,10 +123,22 @@ public enum RemoveWorktreeSheet {
     /// The review's line when nothing is at risk. "Service", as in the force sheet and the rest of the app.
     public static let nothingAtRisk = "The service found no uncommitted files or unique commits."
 
-    /// What removal does to the folder, or nil for a blocked review: it deletes nothing, so it does not
-    /// describe deletion (#967).
+    /// Whether Remove Worktree can do anything for this review: nothing blocks it, and no local file makes the service
+    /// keep the worktree (#1019).
+    static func removes(_ review: RemovalReview) -> Bool { review.canConfirm && review.keptNote == nil }
+
+    /// What removal does to the folder, or nil when it will delete nothing, so deletion is not described (#967, #1019).
     public static func filesLine(_ review: RemovalReview) -> String? {
-        review.canConfirm ? RemovalGuide.choice(.removeWorktree).files : nil
+        removes(review) ? RemovalGuide.choice(.removeWorktree).files : nil
+    }
+
+    static func listHeading(_ review: RemovalReview) -> String {
+        removes(review) ? "You would lose:" : "In this worktree:"
+    }
+
+    /// Nil for a worktree kept for its local files: nothing will be freed by this dialog.
+    static func reclaimLine(_ review: RemovalReview) -> String? {
+        review.keptNote == nil ? review.reclaimText : nil
     }
 
     public static func spec(phase: RemoveWorktreeModel.Phase, canEscalate: Bool = false, worktreePath: String? = nil) -> SheetSpec {
@@ -137,11 +149,13 @@ public enum RemoveWorktreeSheet {
             // The check changes nothing, so it can be cancelled.
             return SheetSpec(title: title, buttons: [SheetButtonSpec("cancel", "Cancel", .cancel)])
         case .reviewing(let review):
-            return SheetSpec(title: title, buttons: [
-                SheetButtonSpec("cancel", "Cancel", .cancel),
-                SheetButtonSpec("confirm", "Remove Worktree", .destructive, enabled: review.canConfirm,
-                                accessibilityLabel: "Remove worktree \(review.path)", symbol: SheetSymbol.deletes),
-            ])
+            var buttons = [SheetButtonSpec("cancel", "Cancel", .cancel)]
+            // No button for a removal that would always be refused; the note says where to go instead.
+            if review.keptNote == nil {
+                buttons.append(SheetButtonSpec("confirm", "Remove Worktree", .destructive, enabled: review.canConfirm,
+                                               accessibilityLabel: "Remove worktree \(review.path)", symbol: SheetSymbol.deletes))
+            }
+            return SheetSpec(title: title, buttons: buttons)
         case .removing:
             return SheetSpec(title: title, buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel, enabled: false, help: "Removal has started and cannot be cancelled."),
@@ -205,11 +219,11 @@ public struct RemoveWorktreeView: View {
                     if review.atRisk.isEmpty {
                         Text(RemoveWorktreeSheet.nothingAtRisk).font(UIType.font(.callout)).uiWrapping()
                     } else {
-                        Text(review.canConfirm ? "You would lose:" : "In this worktree:").font(UIType.font(.callout).weight(.semibold))
+                        Text(RemoveWorktreeSheet.listHeading(review)).font(UIType.font(.callout).weight(.semibold))
                         ForEach(review.atRisk, id: \.self) { Text("• \($0)").font(UIType.font(.callout)).uiWrapping() }
                     }
                     ForEach(review.nested, id: \.self) { Text("Contains another repository: \($0)").font(UIType.font(.callout)).uiWrapping() }
-                    if let reclaim = review.reclaimText { Text(reclaim).uiExplanation() }
+                    if let reclaim = RemoveWorktreeSheet.reclaimLine(review) { Text(reclaim).uiExplanation() }
                     ForEach(review.blockers, id: \.self) { UIToneLabel($0, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping() }
                     if let kept = review.keptNote {
                         Label(kept, systemImage: "info.circle").font(UIType.font(.callout)).uiWrapping()
