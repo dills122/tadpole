@@ -66,6 +66,27 @@ final class CleanupStateMachineTests: XCTestCase {
         XCTAssertEqual(again.failure?.mismatch.check, failure.mismatch.check, "the short list replays the same failure")
     }
 
+    /// The rows after a removal already read as the next list does, so only the harness's own wait can tell that the
+    /// newest read is still being worked on. It has to say so, not go on to the next event.
+    func testAReplyThePageNeverFinishesIsReported() async {
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let stuck = CleanupFuzz(layer: "CleanupStateMachineTests") {
+            let subject = ModelSubject()
+            subject.model.presentationBuilder = { inputs in
+                // Only the build for a list read after the removal is held.
+                if !Thread.isMainThread, inputs.candidates.candidates.count < fuzzNames.count { gate.wait() }
+                return inputs.make()
+            }
+            return subject
+        }
+        let failure = await stuck.run(
+            [.ask, .answer(0), .tick(0), .review, .preview(0, .all), .confirm, .removal(.ok), .done, .answer(0)],
+            patience: .seconds(2), scripted: true
+        ).failure
+        XCTAssertEqual(failure.map { "\($0.step) \($0.mismatch.check)" }, "8 reply not finished")
+    }
+
     func testAShortenedReplayCanStartWithAnyEvent() async {
         for steps in FuzzStep.oneOfEach.map({ [$0, .ask, .answer(-1)] }) + [[.seed, .serviceRow(0, .gone), .ignored(.seed)]] {
             let failure = await fuzz.run(steps, scripted: true).failure

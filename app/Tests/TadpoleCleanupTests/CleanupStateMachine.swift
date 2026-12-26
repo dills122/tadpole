@@ -707,6 +707,12 @@ func fuzzModelMismatch(_ subject: FuzzSubject, _ oracle: FuzzOracle) -> FuzzMism
     return nil
 }
 
+/// A held call was answered and the page had not finished with it when the time limit ran out.
+struct FuzzUnfinished: Error, CustomStringConvertible {
+    static let check = "reply not finished"
+    let description: String
+}
+
 /// Set when a piece of work has ended.
 @MainActor
 final class FuzzFlag {
@@ -721,7 +727,10 @@ final class FuzzFlag {
         return flag
     }
 
-    func wait(for limit: Duration = .seconds(10)) async { await FuzzRun.wait(limit) { isSet } }
+    func wait(for limit: Duration = .seconds(10)) async {
+        let ended = await FuzzRun.wait(limit) { isSet }
+        XCTAssertTrue(ended, "the work did not end in \(limit)")
+    }
 }
 
 /// Runs one list of events against one fresh page.
@@ -750,7 +759,8 @@ struct FuzzRun {
         for (index, step) in steps.enumerated() {
             let before = (oracle.effects, world, offline)
             do { try await apply(step) } catch {
-                return FuzzFailure(step: index, mismatch: FuzzMismatch(check: "harness", detail: "\(error)"))
+                let check = error is FuzzUnfinished ? FuzzUnfinished.check : "harness"
+                return FuzzFailure(step: index, mismatch: FuzzMismatch(check: check, detail: "\(error)"))
             }
             await Self.turns()
             subject.draw()
@@ -770,31 +780,37 @@ struct FuzzRun {
         for _ in 0..<4 { await Task { @MainActor in }.value }
     }
 
-    /// Waits for `done`, never longer than `limit`: a page that hangs fails its next check.
-    static func wait(_ limit: Duration, until done: () -> Bool) async {
+    /// Waits for `done`, never longer than `limit`. False when the limit ran out first.
+    static func wait(_ limit: Duration, until done: () -> Bool) async -> Bool {
         let start = ContinuousClock.now
-        while !done(), ContinuousClock.now - start < limit { await turns() }
+        while !done() {
+            if ContinuousClock.now - start >= limit { return false }
+            await turns()
+        }
+        return true
     }
 
     /// The one way a held read is answered, whoever asked it: an event, Done, Cancel or the page itself. Returns when
     /// the page has finished with the answer. The newest read goes on to build its rows off the main actor, and the
     /// feed says when that ends, or the read asks again. An older one is dropped as it arrives.
-    private func release(read call: Int, _ result: Result<CandidatesResult, Error>) async {
+    private func release(read call: Int, _ result: Result<CandidatesResult, Error>) async throws {
         let service = subject.service
         let model = subject.model
         let asked = service.readsAsked
         let newest = call == asked - 1 ? FuzzFlag.after { await model.feed.untilNewestReadEnds() } : nil
         service.answer(read: call, result)
-        await Self.wait(patience) {
+        let finished = await Self.wait(patience) {
             service.returnedReads.contains(call) && (newest?.isSet ?? true || service.readsAsked > asked)
         }
+        guard finished else { throw FuzzUnfinished(description: "cleanup.candidates call \(call) after \(patience)") }
     }
 
     /// The same for a preview or a removal. The page handles the reply with no further wait.
-    private func release(send call: Int, _ result: Result<CleanupRemoveResult, Error>) async {
+    private func release(send call: Int, _ result: Result<CleanupRemoveResult, Error>) async throws {
         let service = subject.service
         service.answer(send: call, result)
-        await Self.wait(patience) { service.returnedSends.contains(call) }
+        let finished = await Self.wait(patience) { service.returnedSends.contains(call) }
+        guard finished else { throw FuzzUnfinished(description: "cleanup.remove call \(call) after \(patience)") }
     }
 
     private func settled(_ patience: Duration) async -> FuzzMismatch? {
@@ -832,7 +848,7 @@ struct FuzzRun {
                 result = .failure(ClientError.timeout)
             }
             if let next = oracle.ended() { reads.append((call, next.token, next.after, world.cards, offline)) }
-            await release(read: read.call, result)
+            try await release(read: read.call, result)
         case .disconnect:
             offline = true
             oracle.listChanged()
@@ -898,7 +914,7 @@ struct FuzzRun {
             guard !previews.isEmpty else { return }
             let preview = previews.remove(at: k % previews.count)
             oracle.previewed(token: preview.token, reply)
-            await release(send: preview.call, try Self.previewResult(reply, preview.ids))
+            try await release(send: preview.call, try Self.previewResult(reply, preview.ids))
         case .removal(let reply):
             guard let sent = sentRemoval else { return }
             sentRemoval = nil
@@ -906,7 +922,7 @@ struct FuzzRun {
             for id in oracle.removalAnswered(reply) {
                 if let i = fuzzNames.firstIndex(where: { fuzzID($0) == id }) { world.kinds[i] = .gone }
             }
-            await release(send: sent, try Self.removalResult(reply, ids))
+            try await release(send: sent, try Self.removalResult(reply, ids))
         }
     }
 
@@ -968,7 +984,9 @@ struct CleanupFuzz {
                 var candidate = best
                 candidate.removeSubrange(i..<min(i + size, candidate.count))
                 tries += 1
-                if let failure = await run(candidate, patience: .milliseconds(100)).failure, failure.mismatch.check == check {
+                // An unfinished reply is only believed after a longer wait: a busy Mac alone can take 100 ms.
+                let patience: Duration = check == FuzzUnfinished.check ? .seconds(2) : .milliseconds(100)
+                if let failure = await run(candidate, patience: patience).failure, failure.mismatch.check == check {
                     best = Array(candidate.prefix(failure.step + 1))
                     cut = true
                 } else {
