@@ -282,9 +282,10 @@ jobs:
     # cargo cache restore plus toolchain install was tried here: 4 min 17 s with it against a
     # 4 min 11 s median without, and about 21 s of extra steps, so it was removed.
     runs-on: macos-latest
-    # [measured 2026-12-09] 251 s median, 313 s slowest successful run (49 runs). 15 min is three
-    # times that; the wait for a runner is not counted (see `rust`).
-    timeout-minutes: 15
+    # [measured 2026-12-09] 251 s median, 313 s slowest successful run (49 runs). [measured
+    # 2026-12-25 and 26] passing runs had grown to 10.7 to 14.2 min, so the limit is 25 (was 15,
+    # #1053). The wait for a runner is not counted (see `rust`).
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
