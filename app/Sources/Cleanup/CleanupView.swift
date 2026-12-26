@@ -8,8 +8,12 @@ import TadpoleUI
 public struct CleanupView: View {
     let model: CleanupModel
 
-    public init(model: CleanupModel) {
+    /// Why an empty list is empty, when the service does not look at the repository.
+    let notice: RepositoryNotice?
+
+    public init(model: CleanupModel, notice: RepositoryNotice? = nil) {
         self.model = model
+        self.notice = notice
     }
 
     public var body: some View {
@@ -36,7 +40,7 @@ public struct CleanupView: View {
                     onToggle: { model.toggle($0) }, onSelectGroup: { model.selectGroup($0) },
                     onShowCurrent: { model.setShowCurrent($0) },
                     onIdleDays: { days in Task { await model.setIdleDays(days) } },
-                    now: model.clock.now)
+                    now: model.clock.now, notice: notice)
             } else if model.loadError == nil {
                 CenteredLoading("Loading cleanup candidates")
             }
@@ -63,14 +67,16 @@ public struct CleanupListView: View {
     let onIdleDays: (Int) -> Void
     /// The time the Last active words are worked out at: the model's minute clock (issue #526 F7).
     let now: Date
+    let notice: RepositoryNotice?
 
     public init(
         presentation: CleanupPresentation, selection: Set<String> = [], showCurrent: Bool = false, idleDays: Int? = nil, idleError: String? = nil, sort: CleanupSort = CleanupSort(),
         onSort: @escaping (CleanupColumn) -> Void = { _ in },
         onToggle: @escaping (String) -> Void = { _ in }, onSelectGroup: @escaping (CleanupGroup) -> Void = { _ in },
         onShowCurrent: @escaping (Bool) -> Void = { _ in }, onIdleDays: @escaping (Int) -> Void = { _ in },
-        now: Date = Date()
+        now: Date = Date(), notice: RepositoryNotice? = nil
     ) {
+        self.notice = notice
         self.now = now
         self.presentation = presentation
         self.selection = selection
@@ -88,7 +94,10 @@ public struct CleanupListView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             controls
-            if presentation.groups.isEmpty {
+            if presentation.groups.isEmpty, presentation.hiddenCurrentCount == 0, let notice {
+                EmptyStateView(symbol: notice.symbol, title: notice.title, message: notice.message)
+                    .presenceMark("cleanupNotice")
+            } else if presentation.groups.isEmpty {
                 EmptyStateView(
                     symbol: "checkmark.circle", title: "Nothing to clean up",
                     message: presentation.hiddenCurrentCount > 0 ? presentation.emptyText : nil)

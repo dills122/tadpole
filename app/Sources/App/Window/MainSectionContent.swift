@@ -139,7 +139,7 @@ struct MainSectionContent: View {
             }
         case .cleanup:
             if let cleanup = model.workspace.cleanup {
-                CleanupSection(model: cleanup, notice: cleanupNotice)
+                CleanupView(model: cleanup, notice: cleanupNotice)
             } else if model.workspace.worktrees == nil {
                 chooser("Choose a repository to clean up.")
             }
@@ -180,15 +180,23 @@ struct MainSectionContent: View {
         return LauncherShimSection(model: model) { await LauncherShimInfo.read(using: shimProbe) }
     }
 
-    private var openRow: ReposPresentation.RepoRow? {
+    /// The open repository's row and the volume it is listed under.
+    private var openEntry: (volume: ReposPresentation.VolumeGroup, row: ReposPresentation.RepoRow)? {
         guard let id = model.workspace.worktrees?.repoId else { return nil }
-        return model.repos.presentation.groups.flatMap(\.rows).first { $0.id == id }
+        for volume in model.repos.presentation.groups {
+            if let row = volume.rows.first(where: { $0.id == id }) { return (volume, row) }
+        }
+        return nil
     }
 
-    private var repoName: String { openRow?.name ?? "Repository" }
+    private var repoName: String { openEntry?.row.name ?? "Repository" }
 
     private var cleanupNotice: RepositoryNotice? {
-        openRow.flatMap { RepositoryNotice.make(management: $0.management, availability: $0.availability) }
+        guard let (volume, row) = openEntry else { return nil }
+        // A volume's flag is checked as the list is asked for; a row's availability is what was last recorded, and
+        // lags a remount or an unplug. It is all there is for a volume the list does not name.
+        let offline = volume.id == ReposPresentation.unknownVolumeId ? row.availability == .volumeOffline : !volume.online
+        return RepositoryNotice.make(management: row.management, diskOffline: offline)
     }
 
     /// The service is away and no list was read yet: say so, centred, instead of loading for ever.
