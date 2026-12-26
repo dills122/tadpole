@@ -66,6 +66,13 @@ final class CleanupStateMachineTests: XCTestCase {
         XCTAssertEqual(again.failure?.mismatch.check, failure.mismatch.check, "the short list replays the same failure")
     }
 
+    func testAShortenedReplayCanStartWithAnyEvent() async {
+        for steps in FuzzStep.oneOfEach.map({ [$0, .ask, .answer(-1)] }) + [[.seed, .serviceRow(0, .gone), .seed]] {
+            let failure = await fuzz.run(steps).failure
+            XCTAssertNil(failure?.mismatch, "\(steps)")
+        }
+    }
+
     func testASeedMakesTheSameEventsEveryTime() {
         XCTAssertEqual(FuzzSequence.make(seed: 17, count: 60), FuzzSequence.make(seed: 17, count: 60))
         XCTAssertNotEqual(FuzzSequence.make(seed: 17, count: 60), FuzzSequence.make(seed: 18, count: 60))

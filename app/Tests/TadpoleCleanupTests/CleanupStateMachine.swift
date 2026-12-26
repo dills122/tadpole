@@ -206,6 +206,15 @@ enum FuzzStep: Equatable, Sendable, CustomStringConvertible {
     }
 }
 
+extension FuzzStep {
+    /// One event of each kind. Cutting a failure down can put any of them first, before anything was read.
+    static let oneOfEach: [FuzzStep] = [
+        .serviceRow(0, .gone), .servicePause(true), .ask, .answer(0), .failRead(0), .disconnect, .reconnect, .seed,
+        .changed(0), .measured(0), .hint(.resync), .hidden, .shown, .tick(0), .selectAll, .clear, .showCurrent, .review,
+        .cancel, .confirm, .done, .preview(0, .all), .removal(.ok),
+    ]
+}
+
 /// SplitMix64: a seed gives the same events on every Mac.
 struct FuzzRandom: RandomNumberGenerator {
     var state: UInt64
@@ -368,7 +377,6 @@ struct FuzzOracle {
     private var openReads = 0
     private var overlapped = false
     private var paused = false
-    private var answered = false
     /// The open review's rows as they were when it was asked for.
     private var reviewed: [FuzzCard] = []
     /// Counts events; a read asked at a count answers for everything up to it.
@@ -435,7 +443,6 @@ struct FuzzOracle {
         shown = cards
         hasList = true
         cached = false
-        answered = true
         readError = false
         isCurrent = listChangedAt <= after
         rowChangedAt = rowChangedAt.filter { $0.value > after }
@@ -448,7 +455,9 @@ struct FuzzOracle {
     }
 
     mutating func seeded(_ cards: [FuzzCard]) {
-        guard !answered else { return }
+        // As the app: a list is painted from the last time only while there is none, whether an answer or an earlier
+        // paint brought it.
+        guard !hasList else { return }
         shown = cards
         hasList = true
         cached = true
@@ -811,7 +820,9 @@ struct FuzzRun {
             subject.clear()
         case .showCurrent:
             oracle.toggleShowCurrent()
-            subject.showCurrent()
+            // The page draws this box only with a list, and the model takes the call without one. So before a list no
+            // layer looks for the box. Every other event a page cannot offer yet is one the model refuses too.
+            if oracle.hasList { subject.showCurrent() } else { subject.model.setShowCurrent(!subject.model.showCurrent) }
         case .review:
             let call = service.sends.count
             let preview = oracle.review()

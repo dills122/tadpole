@@ -214,6 +214,16 @@ final class CleanupHostedStateTests: XCTestCase {
         ])
     }
 
+    /// A shortened replay can start anywhere: each event a person makes on the page, first, before any list, and the
+    /// shortened list that painted twice.
+    func testAShortenedReplayCanStartWithAnyPageEvent() async {
+        let pageEvents: [FuzzStep] = [.seed, .tick(0), .selectAll, .clear, .showCurrent, .review, .cancel, .confirm, .done]
+        for steps in pageEvents.map({ [$0, .ask, .answer(-1)] }) + [[.seed, .serviceRow(0, .gone), .seed]] {
+            let failure = await fuzz.run(steps).failure
+            XCTAssertNil(failure?.mismatch, "\(steps)")
+        }
+    }
+
     // MARK: Keys, handed to the offscreen window
 
     /// A page with the first list answered.
