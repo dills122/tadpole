@@ -204,23 +204,29 @@ final class CleanupHostedStateTests: XCTestCase {
         let steps: [FuzzStep] = [
             .ask, .answer(0), .tick(0), .tick(2),
             .serviceRow(0, .blocked), .serviceRow(2, .ready), .ask, .answer(0),
-            .tick(0), .tick(2), .tick(2), .tick(1), .review, .cancel,
+            .ignored(.tick(0)), .tick(2), .tick(2), .tick(1), .review, .cancel,
             .serviceRow(0, .ready), .serviceRow(2, .pickable), .ask, .answer(0),
-            .tick(0), .tick(2), .selectAll, .clear, .selectAll, .review, .preview(0, .all), .preview(0, .all), .confirm, .removal(.ok),
+            .tick(0), .tick(2), .ignored(.selectAll), .clear, .selectAll, .review, .ignored(.preview(0, .all)), .preview(0, .all), .confirm, .removal(.ok),
             .done, .answer(0),
         ]
-        let outcome = await fuzz.run(steps)
-        if outcome.failure != nil { XCTFail(await fuzz.report(steps, seed: nil) ?? "failed once, then passed") }
-        // A list of events can also pass by doing nothing: this one must reach the removal and the late reply.
-        for what in ["late preview ignored", "removal sent", "removed"] { XCTAssertEqual(outcome.reached[what], 1, what) }
+        let (failure, end) = await fuzz.run(steps, scripted: true)
+        XCTAssertNil(failure.map { "\($0.step) \(steps[$0.step]) \($0.mismatch)" })
+        // The page matched at every step, so this is also what was sent and drawn: one real removal, and its rows gone.
+        let removals = end.sends.filter { !$0.dryRun }
+        XCTAssertEqual(removals.count, 1)
+        XCTAssertFalse(removals.first?.ids.isEmpty ?? true)
+        XCTAssertTrue(Set(end.shown.map(\.id)).isDisjoint(with: removals.first?.ids ?? []))
     }
 
     /// A shortened replay can start anywhere: each event a person makes on the page, first, before any list, and the
     /// shortened list that painted twice.
     func testAShortenedReplayCanStartWithAnyPageEvent() async {
-        let pageEvents: [FuzzStep] = [.seed, .tick(0), .selectAll, .clear, .showCurrent, .review, .cancel, .confirm, .done]
-        for steps in pageEvents.map({ [$0, .ask, .answer(-1)] }) + [[.seed, .serviceRow(0, .gone), .seed]] {
-            let failure = await fuzz.run(steps).failure
+        let pageEvents: [FuzzStep] = [
+            .seed, .ignored(.tick(0)), .ignored(.selectAll), .ignored(.clear), .showCurrent, .ignored(.review),
+            .ignored(.cancel), .ignored(.confirm), .ignored(.done),
+        ]
+        for steps in pageEvents.map({ [$0, .ask, .answer(-1)] }) + [[.seed, .serviceRow(0, .gone), .ignored(.seed)]] {
+            let failure = await fuzz.run(steps, scripted: true).failure
             XCTAssertNil(failure?.mismatch, "\(steps)")
         }
     }
@@ -297,7 +303,7 @@ final class CleanupHostedStateTests: XCTestCase {
     /// A page that keeps the rows it drew while the model moves on (the shape of #966) must be found.
     func testACanaryThatKeepsOldRowsIsFound() async throws {
         let broken = CleanupFuzz(layer: "CleanupHostedStateTests") { HostedSubject(freezesAtTheFirstTick: true) }
-        let found = await broken.run([.ask, .answer(0), .tick(0), .serviceRow(0, .blocked), .ask, .answer(0)], patience: .seconds(2))
+        let found = await broken.run([.ask, .answer(0), .tick(0), .serviceRow(0, .blocked), .ask, .answer(0)], patience: .seconds(2), scripted: true)
         let failure = try XCTUnwrap(found.failure, "rows kept from an old list went unnoticed")
         XCTAssertEqual(failure.step, 5)
         XCTAssertTrue(failure.mismatch.check.hasPrefix("drawn "), failure.mismatch.check)

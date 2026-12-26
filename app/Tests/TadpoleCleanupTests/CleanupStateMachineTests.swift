@@ -67,8 +67,8 @@ final class CleanupStateMachineTests: XCTestCase {
     }
 
     func testAShortenedReplayCanStartWithAnyEvent() async {
-        for steps in FuzzStep.oneOfEach.map({ [$0, .ask, .answer(-1)] }) + [[.seed, .serviceRow(0, .gone), .seed]] {
-            let failure = await fuzz.run(steps).failure
+        for steps in FuzzStep.oneOfEach.map({ [$0, .ask, .answer(-1)] }) + [[.seed, .serviceRow(0, .gone), .ignored(.seed)]] {
+            let failure = await fuzz.run(steps, scripted: true).failure
             XCTAssertNil(failure?.mismatch, "\(steps)")
         }
     }

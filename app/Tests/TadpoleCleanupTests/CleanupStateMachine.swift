@@ -100,7 +100,7 @@ struct FuzzCard: Hashable, Sendable {
 }
 
 /// The service's truth. The page learns it only from a read.
-struct FuzzWorld {
+struct FuzzWorld: Equatable {
     var kinds: [FuzzKind] = [.ready, .ready, .pickable, .blocked, .current]
     var paused = false
     var cards: [FuzzCard] {
@@ -176,6 +176,8 @@ enum FuzzStep: Equatable, Sendable, CustomStringConvertible {
     case done
     case preview(Int, FuzzPreview)
     case removal(FuzzRemoval)
+    /// In a hand-written list: this event is meant to change nothing here.
+    indirect case ignored(FuzzStep)
 
     var description: String {
         switch self {
@@ -202,6 +204,7 @@ enum FuzzStep: Equatable, Sendable, CustomStringConvertible {
         case .done: ".done"
         case .preview(let k, let r): ".preview(\(k), .\(r))"
         case .removal(let r): ".removal(.\(r))"
+        case .ignored(let step): ".ignored(\(step))"
         }
     }
 }
@@ -209,9 +212,10 @@ enum FuzzStep: Equatable, Sendable, CustomStringConvertible {
 extension FuzzStep {
     /// One event of each kind. Cutting a failure down can put any of them first, before anything was read.
     static let oneOfEach: [FuzzStep] = [
-        .serviceRow(0, .gone), .servicePause(true), .ask, .answer(0), .failRead(0), .disconnect, .reconnect, .seed,
-        .changed(0), .measured(0), .hint(.resync), .hidden, .shown, .tick(0), .selectAll, .clear, .showCurrent, .review,
-        .cancel, .confirm, .done, .preview(0, .all), .removal(.ok),
+        .serviceRow(0, .gone), .servicePause(true), .ask, .ignored(.answer(0)), .ignored(.failRead(0)), .disconnect,
+        .ignored(.reconnect), .seed, .changed(0), .ignored(.measured(0)), .hint(.resync), .hidden, .ignored(.shown),
+        .ignored(.tick(0)), .ignored(.selectAll), .ignored(.clear), .showCurrent, .ignored(.review), .ignored(.cancel),
+        .ignored(.confirm), .ignored(.done), .ignored(.preview(0, .all)), .ignored(.removal(.ok)),
     ]
 }
 
@@ -339,7 +343,7 @@ final class HeldCleanupService: CleanupPerformer {
 /// - Confirm sends exactly the ids the open review listed, once. A removal that was sent is never cancelled or replayed.
 ///   Lists asked for before it was sent or ended are discarded. Confirmed rows leave at once; any failed removal unticks
 ///   what was sent.
-struct FuzzOracle {
+struct FuzzOracle: Equatable {
     enum Phase: Equatable {
         case list
         case previewing(token: Int, ids: [String])
@@ -387,6 +391,15 @@ struct FuzzOracle {
     private var tokens = 0
     /// How often each thing worth testing happened, so a run in which nothing was possible cannot pass.
     private(set) var reached: [String: Int] = [:]
+
+    /// What an event can change that matters: not the coverage counts, and not how many reads are still held.
+    var effects: FuzzOracle {
+        var copy = self
+        copy.reached = [:]
+        copy.openReads = 0
+        copy.overlapped = false
+        return copy
+    }
 
     var visible: [FuzzCard] { shown.filter { showsCurrent || $0.group != .current } }
     func boxEnabled(_ card: FuzzCard) -> Bool { !cached && card.selectable }
@@ -726,19 +739,26 @@ struct FuzzRun {
 
     /// Runs the events until the page is wrong. `patience` is only the hang guard for a state that never comes: a right
     /// page passes as soon as it is right, however slow the Mac is.
-    mutating func run(_ steps: [FuzzStep], patience: Duration) async -> FuzzFailure? {
+    mutating func run(_ steps: [FuzzStep], patience: Duration, scripted: Bool) async -> FuzzFailure? {
         self.patience = patience
         defer {
             subject.service.abandon()
             subject.close()
         }
         for (index, step) in steps.enumerated() {
+            let before = (oracle.effects, world, offline)
             do { try await apply(step) } catch {
                 return FuzzFailure(step: index, mismatch: FuzzMismatch(check: "harness", detail: "\(error)"))
             }
             await Self.turns()
             subject.draw()
             if let mismatch = await settled(patience) { return FuzzFailure(step: index, mismatch: mismatch) }
+            // A hand-written list that stops doing what it says would pass for nothing. Generated ones may skip.
+            let marked = if case .ignored = step { true } else { false }
+            if scripted, (before == (oracle.effects, world, offline)) != marked {
+                let detail = marked ? "\(step) is marked ignored and acted" : "\(step) changed nothing and is not marked ignored"
+                return FuzzFailure(step: index, mismatch: FuzzMismatch(check: "script", detail: detail))
+            }
         }
         return nil
     }
@@ -761,6 +781,7 @@ struct FuzzRun {
     private mutating func apply(_ step: FuzzStep) async throws {
         let service = subject.service
         switch step {
+        case .ignored(let step): try await apply(step)
         case .serviceRow(let i, let kind): world.kinds[i % fuzzNames.count] = kind
         case .servicePause(let on): world.paused = on
         case .ask:
@@ -901,10 +922,13 @@ struct CleanupFuzz {
     let make: () -> FuzzSubject
 
     /// Runs the events on a fresh page.
-    func run(_ steps: [FuzzStep], patience: Duration = .seconds(10)) async -> (failure: FuzzFailure?, reached: [String: Int]) {
+    /// `scripted` is for hand-written lists: an event that changes nothing fails unless it is marked `.ignored`.
+    func run(_ steps: [FuzzStep], patience: Duration = .seconds(10), scripted: Bool = false) async -> (
+        failure: FuzzFailure?, oracle: FuzzOracle
+    ) {
         var run = FuzzRun(make())
-        let failure = await run.run(steps, patience: patience)
-        return (failure, run.oracle.reached)
+        let failure = await run.run(steps, patience: patience, scripted: scripted)
+        return (failure, run.oracle)
     }
 
     /// The shortest sublist of `steps` this finds that still fails the same check.
@@ -958,7 +982,7 @@ struct CleanupFuzz {
         for seed in only.map({ [$0] }) ?? seeds {
             let events = FuzzSequence.make(seed: seed, count: steps)
             let outcome = await run(events)
-            reached.merge(outcome.reached, uniquingKeysWith: +)
+            reached.merge(outcome.oracle.reached, uniquingKeysWith: +)
             guard outcome.failure != nil else { continue }
             let report = await report(events, seed: seed) ?? "seed \(seed) failed once and then passed: the harness is not deterministic"
             print(report)
