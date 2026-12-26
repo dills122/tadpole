@@ -45,16 +45,11 @@ final class WorktreesLifetimeTests: XCTestCase {
         }
     }
 
-    /// The scroll anchor listens to the native scroll view. It restores, then records, and is freed with its screen.
-    func testTheScrollAnchorRestoresRecordsAndIsFreed() async {
-        let state = WorktreeTableState(store: MemoryWorktreeSortStore())
-        state.scrollOrigin = CGPoint(x: 0, y: 300)
-        let rows = ManyRows()
-        let frame = CGRect(x: 0, y: 0, width: 300, height: 200)
-        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
+    /// A native table of its own in `window`, `x` points from the left.
+    private func nativeTable(in window: NSWindow, x: CGFloat, rows: ManyRows) -> NSScrollView {
+        let frame = CGRect(x: x, y: 0, width: 300, height: 200)
         let scroll = NSScrollView(frame: frame)
-        let table = NSTableView(frame: frame)
+        let table = NSTableView(frame: CGRect(origin: .zero, size: frame.size))
         table.addTableColumn(NSTableColumn(identifier: .init("only")))
         table.headerView = nil
         table.dataSource = rows
@@ -62,21 +57,55 @@ final class WorktreesLifetimeTests: XCTestCase {
         window.contentView?.addSubview(scroll)
         table.reloadData()
         window.contentView?.layoutSubtreeIfNeeded()
+        return scroll
+    }
+
+    private func scroll(_ view: NSScrollView, to y: CGFloat) { view.contentView.scroll(to: CGPoint(x: 0, y: y)) }
+
+    private func turns() async { for _ in 0..<50 { await Task.yield() } }
+
+    /// The scroll anchor listens to one native scroll view at a time (ADR-8.1): it lets go when it leaves the window or
+    /// is dismantled, takes up the table it lies behind when it comes back, and is freed with its screen.
+    func testTheScrollAnchorLetsGoOfATableAndIsFreed() async {
+        let state = WorktreeTableState(store: MemoryWorktreeSortStore())
+        state.scrollOrigin = CGPoint(x: 0, y: 300)
+        let rows = ManyRows()
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 600, height: 200), styleMask: [.titled], backing: .buffered,
+            defer: true)
+        window.isReleasedWhenClosed = false
+        // Both stay alive for the whole test.
+        let first = nativeTable(in: window, x: 0, rows: rows)
+        let second = nativeTable(in: window, x: 300, rows: rows)
+        func kept() -> CGFloat { state.scrollOrigin?.y ?? 0 }
 
         await assertFreed(
             "ScrollKeeper.Anchor",
             build: { ScrollKeeper.Anchor(state) },
             use: { anchor in
-                anchor.frame = frame
+                anchor.frame = first.frame
                 window.contentView?.addSubview(anchor)
                 anchor.attachSoon()
-                for _ in 0..<50 { await Task.yield() }
-                XCTAssertEqual(scroll.contentView.bounds.minY, 300, accuracy: 1, "restored")
-                scroll.contentView.scroll(to: CGPoint(x: 0, y: 500))
-                XCTAssertEqual(state.scrollOrigin?.y ?? 0, 500, accuracy: 1, "recorded")
+                await turns()
+                XCTAssertEqual(first.contentView.bounds.minY, 300, accuracy: 1, "restored")
+                scroll(first, to: 500)
+                XCTAssertEqual(kept(), 500, accuracy: 1, "recorded")
+
                 anchor.removeFromSuperview()
-                scroll.contentView.scroll(to: .zero)
-                XCTAssertEqual(state.scrollOrigin?.y ?? 0, 500, accuracy: 1, "nothing is recorded once it is gone")
+                anchor.frame = second.frame
+                window.contentView?.addSubview(anchor)
+                anchor.attachSoon()
+                await turns()
+                XCTAssertEqual(second.contentView.bounds.minY, 500, accuracy: 1, "restored in the table it is behind now")
+                scroll(first, to: 100)
+                XCTAssertEqual(kept(), 500, accuracy: 1, "the table left behind records nothing")
+                scroll(second, to: 700)
+                XCTAssertEqual(kept(), 700, accuracy: 1, "recorded from the new table")
+
+                ScrollKeeper.dismantleNSView(anchor, coordinator: ())
+                scroll(second, to: 900)
+                XCTAssertEqual(kept(), 700, accuracy: 1, "nothing is recorded once it is dismantled")
+                anchor.removeFromSuperview()
             })
     }
 }

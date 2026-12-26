@@ -16,6 +16,8 @@ struct ScrollKeeper: NSViewRepresentable {
         anchor.attachSoon()
     }
 
+    static func dismantleNSView(_ anchor: Anchor, coordinator: ()) { anchor.detach() }
+
     final class Anchor: NSView {
         var state: WorktreeTableState
         private weak var clip: NSClipView?
@@ -27,6 +29,19 @@ struct ScrollKeeper: NSViewRepresentable {
 
         @available(*, unavailable)
         required init?(coder: NSCoder) { nil }
+
+        deinit { NotificationCenter.default.removeObserver(self) }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { detach() } else { attachSoon() }
+        }
+
+        /// Stops listening (ADR-8.1). The next attach takes up whatever table this then lies behind.
+        func detach() {
+            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+            clip = nil
+        }
 
         override func layout() {
             super.layout()
@@ -51,10 +66,10 @@ struct ScrollKeeper: NSViewRepresentable {
             }
             clip = view
             NotificationCenter.default.addObserver(
-                self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: view)
+                self, selector: #selector(moved(_:)), name: NSView.boundsDidChangeNotification, object: view)
         }
 
-        @objc private func moved() {
+        @objc private func moved(_ notification: Notification) {
             guard window != nil, let clip else { return }
             state.scrollOrigin = clip.bounds.origin
         }
