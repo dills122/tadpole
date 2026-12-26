@@ -155,6 +155,25 @@ final class CleanupActionBarTests: XCTestCase {
         await model.stop()
     }
 
+    /// #1003: the button says what it will do. Clear stays usable; a list that may be old can still be unticked.
+    func testReviewButtonIsOffWhileTheListCouldNotBeReadAgain() async throws {
+        let (model, performer, cleanup) = try await makeModel()
+        cleanup.toggle("wt_0")
+        performer.failNext = true
+        await cleanup.refresh()
+        let screen = Screen(model, width: 890)
+        defer { screen.close() }
+        let content = try controls(model)
+        XCTAssertTrue(try XCTUnwrap(content.buttons.first).enabled, "Clear")
+        XCTAssertFalse(try XCTUnwrap(content.buttons.last).enabled, "Review removal")
+        await model.requestCleanupReview()
+        XCTAssertEqual(performer.dryRuns, 0)
+        performer.failNext = false
+        await cleanup.refresh()
+        XCTAssertTrue(try XCTUnwrap(controls(model).buttons.last).enabled)
+        await model.stop()
+    }
+
     func testReviewButtonUsesTheExistingGuardedDryRunEntryPoint() async throws {
         let (model, performer, cleanup) = try await makeModel()
         cleanup.toggle("wt_0")

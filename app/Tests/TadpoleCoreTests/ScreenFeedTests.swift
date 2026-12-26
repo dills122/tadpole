@@ -82,6 +82,17 @@ final class ScreenFeedTests: XCTestCase {
         feed.stop()
     }
 
+    /// #1003: Cleanup follows events after it paints a kept list, and the wait for that list's note goes on.
+    func testFollowingKeepsTheFirstPaintNoteWaiting() {
+        let feed = ScreenFeed<Int>()
+        feed.startNotice(after: { try? await Task.sleep(for: .seconds(600)) }, fire: {})
+        feed.follow(
+            TrackedStream().stream, refreshNow: false, spacing: .zero, sleeper: { _ in }, demand: { _ in nil }, read: {})
+        XCTAssertTrue(feed.isWaitingForNotice)
+        feed.stop()
+        XCTAssertFalse(feed.isWaitingForNotice)
+    }
+
     // MARK: Newest answer
 
     func testOnlyTheNewestReadIsAccepted() {

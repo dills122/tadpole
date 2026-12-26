@@ -53,10 +53,11 @@ final class EventScopeTests: XCTestCase {
         XCTAssertTrue(try row(resync()).values.allSatisfy { $0 })
     }
 
+    /// Cleanup reads on it since #1003: pause and resume publish nothing else, and they change the candidates.
     func testRepoChanged() throws {
         XCTAssertEqual(try row(event(.repos)), [
             "status": false, "repoList": true, "settings": true, "repository": true, "otherRepository": false,
-            "cleanup": false, "otherCleanup": false, "allCleanup": false,
+            "cleanup": true, "otherCleanup": false, "allCleanup": true,
         ])
     }
 
@@ -74,10 +75,18 @@ final class EventScopeTests: XCTestCase {
         ])
     }
 
+    /// Cleanup reads on it since #1003: the idle period and the merge target decide what is a candidate. The golden
+    /// notification is about one repository; a change of the app's own settings reaches every Cleanup list.
     func testSettingsChanged() throws {
         XCTAssertEqual(try row(event(.settings)), [
             "status": false, "repoList": false, "settings": true, "repository": false, "otherRepository": false,
-            "cleanup": false, "otherCleanup": false, "allCleanup": false,
+            "cleanup": true, "otherCleanup": false, "allCleanup": true,
+        ])
+        let app = ClientEvent.notification(.settingsChanged(try TadpoleCoding.makeDecoder().decode(
+            SettingsChanged.self, from: Data("{\"subscription_id\":\"made-up\",\"seq\":1,\"scope\":\"app\"}".utf8))))
+        XCTAssertEqual(try row(app), [
+            "status": false, "repoList": false, "settings": true, "repository": false, "otherRepository": false,
+            "cleanup": true, "otherCleanup": true, "allCleanup": true,
         ])
     }
 

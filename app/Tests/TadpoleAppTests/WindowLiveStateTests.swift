@@ -53,6 +53,32 @@ final class WindowLiveStateTests: XCTestCase {
         workspace.stop()
     }
 
+    /// #1003: Cleanup hears the service as it comes. The refresh policy keeps one worktree event per repository, so a
+    /// list behind it could miss the row that is ticked.
+    func testTheWindowGivesCleanupEveryWorktreeEvent() async throws {
+        let list: CandidatesResult = try golden("cleanup.candidates")
+        let workspace = WindowWorkspace(
+            client: DaemonClient(socketPath: "/tmp/made-up-live-events-cleanup.sock"),
+            cleanupPerformer: ScriptedCleanupPerformer(lists: [list]))
+        let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
+        workspace.cleanupEvents = { events }
+        await workspace.openRepository("repo_a1b2c3", section: .cleanup)
+        let cleanup = try XCTUnwrap(workspace.cleanup)
+        cleanup.toggle("wt_feat01")
+        XCTAssertTrue(cleanup.canReview)
+        for id in ["wt_feat01", "wt_feat03"] {
+            let params = "{\"subscription_id\":\"made-up\",\"seq\":1,\"change\":\"updated\",\"repo_id\":\"repo_a1b2c3\",\"worktree_id\":\"\(id)\",\"fields\":[\"local_changes\"]}"
+            continuation.yield(.notification(.worktreeChanged(
+                try TadpoleCoding.makeDecoder().decode(WorktreeChanged.self, from: Data(params.utf8)))))
+        }
+        // A bounded number of turns: the events only have to cross the main actor, and a wrong build fails at once.
+        for _ in 0..<10_000 where cleanup.changedRows.count < 2 { await Task.yield() }
+        XCTAssertEqual(cleanup.changedRows, ["wt_feat01", "wt_feat03"])
+        XCTAssertFalse(cleanup.canReview)
+        workspace.stop()
+        continuation.finish()
+    }
+
     func testTheWindowTellsTheOpenCleanupWhenTheServiceIsLostAndTheNextReadMakesItCurrent() async throws {
         let list: CandidatesResult = try golden("cleanup.candidates")
         let workspace = WindowWorkspace(

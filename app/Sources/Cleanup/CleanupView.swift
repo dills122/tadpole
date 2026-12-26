@@ -393,6 +393,9 @@ struct CleanupReviewBody: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            if review.isStale {
+                UIToneLabel(CleanupReview.staleText, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping()
+            }
             Text(review.headline).font(UIType.font(.body).weight(.medium)).uiWrapping()
             CleanupSheetLines("Worktrees that would be removed", lines: review.willRemove) {
                 Text($0.text).font(UIType.font(.path)).uiPathLine().textSelection(.enabled)
@@ -464,7 +467,8 @@ public enum CleanupSheet {
         return n == 1 ? "\(title): \(first.text)" : "\(title): \(first.text), and \(n - 1) more"
     }
 
-    public static func spec(phase: CleanupModel.Phase) -> SheetSpec {
+    /// `canConfirm` is the model's: a reply in hand can hold the list for a moment without making the review stale.
+    public static func spec(phase: CleanupModel.Phase, canConfirm: Bool = true) -> SheetSpec {
         switch phase {
         case .list:
             return SheetSpec(title: "", buttons: [])
@@ -476,7 +480,8 @@ public enum CleanupSheet {
             let confirmTitle = "Remove \(n) Worktree\(n == 1 ? "" : "s")"
             return SheetSpec(title: title, buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel),
-                SheetButtonSpec("confirm", confirmTitle, .destructive, enabled: review.canConfirm,
+                SheetButtonSpec("confirm", confirmTitle, .destructive, enabled: canConfirm && review.canConfirm,
+                                help: review.isStale ? CleanupReview.staleText : nil,
                                 accessibilityLabel: confirmLabel(review, title: confirmTitle), symbol: SheetSymbol.deletes),
             ])
         case .removing:
@@ -499,7 +504,10 @@ public struct CleanupSheetView: View {
     private func perform(_ id: String) {
         switch id {
         case "cancel": model.cancel()
-        case "confirm": Task { await model.confirm() }
+        case "confirm":
+            // The review whose button was pressed, taken now: a later one is not confirmed by this press.
+            guard case .reviewing(let shown) = model.phase else { return }
+            Task { await model.confirm(shown) }
         case "done": Task { await model.dismissOutcome() }
         default: break
         }
@@ -509,7 +517,7 @@ public struct CleanupSheetView: View {
         if model.phase == .list {
             Color.clear.frame(width: 1, height: 1)
         } else {
-            UISheet(CleanupSheet.spec(phase: model.phase), perform: perform) { content }
+            UISheet(CleanupSheet.spec(phase: model.phase, canConfirm: model.canConfirm), perform: perform) { content }
         }
     }
 

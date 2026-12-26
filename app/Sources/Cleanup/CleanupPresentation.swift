@@ -144,6 +144,18 @@ public struct CleanupPresentation: Equatable, Sendable {
             canReview: !selection.isEmpty, emptyText: emptyText, hiddenCurrentCount: hiddenCurrentCount)
     }
 
+    /// As `make` of the list without `ids`, from rows already worded. Current worktrees cannot be removed, so what is
+    /// said about hidden ones stays; the service's total no longer holds.
+    func without(_ ids: Set<String>) -> CleanupPresentation {
+        CleanupPresentation(
+            groups: groups.compactMap { g in
+                let rows = g.rows.filter { !ids.contains($0.id) }
+                return rows.isEmpty ? nil : Group(group: g.group, title: g.title, rows: rows)
+            },
+            totalText: Self.empty.totalText, selectionText: selectionText, canReview: canReview,
+            emptyText: emptyText, hiddenCurrentCount: hiddenCurrentCount)
+    }
+
     /// Orders one group. A missing key (unknown size, unknown date) goes last whichever way the column runs, and
     /// ties keep the service's order.
     static func ordered(_ rows: [Row], _ sort: CleanupSort) -> [Row] {

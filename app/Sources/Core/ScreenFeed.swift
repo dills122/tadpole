@@ -23,6 +23,8 @@ final class FeedTasks: Sendable {
         case pending
         /// The least time between two reads that events start.
         case spacing
+        /// A read one read asked for after it (`readAgain`).
+        case again
     }
 
     private let tasks = OSAllocatedUnfairLock(initialState: [Slot: Task<Void, Never>]())
@@ -49,10 +51,10 @@ final class FeedTasks: Sendable {
         old?.cancel()
     }
 
-    func cancelAll() {
+    func cancelAll(keeping kept: Slot? = nil) {
         let all = tasks.withLock { state -> [Task<Void, Never>] in
-            let all = Array(state.values)
-            state = [:]
+            let all = state.filter { $0.key != kept }.map(\.value)
+            state = state.filter { $0.key == kept }
             return all
         }
         for task in all { task.cancel() }
@@ -159,6 +161,18 @@ public final class ScreenFeed<Value: Sendable> {
         scheduleOwedRead()
     }
 
+    /// Runs `read` in a task of the feed's own and waits for it. For a read that asks for another: its caller may be a
+    /// task the feed has cancelled by then (a fired poll whose slot the next wait took), and a read asked from there is
+    /// never sent.
+    public func readAgain(_ read: @escaping @MainActor () async -> Void) async {
+        let task = Task {
+            guard !Task.isCancelled else { return }
+            await read()
+        }
+        tasks.set(.again, task)
+        await task.value
+    }
+
     /// Returns when the newest read has ended, at once when none is running. A read that a newer one replaced calls
     /// this before it returns, so `await refresh()` still means "the list is current when I come back": an event's
     /// read can start while a dialog's read is in flight, and the dialog's answer is the one that gets dropped (#754).
@@ -236,7 +250,7 @@ public final class ScreenFeed<Value: Sendable> {
         demand: @escaping @MainActor (ClientEvent) -> ReadDemand?,
         read: @escaping @MainActor () async -> Void
     ) {
-        endObservation()
+        endObservation(keeping: .notice)  // the wait for a kept list's note is not part of the observation
         newest.resume()
         following = Following(spacing: spacing, sleeper: sleeper, read: read)
         tasks.set(
@@ -384,8 +398,10 @@ public final class ScreenFeed<Value: Sendable> {
 
     /// Ends the event loop, the coalescer, the poll and the notice wait, and leaves the tickets alone: a read already on
     /// its way still applies (Settings keeps this).
-    public func endObservation() {
-        tasks.cancelAll()
+    public func endObservation() { endObservation(keeping: nil) }
+
+    private func endObservation(keeping kept: FeedTasks.Slot?) {
+        tasks.cancelAll(keeping: kept)
         coalescer?.cancel()
         coalescer = nil
         following = nil

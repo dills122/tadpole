@@ -539,6 +539,15 @@ public struct CandidatesResult: Codable, Sendable, Equatable {
     public let candidates: [CleanupCandidate]
     public let combinedEstimateBytes: Int
 }
+extension CandidatesResult {
+    /// The same answer without `ids`, which the service has confirmed as removed (#1003). Their share of the combined
+    /// estimate is not known, so there is none.
+    package func without(_ ids: Set<String>) -> CandidatesResult {
+        CandidatesResult(
+            generatedAt: generatedAt, candidates: candidates.filter { !ids.contains($0.worktree.id) },
+            combinedEstimateBytes: 0)
+    }
+}
 public struct CleanupRemoveParams: Codable, Sendable, Equatable {
     public let worktreeIds: [String]
     public let dryRun: Bool?

@@ -138,6 +138,8 @@ public final class WindowWorkspace {
     /// The service's events for the worktree table. They are not spaced out here, since the table holds the actions of
     /// what changed as soon as it hears of it, and spaces its own reads (#999). Tests replace it.
     @ObservationIgnored var worktreesEvents: (@MainActor () -> AsyncStream<ClientEvent>)?
+    /// The service's events for Cleanup, as they come, for the same reason (#1003). Tests replace it.
+    @ObservationIgnored var cleanupEvents: (@MainActor () -> AsyncStream<ClientEvent>)?
     /// Off puts the table back on the observer the other screens use.
     @ObservationIgnored var followsWorktreeEvents = true
     @ObservationIgnored var worktreesNow: () -> ContinuousClock.Instant = { .now }
@@ -279,7 +281,8 @@ public final class WindowWorkspace {
                 cleanup = model
                 // With the window hidden nothing is read now: `updateObservation` reads it when the window is shown.
                 if isVisible {
-                    startObserving(.cleanup, model, refreshNow: false)
+                    observing[.cleanup] = model
+                    follow(model, refreshNow: false)
                     didStartRead(.cleanup)
                     // Leaving Cleanup in the turn it opened discards `model` before this runs: it must not read, or start its clock.
                     pendingLoad = Task { [weak self] in
@@ -471,6 +474,14 @@ public final class WindowWorkspace {
         model.observe(screenEvents(), refreshNow: refreshNow)
     }
 
+    /// Cleanup takes every event as it comes: the refresh policy keeps one worktree event per repository, which could
+    /// lose the one about a ticked row. Its reads are spaced by the same window.
+    private func follow(_ cleanup: CleanupModel, refreshNow: Bool) {
+        cleanup.follow(
+            cleanupEvents?() ?? client.eventUpdates(), refreshNow: refreshNow,
+            spacing: refreshPolicy.timing.eventWindow, sleeper: refreshPolicy.sleeper)
+    }
+
     /// Each model listens to the service only while the window is visible and `observes` says so, and is paused
     /// otherwise. A page that is shown again, or with the window, reads at once, since events were not heard meanwhile
     /// (audit item J, #722). A model kept behind another section reads when its own section is shown, not before: a
@@ -504,6 +515,8 @@ public final class WindowWorkspace {
                 worktrees.follow(
                     worktreesEvents?() ?? client.eventUpdates(), refreshNow: shown && !covered,
                     spacing: refreshPolicy.timing.eventWindow, sleeper: refreshPolicy.sleeper)
+            } else if key == .cleanup, let cleanup {
+                follow(cleanup, refreshNow: shown && !covered)
             } else {
                 wanted.observe(screenEvents(), refreshNow: shown && !covered)
             }

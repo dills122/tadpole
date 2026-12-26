@@ -36,7 +36,9 @@ public struct CleanupActionBar: View {
 
     public var body: some View {
         let p = model.presentation
-        let enabled = isEnabled && isAvailable && p.canReview && model.phase == .list
+        let canClear = isEnabled && isAvailable && p.canReview && model.phase == .list
+        // Off while the list, or a ticked row, may be old (#1003). Clearing ticks stays possible.
+        let enabled = canClear && model.canReview
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: CleanupActionBarMetrics.gap) {
@@ -48,7 +50,7 @@ public struct CleanupActionBar: View {
                 Button("Clear", action: clear)
                     .buttonStyle(.borderless)
                     .foregroundStyle(UITextColor.content)
-                    .disabled(!enabled)
+                    .disabled(!canClear)
                     .accessibilityIdentifier("cleanup.clearSelection")
                     .actionBarFrame("clear")
                 Button { Task { await review() } } label: {
@@ -59,7 +61,10 @@ public struct CleanupActionBar: View {
                 .disabled(!enabled)
                 .accessibilityIdentifier("cleanup.reviewRemoval")
                 .actionBarFrame("review")
-                .help("Check what would be removed. Nothing is deleted until you confirm.")
+                .help(
+                    canClear && !enabled
+                        ? "The list has to be read again before a removal can be reviewed."
+                        : "Check what would be removed. Nothing is deleted until you confirm.")
             }
             .font(UIType.font(.body))
             .fixedSize(horizontal: false, vertical: true)

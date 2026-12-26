@@ -22,6 +22,19 @@ final class CleanupSheetSpecTests: XCTestCase {
         try XCTUnwrap(spec.buttons.first { $0.id == id }, "\(spec.buttons.map(\.id))")
     }
 
+    /// #1003: a review the list moved under keeps only Cancel, and says why in words.
+    func testAStaleReviewCannotBeConfirmedAndSaysWhy() throws {
+        var stale = review(1)
+        stale.isStale = true
+        let spec = CleanupSheet.spec(phase: .reviewing(stale))
+        XCTAssertFalse(try button(spec, "confirm").isEnabled)
+        XCTAssertTrue(try button(spec, "cancel").isEnabled)
+        XCTAssertEqual(try button(spec, "confirm").help, CleanupReview.staleText)
+        XCTAssertEqual(
+            CleanupReview.staleText,
+            "The list changed or could not be read again, so nothing can be removed from this check. Cancel, then review again.")
+    }
+
     func testTheReviewButtonNamesHowManyAndIsRedNeverReturn() throws {
         let one = CleanupSheet.spec(phase: .reviewing(review(1)))
         let three = CleanupSheet.spec(phase: .reviewing(review(3)))
