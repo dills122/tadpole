@@ -244,6 +244,18 @@ final class CleanupHostedStateTests: XCTestCase {
 
     // MARK: Keys, handed to the offscreen window
 
+    /// Some of the model's cases as drawn: whenever Remove stays off for good, the sheet says why.
+    func testAnOpenReviewAcrossARepositoryChangeAsDrawn() async {
+        let drawn = ["unrelated commit", "failed read", "overlapped read", "read never answered"]
+        let cases = FuzzStep.repositoryChanges.filter { drawn.contains($0.name) }
+        XCTAssertEqual(cases.count, drawn.count)
+        for (name, steps) in cases {
+            let fuzz = CleanupFuzz(layer: "CleanupHostedStateTests") { HostedSubject() }
+            let failure = await fuzz.run(steps, scripted: true).failure
+            XCTAssertNil(failure.map { "step \($0.step) \($0.mismatch)" }, name)
+        }
+    }
+
     /// A page with the first list answered.
     private func listed() async throws -> HostedSubject {
         let subject = HostedSubject()

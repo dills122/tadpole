@@ -291,6 +291,8 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     @ObservationIgnored private var changes = 0
     /// `changes` at the last one that concerns the whole list.
     @ObservationIgnored private var listChangedAt = 0
+    /// `changes` at the last of those that no later answer can put right for a review asked before it.
+    @ObservationIgnored private var reviewsSpoiledAt = 0
     /// `changes` at the last event that named each row.
     @ObservationIgnored private var rowChangedAt: [String: Int] = [:]
     /// Removals sent and ended. A list asked for before one can name what it removed, so it is dropped.
@@ -492,8 +494,12 @@ public final class CleanupModel: MutatingFlow, SectionHost {
                 // A size alone changes nothing about what may go.
                 let sizeOnly = change.change == .updated && !change.fields.isEmpty && change.fields.allSatisfy { $0 == .space }
                 if !sizeOnly { rowChanged(change.worktreeId) }
-            // Pause and resume publish only the repository; the idle period and merge target are settings.
-            case .repoChanged, .settingsChanged:
+            // A commit anywhere in the repository publishes only the repository, and so do pause and resume. The next
+            // answer says whether the rows under review still stand (issue #1044).
+            case .repoChanged:
+                holdList()
+            // The idle period and merge target are settings.
+            case .settingsChanged:
                 listChanged()
             case .attentionChanged:
                 break
@@ -502,10 +508,17 @@ public final class CleanupModel: MutatingFlow, SectionHost {
         }
     }
 
-    private func listChanged() {
+    /// Nothing is acted on until an answer asked for from now on. An open review stays, to be compared with it.
+    private func holdList() {
         changes += 1
         listChangedAt = changes
         if listIsCurrent { listIsCurrent = false }
+    }
+
+    /// As `holdList`, and a review asked for before this is stale for good.
+    private func listChanged() {
+        holdList()
+        reviewsSpoiledAt = changes
         checkReview()
     }
 
@@ -537,7 +550,7 @@ public final class CleanupModel: MutatingFlow, SectionHost {
     /// Something happened since Review was pressed that concerns the whole list or one of `ids`.
     private func movedUnderReview(_ ids: [String]) -> Bool {
         guard let under = underReview else { return true }
-        return listChangedAt > under.askedAt
+        return reviewsSpoiledAt > under.askedAt
             || ids.contains { (rowChangedAt[$0] ?? 0) > under.askedAt || under.answeredDifferently.contains($0) }
     }
 

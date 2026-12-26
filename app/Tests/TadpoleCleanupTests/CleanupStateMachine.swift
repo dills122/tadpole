@@ -343,6 +343,8 @@ final class HeldCleanupService: CleanupPerformer {
 /// - A read that begins while another is open does the same, so only a read that ran alone makes the list current. The
 ///   last of the overlapped reads asks once more, unless the page is hidden or the newest read failed. A change to one ticked row does the same for that row.
 ///   Ticks, checkboxes, Select all and Clear stay usable.
+/// - A repository change ends Review and Confirm the same way but leaves an open review standing (issue #1044): the
+///   next current answer brings Confirm back, unless it shows a reviewed row differently or without it.
 /// - An open preview or review goes stale on any list-wide one of those, or when a row it lists as to be removed is
 ///   reported changed, dropped or answered differently. A row the preview skipped does not count. It stays stale: only
 ///   a new review can be confirmed.
@@ -508,11 +510,23 @@ struct FuzzOracle: Equatable {
         listMovedUnderReview()
     }
 
-    /// A lost connection, or an event that may concern every row.
-    mutating func listChanged() {
+    /// Only a read asked from now on makes the list current again.
+    private mutating func hold() {
         events += 1
         listChangedAt = events
         isCurrent = false
+    }
+
+    /// A commit anywhere in the repository, or a pause. An open review waits for the next answer, which is compared
+    /// with it row by row.
+    mutating func repositoryChanged() {
+        hold()
+        count("repository changed")
+    }
+
+    /// A lost connection, or an event that may concern every row.
+    mutating func listChanged() {
+        hold()
         count("whole list invalidated")
         listMovedUnderReview()
     }
@@ -707,6 +721,32 @@ func fuzzModelMismatch(_ subject: FuzzSubject, _ oracle: FuzzOracle) -> FuzzMism
     return nil
 }
 
+extension FuzzStep {
+    /// A review of one row is open when its repository is reported changed (issue #1044). A `.confirm` that is not
+    /// marked ignored sends the removal, so each list says whether Confirm came back.
+    static let repositoryChanges: [(name: String, steps: [FuzzStep])] = {
+        let open: [FuzzStep] = [
+            .ask, .answer(0), .tick(0), .review, .preview(0, .all), .hint(.repository), .ignored(.confirm),
+        ]
+        let read: [FuzzStep] = [.ask, .answer(0)]
+        let stays: [FuzzStep] = [.ignored(.confirm)]
+        let back: [FuzzStep] = [.serviceRow(0, .ready)] + read + stays
+        return [
+            ("unrelated commit", open + read + [.confirm]),
+            ("reviewed row changed", open + [.serviceRow(0, .pickable)] + read + stays + back),
+            ("reviewed row missing", open + [.serviceRow(0, .gone)] + read + stays + back),
+            // An answer asked for before the latest change, or overtaken by a newer read, brings nothing back.
+            ("second change during the read",
+             open + [.ask, .hint(.repository), .ignored(.answer(0))] + stays + read + [.confirm]),
+            ("failed read", open + [.ask, .failRead(0)] + read + stays),
+            ("overlapped read", open + [.ask, .ask, .ignored(.answer(0)), .answer(0), .answer(0)] + stays),
+            ("hidden window", open + [.hidden, .shown] + read + stays),
+            // The service never answers, and the client gives the read up after its time limit.
+            ("read never answered", open + [.ask] + stays + [.failRead(0)] + stays),
+        ]
+    }()
+}
+
 /// A held call was answered and the page had not finished with it when the time limit ran out.
 struct FuzzUnfinished: Error, CustomStringConvertible {
     let call: String
@@ -866,7 +906,11 @@ struct FuzzRun {
         case .measured(let i):
             _ = subject.model.hear(try fuzzWorktreeEvent(fuzzID(fuzzNames[i % fuzzNames.count]), fields: ["space"]))
         case .hint(let hint):
-            if hint != .otherRepository { oracle.listChanged() }
+            switch hint {
+            case .repository: oracle.repositoryChanged()
+            case .otherRepository: break
+            case .settings, .resync, .connected: oracle.listChanged()
+            }
             _ = subject.model.hear(try fuzzEvent(hint))
         case .hidden:
             oracle.hidden()
