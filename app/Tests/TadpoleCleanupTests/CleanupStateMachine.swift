@@ -709,8 +709,9 @@ func fuzzModelMismatch(_ subject: FuzzSubject, _ oracle: FuzzOracle) -> FuzzMism
 
 /// A held call was answered and the page had not finished with it when the time limit ran out.
 struct FuzzUnfinished: Error, CustomStringConvertible {
-    static let check = "reply not finished"
-    let description: String
+    let call: String
+    let limit: Duration
+    var description: String { "reply not finished: \(call) after \(limit)" }
 }
 
 /// Set when a piece of work has ended.
@@ -759,8 +760,7 @@ struct FuzzRun {
         for (index, step) in steps.enumerated() {
             let before = (oracle.effects, world, offline)
             do { try await apply(step) } catch {
-                let check = error is FuzzUnfinished ? FuzzUnfinished.check : "harness"
-                return FuzzFailure(step: index, mismatch: FuzzMismatch(check: check, detail: "\(error)"))
+                return FuzzFailure(step: index, mismatch: FuzzMismatch(check: "harness", detail: "\(error)"))
             }
             await Self.turns()
             subject.draw()
@@ -802,7 +802,7 @@ struct FuzzRun {
         let finished = await Self.wait(patience) {
             service.returnedReads.contains(call) && (newest?.isSet ?? true || service.readsAsked > asked)
         }
-        guard finished else { throw FuzzUnfinished(description: "cleanup.candidates call \(call) after \(patience)") }
+        guard finished else { throw FuzzUnfinished(call: "cleanup.candidates \(call)", limit: patience) }
     }
 
     /// The same for a preview or a removal. The page handles the reply with no further wait.
@@ -810,7 +810,7 @@ struct FuzzRun {
         let service = subject.service
         service.answer(send: call, result)
         let finished = await Self.wait(patience) { service.returnedSends.contains(call) }
-        guard finished else { throw FuzzUnfinished(description: "cleanup.remove call \(call) after \(patience)") }
+        guard finished else { throw FuzzUnfinished(call: "cleanup.remove \(call)", limit: patience) }
     }
 
     private func settled(_ patience: Duration) async -> FuzzMismatch? {
@@ -973,6 +973,9 @@ struct CleanupFuzz {
 
     /// The shortest sublist of `steps` this finds that still fails the same check.
     func shrink(_ steps: [FuzzStep], failing check: String) async -> [FuzzStep] {
+        // A wait that ran out proves nothing at 100 ms, so such a failure is not cut down, and no shorter list that
+        // runs out of time counts as any other failure.
+        guard check != "harness" else { return steps }
         var best = steps
         var size = max(best.count / 2, 1)
         let deadline = ContinuousClock.now + shrinkBudget
@@ -984,9 +987,7 @@ struct CleanupFuzz {
                 var candidate = best
                 candidate.removeSubrange(i..<min(i + size, candidate.count))
                 tries += 1
-                // An unfinished reply is only believed after a longer wait: a busy Mac alone can take 100 ms.
-                let patience: Duration = check == FuzzUnfinished.check ? .seconds(2) : .milliseconds(100)
-                if let failure = await run(candidate, patience: patience).failure, failure.mismatch.check == check {
+                if let failure = await run(candidate, patience: .milliseconds(100)).failure, failure.mismatch.check == check {
                     best = Array(candidate.prefix(failure.step + 1))
                     cut = true
                 } else {
@@ -1002,7 +1003,12 @@ struct CleanupFuzz {
     /// Nil when the events pass; otherwise the report, with the shortest failing list.
     func report(_ steps: [FuzzStep], seed: UInt64?, patience: Duration = .seconds(10)) async -> String? {
         guard let failure = await run(steps, patience: patience).failure else { return nil }
-        let shortest = await shrink(Array(steps.prefix(failure.step + 1)), failing: failure.mismatch.check)
+        let whole = Array(steps.prefix(failure.step + 1))
+        var shortest = await shrink(whole, failing: failure.mismatch.check)
+        // At 100 ms a page that is only slow can read as a wrong one: a cut list must fail the same way with the full wait.
+        if shortest != whole, await run(shortest, patience: patience).failure?.mismatch.check != failure.mismatch.check {
+            shortest = whole
+        }
         let source = seed.map { "seed \($0)" } ?? "a fixed list"
         var lines = [
             "CLEANUP-FUZZ \(layer) failed: \(source), first wrong after step \(failure.step + 1) of \(steps.count) (\(steps[failure.step])).",
