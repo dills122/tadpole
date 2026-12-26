@@ -60,6 +60,31 @@ final class WorktreesTableContinuityTests: XCTestCase {
         XCTAssertTrue(current.rows(in: scroll.documentVisibleRect).contains(selectedRow), file: file, line: line)
     }
 
+    /// #1016: another repository can be opened while the table is on screen, and SwiftUI keeps the views. Where the
+    /// new one is scrolled to is its own.
+    func testTheScrollPositionGoesWithTheTableShown() async throws {
+        let first = try state(), second = try state()
+        let host = host(first)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil }
+        await layout(host)
+        let table = try XCTUnwrap(all(NSTableView.self, in: host).first)
+        table.scrollRowToVisible(100)
+        await layout(host)
+        let kept = try XCTUnwrap(first.scrollOrigin)
+
+        host.rootView = WorktreesTable(table: second)
+        await layout(host)
+        let shown = try XCTUnwrap(all(NSTableView.self, in: host).first)
+        shown.scrollRowToVisible(180)
+        await layout(host)
+
+        XCTAssertEqual(first.scrollOrigin, kept)
+        XCTAssertEqual(second.scrollOrigin, try XCTUnwrap(shown.enclosingScrollView).contentView.bounds.origin)
+    }
+
     func testResizingAcrossTheOldBreakpointRetainsTableScrollAndSelection() async throws {
         try await ScrollerStyle.with(.overlay) { try await resizeAcrossTheOldBreakpoint(legacyScrollers: false) }
     }

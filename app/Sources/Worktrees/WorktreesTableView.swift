@@ -397,6 +397,7 @@ public struct WorktreesTable: View {
                         scan: table.storageIsShown ? storage?.scanAction(row.id) : nil)
                 }
             }
+            .background(ScrollKeeper(table: table, rows: table.visible.count).accessibilityHidden(true))
             .frame(minHeight: 160)
             .accessibilityLabel("Worktrees")
     }

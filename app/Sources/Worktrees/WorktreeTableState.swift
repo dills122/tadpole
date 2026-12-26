@@ -47,6 +47,8 @@ public final class WorktreeTableState {
         set { filters.chips = newValue }
     }
     public var selection: String?
+    /// Where the table is scrolled to, for the next time its screen is built. Nothing is drawn from it.
+    @ObservationIgnored var scrollOrigin: CGPoint?
     /// The person wants the inspector open (the toggle, Command-Option-I). Whether the panel is
     /// drawn also depends on a selected row: see `inspectorVisible`.
     public var showsInspector = false

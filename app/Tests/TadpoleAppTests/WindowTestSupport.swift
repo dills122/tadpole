@@ -98,6 +98,12 @@ final class ScriptedCleanupPerformer: CleanupPerformer, @unchecked Sendable {
     private var _lists: [CandidatesResult]
     private var _failNext = false
     private(set) var dryRuns = 0
+    private var _loseReply = false
+    /// The real removal is sent and no reply comes back.
+    var loseReply: Bool {
+        get { lock.withLock { _loseReply } }
+        set { lock.withLock { _loseReply = newValue } }
+    }
     init(lists: [CandidatesResult]) { _lists = lists }
     var failNext: Bool {
         get { lock.withLock { _failNext } }
@@ -113,6 +119,7 @@ final class ScriptedCleanupPerformer: CleanupPerformer, @unchecked Sendable {
 
     func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
         if dryRun { lock.withLock { dryRuns += 1 } }
+        if !dryRun, loseReply { throw ClientError.timeout }
         return try golden("cleanup.remove") { r in
             r["dry_run"] = dryRun
             r["skipped"] = []
