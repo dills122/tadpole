@@ -62,7 +62,7 @@ public struct ConnectionBanner: Equatable, Sendable {
     static func howToStart(_ agent: LaunchAgentStatus) -> String {
         let git = "Git keeps working normally in the meantime."
         // The by-hand way, named once: the CLI's service command, not the daemon's own name.
-        let byHand = "run `tadpole service start` in a terminal"
+        let byHand = "run `~/.tadpole/bin/tadpole service start` in a terminal"
         switch agent {
         case .notRegistered: return "\(git) Choose Start service to run it at login, or start it yourself: \(byHand)."
         case .requiresApproval: return "\(git) Approve it in System Settings, or start it yourself: \(byHand)."

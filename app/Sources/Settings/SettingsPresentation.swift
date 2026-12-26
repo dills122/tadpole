@@ -12,8 +12,8 @@ extension LowSpace {
 /// Words for the service guidance. `tadpole service start` is the supported way to run
 /// the service; the background program's own name is never shown to the person.
 public enum ServiceGuidance {
-    public static let start = "Run `tadpole service start` in a terminal to start the Tadpole service."
-    public static let stop = "Run `tadpole service stop` to stop it."
+    public static let start = "Run `~/.tadpole/bin/tadpole service start` in a terminal to start the Tadpole service."
+    public static let stop = "Run `~/.tadpole/bin/tadpole service stop` to stop it."
 }
 
 /// A button on an attention line: a next step that already exists in the app or the shell.
@@ -365,7 +365,7 @@ public struct SettingsPresentation: Equatable, Sendable {
             out.append(AttentionLine(
                 id: "shim", source: .shim, title: "No Tadpole shim is installed",
                 detail: "Nothing was found in ~/.tadpole/shimbin or on this app's PATH. "
-                    + "Install it with `tadpole shim install --dir <dir>` and put that directory first on PATH.",
+                    + "Choose File > Set Up Tadpole… to install it.",
                 note: shimCaveat))
         }
         return out

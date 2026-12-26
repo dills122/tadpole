@@ -59,6 +59,13 @@ final class LoginItemGuidanceTests: XCTestCase {
         }
     }
 
+    func testAMissingProgramIsNamedByItsInstalledPath() {
+        for (on, command) in [(true, "install-login"), (false, "uninstall-login")] {
+            let said = CLILoginItem.missingProgramMessage(enabling: on)
+            XCTAssertTrue(said.contains("run `~/.tadpole/bin/tadpole app \(command)`"), said)
+        }
+    }
+
     func testAnAppThatIsThereCanBeTurnedOnHoweverTadpoleRuns() {
         for running in [true, false] {
             XCTAssertEqual(CLILoginItem.state(home: home.path, bundleExists: true, runningFromApp: running), .off)

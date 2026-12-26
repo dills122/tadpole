@@ -1,4 +1,5 @@
 import XCTest
+import TadpoleTestSupport
 @testable import TadpoleSetup
 
 @MainActor
@@ -127,12 +128,72 @@ final class ShellChecklistTests: XCTestCase {
         let summary = try XCTUnwrap(model.summary)
         XCTAssertFalse(summary.needsAttention)
         XCTAssertFalse(summary.whatNow.contains(SetupStrings.whatNowNoLine.text))
-        await model.reviewShells()
+        XCTAssertEqual(summary.title, "One step left")
+        XCTAssertEqual(
+            summary.body,
+            "Tadpole is installed. Terminal still uses plain Git until you add the line to your shell files.")
+        XCTAssertFalse(summary.whatNow.contains(SetupStrings.whatNowTryIt.text))
+        XCTAssertEqual(model.spec.title, "One step left")
+        XCTAssertEqual(model.spec.buttons.first { $0.answersReturn }?.id, "reviewShells")
+        XCTAssertEqual(model.spec.buttons.first { $0.answersEscape }?.id, "done")
+        XCTAssertTrue(model.spec.followsTheRules)
+        // The footer button opens the review, as the button on the page did.
+        model.perform("reviewShells")
+        await Wait.until("the shell review opens") {
+            model.shells?.phase == .choosing && model.shells?.selected.isEmpty == false
+        }
         let shells = try XCTUnwrap(model.shells)
         XCTAssertEqual(shells.phase, .choosing)
         XCTAssertEqual(shells.selected, ["/home/.zprofile"])
         XCTAssertFalse(runner.calls.dropFirst().contains { $0.contains("--self-test") || $0.contains("--add-path-line") })
         XCTAssertEqual(runner.calls.last, ["setup", "--shells", "all", "--json", "--shell-plan", "--dry-run"])
+    }
+
+    /// A setup that has been run with no shell file ticked, as a current helper answers it: the PATH line left out.
+    private func finishedWithNothingTicked(inventory: String) async -> SetupModel {
+        let plan = """
+        {"shell_plan_version":1,"dry_run":true,"outcome":"would_change","steps":[],"shell_inventory":[\(inventory)]}
+        """
+        func run(dryRun: Bool) -> SetupRunOutput {
+            SetupRunOutput(exitCode: 0, stdout: """
+            {"dry_run":\(dryRun),"outcome":"done","changed":true,"steps":[
+              {"n":6,"id":"path-line","status":"skipped","detail":"Left out."}]}
+            """, stderr: "")
+        }
+        let runner = FakeRunner([
+            .success(SetupRunOutput(exitCode: 0, stdout: plan, stderr: "")), .success(run(dryRun: true)),
+            .success(run(dryRun: false)),
+        ])
+        let model = SetupModel(runner: runner, picker: FakePicker(), clipboard: FakeClipboard(), appPath: nil, need: .firstTime)
+        model.open()
+        for _ in 0..<5 { await model.next() }
+        await model.setUp()
+        return model
+    }
+
+    func testWithNoShellFileTickedTheResultSaysNoneWasChanged() async throws {
+        let model = await finishedWithNothingTicked(inventory: "")
+        let summary = try XCTUnwrap(model.summary)
+        XCTAssertEqual(summary.title, "Tadpole is installed")
+        XCTAssertEqual(
+            summary.body,
+            "Your shell files were not changed, so Terminal may still use plain Git. "
+                + "Use Review shells… if you want Tadpole to add the line.")
+        XCTAssertFalse(summary.whatNow.contains(SetupStrings.whatNowTryIt.text))
+        XCTAssertEqual(model.spec.buttons.first { $0.answersReturn }?.id, "done")
+        XCTAssertTrue(model.spec.buttons.contains { $0.id == "reviewShells" })
+        XCTAssertTrue(model.spec.followsTheRules)
+    }
+
+    func testAShellThatAlreadyHasTheLineKeepsTheDoneResult() async throws {
+        let model = await finishedWithNothingTicked(
+            inventory: #"{"shell":"zsh","detected":true,"file":"/home/.zprofile","line":"export PATH","action":"present"}"#)
+        let summary = try XCTUnwrap(model.summary)
+        XCTAssertEqual(summary.title, SetupStrings.resultDoneTitle.text)
+        XCTAssertEqual(summary.body, SetupStrings.resultDoneBody.text)
+        XCTAssertTrue(summary.whatNow.contains(SetupStrings.whatNowTryIt.text))
+        XCTAssertEqual(model.spec.buttons.first { $0.answersReturn }?.id, "done")
+        XCTAssertTrue(model.spec.buttons.contains { $0.id == "reviewShells" })
     }
 
     func testBlockedProfileDoesNotBlockTheOtherSteps() async {

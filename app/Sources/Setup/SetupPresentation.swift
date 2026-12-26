@@ -22,6 +22,16 @@ public struct SetupRow: Equatable, Identifiable, Sendable {
 }
 
 /// What the result screen says about the whole run.
+/// What a finished run leaves to do in the shell files, which are changed only after their own review.
+public enum ShellOutcome: Equatable, Sendable {
+    /// Nothing to say: the line is there, or this helper adds it in the run itself.
+    case ready
+    /// Files were ticked and wait for that review.
+    case pending
+    /// None was ticked, and none was found with the line.
+    case unchanged
+}
+
 public struct SetupSummary: Equatable, Sendable {
     public let title: String
     public let body: String
@@ -29,6 +39,7 @@ public struct SetupSummary: Equatable, Sendable {
     public let whatNow: [String]
     public let doctorNote: String?
     public let doctorText: String?
+    public var shell: ShellOutcome = .ready
 }
 
 /// The PATH line step, as the question about it needs it.
@@ -144,8 +155,10 @@ public enum SetupPresentation {
 
     // MARK: Result
 
-    public static func summary(_ report: SetupReport, pathLineAdded: Bool, usesLegacyShell: Bool = true) -> SetupSummary {
-        let title: String, body: String
+    public static func summary(
+        _ report: SetupReport, pathLineAdded: Bool, usesLegacyShell: Bool = true, shell: ShellOutcome = .ready
+    ) -> SetupSummary {
+        var title: String, body: String
         switch report.outcome {
         case .done: (title, body) = (SetupStrings.resultDoneTitle.text, SetupStrings.resultDoneBody.text)
         case .nothingToDo: (title, body) = (SetupStrings.resultNothingTitle.text, SetupStrings.resultDoneBody.text)
@@ -154,12 +167,20 @@ public enum SetupPresentation {
         default: (title, body) = (SetupStrings.resultStoppedTitle.text, SetupStrings.resultStoppedBody.text)
         }
         let finished = report.outcome.installationReady
+        let shell = finished ? shell : .ready
+        switch shell {
+        case .ready: break
+        case .pending: (title, body) = (SetupStrings.resultOneStepTitle.text, SetupStrings.resultOneStepBody.text)
+        case .unchanged: (title, body) = (SetupStrings.resultShellsUnchangedTitle.text, SetupStrings.resultShellsUnchangedBody.text)
+        }
         var whatNow: [String] = []
         if finished {
             if usesLegacyShell {
                 whatNow.append(pathLineAdded ? SetupStrings.whatNowNewTerminal.text : SetupStrings.whatNowNoLine.text)
             }
-            whatNow += [SetupStrings.whatNowTryIt.text, SetupStrings.whatNowMenuBar.text, SetupStrings.whatNowPause.text]
+            // Not promised while Terminal may still run plain Git.
+            if shell == .ready { whatNow.append(SetupStrings.whatNowTryIt.text) }
+            whatNow += [SetupStrings.whatNowMenuBar.text, SetupStrings.whatNowPause.text]
         }
         // The health check ran inside the app, whose PATH is not the Terminal's, so a line it raises about the PATH or the
         // Git helper may be about the app. It is shown with that said; it never turns a good run into a bad one.
@@ -167,7 +188,7 @@ public enum SetupPresentation {
         return SetupSummary(
             title: title, body: body, needsAttention: !finished, whatNow: whatNow,
             doctorNote: report.doctor.map { _ in doctorNeeds ? SetupStrings.doctorNeedsLook.text : SetupStrings.doctorOk.text },
-            doctorText: report.doctor?.text)
+            doctorText: report.doctor?.text, shell: shell)
     }
 
     /// Everything a person could paste into a message: each step and where it stands, the health check, what now.
