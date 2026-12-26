@@ -348,7 +348,7 @@ mod tests {
     //! or system config. Refusals come first: each asserts the directories are still there.
 
     use super::*;
-    use crate::testsupport::Sandbox;
+    use crate::testsupport::{removals_run, stop_group_during_removal, Sandbox};
     use std::fs;
     use std::sync::{Arc, Mutex};
     use tadpole_core::classify::activity::{Clock, ManualClock};
@@ -923,6 +923,41 @@ mod tests {
             .reasons
             .iter()
             .any(|r| matches!(r, Reason::InUse(Busy::Cwd { .. }))));
+    }
+
+    // ---- the service stops mid-removal (issue #1014) ---------------------------
+
+    #[test]
+    fn held_removal_child() {
+        let Some((sb, git)) = crate::testsupport::held_removal_child() else {
+            return;
+        };
+        let main = sb.root.join("main-repo");
+        let (first, second) = (sb.root.join("first"), sb.root.join("second"));
+        let fx = Fx(sb);
+        let clk = ManualClock::at(T0);
+        let c = Cleaner::new(
+            Remover::scrubbed(fx.home(), &clk)
+                .with_idle_probe(|_, _, _| Idle::Yes)
+                .with_git_program(&git),
+        );
+        let selection = c
+            .offer(&[item(&main, &first), item(&main, &second)])
+            .select_all();
+        assert_eq!(selection.len(), 2);
+        let _ = c.run(&selection, |_| QUIET);
+    }
+
+    #[test]
+    fn a_group_kill_finishes_the_running_removal_and_starts_no_other() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let first = fx.merged(&main, "first", "first");
+        let second = fx.merged(&main, "second", "second");
+        stop_group_during_removal(&fx, "cleanup::tests::held_removal_child");
+        assert!(!first.exists() && !fx.registered(&main, &first));
+        assert!(second.join("second.txt").exists() && fx.registered(&main, &second));
+        assert_eq!(removals_run(&fx), 1);
     }
 
     // ---- running ---------------------------------------------------------------

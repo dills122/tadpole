@@ -120,6 +120,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -900,11 +901,16 @@ impl<'a> Remover<'a> {
     // ---- acting ----------------------------------------------------------------
 
     /// `git worktree remove -- <path>` in the primary checkout. Never forced.
+    ///
+    /// Git leads its own process group: launchd kills what is left in the service's group
+    /// when the service stops, and a removal cut off part-way leaves files half deleted
+    /// (issue #1014).
     fn git_remove(&self, repo_dir: &Path, path: &Path) -> Result<(), String> {
         let out = self
             .git_command(repo_dir)
             .args(remove_args(path))
             .stdin(Stdio::null())
+            .process_group(0)
             .output()
             .map_err(|e| format!("could not run Git: {e}"))?;
         if out.status.success() {
@@ -1242,11 +1248,12 @@ mod tests {
     //! asserts the directory and its contents are still there afterwards.
 
     use super::*;
-    use crate::testsupport::Sandbox;
+    use crate::testsupport::{removals_run, stop_group_during_removal, Sandbox};
     use std::sync::atomic::{AtomicBool, Ordering};
     use tadpole_core::classify::activity::ManualClock;
     use tadpole_core::classify::groups::{Group, LocalItem, Protection, Reason};
     use tadpole_core::clone::idle::Busy;
+    use tadpole_core::clone::removals::{folder_present, observe, open_removals, Observed};
 
     const T0: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -2402,6 +2409,37 @@ mod tests {
         let err = r.git_remove(&main, &wt).unwrap_err();
         assert!(!err.is_empty());
         assert!(wt.join("late.txt").exists() && fx.registered(&main, &wt));
+    }
+
+    // ---- the service stops mid-removal (issue #1014) ---------------------------
+
+    #[test]
+    fn held_removal_child() {
+        let Some((sb, git)) = crate::testsupport::held_removal_child() else {
+            return;
+        };
+        let (main, wt) = (sb.root.join("main-repo"), sb.root.join("wt-feat"));
+        let fx = Fx(sb);
+        let clk = clock();
+        let r = fx.remover(&clk).with_git_program(&git);
+        let _ = confirm_and_remove(&r, &req(&main, &wt));
+    }
+
+    #[test]
+    fn a_group_kill_does_not_cut_off_a_running_removal() {
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        stop_group_during_removal(&fx, "remove::tests::held_removal_child");
+        assert!(!wt.exists() && !fx.registered(&main, &wt));
+        assert_eq!(removals_run(&fx), 1);
+        // Nobody was left to close the journal; `doctor` reads this as a finished removal.
+        let open = open_removals(&main.join(".git")).open;
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].path.as_deref(), Some(wt.as_path()));
+        assert_eq!(
+            observe(Some(fx.registered(&main, &wt)), folder_present(&wt)),
+            Observed::Gone
+        );
     }
 
     // ---- the removal journal (issue #373) --------------------------------------
