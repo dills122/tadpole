@@ -59,6 +59,17 @@ final class LoginItemGuidanceTests: XCTestCase {
         }
     }
 
+    /// A message about a missing program may say where it looked, and nothing that needs that program.
+    func testAMissingProgramIsNotNamedAsItsOwnFix() {
+        for running in [true, false] {
+            let said = CLILoginItem.missingProgramMessage(runningFromApp: running)
+            XCTAssertEqual(said.components(separatedBy: "tadpole/bin/tadpole").count, 2, "named once, as not found: \(said)")
+            XCTAssertFalse(said.contains("`"), "no command to run: \(said)")
+            XCTAssertTrue(said.contains("File > Set Up Tadpole…"), said)
+        }
+        XCTAssertTrue(CLILoginItem.missingProgramMessage(runningFromApp: false).contains("Open Tadpole.app"))
+    }
+
     func testAnAppThatIsThereCanBeTurnedOnHoweverTadpoleRuns() {
         for running in [true, false] {
             XCTAssertEqual(CLILoginItem.state(home: home.path, bundleExists: true, runningFromApp: running), .off)

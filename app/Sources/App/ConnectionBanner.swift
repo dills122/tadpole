@@ -1,4 +1,5 @@
 import TadpoleClient
+import TadpoleSettings
 
 /// What the connection-state banner says. A pure function of the connection and
 /// launch agent state, so it is tested without any UI.
@@ -62,13 +63,14 @@ public struct ConnectionBanner: Equatable, Sendable {
     static func howToStart(_ agent: LaunchAgentStatus) -> String {
         let git = "Git keeps working normally in the meantime."
         // The by-hand way, named once: the CLI's service command, not the daemon's own name.
-        let byHand = "run `tadpole service start` in a terminal"
-        switch agent {
-        case .notRegistered: return "\(git) Choose Start service to run it at login, or start it yourself: \(byHand)."
-        case .requiresApproval: return "\(git) Approve it in System Settings, or start it yourself: \(byHand)."
-        case .enabled: return "\(git) It should start on its own; if it does not, start it yourself: \(byHand)."
-        case .notFound: return "\(git) To start it, \(byHand)."
+        let byHand = "run `~/.tadpole/bin/tadpole service start` in a terminal"
+        let how = switch agent {
+        case .notRegistered: "\(git) Choose Start service to run it at login, or start it yourself: \(byHand)."
+        case .requiresApproval: "\(git) Approve it in System Settings, or start it yourself: \(byHand)."
+        case .enabled: "\(git) It should start on its own; if it does not, start it yourself: \(byHand)."
+        case .notFound: "\(git) To start it, \(byHand)."
         }
+        return "\(how) \(ServiceGuidance.ifMissing)"
     }
 
     private static func downMessage(_ reason: DownReason) -> String {

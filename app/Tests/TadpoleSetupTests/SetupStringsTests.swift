@@ -31,10 +31,33 @@ final class SetupStringsTests: XCTestCase {
         XCTAssertEqual(Set(texts).count, texts.count)
     }
 
+    /// Without the PATH line a bare `tadpole` is "command not found", so a command names the installed program.
+    /// `pathLinked` is shown before anything is installed, by a helper the app no longer ships.
+    func testNoSentenceAsksForABareTadpoleCommand() {
+        let bare = #"(?<![/\w])tadpole (uninstall|service|doctor|setup|app|release|shim)\b"#
+        for s in SetupStrings.allCases where s != .pathLinked {
+            XCTAssertNil(s.text.range(of: bare, options: .regularExpression), "\(s): \(s.text)")
+        }
+    }
+
     func testTheUndoCommandIsNamedOnceAndExistsInTheCommandLine() {
         // `tadpole uninstall` was added by #339 (#424). Only the plan's one sentence names it.
         let withUninstall = SetupStrings.allCases.filter { $0.text.contains("tadpole uninstall") }
         XCTAssertEqual(withUninstall, [.planUndoAll])
         XCTAssertFalse(SetupStrings.planUndoAll.text.contains("not available"))
+    }
+
+    /// The app does not check what a person's Terminal runs: a PATH line written by hand is not one it recognises.
+    func testNothingSaysFlatlyThatTerminalUsesPlainGit() {
+        for s in SetupStrings.allCases where s.text.contains("Terminal") && s.text.contains("plain Git") {
+            XCTAssertTrue(s.text.contains(" may "), "\(s): \(s.text)")
+        }
+    }
+
+    /// A copy with no bundled program (a `swift run` one) cannot run setup, so the launcher rows do not send anyone there.
+    func testAMissingHelperPointsToTheAppAndNotToSetup() {
+        let said = LauncherStrings.problemProgramMissing.text
+        XCTAssertFalse(said.contains("setup"), said)
+        XCTAssertTrue(said.contains("Open Tadpole.app"), said)
     }
 }
