@@ -127,8 +127,12 @@ final class PresentationTests: XCTestCase {
     }
 
     func testServiceGuidanceNamesTheInstalledProgram() {
-        XCTAssertEqual(ServiceGuidance.start, "Run `~/.tadpole/bin/tadpole service start` in a terminal to start the Tadpole service.")
-        XCTAssertEqual(ServiceGuidance.stop, "Run `~/.tadpole/bin/tadpole service stop` to stop it.")
+        // Shown whenever the service is down, which includes before setup: it says what to do without the program too.
+        XCTAssertEqual(
+            ServiceGuidance.start,
+            "Run `~/.tadpole/bin/tadpole service start` in a terminal to start the Tadpole service. "
+                + "If that file is not there, choose File > Set Up Tadpole… to install it.")
+        XCTAssertEqual(ServiceGuidance.stop, "Run `~/.tadpole/bin/tadpole service stop` to stop the service.")
     }
 
     func testShimFirstAddsNoAttention() throws {

@@ -12,8 +12,10 @@ extension LowSpace {
 /// Words for the service guidance. `tadpole service start` is the supported way to run
 /// the service; the background program's own name is never shown to the person.
 public enum ServiceGuidance {
-    public static let start = "Run `~/.tadpole/bin/tadpole service start` in a terminal to start the Tadpole service."
-    public static let stop = "Run `~/.tadpole/bin/tadpole service stop` to stop it."
+    /// The service can be down because nothing is installed yet, and then there is no program to run.
+    public static let ifMissing = "If that file is not there, choose File > Set Up Tadpole… to install it."
+    public static let start = "Run `~/.tadpole/bin/tadpole service start` in a terminal to start the Tadpole service. " + ifMissing
+    public static let stop = "Run `~/.tadpole/bin/tadpole service stop` to stop the service."
 }
 
 /// A button on an attention line: a next step that already exists in the app or the shell.

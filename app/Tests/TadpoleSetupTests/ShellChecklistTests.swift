@@ -131,7 +131,8 @@ final class ShellChecklistTests: XCTestCase {
         XCTAssertEqual(summary.title, "One step left")
         XCTAssertEqual(
             summary.body,
-            "Tadpole is installed. Terminal still uses plain Git until you add the line to your shell files.")
+            "Tadpole is installed. The shell files you chose have not been changed yet. Review them to finish. "
+                + "Until then, Terminal still uses plain Git.")
         XCTAssertFalse(summary.whatNow.contains(SetupStrings.whatNowTryIt.text))
         XCTAssertEqual(model.spec.title, "One step left")
         XCTAssertEqual(model.spec.buttons.first { $0.answersReturn }?.id, "reviewShells")
@@ -149,8 +150,8 @@ final class ShellChecklistTests: XCTestCase {
         XCTAssertEqual(runner.calls.last, ["setup", "--shells", "all", "--json", "--shell-plan", "--dry-run"])
     }
 
-    /// A setup that has been run with no shell file ticked, as a current helper answers it: the PATH line left out.
-    private func finishedWithNothingTicked(inventory: String) async -> SetupModel {
+    /// A setup that has been run with the given shell files ticked (none unless named), as a current helper answers it: the PATH line left out.
+    private func finishedWithNothingTicked(inventory: String, ticking: [String] = []) async -> SetupModel {
         let plan = """
         {"shell_plan_version":1,"dry_run":true,"outcome":"would_change","steps":[],"shell_inventory":[\(inventory)]}
         """
@@ -166,7 +167,10 @@ final class ShellChecklistTests: XCTestCase {
         ])
         let model = SetupModel(runner: runner, picker: FakePicker(), clipboard: FakeClipboard(), appPath: nil, need: .firstTime)
         model.open()
-        for _ in 0..<5 { await model.next() }
+        for step in 0..<5 {
+            if step == 2 { for shell in ticking { model.choices.shellFiles.insert(shell) } }
+            await model.next()
+        }
         await model.setUp()
         return model
     }
@@ -194,6 +198,21 @@ final class ShellChecklistTests: XCTestCase {
         XCTAssertTrue(summary.whatNow.contains(SetupStrings.whatNowTryIt.text))
         XCTAssertEqual(model.spec.buttons.first { $0.answersReturn }?.id, "done")
         XCTAssertTrue(model.spec.buttons.contains { $0.id == "reviewShells" })
+    }
+
+    /// One shell already runs Tadpole and another waits for its review: nothing may say Terminal is still on plain Git.
+    func testAnotherShellWaitingForReviewDoesNotSayTerminalUsesPlainGit() async throws {
+        let model = await finishedWithNothingTicked(
+            inventory: #"{"shell":"zsh","detected":true,"file":"/home/.zprofile","line":"export PATH","action":"present"},"#
+                + #"{"shell":"bash","detected":true,"file":"/home/.bash_profile","line":"export PATH","action":"append"}"#,
+            ticking: ["bash"])
+        let summary = try XCTUnwrap(model.summary)
+        XCTAssertEqual(summary.title, "One step left")
+        XCTAssertEqual(
+            summary.body,
+            "Tadpole is installed. The shell files you chose have not been changed yet. Review them to finish.")
+        XCTAssertTrue(summary.whatNow.contains(SetupStrings.whatNowTryIt.text))
+        XCTAssertEqual(model.spec.buttons.first { $0.answersReturn }?.id, "reviewShells")
     }
 
     func testBlockedProfileDoesNotBlockTheOtherSteps() async {

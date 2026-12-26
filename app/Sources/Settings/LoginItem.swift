@@ -58,10 +58,13 @@ public struct CLILoginItem: LoginItemControl {
     static func bundlePath(home: String) -> String { recordedAppPath(home: home) ?? defaultBundlePath(home: home) }
     static func arguments(enabling on: Bool) -> [String] { ["app", on ? "install-login" : "uninstall-login"] }
 
-    /// What the switch says when setup's program is not there to run.
-    static func missingProgramMessage(enabling on: Bool) -> String {
+    /// What the switch says when setup's program is not there to run. Setup puts it back, and only the packaged app
+    /// carries the programs setup copies.
+    static func missingProgramMessage(runningFromApp: Bool) -> String {
         "The tadpole command was not found at ~/.tadpole/bin/tadpole. Nothing was changed. "
-            + "In a terminal, run `~/.tadpole/bin/tadpole \(arguments(enabling: on).joined(separator: " "))`."
+            + (runningFromApp
+                ? "Choose File > Set Up Tadpole… to install it, then try the switch again."
+                : "Open Tadpole.app and choose File > Set Up Tadpole… there to install it.")
     }
 
     /// True when `url` is a packaged app: the signed release or a bundle built from source, not a bare program.
@@ -116,7 +119,7 @@ public struct CLILoginItem: LoginItemControl {
     public func setEnabled(_ on: Bool) async throws {
         let cli = Self.cliPath(home: home)
         guard FileManager.default.isExecutableFile(atPath: cli) else {
-            throw LoginItemError(Self.missingProgramMessage(enabling: on))
+            throw LoginItemError(Self.missingProgramMessage(runningFromApp: runningFromApp))
         }
         let args = Self.arguments(enabling: on)
         let run = await Self.run(cli: cli, arguments: args)

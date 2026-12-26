@@ -163,6 +163,17 @@ final class ConnectionBannerTests: XCTestCase {
         XCTAssertEqual(ConnectionBanner.make(state: .idle, launchAgent: .enabled)?.title, "Connecting")
     }
 
+    /// The banner shows before setup too, when the program it names is not there.
+    func testEveryByHandStartAlsoSaysWhatToDoWithoutTheProgram() {
+        let down = ConnectionState.daemonDown(.socketMissing, attempt: 1)
+        for agent: LaunchAgentStatus in [.notRegistered, .requiresApproval, .enabled, .notFound] {
+            let said = ConnectionBanner.make(state: down, launchAgent: agent)?.message ?? ""
+            XCTAssertTrue(
+                said.hasSuffix("If that file is not there, choose File > \(AppShortcuts.setUpTitle) to install it."),
+                "\(agent): \(said)")
+        }
+    }
+
     func testTheDownBannerSaysHowToStartTheServiceInEveryLaunchAgentState() {
         let down = ConnectionState.daemonDown(.socketMissing, attempt: 1)
         let manual = ConnectionBanner.make(state: down, launchAgent: .notFound)

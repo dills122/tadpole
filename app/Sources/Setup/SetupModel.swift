@@ -332,8 +332,9 @@ public final class SetupModel: MutatingFlow {
     /// What the shell files still need after this run.
     private var shellOutcome: ShellOutcome {
         guard supportsShells else { return .ready }
-        if !proposedFiles.isEmpty { return .pending }
-        return pathLineAdded || shellCandidates.contains { $0.action == "present" } ? .ready : .unchanged
+        let lineInPlace = pathLineAdded || shellCandidates.contains { $0.action == "present" }
+        if !proposedFiles.isEmpty { return .pending(lineElsewhere: lineInPlace) }
+        return lineInPlace ? .ready : .unchanged
     }
 
     /// True when the PATH line is in the shell file after this run (added now, or already there).
@@ -446,7 +447,7 @@ public final class SetupModel: MutatingFlow {
                 buttons.append(SheetButtonSpec("runAgain", SetupStrings.buttonRunAgain.text, .secondary, enabled: !hasActiveRun))
             }
             let review = SetupStrings.buttonReviewShells.text
-            if summary?.shell == .pending {
+            if case .pending? = summary?.shell {
                 // The step that is left is the one Return takes; Done still closes on Escape.
                 buttons.append(SheetButtonSpec("done", SetupStrings.buttonDone.text, .cancel))
                 buttons.append(SheetButtonSpec("reviewShells", review, .primary, returnKey: true))

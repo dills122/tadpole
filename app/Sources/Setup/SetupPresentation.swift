@@ -26,8 +26,9 @@ public struct SetupRow: Equatable, Identifiable, Sendable {
 public enum ShellOutcome: Equatable, Sendable {
     /// Nothing to say: the line is there, or this helper adds it in the run itself.
     case ready
-    /// Files were ticked and wait for that review.
-    case pending
+    /// Files were ticked and wait for that review. `lineElsewhere`: a shell that is not waiting already has the line,
+    /// so Terminal is not necessarily on plain Git.
+    case pending(lineElsewhere: Bool)
     /// None was ticked, and none was found with the line.
     case unchanged
 }
@@ -170,7 +171,10 @@ public enum SetupPresentation {
         let shell = finished ? shell : .ready
         switch shell {
         case .ready: break
-        case .pending: (title, body) = (SetupStrings.resultOneStepTitle.text, SetupStrings.resultOneStepBody.text)
+        case .pending(let lineElsewhere):
+            title = SetupStrings.resultOneStepTitle.text
+            body = SetupStrings.resultOneStepBody.text
+            if !lineElsewhere { body += " " + SetupStrings.resultOneStepPlainGit.text }
         case .unchanged: (title, body) = (SetupStrings.resultShellsUnchangedTitle.text, SetupStrings.resultShellsUnchangedBody.text)
         }
         var whatNow: [String] = []
@@ -179,7 +183,7 @@ public enum SetupPresentation {
                 whatNow.append(pathLineAdded ? SetupStrings.whatNowNewTerminal.text : SetupStrings.whatNowNoLine.text)
             }
             // Not promised while Terminal may still run plain Git.
-            if shell == .ready { whatNow.append(SetupStrings.whatNowTryIt.text) }
+            if shell == .ready || shell == .pending(lineElsewhere: true) { whatNow.append(SetupStrings.whatNowTryIt.text) }
             whatNow += [SetupStrings.whatNowMenuBar.text, SetupStrings.whatNowPause.text]
         }
         // The health check ran inside the app, whose PATH is not the Terminal's, so a line it raises about the PATH or the
