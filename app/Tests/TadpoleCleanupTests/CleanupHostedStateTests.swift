@@ -65,19 +65,10 @@ final class CleanupHostedStateTests: XCTestCase {
         func selectAll() { button("Select all ready")?.press() }
         func clear() { button("Clear")?.press() }
         func showCurrent() { controls().first { $0.name.hasPrefix("Show current") }?.press() }
-        func review() -> Task<Void, Never>? {
-            button("Review removal…")?.press()
-            return nil
-        }
+        func review() { button("Review removal…")?.press() }
         func cancel() { sheetControls().first { $0.name == "Cancel" }?.press() }
-        func confirm() -> Task<Void, Never>? {
-            removeButton()?.press()
-            return nil
-        }
-        func done() -> Task<Void, Never>? {
-            sheetControls().first { $0.name == "Done" }?.press()
-            return nil
-        }
+        func confirm() { removeButton()?.press() }
+        func done() { sheetControls().first { $0.name == "Done" }?.press() }
 
         func draw() {
             page.settle(0.002)
@@ -216,6 +207,26 @@ final class CleanupHostedStateTests: XCTestCase {
         XCTAssertEqual(removals.count, 1)
         XCTAssertFalse(removals.first?.ids.isEmpty ?? true)
         XCTAssertTrue(Set(end.shown.map(\.id)).isDisjoint(with: removals.first?.ids ?? []))
+    }
+
+    /// The read behind Done is nobody's task here, and its rows are worded off the main actor. However long that takes,
+    /// the next event waits for it: otherwise the next read overlaps it and a right page is reported wrong.
+    func testTheReadBehindDoneIsWaitedFor() async {
+        let slow = CleanupFuzz(layer: "CleanupHostedStateTests") {
+            let subject = HostedSubject()
+            subject.model.presentationBuilder = { inputs in
+                if !Thread.isMainThread { Thread.sleep(forTimeInterval: 0.3) }
+                return inputs.make()
+            }
+            return subject
+        }
+        let failure = await slow.run(
+            [
+                .ask, .answer(0), .tick(0), .review, .preview(0, .all), .confirm, .removal(.ok), .done, .answer(0), .ask,
+                .ignored(.answer(0)),  // the same list again
+            ], scripted: true
+        ).failure
+        XCTAssertNil(failure.map { "\($0.step) \($0.mismatch)" })
     }
 
     /// A shortened replay can start anywhere: each event a person makes on the page, first, before any list, and the

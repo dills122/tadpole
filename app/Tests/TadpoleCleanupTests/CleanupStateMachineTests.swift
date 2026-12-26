@@ -29,10 +29,10 @@ final class CleanupStateMachineTests: XCTestCase {
         func selectAll() { model.selectGroup(.readyToRemove) }
         func clear() { model.clearSelection() }
         func showCurrent() { model.setShowCurrent(!model.showCurrent) }
-        func review() -> Task<Void, Never>? { Task { [model] in await model.review() } }
+        func review() { Task { [model] in await model.review() } }
         func cancel() { model.cancel() }
-        func confirm() -> Task<Void, Never>? { Task { [model] in await model.confirm() } }
-        func done() -> Task<Void, Never>? { Task { [model] in await model.dismissOutcome() } }
+        func confirm() { Task { [model] in await model.confirm() } }
+        func done() { Task { [model] in await model.dismissOutcome() } }
         func draw() {}
         func mismatch(_ oracle: FuzzOracle) -> FuzzMismatch? { fuzzModelMismatch(self, oracle) }
         func close() { model.dispose() }

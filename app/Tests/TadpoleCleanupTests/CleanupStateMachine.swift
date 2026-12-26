@@ -300,18 +300,24 @@ final class HeldCleanupService: CleanupPerformer {
     private(set) var readsAsked = 0
     /// Every `cleanup.remove` the page made, dry runs included.
     private(set) var sends: [Send] = []
+    /// Calls that have come back to the model. The model is on the same actor, so it has run on to its next wait by
+    /// the time another turn sees a call here.
+    private(set) var returnedReads: Set<Int> = []
+    private(set) var returnedSends: Set<Int> = []
     private var reads: [Int: CheckedContinuation<CandidatesResult, Error>] = [:]
     private var replies: [Int: CheckedContinuation<CleanupRemoveResult, Error>] = [:]
 
     func candidates(repoId: String?) async throws -> CandidatesResult {
         let call = readsAsked
         readsAsked += 1
+        defer { returnedReads.insert(call) }
         return try await withCheckedThrowingContinuation { reads[call] = $0 }
     }
 
     func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
         let call = sends.count
         sends.append(Send(ids: worktreeIds, dryRun: dryRun))
+        defer { returnedSends.insert(call) }
         return try await withCheckedThrowingContinuation { replies[call] = $0 }
     }
 
@@ -637,7 +643,7 @@ struct FuzzOracle: Equatable {
 }
 
 /// The page under test. The person's events go through this, so one layer calls the model and another presses controls.
-/// A returned task is the work the event started, when the layer can see it.
+/// An event only starts its work. The run sees it end at the fake service, which every read and removal goes through.
 @MainActor
 protocol FuzzSubject: AnyObject {
     var service: HeldCleanupService { get }
@@ -646,10 +652,10 @@ protocol FuzzSubject: AnyObject {
     func selectAll()
     func clear()
     func showCurrent()
-    func review() -> Task<Void, Never>?
+    func review()
     func cancel()
-    func confirm() -> Task<Void, Never>?
-    func done() -> Task<Void, Never>?
+    func confirm()
+    func done()
     /// Lays out and draws whatever changed.
     func draw()
     /// Nil when what this layer can see is what `oracle` says. Otherwise the check that failed and what was found.
@@ -701,7 +707,7 @@ func fuzzModelMismatch(_ subject: FuzzSubject, _ oracle: FuzzOracle) -> FuzzMism
     return nil
 }
 
-/// Set when a piece of work the harness started has ended.
+/// Set when a piece of work has ended.
 @MainActor
 final class FuzzFlag {
     private(set) var isSet = false
@@ -715,11 +721,7 @@ final class FuzzFlag {
         return flag
     }
 
-    /// Waits for the work, or for `other`, and never longer than `limit`: a page that hangs fails its next check.
-    func wait(for limit: Duration = .seconds(10), or other: () -> Bool = { false }) async {
-        let start = ContinuousClock.now
-        while !isSet, !other(), ContinuousClock.now - start < limit { await FuzzRun.turns() }
-    }
+    func wait(for limit: Duration = .seconds(10)) async { await FuzzRun.wait(limit) { isSet } }
 }
 
 /// Runs one list of events against one fresh page.
@@ -729,10 +731,10 @@ struct FuzzRun {
     private(set) var oracle = FuzzOracle()
     private var world = FuzzWorld()
     /// Held reads. One asked while the service is away cannot be answered, only failed.
-    private var reads: [(call: Int, token: Int, after: Int, cards: [FuzzCard], offline: Bool, ended: FuzzFlag?)] = []
+    private var reads: [(call: Int, token: Int, after: Int, cards: [FuzzCard], offline: Bool)] = []
     private var offline = false
-    private var previews: [(call: Int, token: Int, ids: [String], ended: FuzzFlag?)] = []
-    private var sentRemoval: (call: Int, ended: FuzzFlag?)?
+    private var previews: [(call: Int, token: Int, ids: [String])] = []
+    private var sentRemoval: Int?
     private var patience = Duration.zero
 
     init(_ subject: FuzzSubject) { self.subject = subject }
@@ -768,6 +770,33 @@ struct FuzzRun {
         for _ in 0..<4 { await Task { @MainActor in }.value }
     }
 
+    /// Waits for `done`, never longer than `limit`: a page that hangs fails its next check.
+    static func wait(_ limit: Duration, until done: () -> Bool) async {
+        let start = ContinuousClock.now
+        while !done(), ContinuousClock.now - start < limit { await turns() }
+    }
+
+    /// The one way a held read is answered, whoever asked it: an event, Done, Cancel or the page itself. Returns when
+    /// the page has finished with the answer. The newest read goes on to build its rows off the main actor, and the
+    /// feed says when that ends, or the read asks again. An older one is dropped as it arrives.
+    private func release(read call: Int, _ result: Result<CandidatesResult, Error>) async {
+        let service = subject.service
+        let model = subject.model
+        let asked = service.readsAsked
+        let newest = call == asked - 1 ? FuzzFlag.after { await model.feed.untilNewestReadEnds() } : nil
+        service.answer(read: call, result)
+        await Self.wait(patience) {
+            service.returnedReads.contains(call) && (newest?.isSet ?? true || service.readsAsked > asked)
+        }
+    }
+
+    /// The same for a preview or a removal. The page handles the reply with no further wait.
+    private func release(send call: Int, _ result: Result<CleanupRemoveResult, Error>) async {
+        let service = subject.service
+        service.answer(send: call, result)
+        await Self.wait(patience) { service.returnedSends.contains(call) }
+    }
+
     private func settled(_ patience: Duration) async -> FuzzMismatch? {
         let start = ContinuousClock.now
         while let mismatch = subject.mismatch(oracle) {
@@ -788,21 +817,22 @@ struct FuzzRun {
             let call = service.readsAsked
             let model = subject.model
             let read = oracle.asked()
-            reads.append((call, read.token, read.after, world.cards, offline, FuzzFlag.after { await model.refresh() }))
+            reads.append((call, read.token, read.after, world.cards, offline))
+            Task { await model.refresh() }
         case .answer(let k), .failRead(let k):
             guard !reads.isEmpty else { return }
             let read = reads.remove(at: k < 0 ? reads.count - 1 : k % reads.count)
             let call = service.readsAsked
+            let result: Result<CandidatesResult, Error>
             if case .answer = step, !read.offline {
                 oracle.answered(token: read.token, after: read.after, cards: read.cards)
-                service.answer(read: read.call, .success(try fuzzResult(read.cards)))
+                result = .success(try fuzzResult(read.cards))
             } else {
                 oracle.readFailed(token: read.token)
-                service.answer(read: read.call, .failure(ClientError.timeout))
+                result = .failure(ClientError.timeout)
             }
-            if let next = oracle.ended() { reads.append((call, next.token, next.after, world.cards, offline, read.ended)) }
-            // Dealt with once its work ends, or once it asks again.
-            await read.ended?.wait(for: patience) { service.readsAsked > call }
+            if let next = oracle.ended() { reads.append((call, next.token, next.after, world.cards, offline)) }
+            await release(read: read.call, result)
         case .disconnect:
             offline = true
             oracle.listChanged()
@@ -847,8 +877,8 @@ struct FuzzRun {
         case .review:
             let call = service.sends.count
             let preview = oracle.review()
-            let ended = Self.watch(subject.review())
-            if let preview { previews.append((call, preview.token, preview.ids, ended)) }
+            subject.review()
+            if let preview { previews.append((call, preview.token, preview.ids)) }
         case .cancel:
             // A result has a Done button and no Cancel.
             guard oracle.phase != .finished else { return }
@@ -857,33 +887,27 @@ struct FuzzRun {
         case .confirm:
             let call = service.sends.count
             let sent = oracle.confirm()
-            let ended = Self.watch(subject.confirm())
-            if sent != nil { sentRemoval = (call, ended) }
+            subject.confirm()
+            if sent != nil { sentRemoval = call }
         case .done:
             let call = service.readsAsked
             let read = oracle.done()
-            let task = subject.done()
-            if let read { reads.append((call, read.token, read.after, world.cards, offline, Self.watch(task))) }
+            subject.done()
+            if let read { reads.append((call, read.token, read.after, world.cards, offline)) }
         case .preview(let k, let reply):
             guard !previews.isEmpty else { return }
             let preview = previews.remove(at: k % previews.count)
             oracle.previewed(token: preview.token, reply)
-            service.answer(send: preview.call, try Self.previewResult(reply, preview.ids))
-            await preview.ended?.wait(for: patience)
+            await release(send: preview.call, try Self.previewResult(reply, preview.ids))
         case .removal(let reply):
             guard let sent = sentRemoval else { return }
             sentRemoval = nil
-            let ids = service.sends[sent.call].ids
+            let ids = service.sends[sent].ids
             for id in oracle.removalAnswered(reply) {
                 if let i = fuzzNames.firstIndex(where: { fuzzID($0) == id }) { world.kinds[i] = .gone }
             }
-            service.answer(send: sent.call, try Self.removalResult(reply, ids))
-            await sent.ended?.wait(for: patience)
+            await release(send: sent, try Self.removalResult(reply, ids))
         }
-    }
-
-    private static func watch(_ task: Task<Void, Never>?) -> FuzzFlag? {
-        task.map { task in FuzzFlag.after { await task.value } }
     }
 
     private static func previewResult(_ reply: FuzzPreview, _ ids: [String]) throws -> Result<CleanupRemoveResult, Error> {
