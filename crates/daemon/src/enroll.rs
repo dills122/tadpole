@@ -33,6 +33,7 @@ use std::fmt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use tadpole_core::clone::backend::registered_worktree;
 use tadpole_core::git::{Git, GitError, Worktree, WorktreeHead};
 use tadpole_core::types::{
     BackendError, BackendId, Capability, CommitId, RepoId, Support, UnsupportedReason, VolumeId,
@@ -262,7 +263,7 @@ fn head_of(w: &Worktree) -> Result<Head, EnrollError> {
 
 /// Admin directory name of every linked worktree, keyed by the worktree path Git
 /// registered. Read from Git's own `<common>/worktrees/<id>/gitdir` files.
-fn admin_ids(common_dir: &Path) -> HashMap<PathBuf, String> {
+pub(crate) fn admin_ids(common_dir: &Path) -> HashMap<PathBuf, String> {
     let mut map = HashMap::new();
     let Ok(entries) = std::fs::read_dir(common_dir.join("worktrees")) else {
         return map;
@@ -271,15 +272,9 @@ fn admin_ids(common_dir: &Path) -> HashMap<PathBuf, String> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        let Ok(text) = std::fs::read(entry.path().join("gitdir")) else {
-            continue;
-        };
-        use std::os::unix::ffi::OsStrExt;
-        let text = text.strip_suffix(b"\n").unwrap_or(&text);
-        let gitfile = PathBuf::from(std::ffi::OsStr::from_bytes(text));
-        if let Some(wt) = gitfile.parent() {
-            map.insert(wt.to_path_buf(), name.clone());
-            map.insert(canonical(wt), name);
+        if let Some(wt) = registered_worktree(&entry.path()) {
+            map.insert(canonical(&wt), name.clone());
+            map.insert(wt, name);
         }
     }
     map
