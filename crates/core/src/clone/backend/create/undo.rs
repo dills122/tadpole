@@ -7,24 +7,31 @@
 //! 1. The new directory must hold nothing but Git's `.git` file. Otherwise
 //!    nothing is taken.
 //! 2. Git's file goes, then the directory with `rmdir`, which refuses one that
-//!    holds anything. If it refuses, Git's file is put back.
+//!    holds anything. If it refuses, everything is kept and Git's file is written
+//!    back; a failure to write it is not reported.
 //! 3. Git's `locked` goes, then plain `git worktree remove` drops the
 //!    registration. Never `--force`.
 //!
 //! Then `undo_registration` deletes the branch, only if Git made it for this
 //! request and it still points where Git put it. `take_back` keeps the branch, as
 //! plain Git does on Ctrl-C; it removes staging and scaffolding, journals the
-//! steps `Undone`, and removes the record last. `abandon`, for when nothing was
-//! registered, also journals `Undone` before the record goes.
+//! steps `Undone`, and removes the record last. `abandon`, for when nothing is
+//! registered (any more), also journals `Undone` before the record goes.
 //!
 //! # What is kept
 //!
 //! A failure or a cancel after registration stops running Git children and keeps
 //! the worktree, staging and operation record. A cancel while the new directory
 //! still holds only Git's `.git` file (every file still in private staging)
-//! instead takes the worktree back, and the result is `Busy` (#629). A kept
-//! worktree stays locked `initializing` with its index locked, and the view then
-//! reports `Coverage::Pending`. Nothing else is deleted by the operation itself.
+//! instead takes the worktree back, and the result is `Busy` (#629). The view of
+//! a kept worktree reports `Coverage::Pending`. Nothing else is deleted by the
+//! operation itself.
+//!
+//! A kept worktree keeps whichever of `index.lock` and `locked` the creation had
+//! not released yet: both, until the move of a hidden build or `finish`. If
+//! `finish` fails after releasing them (the marker cannot be written on a full
+//! disk, say), the worktree is kept without locks. Its tree and index are complete
+//! by then, so a commit there loses nothing; recovery finds the moved `HEAD`.
 
 use std::ffi::OsStr;
 use std::fs;

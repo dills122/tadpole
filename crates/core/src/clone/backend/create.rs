@@ -24,7 +24,8 @@
 //!
 //! A failure or a [`CancelToken`](super::CancelToken) after registration keeps
 //! what exists and returns `NeedsRecovery` (`NoSpace` when the disk is full). A
-//! cancel that `undo` can still take back returns `Busy` instead.
+//! cancel that `undo` can still take back returns `Busy` instead, and a journal
+//! that cannot take `register` `Done` returns its own error.
 
 use std::fs;
 use std::path::{Path, PathBuf};

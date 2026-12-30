@@ -1,12 +1,16 @@
 //! Keeps other Git processes from committing in an unfinished worktree (#629).
 //!
 //! `git worktree add --no-checkout` leaves a registered worktree with no index.
-//! Plain Git, in that state, holds `locked` (`initializing`) in the admin
-//! directory and its `reset --hard` holds `index.lock`; Git's own commands then
-//! refuse to commit there. A creation keeps the same two files from registration
-//! until `finish`: Git writes `locked` itself (`--lock --reason initializing`),
-//! and the creation takes `index.lock` as soon as Git returns. Without them a
-//! `git commit` in the half-made worktree records a tree with every file deleted.
+//! A `git commit` there records a tree with every file deleted. Plain Git, in
+//! that state, holds two files, and a creation keeps the same two:
+//!
+//! - **`index.lock` stops the commit.** The creation takes it as soon as
+//!   `git worktree add` returns and holds it until `finish`, when the tree and its
+//!   index are complete.
+//! - **`locked` (`initializing`) does not stop a commit.** It keeps Git from
+//!   removing, moving or pruning the worktree. Git writes it itself (`--lock
+//!   --reason initializing`). It goes in `finish`, or for a hidden build just
+//!   before its `git worktree move`.
 //!
 //! # Order
 //!

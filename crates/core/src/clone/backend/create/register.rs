@@ -6,7 +6,7 @@
 //!
 //! 1. For a hidden build, the operation's own directory is made first.
 //! 2. `git worktree add --no-checkout --lock --reason initializing`. Git's
-//!    `locked` file stays until `finish`.
+//!    `locked` file stays until `finish`, or until the move of a hidden build.
 //! 3. The operation takes `index.lock` **as soon as Git returns**, before
 //!    anything is checked (#629, see `guard`).
 //! 4. The registered `HEAD` is read again. A registration started by name (a

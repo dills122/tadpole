@@ -14,7 +14,8 @@
 //!    with `sources` for which checkouts can be cloned from).
 //! 2. Write the operation record, then have Git register an empty worktree,
 //!    under the per-repository lock (`create`, `create/register`, `lock`). From
-//!    here until the end no Git can commit in the half-made worktree (`guard`).
+//!    just after Git returns until the tree and its index are complete, the
+//!    operation holds `index.lock`, so no Git can commit there (`guard`).
 //! 3. Clone verified files into a private staging directory (`create/staging`).
 //! 4. Publish them into the worktree without replacing anything
 //!    (`create/staging`).
@@ -29,8 +30,10 @@
 //! `lock` are also used by [`crate::clone::recovery`].
 //!
 //! Dependencies go one way: `view`, then `create`, then its steps, then
-//! `create/operation`, then the rest. Only the name [`CloneBackend`] is used
-//! upwards, so that its fields can stay private.
+//! `create/operation`, then the rest. Two things go the other way. The modules
+//! name the types of this file ([`CloneBackend`], so that its fields can stay
+//! private, [`CreateOptions`] and [`CancelToken`]), and `create` asks the trait
+//! for the backend's `id`, which `view` answers. Do not add a third.
 //!
 //! # Interruption and failure
 //!

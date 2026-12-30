@@ -4,10 +4,11 @@
 //!
 //! [`Cx::step`] journals `Intent`, looks at the cancel token, runs the step, then
 //! journals `Done`. A failure or a cancel leaves the `Intent` as the last word on
-//! the step, which is how recovery sees where it stopped. Two steps journal their
-//! own lines: `register`, because `create` must settle a failed registration
-//! before it gives up the lock, and `finish`, because its `Done` belongs between
-//! the marker and the removal of the record.
+//! the step. Recovery reads that together with the disk, and the disk decides how
+//! far the step got. Two steps journal their own lines: `register`, because an
+//! `Intent` that cannot be written there means the record must go again, and
+//! `finish`, because its `Done` belongs between the marker and the removal of the
+//! record.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

@@ -79,7 +79,7 @@ Tier B must be invisible except for the disk it saves. Each point is a testable 
 
 ### 4.2 Capture (making a seed)
 
-**When:** inside the hook (section 6), at the first creation where (a) Tier B is on, (b) no seed exists for the new worktree's key, and (c) the **clone source** of this creation (the main checkout or the anchor worktree the backend used, `anchor_of` in `crates/core/src/clone/backend.rs`) has `node_modules` directories whose own key equals the new worktree's key. **Tadpole never runs an install.** The seed comes from an install the user or their agent already made; if none exists, nothing happens and the first worktree pays full price (owner decision O3 below asks whether that may change).
+**When:** inside the hook (section 6), at the first creation where (a) Tier B is on, (b) no seed exists for the new worktree's key, and (c) the **clone source** of this creation (the main checkout or the anchor worktree the backend used, `anchor_of` in `crates/core/src/clone/backend/git_calls.rs`) has `node_modules` directories whose own key equals the new worktree's key. **Tadpole never runs an install.** The seed comes from an install the user or their agent already made; if none exists, nothing happens and the first worktree pays full price (owner decision O3 below asks whether that may change).
 
 **Capture refuses (any one is "do nothing, record the reason") unless all of these hold:**
 
