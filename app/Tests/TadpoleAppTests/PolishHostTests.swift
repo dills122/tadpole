@@ -15,11 +15,10 @@ final class PolishHostTests: XCTestCase {
         let model = try populatedPolishModel()
         await model.repos.refresh()
         for dark in [false, true] {
-            for section in [MainSection.overview, .worktrees, .space, .cleanup, .settings] {
+            for section in [MainSection.overview, .worktrees, .cleanup, .settings] {
                 if section.needsRepository {
                     _ = await model.openRepository("made-up-repo", section: section)
                     if section == .worktrees { await Wait.until("worktrees populated") { model.workspace.worktrees?.hasLoaded == true } }
-                    if section == .space { await Wait.until("space populated") { model.workspace.space?.hasLoaded == true } }
                 } else { _ = await model.open(section: section) }
                 let probe = PolishHostProbe(MainWindowView(model: model), dark: dark)
                 probe.checkProposals()
@@ -64,5 +63,5 @@ func populatedPolishModel() throws -> AppModel {
     let source = PolishWorktreesSource(rows: list.worktrees)
     return AppModel(client: DaemonClient(socketPath: "/tmp/made-up-polish-host.sock"), registrar: NoLaunchd(),
                     firstLaunch: MemoryFirstLaunchStore(), reposSource: FakeReposSource(empty: false),
-                    cleanupPerformer: ScriptedCleanupPerformer(lists: [candidates]), spaceSource: source, worktreesSource: source)
+                    cleanupPerformer: ScriptedCleanupPerformer(lists: [candidates]), worktreesSource: source)
 }

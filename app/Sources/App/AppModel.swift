@@ -9,7 +9,6 @@ import TadpoleRemove
 import TadpoleRepos
 import TadpoleSettings
 import TadpoleSetup
-import TadpoleSpace
 import TadpoleWorktrees
 
 /// The sheets the main window shows. One at a time (#670, #676): see `AppModel.mayOpen(_:)`.

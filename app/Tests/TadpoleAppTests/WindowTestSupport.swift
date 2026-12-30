@@ -3,7 +3,6 @@ import XCTest
 import TadpoleClient
 import TadpoleCore
 import TadpoleCleanup
-import TadpoleSpace
 import TadpoleRepos
 import TadpoleTestSupport
 @testable import TadpoleApp
@@ -81,14 +80,13 @@ final class GatedCleanupPerformer: CleanupPerformer, @unchecked Sendable {
 /// repository list and a fake cleanup performer.
 @MainActor
 func makeWindowTestModel(
-    store: FirstLaunchStore = MemoryFirstLaunchStore(), emptyRepos: Bool? = nil, cleanup: CleanupPerformer? = nil,
-    space: WorktreesSource? = nil
+    store: FirstLaunchStore = MemoryFirstLaunchStore(), emptyRepos: Bool? = nil, cleanup: CleanupPerformer? = nil
 ) -> AppModel {
     let client = absentClient("tp-ui1")
     return AppModel(
         client: client, registrar: NoLaunchd(), firstLaunch: store,
         reposSource: emptyRepos.map { FakeReposSource(empty: $0) },
-        cleanupPerformer: cleanup, spaceSource: space)
+        cleanupPerformer: cleanup)
 }
 
 /// A cleanup performer the test steers: which list the next read answers (or that it fails), and what a real removal
@@ -128,7 +126,7 @@ final class ScriptedCleanupPerformer: CleanupPerformer, @unchecked Sendable {
     }
 }
 
-struct ScriptedSpaceSource: WorktreesSource {
+struct ScriptedWorktreesSource: WorktreesSource {
     let lists: [[Worktree]]
     private let box = Box()
     final class Box: @unchecked Sendable { var n = 0; let lock = NSLock() }

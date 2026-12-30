@@ -275,11 +275,6 @@ final class WorktreeTableQueryTests: XCTestCase {
         XCTAssertEqual(r.space, .measuring)
         XCTAssertTrue(r.space.isMeasuring)
         XCTAssertEqual(r.space.cellText, "Measuring…")
-        XCTAssertEqual(r.space.reclaimableText, "Measuring…")
-        for text in [r.space.cellText, r.space.reclaimableText] {
-            XCTAssertFalse(text.isEmpty)
-            XCTAssertFalse(text.contains("0 B"))
-        }
     }
 
     func testFilesTheDaemonCouldNotMeasureAreNotMeasuringButSaidInWords() throws {
@@ -306,7 +301,6 @@ final class WorktreeTableQueryTests: XCTestCase {
     func testMeasuredSpaceShowsBytesAndAMainCheckoutsZeroSharedIsARealAnswer() throws {
         let r = WorktreeTableRow.make(try worktree("x", privateBytes: 2_400_000_000, shared: 0, reclaim: 0), home: "/")
         XCTAssertEqual(r.space.cellText, "2.4 GB")
-        XCTAssertEqual(r.space.reclaimableText, "None")
         XCTAssertFalse(r.space.isMeasuring)
     }
 

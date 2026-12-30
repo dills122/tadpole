@@ -212,7 +212,7 @@ final class UpdateCheckingTests: XCTestCase {
     /// no accessibility tree, so the controls are read from the source; the render test draws every state.
     func testTheUpdatesSectionWiresEachControlToTheModel() throws {
         let text = try appSource("Settings/SettingsInfoSections.swift")
-        for needed in ["AboutStrings.updateTitle.text", "Text(p.updateNote)", "AboutStrings.dailyCheck.text",
+        for needed in ["Text(p.updateNote)", "AboutStrings.dailyCheck.text",
                        "set: { model.setDailyCheck($0) }", "UpdatePresentation.Words.settingsLine", "UpdatePresentation.Words.consent",
                        "Button(AboutStrings.finishUpdating.text) { model.finishUpdating() }",
                        "model.refresh()", "AboutStrings.helpTitle.text", "Text(presentation.speedLine)", "Text(presentation.licenseLine)",

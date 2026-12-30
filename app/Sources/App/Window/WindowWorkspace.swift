@@ -5,7 +5,6 @@ import TadpoleClient
 import TadpoleCore
 import TadpoleRepos
 import TadpoleSettings
-import TadpoleSpace
 import TadpoleWorktrees
 
 /// A window owns at most one projection, and only while its service connection is unambiguous.
@@ -47,16 +46,15 @@ private final class LastWorktrees {
 /// this key and nowhere else.
 enum SectionHostKey: CaseIterable, Hashable, Sendable {
     case worktrees
-    case space
     case cleanup
     case settings
 
-    /// The model listens to the service while the window is visible and `section` is on screen. Space and Cleanup go on
-    /// listening after the person leaves them, as before; the table and the Attention and Settings page do not.
+    /// The model listens to the service while the window is visible and `section` is on screen. Cleanup goes on
+    /// listening after the person leaves it, as before; the table and the Attention and Settings page do not.
     func observes(whileOn section: MainSection) -> Bool {
         switch self {
         case .worktrees, .settings: isShown(on: section)
-        case .space, .cleanup: true
+        case .cleanup: true
         }
     }
 
@@ -64,7 +62,6 @@ enum SectionHostKey: CaseIterable, Hashable, Sendable {
     func isShown(on section: MainSection) -> Bool {
         switch self {
         case .worktrees: section == .worktrees
-        case .space: section == .space
         case .cleanup: section == .cleanup
         case .settings: section == .attention || section == .settings
         }
@@ -74,7 +71,6 @@ enum SectionHostKey: CaseIterable, Hashable, Sendable {
     var refreshTarget: VisibleRefresh.Target? {
         switch self {
         case .worktrees: .worktrees
-        case .space: .space
         case .cleanup: .cleanup
         case .settings: nil
         }
@@ -84,7 +80,7 @@ enum SectionHostKey: CaseIterable, Hashable, Sendable {
     func refreshes(whileOn section: MainSection) -> Bool {
         switch self {
         case .worktrees: section == .worktrees
-        case .space, .cleanup, .settings: true
+        case .cleanup, .settings: true
         }
     }
 }
@@ -109,14 +105,12 @@ public final class WindowWorkspace {
     public private(set) var section: MainSection = .overview
     /// The open repository's worktrees, or nil before one is chosen.
     public private(set) var worktrees: WorktreesModel?
-    public private(set) var space: SpaceModel?
     public private(set) var cleanup: CleanupModel?
     /// Built for the Attention and Settings sections.
     public private(set) var settings: SettingsModel?
 
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let cleanupPerformer: CleanupPerformer
-    @ObservationIgnored private let spaceSource: WorktreesSource
     @ObservationIgnored private let worktreesSource: WorktreesSource
     private(set) var isVisible = true
     @ObservationIgnored private var hasLiveConnection = true
@@ -132,7 +126,6 @@ public final class WindowWorkspace {
     /// Spaces out the events each screen hears while it listens (issue #929).
     @ObservationIgnored private let refreshPolicy: RefreshPolicy
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
-    @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
     @ObservationIgnored private var cleanupSnapshots: [String: CandidatesResult] = [:]
     @ObservationIgnored private var lastWorktrees: LastWorktrees?
     /// The service's events for the worktree table. They are not spaced out here, since the table holds the actions of
@@ -152,9 +145,6 @@ public final class WindowWorkspace {
     /// Nil until the first accepted repository list on this connection. A list that omitted
     /// an id or gave it an ambiguous root is different from a list still on the way.
     @ObservationIgnored private var worktreesRoots: [String: String]?
-    /// The finished scans of the last Space screen, so a trip to another screen does not lose them (issue #974). One
-    /// repository's at most, and none once another is opened. Refresh keeps them: the next list drops what is gone.
-    @ObservationIgnored private var keptScans: (repoId: String, scans: [String: KeptScan])?
     /// The repositories of the last list the service answered, and those that were in one and are in none since.
     @ObservationIgnored private var listedRepoIds: Set<String> = []
     private var removedRepoIds: Set<String> = []
@@ -163,16 +153,8 @@ public final class WindowWorkspace {
     @ObservationIgnored var readRepositoryList: @MainActor (_ onlyIfPending: Bool) -> Void = { _ in }
     /// The load started by the last `navigate(to:)`, so `open(section:)` can wait for it.
     @ObservationIgnored private var pendingLoad: Task<Void, Never>?
-    /// When a Space or Cleanup list painted from the last time says so. Tests replace it, so that no clock is involved.
+    /// When a Cleanup list painted from the last time says so. Tests replace it, so that no clock is involved.
     @ObservationIgnored var fromLastTimeNotice: FromLastTimeNotice = .standard
-    /// Walks the ignored folders of a Space screen. Tests replace it, so that no real folder is read.
-    @ObservationIgnored var spaceScanner: IgnoredScanner = FileSystemIgnoredScanner()
-    /// The storage columns of the Worktrees table are staged behind a switch (#1002), read once here and used when a
-    /// repository is opened.
-    @ObservationIgnored var stagesWorktreesStorage = WorktreesStorage.isStaged()
-    /// The ignored-folder scans behind the table's storage detail. It lasts as the Space screen's model does: until
-    /// Space, Cleanup or another repository takes over.
-    private(set) var storage: SpaceStorageModel?
 
     /// A screen's model is about to read (it came on screen), so `VisibleRefresh` does not read it again.
     @ObservationIgnored var didStartRead: @MainActor (VisibleRefresh.Target) -> Void = { _ in }
@@ -185,7 +167,6 @@ public final class WindowWorkspace {
         self.settingsPerformer = environment.settings
         self.status = environment.status
         self.cleanupPerformer = environment.cleanup
-        self.spaceSource = environment.spaceSource
         self.worktreesSource = environment.worktreesSource
         self.loginItem = environment.loginItem
         self.shimProbe = environment.shimProbe
@@ -200,7 +181,6 @@ public final class WindowWorkspace {
     private func host(_ key: SectionHostKey) -> (any SectionHost)? {
         switch key {
         case .worktrees: worktrees
-        case .space: space
         case .cleanup: cleanup
         case .settings: settings
         }
@@ -242,26 +222,11 @@ public final class WindowWorkspace {
         // late answer or failure cannot land on a screen nobody is looking at, nor lock navigation.
         // Here the model is not removing and has no undismissed result: that is `navigationLocked`.
         if target != .cleanup { cleanup?.leaveReview() }
-        // Before the Space screen is built: it takes over the finished scans (#974).
-        if target == .space || target == .cleanup { closeStorage() }
         switch target {
         case .overview, .launcherCoverage:
             break
         case .worktrees:
             if worktrees != nil { closeRepoScreens() }
-        case .space:
-            if let repoId = worktrees?.repoId, space == nil {
-                closeRepoScreens()
-                let model = SpaceModel(
-                    repoId: repoId, source: spaceSource, scanner: spaceScanner,
-                    fromLastTimeNotice: fromLastTimeNotice)
-                // `updateObservation` below subscribes and reads it, if the window is on screen.
-                if let last = spaceSnapshots[repoId] { model.seed(last) }
-                // Not on view until `updateObservation` says so: nothing is read from disk before that.
-                model.isOnScreen = false
-                if let keptScans, keptScans.repoId == repoId { model.restore(keptScans.scans) }
-                space = model
-            }
         case .cleanup:
             if let repoId = worktrees?.repoId, cleanup == nil {
                 closeRepoScreens()
@@ -271,8 +236,6 @@ public final class WindowWorkspace {
                 model.didRemoveWorktrees = { [weak self, weak model] in
                     guard let self, let model, self.cleanup === model else { return }
                     if self.lastWorktrees?.seed.repoId == repoId { self.lastWorktrees = nil }
-                    // The list Space kept names what was just removed (#1016).
-                    self.spaceSnapshots[repoId] = nil
                     if self.worktrees?.repoId == repoId {
                         self.worktrees?.removeRows(confirmed: Set(model.resultLists?.removed.map(\.id) ?? []))
                     }
@@ -318,7 +281,6 @@ public final class WindowWorkspace {
         if target.needsRepository, worktrees != nil {
             worktrees?.dispose()
             worktrees = nil
-            closeStorage()
             closeRepoScreens()
         }
         return navigate(to: target)
@@ -338,14 +300,11 @@ public final class WindowWorkspace {
         guard !navigationLocked else { return false }
         recheck(repoId)
         worktrees?.dispose()
-        closeStorage()
         closeRepoScreens()
-        if keptScans?.repoId != repoId { keptScans = nil }
         let detail = WorktreesModel(repoId: repoId, source: worktreesSource)
         detail.pause()
         detail.setConnected(hasLiveConnection)
         worktrees = detail
-        if stagesWorktreesStorage { offerStorage(detail) }
         configureSeed(for: detail)
         if let lastWorktrees, lastWorktrees.seed.repoId == repoId {
             if lastWorktrees.expires > worktreesNow(), matches(lastWorktrees.seed) {
@@ -355,42 +314,6 @@ public final class WindowWorkspace {
             }
         }
         return navigate(to: target.needsRepository ? target : .worktrees)
-    }
-
-    /// The storage surface is composed here: the table says what it lists and what the person asked to see, and the
-    /// scans follow. Neither feature knows the other.
-    private func offerStorage(_ detail: WorktreesModel) {
-        detail.table.offersStorage = true
-        detail.table.didToggleStorage = { [weak self, weak detail] in
-            guard let self, let detail, self.worktrees === detail else { return }
-            // No walk goes on where its Stop button cannot be seen.
-            if !detail.table.showsStorage { self.storage?.stopScans() }
-            self.updateStorage()
-        }
-        detail.didPublishList = { [weak self, weak detail] in
-            guard let self, let detail, self.worktrees === detail, let list = detail.listed else { return }
-            self.storage?.update(list.worktrees, measuring: list.measuring)
-        }
-    }
-
-    /// Opens the scans on the table's section, and says whether they are on view. Nothing is read from disk, and nothing
-    /// kept is checked, unless the columns are shown.
-    private func updateStorage() {
-        if section == .worktrees, storage == nil, let worktrees, worktrees.table.offersStorage {
-            let model = SpaceStorageModel(repoId: worktrees.repoId, scanner: spaceScanner)
-            // The list the table had before this read on return: a scan it does not name waits for that read.
-            if let list = worktrees.listed { model.seed(list.worktrees, measuring: list.measuring) }
-            if let keptScans, keptScans.repoId == worktrees.repoId { model.restore(keptScans.scans) }
-            storage = model
-        }
-        storage?.isOnScreen = isVisible && section == .worktrees && worktrees?.table.showsStorage == true
-    }
-
-    private func closeStorage() {
-        guard let storage else { return }
-        keptScans = (storage.repoId, storage.finishedScans)
-        storage.dispose()
-        self.storage = nil
     }
 
     private func matches(_ seed: WorktreesSeed) -> Bool {
@@ -485,10 +408,8 @@ public final class WindowWorkspace {
     /// Each model listens to the service only while the window is visible and `observes` says so, and is paused
     /// otherwise. A page that is shown again, or with the window, reads at once, since events were not heard meanwhile
     /// (audit item J, #722). A model kept behind another section reads when its own section is shown, not before: a
-    /// read there can start a walk and a space scan for a screen nobody sees. Subscribes before the first fetch.
+    /// read there can start looks and a space scan in the service for a screen nobody sees. Subscribes before the first fetch.
     private func updateObservation() {
-        space?.isOnScreen = isVisible && section == .space
-        updateStorage()
         if lastWorktrees == nil, !isVisible || section != .worktrees, worktrees?.isFromLastTime == true {
             worktrees?.discardSeed()
         }
@@ -546,10 +467,6 @@ public final class WindowWorkspace {
             worktrees.map { model in
                 VisibleRefresh.Read(target: .worktrees, lastAnswer: model.lastUpdated, run: { [weak model] in await model?.refresh() })
             }
-        case .space:
-            space.map { model in
-                VisibleRefresh.Read(target: .space, lastAnswer: model.lastUpdated, run: { [weak model] in await model?.refresh() })
-            }
         case .cleanup:
             cleanup.map { model in
                 // Not under a preview, a review or a removal: the list behind the sheet is read when it closes.
@@ -603,11 +520,7 @@ public final class WindowWorkspace {
     /// Drops what is held for a removed repository, behind a hidden window too: its id can be listed again before the
     /// window is shown.
     private func forget(_ repoId: String) {
-        spaceSnapshots[repoId] = nil
         cleanupSnapshots[repoId] = nil
-        if keptScans?.repoId == repoId { keptScans = nil }
-        if let space, space.repoId == repoId { space.forgetScans() }
-        if let storage, storage.repoId == repoId { storage.forgetScans() }
     }
 
     /// Drops every screen of a removed repository. It waits while a cleanup removal or its result holds the window:
@@ -617,12 +530,9 @@ public final class WindowWorkspace {
         guard !navigationLocked, holdsRemovedRepository, let repoId = worktrees?.repoId else { return false }
         worktrees?.dispose()
         worktrees = nil
-        closeStorage()
         closeRepoScreens()
-        // `closeRepoScreens` keeps the lists for the next open; there is none for a removed repository.
-        spaceSnapshots[repoId] = nil
+        // `closeRepoScreens` keeps the list for the next open; there is none for a removed repository.
         cleanupSnapshots[repoId] = nil
-        keptScans = nil
         return true
     }
 
@@ -632,7 +542,6 @@ public final class WindowWorkspace {
             discardWorktreesSeed()
             worktrees?.holdActions()
         }
-        spaceSnapshots = [:]
         cleanupSnapshots = [:]
     }
 
@@ -641,32 +550,21 @@ public final class WindowWorkspace {
         unread = []
         for (_, host) in hosts { host.dispose() }  // nothing is held once the window is stopped
         worktrees = nil
-        space = nil
         cleanup = nil
         settings = nil
         worktreesRoots = nil
-        closeStorage()
-        keptScans = nil
         dropSnapshots()
     }
 
     private func closeRepoScreens() {
         // Only the last repository is kept, so private paths are not held for every repository visited.
-        if let space {
-            keptScans = (space.repoId, space.finishedScans)
-            if let list = space.worktreesSnapshot { spaceSnapshots = [space.repoId: list] } else { spaceSnapshots[space.repoId] = nil }
-        }
         // Keep only a list the service has just answered; anything else (from the cache, a failed refresh, before a
         // removal) drops the entry so the next open does not show it as if it were current.
         if let cleanup, let repoId = cleanup.repoId {
             if let list = cleanup.candidatesSnapshot { cleanupSnapshots = [repoId: list] } else { cleanupSnapshots[repoId] = nil }
         }
-        // A discarded Space screen must not go on walking the disk (a hidden window only pauses it: `setVisible`).
-        observing[.space] = nil
         observing[.cleanup] = nil
-        unread.subtract([.space, .cleanup])
-        space?.dispose()
-        space = nil
+        unread.remove(.cleanup)
         cleanup?.dispose()
         cleanup = nil
     }

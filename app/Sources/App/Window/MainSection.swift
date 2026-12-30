@@ -7,7 +7,6 @@ import TadpoleCore
 public enum MainSection: String, CaseIterable, Identifiable, Sendable, Hashable {
     case overview
     case worktrees
-    case space
     case cleanup
     case attention
     case launcherCoverage
@@ -22,7 +21,6 @@ public enum MainSection: String, CaseIterable, Identifiable, Sendable, Hashable 
         switch self {
         case .overview: return "Overview"
         case .worktrees: return "Worktrees"
-        case .space: return "Space"
         case .cleanup: return "Cleanup"
         case .attention: return "Attention"
         case .launcherCoverage: return "Launchers"
@@ -35,7 +33,6 @@ public enum MainSection: String, CaseIterable, Identifiable, Sendable, Hashable 
         switch self {
         case .overview: return "square.grid.2x2"
         case .worktrees: return "list.bullet.indent"
-        case .space: return "internaldrive"
         case .cleanup: return "trash.slash"
         case .attention: return "exclamationmark.bubble"
         case .launcherCoverage: return "checkmark.shield"
@@ -51,14 +48,14 @@ public enum MainSection: String, CaseIterable, Identifiable, Sendable, Hashable 
         case .cleanup: return "3"
         case .launcherCoverage: return "4"
         case .settings: return ","
-        case .worktrees, .space: return nil
+        case .worktrees: return nil
         }
     }
 
     /// Shows one repository's data, so it needs a repository chosen first.
     public var needsRepository: Bool {
         switch self {
-        case .worktrees, .space, .cleanup: return true
+        case .worktrees, .cleanup: return true
         default: return false
         }
     }

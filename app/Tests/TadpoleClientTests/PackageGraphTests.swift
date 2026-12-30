@@ -15,7 +15,7 @@ final class PackageGraphTests: XCTestCase {
         ["TadpoleClient"],
         ["TadpoleCore"],
         ["TadpoleUI"],
-        ["TadpoleRepos", "TadpoleWorktrees", "TadpoleEnroll", "TadpoleSpace", "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings", "TadpoleSetup"],
+        ["TadpoleRepos", "TadpoleWorktrees", "TadpoleEnroll", "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings", "TadpoleSetup"],
         ["TadpoleApp"],
         ["TadpoleMenuBar"],
     ]
@@ -166,12 +166,12 @@ final class PackageGraphTests: XCTestCase {
         let package = Package(targets: [
             // a comment
             .target(name: "TadpoleClient", path: "Sources/Client"),
-            .target(name: "TadpoleSpace", dependencies: ["TadpoleClient", "TadpoleCleanup"], path: "Sources/Space"),
+            .target(name: "TadpoleRepos", dependencies: ["TadpoleClient", "TadpoleCleanup"], path: "Sources/Repos"),
             .executableTarget(name: "TadpoleMenuBar", dependencies: ["TadpoleApp"], path: "Sources/App/Main"),
         ])
         """
         let parsed = Self.targets(manifest: manifest)
-        XCTAssertEqual(parsed.map(\.name), ["TadpoleClient", "TadpoleSpace", "TadpoleMenuBar"])
+        XCTAssertEqual(parsed.map(\.name), ["TadpoleClient", "TadpoleRepos", "TadpoleMenuBar"])
         XCTAssertEqual(parsed[1].dependencies, ["TadpoleClient", "TadpoleCleanup"])
         XCTAssertEqual(parsed[2].path, "Sources/App/Main")
     }

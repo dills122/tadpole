@@ -75,7 +75,7 @@ final class PopoverReviewCleanupTests: XCTestCase {
     /// The bug: the person opened repository A and left it; "Review cleanup" (whose count covers every repository) landed
     /// on A's Cleanup instead of the chooser.
     func testSeveralRepositoriesOpenTheChooserNotTheRepositoryTheWindowStillHolds() async {
-        for left in [MainSection.overview, .worktrees, .space, .settings, .cleanup] {
+        for left in [MainSection.overview, .worktrees, .settings, .cleanup] {
             let model = await makeModel()
             let a = repoIds(model)[0]
             await model.openRepository(a, section: left.needsRepository ? left : .worktrees)
@@ -88,7 +88,6 @@ final class PopoverReviewCleanupTests: XCTestCase {
             XCTAssertEqual(model.section, .cleanup, "\(left)")
             XCTAssertNil(model.workspace.worktrees, "\(left): no repository is open, so the chooser shows")
             XCTAssertNil(model.workspace.cleanup, "\(left): not A's Cleanup")
-            XCTAssertNil(model.workspace.space, "\(left)")
             XCTAssertNil(model.workspace.neededModels.repoId, "\(left)")
             await model.stop()
         }

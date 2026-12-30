@@ -93,6 +93,8 @@ final class PresentationTests: XCTestCase {
     func testTheEstimateReviewTextNamesWhatIsEstimated() throws {
         XCTAssertTrue(CleanupPresentation.estimateNotice.contains("estimate"))
         XCTAssertTrue(CleanupPresentation.estimateNotice.contains("measured after"))
+        // The owner asked to keep this caveat in the app (2026-12-08, #210).
+        XCTAssertTrue(CleanupPresentation.estimateNotice.contains("Time Machine local snapshots"))
     }
 }
 
