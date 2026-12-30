@@ -194,7 +194,7 @@ fn the_older_layout_round_trips_and_keeps_alpha3s_own_fields() {
     let mut m = v2.clone();
     m.project_v1().unwrap();
     assert!(m.carried());
-    assert_eq!(m.need(), Need::Keeper);
+    assert_eq!(m.need(), Need::Reader);
     let doc = m.to_json();
     assert_eq!(doc["schema"], 1);
     assert!(doc.get("shell_records").is_none());
@@ -278,48 +278,11 @@ fn a_damaged_or_overlapping_carrier_needs_review_and_a_stranger_stays_foreign() 
 }
 
 #[test]
-fn the_older_layout_refuses_an_interrupted_change_and_a_second_earlier_line() {
-    let mut pending = mixed();
-    pending.records.as_mut().unwrap().pending = Some(json!({"kind":"shell-delta-1"}));
-    let before = pending.clone();
-    assert!(pending.project_v1().is_err());
-    assert_eq!(pending, before);
-    let mut two = mixed();
-    two.records
-        .as_mut()
-        .unwrap()
-        .lines
-        .get_mut("/h/.zprofile")
-        .unwrap()
-        .origin = Origin::Legacy;
-    assert!(two.project_v1().is_err());
-    // Nothing beyond the single line: a plain version-1 record, as alpha.3 wrote it.
-    let mut single = Manifest::from_json(&legacy().to_string()).unwrap();
-    single.foreign.clear();
-    let plain = single.to_json();
-    single.records = Some(single.shell_records());
-    single.path_line = None;
-    single.launchers.clear();
-    single.project_v1().unwrap();
-    assert!(!single.carried() && single.records.is_none());
-    assert_eq!(single.to_json(), plain);
-}
-
-#[test]
 fn a_helper_may_replace_the_installed_one_only_if_it_keeps_the_record() {
-    let keeper = b"x set up in a way this version does not know y".as_slice();
     let reader = b"Tadpole:install.json:shell-records:v2".as_slice();
     let alpha1 = b"older".as_slice();
-    for (need, ok) in [
-        (Need::Nothing, [true, true, true]),
-        (Need::Reader, [false, true, false]),
-        (Need::Keeper, [true, true, false]),
-    ] {
-        assert_eq!(
-            [keeper, reader, alpha1].map(|b| need.accepts(b)),
-            ok,
-            "{need:?}"
-        );
+    for (need, ok) in [(Need::Nothing, [true, true]), (Need::Reader, [true, false])] {
+        assert_eq!([reader, alpha1].map(|b| need.accepts(b)), ok, "{need:?}");
     }
     assert_eq!(Manifest::new("x", UNIX_EPOCH).need(), Need::Nothing);
     assert_eq!(mixed().need(), Need::Reader);

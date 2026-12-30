@@ -190,14 +190,10 @@ or is a link (it is never overwritten).
   --rollback         Put the one previous version back (kept in ~/.tadpole/previous by the last upgrade) and start
                      it. The service's state is put back from the copy taken before the upgrade only when the old
                      service says the state is too new for it; a copy of the current state is kept first.
+                     Not to 0.1.0-alpha.1, alpha.2 or alpha.3: it says how to install those again.
                      Combine only with --yes, --dry-run, --restore-state or --keep-app.
   --restore-state    With --rollback: put the saved state back even when the old service gave no such sign (it
                      did not start for another reason). A copy of the current state is kept first.
-  --remove-added-shell-lines
-                     With --rollback to a version that cannot change the newer PATH records: first remove
-                     exactly each PATH line Tadpole added beyond the single one that version records. Without
-                     it, those lines stay in place and recorded, and that version's uninstall and launchers
-                     commands refuse until you update again.
   --retire-rollback  Stop keeping the previous version for --rollback: move ~/.tadpole/previous/<version> to
                      ~/.tadpole/retired/. Needed before adding shell lines when that version cannot keep them.
                      Combine only with --yes or --dry-run.
@@ -529,19 +525,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             "--yes" | "-y" => yes = true,
             "--paths" => paths = true,
             "--all" => all = true,
-            "--add-path-line"
-            | "--login-service"
-            | "--login-app"
-            | "--no-service"
-            | "--self-test"
-            | "--rollback"
-            | "--restore-state"
-            | "--keep-app"
-            | "--remove-added-shell-lines"
-            | "--retire-rollback"
-            | "--upgrade-only"
-            | "--events"
-            | "--release-hold" => {
+            "--add-path-line" | "--login-service" | "--login-app" | "--no-service"
+            | "--self-test" | "--rollback" | "--restore-state" | "--keep-app"
+            | "--retire-rollback" | "--upgrade-only" | "--events" | "--release-hold" => {
                 let (name, slot): (&'static str, &mut bool) = match arg.as_str() {
                     "--add-path-line" => ("--add-path-line", &mut setup.add_path_line),
                     "--login-service" => ("--login-service", &mut setup.login_service),
@@ -550,10 +536,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                     "--rollback" => ("--rollback", &mut setup.rollback),
                     "--restore-state" => ("--restore-state", &mut setup.restore_state),
                     "--keep-app" => ("--keep-app", &mut setup.keep_app),
-                    "--remove-added-shell-lines" => (
-                        "--remove-added-shell-lines",
-                        &mut setup.remove_added_shell_lines,
-                    ),
                     "--retire-rollback" => ("--retire-rollback", &mut setup.retire_rollback),
                     "--upgrade-only" => ("--upgrade-only", &mut setup.upgrade_only),
                     "--events" => ("--events", &mut setup.events),
@@ -717,7 +699,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 || setup.rollback
                 || setup.restore_state
                 || setup.keep_app
-                || setup.remove_added_shell_lines
                 || setup.retire_rollback
                 || setup.upgrade_only
                 || setup.events
@@ -923,11 +904,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                     "`--restore-state` goes only with `--rollback`.".into(),
                 ));
             }
-            if setup.remove_added_shell_lines && !setup.rollback {
-                return Err(CliError::Usage(
-                    "`--remove-added-shell-lines` goes only with `--rollback`.".into(),
-                ));
-            }
             if setup.release_hold && !setup.upgrade_only {
                 return Err(CliError::Usage(
                     "`--release-hold` goes only with `--upgrade-only`.".into(),
@@ -940,7 +916,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                     ("--rollback", setup.rollback),
                     ("--restore-state", setup.restore_state),
                     ("--retire-rollback", setup.retire_rollback),
-                    ("--remove-added-shell-lines", setup.remove_added_shell_lines),
                     ("--add-path-line", setup.add_path_line),
                     ("--shell", setup.shell.is_some()),
                     ("--login-service", setup.login_service),
@@ -1901,13 +1876,7 @@ mod tests {
     }
 
     #[test]
-    fn the_871_rollback_flags_go_only_where_they_mean_something() {
-        let flags = setup_flags(&["setup", "--rollback", "--remove-added-shell-lines", "--yes"]);
-        assert!(flags.rollback && flags.remove_added_shell_lines);
-        let err = p(&["setup", "--remove-added-shell-lines"])
-            .unwrap_err()
-            .human();
-        assert!(err.contains("--rollback"), "{err}");
+    fn retire_rollback_goes_only_where_it_means_something() {
         let Command::Setup { flags, dry_run, .. } = p(&["setup", "--retire-rollback", "--dry-run"])
             .unwrap()
             .command
