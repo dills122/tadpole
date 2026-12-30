@@ -15,6 +15,8 @@ The three suites were in `crates/conformance/tests/`.
 
 The measurements, the evidence pages and the raw data stay valid and stay where they were. The tier table lines of the suites and of the demo went with them.
 
+Two of the removed tests compared the free space a whole volume loses with Tadpole and with plain Git: `the_clone_arm_records_every_rung_shares_extents_and_costs_less` and `image_run_creates_compares_and_cleans_up`. `crates/conformance/tests/parity.rs` stays and still checks file by file how many bytes a clone adds.
+
 The postponed privileged snapshot test of [#210](https://github.com/dills122/tadpole/issues/210) (`real_snapshot_holds_blocks_after_removal`) is in `snapshots.rs`. It never passed, because it needs root. Restore that file to run it.
 
 ## Restore
