@@ -917,3 +917,176 @@ fn uninstall_skips_an_unproven_line_that_needs_review_but_never_a_blocked_owned_
         .expect("an owned blocked line refuses");
     assert!(err.contains("Review"), "{err}");
 }
+
+// ---- #1058: a restart or an editor's save does not make a recorded line unremovable ----------
+
+/// Setup's line in a `~/.zprofile` that already had `body`.
+fn with_zsh_line(h: &Path, body: &[u8]) -> Sources {
+    let s = installed(h);
+    fs::write(h.join(".zprofile"), body).unwrap();
+    let p = preview(h, &s, Operation::Setup, Selection::Named(vec![Shell::Zsh]));
+    p.apply(h, &s, Consent::Fingerprint(&p.fingerprint))
+        .unwrap();
+    s
+}
+
+/// The record as it reads after a restart: macOS numbered the volume differently.
+fn renumber_volume(h: &Path) {
+    let mut m = load(h);
+    for line in m.records.as_mut().unwrap().lines.values_mut() {
+        if let Some(p) = line.placement.as_mut() {
+            p.device += 2;
+        }
+    }
+    m.save(&h.join(".tadpole/install.json")).unwrap();
+}
+
+fn remove_all(h: &Path) {
+    let mut m = load(h);
+    for r in removals(h, &m).unwrap_or_else(|why| panic!("refused: {why}")) {
+        assert!(r.run(h, &mut m).unwrap());
+    }
+}
+
+#[test]
+fn a_recorded_line_is_removed_exactly_after_the_volume_got_another_device_number() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let original = b"export EDITOR=vi\n# no newline at the end";
+    let s = with_zsh_line(h, original);
+    renumber_volume(h);
+    let p = preview(h, &s, Operation::Setup, Selection::Named(vec![Shell::Zsh]));
+    assert_eq!(
+        (p.choices[0].action, p.choices[0].reason.as_deref()),
+        ("unchanged", None),
+        "doctor and setup see nothing to review"
+    );
+    remove_all(h);
+    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), original);
+    assert!(load(h).shell_records().lines.is_empty());
+}
+
+/// Puts `body` in a new file at `~/.zprofile`, as many editors and dotfile tools save.
+fn replace_zprofile(h: &Path, body: &str) {
+    fs::write(h.join(".zprofile.new"), body).unwrap();
+    fs::rename(h.join(".zprofile.new"), h.join(".zprofile")).unwrap();
+}
+
+/// A replaced file that holds the line may hold it as something else, so a person has to look.
+#[test]
+fn a_recorded_line_leaves_a_replaced_file_only_when_a_person_confirms() {
+    let line = Shell::Zsh.line();
+    for body in [
+        format!("# mine\nexport EDITOR=vi\n{line}\nalias g=git\n"),
+        format!("cat > /dev/null <<'END'\n{line}\nEND\n"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let s = with_zsh_line(h, b"export EDITOR=vi\n");
+        replace_zprofile(h, &body);
+        let read = || fs::read_to_string(h.join(".zprofile")).unwrap();
+
+        let of = |m: &Manifest| removals(h, m).unwrap_or_else(|why| panic!("refused: {why}"));
+        let r = &of(&load(h))[0];
+        assert!(r.confirm, "uninstall asks first");
+        assert!(r.detail.contains("was replaced"), "{}", r.detail);
+        let why = retractions(h, &load(h), &[h.join(".zprofile").display().to_string()]);
+        assert!(why.err().unwrap().contains("was replaced"));
+        let all = Operation::Uninstall("all".into());
+        let p = preview(h, &s, all, Selection::Named(vec![Shell::Zsh]));
+        assert!(p
+            .apply(h, &s, Consent::Fingerprint(&p.fingerprint))
+            .is_err());
+        let mut asked = Vec::new();
+        let mut ask = |q: &str| {
+            asked.push(q.to_string());
+            Ok(asked.len() == 1)
+        };
+        assert_eq!(p.apply(h, &s, Consent::Ask(&mut ask)), Ok(vec![]));
+        assert!(
+            asked.len() == 2 && asked[1].contains("was replaced"),
+            "{asked:?}"
+        );
+        assert_eq!(read(), body, "nothing was confirmed");
+
+        remove_all(h);
+        assert_eq!(read(), body.replace(&format!("{line}\n"), ""));
+    }
+}
+
+/// The same bytes setup wrote, in another file: a copy, as after moving to another Mac. The
+/// line can go without a question, but the file is not the one setup made.
+#[test]
+fn a_copy_of_the_file_setup_made_loses_the_line_and_stays() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let s = installed(h);
+    let p = preview(h, &s, Operation::Setup, Selection::Named(vec![Shell::Zsh]));
+    p.apply(h, &s, Consent::Fingerprint(&p.fingerprint))
+        .unwrap();
+    let made = fs::read_to_string(h.join(".zprofile")).unwrap();
+    replace_zprofile(h, &made);
+    assert!(!removals(h, &load(h)).unwrap()[0].confirm);
+    remove_all(h);
+    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), b"");
+}
+
+/// What still stops: the path now leads to another file, or the line is not there exactly once.
+#[test]
+fn a_recorded_line_still_needs_review_when_the_target_or_the_line_itself_changed() {
+    type Change<'a> = (&'a str, &'a dyn Fn(&Path));
+    let line = Shell::Zsh.line();
+    let cases: [Change; 3] = [
+        ("another target", &|h| {
+            fs::rename(h.join(".zprofile"), h.join("dotfiles-zprofile")).unwrap();
+            symlink("dotfiles-zprofile", h.join(".zprofile")).unwrap();
+        }),
+        ("twice", &|h| {
+            fs::write(h.join(".zprofile"), format!("{line}\n{line}\n")).unwrap();
+        }),
+        ("edited", &|h| {
+            let edited = line.replace("$HOME/.tadpole/bin:", "");
+            fs::write(h.join(".zprofile"), format!("{edited}\n")).unwrap();
+        }),
+    ];
+    for (what, change) in cases {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        with_zsh_line(h, b"export EDITOR=vi\n");
+        change(h);
+        let bytes = fs::read(h.join(".zprofile")).unwrap();
+        let why = removals(h, &load(h)).err().expect(what);
+        assert!(why.contains("Review"), "{what}: {why}");
+        assert_eq!(fs::read(h.join(".zprofile")).unwrap(), bytes, "{what}");
+    }
+}
+
+/// A power loss is what interrupts a write, and the restart after it renumbers the volume.
+#[test]
+fn an_interrupted_change_is_settled_after_the_volume_got_another_device_number() {
+    for at in [Boundary::Intent, Boundary::Published] {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let s = installed(h);
+        fs::write(h.join(".zprofile"), b"export EDITOR=vi\n").unwrap();
+        let p = preview(h, &s, Operation::Setup, Selection::Named(vec![Shell::Zsh]));
+        FAIL.with(|f| f.set(Some((0, at))));
+        assert!(p
+            .apply(h, &s, Consent::Fingerprint(&p.fingerprint))
+            .is_err());
+        FAIL.with(|f| f.set(None));
+        let mut m = load(h);
+        let pending = m.records.as_mut().unwrap().pending.as_mut().unwrap();
+        for side in ["before", "after"] {
+            let device = pending[side][0][0].as_u64().unwrap();
+            pending[side][0][0] = json!(device + 2);
+        }
+        let settled = recover(h, &m).unwrap_or_else(|why| panic!("refused: {why}"));
+        assert!(settled.pending.is_none());
+        assert_eq!(settled.lines.len(), usize::from(at == Boundary::Published));
+        // Another file in its place is still not ours to judge.
+        fs::write(h.join("other"), fs::read(h.join(".zprofile")).unwrap()).unwrap();
+        fs::rename(h.join("other"), h.join(".zprofile")).unwrap();
+        assert!(recover(h, &m).is_err());
+    }
+}

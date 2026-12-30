@@ -1408,8 +1408,8 @@ impl crate::setup::Services for QuietMachine {
 }
 
 impl crate::uninstall::Purger for QuietMachine {
-    fn release_purge(&self, _: &Path) -> Result<(), String> {
-        Ok(())
+    fn release_purge(&self, _: &Path) -> Result<bool, String> {
+        Ok(true)
     }
 }
 

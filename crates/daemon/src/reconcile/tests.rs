@@ -116,6 +116,25 @@ fn obs<'a>(o: &'a RepoOutcome, path: &Path) -> &'a WorktreeObs {
 
 // ---- created and removed via Git ------------------------------------------------
 
+/// #1056: see the enrollment test of the same name. The pass covers the whole repository, so
+/// an ordinary worktree next to it must still be picked up.
+#[test]
+fn a_worktree_with_relative_paths_does_not_stop_the_repository_from_reconciling() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    let plain = sb.linked(&main, "wts/plain", "plain");
+    sb.git(&main, &["config", "worktree.useRelativePaths", "true"]);
+    let relative = sb.linked(&main, "wts/relative", "relative");
+
+    let report = reconcile(&sb, &mut reg);
+    let out = outcome(&report, &repo);
+    assert_eq!(rows(&reg, &repo).len(), 3, "{out:?}");
+    assert_eq!(row_at(&reg, &repo, &plain).unwrap().admin_id, "plain");
+    assert_eq!(row_at(&reg, &repo, &relative).unwrap().admin_id, "relative");
+}
+
 #[test]
 fn a_worktree_added_and_removed_through_git_follows_git() {
     let sb = Sandbox::new();
