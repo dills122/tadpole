@@ -9,7 +9,7 @@ Say precisely what is on disk, who writes it, who may delete it, how the rename 
 ## Where the code lives
 
 - Install and uninstall of pieces: `crates/cli/src/shim.rs`, `service.rs`, `launchd.rs`, `app_login.rs`; app bundle: `scripts/make-app-bundle.sh`; throwaway alpha setup: `scripts/alpha-up.sh`, `scripts/alpha-smoke.sh`.
-- Migration: `crates/daemon/src/migrate.rs` (`migrate_repo`, `migrate_registered`), the shim's refusal in `crates/git-shim/src/handler.rs` (`LEGACY_STATE_DIR`), `crates/core/src/clone/backend.rs` and `recovery.rs` (reading both marker names and both temp names).
+- Migration: `crates/daemon/src/migrate.rs` (`migrate_repo`, `migrate_registered`), the shim's refusal in `crates/git-shim/src/handler.rs` (`LEGACY_STATE_DIR`), `crates/core/src/clone/backend/admin.rs` and `recovery.rs` (reading both marker names and both temp names).
 - Specification and the owner's live cut-over record: [R1 change request](../change-requests/r1-rename-to-tadpole.md) sections 3, 7 and 8.
 
 ## What an install is today
@@ -77,7 +77,7 @@ Old to new (each line is a name that existed before the rename):
 - per-user folder `Application Support/Treepool` to `Application Support/Tadpole`; **no longer moved or read since 2026-12-30** ([S147](../sources.md)), because no release ever wrote it <!-- legacy-name: the pre-rename folder -->
 - socket `treepool.sock` to `tadpole.sock` <!-- legacy-name: the pre-rename socket file -->
 - per-repository `<common>/treepool/` to `<common>/tadpole/` (one `rename(2)`, same parent, so journal, `ops/`, `swap/`, `spool/` and `deps/` move together and nothing inside is rewritten) <!-- legacy-name: the pre-rename state folder -->
-- per-worktree marker `treepool-managed` to `tadpole-managed`; every reader accepts both, existing files are never rewritten, removal and recovery delete whichever exists (`LEGACY_MARKER` in `clone/backend.rs`) <!-- legacy-name: the pre-rename marker file -->
+- per-worktree marker `treepool-managed` to `tadpole-managed`; every reader accepts both, existing files are never rewritten, removal and recovery delete whichever exists (`LEGACY_MARKER` in `clone/backend/admin.rs`) <!-- legacy-name: the pre-rename marker file -->
 - temp names with the old prefix to `.tadpole-stage-<op>`, `index.tadpole-<op>`; recovery recognises both for operations in a migrated journal <!-- legacy-name: the pre-rename temp prefixes -->
 - environment variables `TADPOLE_SOCKET`, `TADPOLE_GIT_SHIM_ACTIVE`, `TADPOLE_GIT_SHIM_CONFIG`, `TADPOLE_GIT_SHIM_EXPLAIN`, `TADPOLE_LAUNCHER`: the old spellings are not honoured, **except** the shim's recursion guard variable, which the shim sets and honours in both spellings for one release so an old and a new shim on one `PATH` cannot loop (`guard.rs`)
 - wire version `tadpole/0` (the old version string is refused as `unsupported_version`, on purpose)
