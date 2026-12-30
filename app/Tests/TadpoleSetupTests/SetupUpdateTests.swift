@@ -125,6 +125,11 @@ final class SetupUpdateTests: XCTestCase {
         XCTAssertTrue(SetupStrings.finishGuideAsks.text.contains("Tadpole stays open"))
         XCTAssertFalse(SetupStrings.finishGuideAsks.text.contains("quit"))
         XCTAssertTrue(SetupStrings.finishGuideBack.text.contains("--rollback"))
+        // S147: setup does not put 0.1.0-alpha.1 to alpha.3 back; both sentences say what happens instead.
+        for words in [SetupStrings.finishGuideBack, .stepUpgradePrepUndo] {
+            XCTAssertTrue(words.text.contains("0.1.0-alpha.3 or earlier"), words.text)
+            XCTAssertTrue(words.text.contains("install it again"), words.text)
+        }
     }
 
     // MARK: the setup sheet must not run an upgrade

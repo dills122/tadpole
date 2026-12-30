@@ -524,7 +524,7 @@ fn alpha3_kept_allows_the_zsh_line_and_rollback_forward_and_uninstall_keep_every
     assert_eq!(records.lines[&fish].origin, Origin::Legacy);
     assert_eq!(records.launchers["codex_desktop"].files.len(), 2);
 
-    // What `setup --rollback` writes before it puts alpha.3 back.
+    // What alpha.4 and later wrote before they put alpha.3 back (until S147).
     let mut m = load(h);
     m.project_v1().unwrap();
     assert!(m.carried());
@@ -587,43 +587,30 @@ fn alpha3_kept_allows_the_zsh_line_and_rollback_forward_and_uninstall_keep_every
         .any(|e| e.file_name().to_string_lossy().starts_with("install.v1-")));
 }
 
+/// Setup never goes back to an early alpha (S147), so a kept one has no say. Any other kept
+/// helper that cannot read the new records still blocks, and names the way on.
 #[test]
-fn removing_the_added_lines_before_rollback_hands_alpha3_its_plain_record() {
-    let home = tempfile::tempdir().unwrap();
-    let h = home.path();
-    let (s, v1, zprofile) = alpha3_install(h, KEEPER);
-    add_zsh_for_codex(h, &s).unwrap();
-    let mut m = load(h);
-    let zsh = h.join(".zprofile").display().to_string();
-    for r in retractions(h, &m, std::slice::from_ref(&zsh)).unwrap() {
-        r.run(h, &mut m).unwrap();
+fn only_a_kept_version_setup_can_go_back_to_blocks_the_line() {
+    for (version, blocks) in [
+        ("0.1.0-alpha.1", false),
+        ("0.1.0-alpha.3", false),
+        ("0.0.0", true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let (s, v1, zprofile) = alpha3_install(h, b"drops what it does not know");
+        let previous = h.join(".tadpole/previous");
+        fs::rename(previous.join("0.1.0-alpha.3"), previous.join(version)).unwrap();
+        let added = add_zsh_for_codex(h, &s);
+        if !blocks {
+            assert_eq!(added.unwrap(), ["zsh"], "{version}");
+            continue;
+        }
+        let err = added.unwrap_err();
+        assert!(err.contains("--retire-rollback"), "{err}");
+        assert_eq!(load(h).to_json(), v1);
+        assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
     }
-    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
-    m.project_v1().unwrap();
-    assert!(!m.carried() && m.records.is_none());
-    m.save(&h.join(".tadpole/install.json")).unwrap();
-    let doc = load(h).to_json();
-    for key in ["schema", "path_line", "launchers"] {
-        assert_eq!(doc[key], v1[key], "{key}");
-    }
-    let old = alpha3_reads(h);
-    assert_eq!(old.foreign_launchers().count(), 0);
-    assert_eq!(old.launchers.len(), 2);
-    // Only lines Tadpole wrote: an external or earlier line is never removed this way.
-    let m = load(h);
-    let fish = Shell::Fish.file(h).display().to_string();
-    assert!(retractions(h, &m, &[fish]).is_err());
-}
-
-#[test]
-fn an_alpha1_kept_version_still_blocks_and_names_the_retire_step() {
-    let home = tempfile::tempdir().unwrap();
-    let h = home.path();
-    let (s, v1, zprofile) = alpha3_install(h, b"0.1.0-alpha.1 drops what it does not know");
-    let err = add_zsh_for_codex(h, &s).unwrap_err();
-    assert!(err.contains("--retire-rollback"), "{err}");
-    assert_eq!(load(h).to_json(), v1);
-    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
 }
 
 /// #871 review: alpha.3 without any PATH line (shell setup declined), zsh added for Codex by
@@ -749,8 +736,7 @@ fn alpha3_setup_replacing_its_single_line_keeps_the_earlier_record() {
     }
     assert_eq!(fs::read(h.join(".zprofile")).unwrap(), zprofile);
     assert_eq!(fs::read(Shell::Fish.file(h)).unwrap(), fish_before);
-    // It added a line in another file: kept as an earlier-style line beside fish, and a
-    // second rollback refuses rather than choose which one alpha.3 keeps.
+    // It added a line in another file: kept as an earlier-style line beside fish.
     fs::write(
         h.join(".zprofile"),
         format!("export EDITOR=vi\n{}\n", Shell::Zsh.line()),
@@ -760,7 +746,6 @@ fn alpha3_setup_replacing_its_single_line_keeps_the_earlier_record() {
     let records = m.shell_records();
     assert_eq!(records.lines[&fish], before.lines[&fish]);
     assert_eq!(records.lines[&bash].origin, Origin::Legacy);
-    assert!(m.clone().project_v1().is_err());
     // Nothing else alpha.3 can write: a launcher-owned replacement needs review.
     fs::write(h.join(".tadpole/install.json"), &rolled).unwrap();
     let mut old = alpha3_reads(h);
@@ -990,8 +975,6 @@ fn a_recorded_line_leaves_a_replaced_file_only_when_a_person_confirms() {
         let r = &of(&load(h))[0];
         assert!(r.confirm, "uninstall asks first");
         assert!(r.detail.contains("was replaced"), "{}", r.detail);
-        let why = retractions(h, &load(h), &[h.join(".zprofile").display().to_string()]);
-        assert!(why.err().unwrap().contains("was replaced"));
         let all = Operation::Uninstall("all".into());
         let p = preview(h, &s, all, Selection::Named(vec![Shell::Zsh]));
         assert!(p

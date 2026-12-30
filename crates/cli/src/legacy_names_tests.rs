@@ -11,20 +11,21 @@ use crate::service::Paths;
 /// The line the build before the rename wrote into every plist.
 const OLD_MARK: &str = "Written by `treepool` (Tadpole). Remove with `treepool";
 
+/// No release ever wrote the old mark, so a login agent that carries only it is a stranger's
+/// (S147): never read as ours, rewritten or removed.
 #[test]
-fn a_plist_with_the_old_owner_mark_is_still_ours_to_read_and_remove() {
+fn a_plist_with_only_the_old_owner_mark_is_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("io.github.dills122.tadpole.service.plist");
-    std::fs::write(&p, format!("<!-- {OLD_MARK} service uninstall`. -->\n")).unwrap();
-    assert!(
-        launchd::read_ours(&p).unwrap().is_some(),
-        "old mark must be recognised"
-    );
-    std::fs::write(&p, "<plist>someone else's</plist>").unwrap();
-    assert!(
-        launchd::read_ours(&p).is_err(),
-        "a stranger's plist is still left alone"
-    );
+    for text in [
+        format!("<!-- {OLD_MARK} service uninstall`. -->\n"),
+        "<plist>someone else's</plist>".to_string(),
+    ] {
+        std::fs::write(&p, text).unwrap();
+        assert!(launchd::read_ours(&p).is_err());
+    }
+    std::fs::write(&p, format!("<!-- {OWNER_MARK} service uninstall`. -->\n")).unwrap();
+    assert!(launchd::read_ours(&p).unwrap().is_some());
 }
 
 #[test]

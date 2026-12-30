@@ -130,4 +130,17 @@ public enum UpdateVersionText {
               parts[0].split(separator: ".").allSatisfy({ Int($0) != nil }) else { return version }
         return String(parts[1])
     }
+
+    /// False for the three releases `tadpole setup --rollback` refuses (S147), a rehearsal (`-rc<N>`) or build of them
+    /// included: the same rule as `early_alpha` in the command line's `setup/upgrade.rs`, and the same test cases.
+    static func setupGoesBack(to version: String) -> Bool {
+        let release = version.prefix { $0 != "+" }
+        return !["0.1.0-alpha.1", "0.1.0-alpha.2", "0.1.0-alpha.3"].contains { early in
+            guard release.hasPrefix(early) else { return false }
+            let rest = release.dropFirst(early.count)
+            let rehearsal = rest.dropFirst(3)
+            return rest.isEmpty
+                || (rest.hasPrefix("-rc") && !rehearsal.isEmpty && rehearsal.allSatisfy { $0.isASCII && $0.isNumber })
+        }
+    }
 }

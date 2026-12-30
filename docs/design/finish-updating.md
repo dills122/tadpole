@@ -396,7 +396,7 @@ What the app runs (one shared constant in the app and the rehearsal harness):
 plus `--release-hold` after the person presses **Update now** on a held install, and `--git <path>` after the person picks a Git on the `pinned_git_missing` page (decision 6).
 
 - **Steps run:** `preflight`, `manifest`, `upgrade-prep`, `binaries`, `shim`, `service-login` (only reloads a login agent the person chose before; it never asks for or adds one, even in a terminal without `--yes`), `service`, `upgrade-verify`, then the doctor report as after any full run. **Never** `path-line`, `enrol`, `selftest`, `app`, `app-login`: no shell file, login item, repository or app record is touched.
-- **Allowed with it:** `--yes`, `--keep-app`, `--app`, `--events`, `--release-hold`, `--git`, and the global `--json`. **Usage error (exit 2), nothing read or changed,** with any of `--dry-run`, `--rollback`, `--restore-state`, `--retire-rollback`, `--remove-added-shell-lines`, `--add-path-line`, `--shell`, `--login-service`, `--login-app`, `--no-service`, `--repo`, `--self-test`, `--only`, `--from`. `--release-hold` without `--upgrade-only` is a usage error.
+- **Allowed with it:** `--yes`, `--keep-app`, `--app`, `--events`, `--release-hold`, `--git`, and the global `--json`. **Usage error (exit 2), nothing read or changed,** with any of `--dry-run`, `--rollback`, `--restore-state`, `--retire-rollback`, `--add-path-line`, `--shell`, `--login-service`, `--login-app`, `--no-service`, `--repo`, `--self-test`, `--only`, `--from`. `--release-hold` without `--upgrade-only` is a usage error.
 - **Gates, in this order, before anything is changed.** The first that applies ends the run with `finish.result = "refused_needs_decision"` (or `up_to_date`) and exit 4 (exit 0 for `up_to_date`). No event is printed.
 
 | # | Gate | `needs_attention_kind` / result |
@@ -481,6 +481,8 @@ A successful `tadpole setup --rollback` (from Terminal or from the app) writes `
 ```
 
 `--keep-app` now also applies to `--rollback`: the app is not asked to quit (it guards its own work). Everything else about the rollback is unchanged: the same refusals, the kept state copy, and the outcomes `rolled_back`, `refused`, `declined`, `stopped`, `failed`. After `rolled_back` the hold of 13.5 is in place, so the next launch shows S10 `held_after_rollback` instead of upgrading again.
+
+**Not to 0.1.0-alpha.1, alpha.2 or alpha.3 (2026-12-30, [S147](../sources.md)).** `--rollback` refuses these and says how to install that version again. After an update from one of them, the `fix` of any failed step, and so `finish.reason`, ends with the same steps until the update has passed its check. S12 shows **Open install guide** in place of **Go back to {old}**.
 
 ### 13.7 The old service is started again after an early failure
 
