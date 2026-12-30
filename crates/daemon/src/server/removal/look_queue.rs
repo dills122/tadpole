@@ -1,3 +1,8 @@
+//! Which looks wait, in what order, and which of them are out of date.
+//!
+//! The worker ([`look_worker`](super::look_worker)) changes the fields of a queue directly, so
+//! the two files are read together.
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

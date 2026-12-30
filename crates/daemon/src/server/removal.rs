@@ -10,6 +10,31 @@
 //! engine's own classification, and the registry is never written here: the next reconcile
 //! pass, hinted after every removal, observes the result through Git.
 //!
+//! # Where things are
+//!
+//! A module may use the ones before it in this list, never one after it (tests aside). Most
+//! calls between them go through `impl Server` blocks, which no `use` line shows, so check
+//! this list too.
+//!
+//! - [`classification`]: puts a classification in the words of the API.
+//! - [`results`]: the parameters, errors and result rows the methods share.
+//! - [`engines`]: how, if at all, an engine may run on a repository.
+//! - [`own_looks`]: keeps the service's own looks out of a worktree being removed.
+//! - [`look`]: one look at a worktree, with what it was judged under.
+//! - [`look_queue`]: which looks wait, in what order.
+//! - [`state`]: what is kept between calls. **The lock order is written there.**
+//! - [`look_worker`]: makes the background looks.
+//! - [`look_requests`]: answers a request from the kept looks.
+//! - [`subject`]: readies one named worktree for an engine.
+//! - [`worktrees_remove`], [`worktrees_force_remove`], [`cleanup_candidates`] and
+//!   [`cleanup_remove`]: one method each. The three that remove explain the order of their steps.
+//!
+//! The looks ([`own_looks`], [`look`], [`look_queue`], [`look_worker`], [`look_requests`])
+//! delete nothing, and the repository list, the settings, the live loop and the space scans
+//! use them too. They are here because [`RemovalState`] holds the state of both. A later step
+//! could split it, move them to `server/looks/`, and give the queue methods for what its
+//! worker now does to its fields.
+//!
 //! # Mapping to the wire
 //!
 //! - `dry_run` defaults to **false** (the golden `cleanup.remove` request omits it and its

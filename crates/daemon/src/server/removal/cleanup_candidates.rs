@@ -1,3 +1,6 @@
+//! Answers `cleanup.candidates`: the Cleanup screen's list, from the looks `worktrees.list` shows.
+//! Nothing here confirms or removes anything.
+
 use serde_json::{json, Value};
 use tadpole_core::types::RepoId;
 
@@ -10,8 +13,6 @@ use crate::server::repos::{now_secs, rfc3339, worktree_value, RowSettings};
 use crate::server::{id_with_prefix, unknown_keys, Call, ErrorKind, Reply, RpcError, Server};
 
 impl Server {
-    // ---- cleanup.candidates -------------------------------------------------
-
     pub(in crate::server) fn cleanup_candidates(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
         unknown_keys(call.params, &["repo_id", "groups"], "")?;
         let only = match call.params.get("repo_id") {

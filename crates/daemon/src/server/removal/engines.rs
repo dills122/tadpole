@@ -1,3 +1,9 @@
+//! How, if at all, an engine may run on a repository: the environment it gets, the settings that
+//! apply, and whether the service may touch the repository.
+//!
+//! Nothing here reads [`RemovalState`](super::RemovalState), which holds the environment; what
+//! needs it (the engines of one call) is in [`subject`](super::subject).
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;

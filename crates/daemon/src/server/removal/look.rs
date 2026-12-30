@@ -1,3 +1,5 @@
+//! One look at a worktree, with what it was judged under.
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -55,7 +57,7 @@ impl Basis {
     }
 }
 
-/// One look at a worktree, kept for [`GLANCE_TTL`].
+/// One look at a worktree, kept for `GLANCE_TTL` (`state.rs`).
 #[derive(Clone)]
 pub(in crate::server) struct Glance {
     pub(super) at: Instant,
@@ -82,7 +84,8 @@ pub(super) fn store_glance(glances: &Mutex<HashMap<PathBuf, Glance>>, path: &Pat
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Depth {
     /// The background look behind the lists: ignored files are checked only when they
-    /// could decide readiness ([`Remover::deferring_ignored_check`], issue #929).
+    /// could decide readiness (issue #929; see
+    /// [`Remover::deferring_ignored_check`](crate::remove::Remover::deferring_ignored_check)).
     Glance,
     /// Everything a removal preview checks (`worktrees.inspect`).
     Full,

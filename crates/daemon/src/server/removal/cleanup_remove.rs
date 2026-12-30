@@ -1,3 +1,17 @@
+//! Answers `cleanup.remove`: removes only the entries a dry run offered, a repository at a time.
+//!
+//! The order of the steps is what makes it safe:
+//!
+//! - The hold on the service's own looks is taken before a repository's worktrees are read and
+//!   lives until its turn is over. One deadline covers the whole call.
+//! - `drained` is checked before the kept entries are taken: a repository whose looks did not
+//!   end in time is skipped and keeps its offer for another try.
+//! - Each kept entry is used up as it is looked up. A worktree with none is looked at only to
+//!   say why it is skipped.
+//!
+//! `measured_reclaimed_bytes` is one figure for the whole call; `0` also stands for "not
+//! measured", when the volume cannot be asked.
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -15,8 +29,6 @@ use crate::remove;
 use crate::server::{lock, unknown_keys, Call, ErrorKind, Reply, RpcError, Server};
 
 impl Server {
-    // ---- cleanup.remove -----------------------------------------------------
-
     pub(in crate::server) fn cleanup_remove(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
         unknown_keys(call.params, &["worktree_ids", "dry_run"], "")?;
         let dry_run = dry_run_of(call.params)?;

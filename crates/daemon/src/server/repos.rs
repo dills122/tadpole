@@ -570,7 +570,7 @@ impl RowSettings {
 /// The wire `activity` of a worktree, from the core classifier (item 4.4): the
 /// repository's override, else the app default, else 30 days. The idle detector is not
 /// asked (it walks the directory), so this is only a placeholder until a look answers
-/// ([`apply_classification`](super::removal::apply_classification) overwrites it). A
+/// (`apply_classification` in `removal/classification.rs` overwrites it). A
 /// recorded time can say "used within the threshold" (`active`), but never "idle": that
 /// needs the idle check. An old time stays as history (`unknown` with its day count, shown
 /// as "last used N days ago"), and a worktree nobody has observed is `unknown` with no

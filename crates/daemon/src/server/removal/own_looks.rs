@@ -1,3 +1,5 @@
+//! Keeps the service's own looks out of a worktree while it is being removed (issue #541).
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

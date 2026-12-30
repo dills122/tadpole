@@ -1,3 +1,5 @@
+//! The parameters, errors and result rows the removal methods share.
+
 use std::path::Path;
 
 use serde_json::{json, Map, Value};
@@ -6,10 +8,6 @@ use super::classification::removal_reason;
 use crate::registry::{RepoRecord, WorktreeId};
 use crate::remove;
 use crate::server::{id_with_prefix, ErrorKind, RpcError};
-
-// ---------------------------------------------------------------------------
-// Params and errors
-// ---------------------------------------------------------------------------
 
 pub(super) fn worktree_id_of(v: Option<&Value>, field: &str) -> Result<WorktreeId, RpcError> {
     match v {

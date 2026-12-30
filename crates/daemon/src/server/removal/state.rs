@@ -1,3 +1,30 @@
+//! What the server keeps between calls about removals and looks.
+//!
+//! # Lock order
+//!
+//! Take these in this order, and never go back:
+//!
+//! 1. the registry (`Server::registry`);
+//! 2. `served`;
+//! 3. `glances`;
+//! 4. `failed`;
+//! 5. `looks`, the innermost.
+//!
+//! - `settled` comes after the registry and before `looks`: a waiter holds it while it asks the
+//!   queue, so it is never taken with `looks` held.
+//! - The hub is taken with none of these held: an event goes out after they are released.
+//! - `served` is held across the compare and the store that go together, so a look that ends
+//!   just as a call gives up waiting is either seen by that call or announced to it.
+//! - A batch is stamped ([`read_order`](crate::space_report::read_order)) in the registry hold
+//!   that read it. The stamp, not the lock, orders batches (#969, #998).
+//! - `kept` is taken with none of the others held. Two dry runs keep it while they work:
+//!   `worktrees.remove` while force's review runs Git, and `cleanup.remove` while it asks for
+//!   space estimates. Any other call that needs `kept`, and a connection that closes, waits.
+//!
+//! No look and no removal runs Git with the registry held. Three readers do ask whether a
+//! repository's volume is there while they hold it: `Looker::refresh_shown`, `Server::policies` and
+//! `Server::prewarm_looks`.
+
 use std::collections::HashMap;
 #[cfg(test)]
 use std::path::Path;
@@ -22,10 +49,10 @@ use crate::server::look_pace::Lane;
 pub(in crate::server) struct RemovalState {
     pub(super) env: RemovalEnv,
     /// What each dry run showed, by worktree id. A destructive call is made only against
-    /// an entry kept here; see the module docs.
+    /// an entry kept here; see the module docs of [`removal`](super).
     pub(super) kept: Mutex<Kept>,
     /// The classifications `worktrees.list` showed lately, by worktree path. See
-    /// [`Server::classify_into`].
+    /// [`Server::classify_into`](crate::server::Server::classify_into).
     pub(super) glances: Arc<Mutex<HashMap<PathBuf, Glance>>>,
     /// When a look at a worktree last failed (Git did not list it, say), by path. Kept as
     /// long as a good look is, so a worktree nobody can look at is not queued and waited
@@ -38,7 +65,7 @@ pub(in crate::server) struct RemovalState {
     pub(super) looks: Arc<Mutex<Looks>>,
     /// The looks running inside each worktree now, and the removals holding them off.
     pub(super) own: Arc<OwnLooks>,
-    /// Where the refreshes of shown looks take turns ([`super::look_pace`]).
+    /// Where the refreshes of shown looks take turns ([`crate::server::look_pace`]).
     pub(super) lane: Arc<Lane>,
     /// How long a removal waits for them ([`OWN_LOOK_WAIT`]; tests change it).
     pub(super) own_wait: Duration,

@@ -1,3 +1,15 @@
+//! Answers `worktrees.forceRemove`: removes only what was reviewed on the same connection, under
+//! the path the user typed.
+//!
+//! The order of the steps is what makes it safe:
+//!
+//! - The hold on the service's own looks is taken before the worktree is read and lives until
+//!   the reply is made.
+//! - The typed path and `drained` are both checked before the kept review is used up, so a wrong
+//!   path or a busy worktree leaves it for another try.
+//! - With no kept review, a fresh one only says why the worktree is skipped. It is never
+//!   confirmed.
+
 use serde_json::{json, Value};
 use tadpole_core::classify::activity::SystemClock;
 use tadpole_core::classify::groups::Reason;
@@ -32,8 +44,6 @@ fn force_refusal(refused: &force::Refused) -> (&'static str, &'static str) {
 }
 
 impl Server {
-    // ---- worktrees.forceRemove ----------------------------------------------
-
     pub(in crate::server) fn forget_reviews(&self, conn: &super::Conn) {
         let mut kept = lock(&self.removal.kept);
         kept.force.retain(|(shown_to, _), _| *shown_to != conn.id);

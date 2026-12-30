@@ -1,3 +1,8 @@
+//! Answers a request from the kept looks: queues what is missing or old, waits within the one
+//! budget of the call, and shows what there is.
+//!
+//! The locks it takes, and their order, are in [`state`](super::state).
+
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 use std::time::Instant;

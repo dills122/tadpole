@@ -1,3 +1,6 @@
+//! Readies one worktree a caller named for an engine: its record and settings, the engine, and
+//! the hold on the service's own looks of it.
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -92,7 +95,7 @@ impl Server {
 
     /// When a removal call must stop waiting for the service's own looks: one deadline for
     /// the whole call, however many repositories it covers, so the call as a whole waits at
-    /// most [`OWN_LOOK_WAIT`].
+    /// most [`OWN_LOOK_WAIT`](super::own_looks::OWN_LOOK_WAIT).
     pub(super) fn own_look_deadline(&self) -> Instant {
         Instant::now() + self.removal.own_wait
     }

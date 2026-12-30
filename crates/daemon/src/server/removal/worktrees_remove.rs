@@ -1,3 +1,14 @@
+//! Answers `worktrees.remove`: a dry run keeps what it shows, and a real call removes only that.
+//!
+//! The order of the steps is what makes it safe:
+//!
+//! - The hold on the service's own looks is taken before the worktree is read and lives until
+//!   the reply is made.
+//! - `drained` is checked before the kept review is taken: a call that did not get the worktree
+//!   to itself deletes nothing and leaves the review for another try.
+//! - A real call takes the kept review **before** its fresh look, so the review is used up
+//!   whatever that look finds (issue #531 F5). What the look finds is never confirmed.
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -14,10 +25,6 @@ use super::subject::Subject;
 use crate::force::{self, ForceReview, Risk};
 use crate::remove::{self, Confirmation, Held, Preview};
 use crate::server::{lock, unknown_keys, Call, ErrorKind, Reply, RpcError, Server};
-
-// ---------------------------------------------------------------------------
-// Preview
-// ---------------------------------------------------------------------------
 
 /// Counts for `local_data`. All four are `null` when Git could not say.
 fn local_data(git: &Git, path: &Path) -> Value {
@@ -131,8 +138,6 @@ impl Server {
             "estimated_reclaimable_bytes": estimate,
         })
     }
-
-    // ---- worktrees.remove ---------------------------------------------------
 
     pub(in crate::server) fn worktrees_remove(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
         unknown_keys(call.params, &["worktree_id", "dry_run"], "")?;

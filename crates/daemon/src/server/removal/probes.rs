@@ -1,3 +1,7 @@
+//! What the server's tests can see and change of the looks and the registry holds. Test code only
+//! (`#[cfg(test)]` at the `mod` line). `Server::looks_held_off` and `Server::look_worker` are
+//! beside the private items they use.
+
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;

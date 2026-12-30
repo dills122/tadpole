@@ -1,3 +1,7 @@
+//! Makes the background looks: one worker for each repository, one worktree at a time.
+//!
+//! The locks it takes, and their order, are in [`state`](super::state).
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -73,7 +77,7 @@ impl Looker {
     /// `request`: the deadline of the client call that asks, if one does. A row it asks
     /// for that was never looked at (with its recorded activity) is waited for, and one
     /// whose look is stale is waited for until the deadline: those go first and are not
-    /// paced. Every other look is a background one ([`super::look_pace`]).
+    /// paced. Every other look is a background one ([`crate::server::look_pace`]).
     pub(in crate::server) fn queue(
         &self,
         repo: &RepoRecord,
@@ -148,7 +152,7 @@ impl Looker {
     ///
     /// Age alone queues nothing, and no space scan is started here: a quiet worktree is
     /// walked only when somebody asks (a list call looks again at what is older than
-    /// [`GLANCE_TTL`]). Nobody listening: nothing is done. Reads and stamps with the
+    /// `GLANCE_TTL` in `state.rs`). Nobody listening: nothing is done. Reads and stamps with the
     /// registry held and queues with it free, as [`Server::queue_looks`] does.
     pub(in crate::server) fn refresh_shown(&self, registry: &Mutex<Registry>) {
         let listening = {

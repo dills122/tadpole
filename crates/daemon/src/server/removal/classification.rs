@@ -1,13 +1,12 @@
+//! Puts a classification from the engines in the words of the API: the reason a worktree is
+//! skipped, what blocks it, and the state fields a list shows. Reads neither Git nor the disk.
+
 use serde_json::{json, Value};
 use tadpole_core::classify::groups::{Classification, Group, LocalItem, Protection, Reason};
 use tadpole_core::classify::merge::{MergeAssessment, Note};
 use tadpole_core::clone::idle::Busy;
 
 use crate::server::repos::rfc3339;
-
-// ---------------------------------------------------------------------------
-// Classification to the wire
-// ---------------------------------------------------------------------------
 
 /// Whether a check could not run or the directory is not there.
 fn is_unavailable(r: &Reason) -> bool {
@@ -108,10 +107,6 @@ fn cleanup_reasons(c: &Classification) -> Vec<&'static str> {
     }
     out
 }
-
-// ---------------------------------------------------------------------------
-// The list's state fields, from the same classification
-// ---------------------------------------------------------------------------
 
 /// Fills `local_changes`, `merge`, `activity` and `cleanup` of a worktree value from one
 /// classification, the one `cleanup.candidates` and the removal methods use. The list and
