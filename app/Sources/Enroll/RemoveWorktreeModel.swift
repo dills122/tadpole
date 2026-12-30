@@ -97,8 +97,10 @@ public struct RemovalReview: Equatable, Sendable {
         }
         if let n = p.commitsAtRisk {
             if n > 0 { risk.append("\(n) commit\(n == 1 ? "" : "s") only in this worktree's branch") }
-        } else {
+        } else if p.nestedRepositories.isEmpty {
             risk.append("commits only in this worktree's branch: could not be checked")
+        } else {
+            risk.append("commits only in this worktree or a repository inside it: could not be checked")
         }
         // A lock, the main checkout, a program or a recent change already says why. `unavailable`
         // beside one of them is the strict check not finishing, and adds only a false alarm.

@@ -26,7 +26,9 @@ pub fn schema() -> Value {
 /// Send one request and check the reply against the schema: a result must match the
 /// method's `result`, an error must be an `ErrorResponse` of a declared kind.
 pub fn rpc(server: &Server, method: &str, params: Value) -> Value {
-    let (conn, _rx) = server.connect();
+    // One client for the whole test: a force removal needs the connection of its review.
+    let (tx, _rx) = sync_channel(1);
+    let conn = Conn { id: 0, tx };
     let out = server.handle_line(&conn, &req(1, method, params));
     server.activate(&out);
     assert_eq!(out.lines.len(), 1);

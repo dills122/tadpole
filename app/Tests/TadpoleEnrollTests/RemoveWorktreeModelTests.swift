@@ -107,6 +107,22 @@ final class RemoveWorktreeModelTests: XCTestCase {
         ])
     }
 
+    // #1057: the service cannot count the commits of a repository inside the worktree, on a branch or not.
+    func testUncountedCommitsAreNotBlamedOnTheBranchWhenARepositoryIsInside() async throws {
+        let fake = FakeRemoval()
+        fake.preview = { r in
+            var p = r["preview"] as! [String: Any]
+            p["commits_at_risk"] = NSNull()
+            p["nested_repositories"] = ["vendor/lib"]
+            r["preview"] = p
+        }
+        let m = RemoveWorktreeModel(performer: fake)
+        await m.open(worktreeId: "wt_feat01")
+        guard case .reviewing(let r) = m.phase else { return XCTFail() }
+        XCTAssertEqual(r.atRisk.last, "commits only in this worktree or a repository inside it: could not be checked")
+        XCTAssertFalse(r.atRisk.contains { $0.contains("branch") }, "\(r.atRisk)")
+    }
+
     // #538 item 2: the service counts an ignored folder as one entry, so the words say "items".
     func testIgnoredEntriesAreCalledItemsAndAFolderCountsAsOne() async throws {
         for (n, words) in [(3, "3 ignored items (a folder counts as one)"), (1, "1 ignored item (a folder counts as one)")] {

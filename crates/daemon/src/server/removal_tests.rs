@@ -1057,6 +1057,165 @@ fn force_on_a_dirty_worktree_needs_the_exact_path() {
     assert!(branches.contains(&"dirty".to_owned()), "branch kept");
 }
 
+/// #1057: a submodule's repository goes with the worktree, and with it any commit made there.
+/// The worktree is clean and on a branch, so without this the preview said nothing is at risk.
+#[test]
+fn a_submodule_is_named_in_the_preview_that_force_removal_is_confirmed_on() {
+    let sb = Sandbox::new();
+    let lib = sb.repo("lib");
+    let main = sb.repo("proj");
+    let wt = sb.merged(&main, "wts/sub", "sub");
+    let dep = wt.join("dep");
+    sb.git(
+        &wt,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            lib.to_str().unwrap(),
+            "dep",
+        ],
+    );
+    sb.commit_file(&dep, "only-here.txt", "unpushed\n");
+    sb.git(&wt, &["add", "-A"]);
+    sb.git(&wt, &["commit", "-q", "-m", "use the submodule"]);
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+    let id = &ids[&wt];
+
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    let preview = &p["preview"];
+    assert_eq!(preview["blockers"], json!([]), "force is offered: {p}");
+    assert_eq!(
+        preview["nested_repositories"],
+        json!([dep.to_str().unwrap()]),
+        "{p}"
+    );
+    assert_eq!(
+        preview["commits_at_risk"],
+        Value::Null,
+        "the submodule's commits are not counted, so the number is not 0: {p}"
+    );
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "skipped", "{r}");
+    assert!(dep.join("only-here.txt").is_file());
+
+    // Git is told not to show changes in it. They are deleted all the same.
+    let hide = ["config", "-f", ".gitmodules", "submodule.dep.ignore", "all"];
+    sb.git(&wt, &hide);
+    sb.git(&wt, &["commit", "-qam", "hide changes"]);
+    std::fs::write(dep.join("only-here.txt"), "not committed\n").unwrap();
+    let p = server_preview(&server, id);
+    assert_eq!(p["local_data"]["unstaged_files"], 1, "{p}");
+}
+
+/// #1057: when the worktree cannot be read well enough to say what force would delete, force
+/// refuses. The preview must say so too, not show that nothing is at risk.
+#[test]
+fn a_worktree_force_cannot_read_is_not_shown_as_holding_nothing() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/sub", "sub");
+    fs::write(wt.join("work.txt"), "not committed\n").unwrap();
+    let admin = sb.git(&wt, &["rev-parse", "--absolute-git-dir"]);
+    let modules = Path::new(&admin).join("modules");
+    fs::create_dir(&modules).unwrap();
+    let mode = |m| fs::set_permissions(&modules, fs::Permissions::from_mode(m)).unwrap();
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+
+    mode(0o000);
+    let p = server_preview(&server, &ids[&wt]);
+    mode(0o700);
+    assert_eq!(p["blockers"], json!(["unavailable"]), "{p}");
+    assert_eq!(p["commits_at_risk"], Value::Null, "{p}");
+}
+
+/// Something else blocks force, so nothing looked for repositories past where the normal
+/// check stops. That is not "none".
+#[test]
+fn commits_are_not_counted_as_none_when_an_ignored_folder_was_not_searched() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/deep", "deep");
+    sb.commit_file(&wt, ".gitignore", "deep/\n");
+    let bottom = wt.join("deep/".repeat(40));
+    std::fs::create_dir_all(&bottom).unwrap();
+    std::fs::write(bottom.join("f"), "x").unwrap();
+    sb.git(&main, &["worktree", "lock", wt.to_str().unwrap()]);
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+    let p = server_preview(&server, &ids[&wt]);
+    assert_ne!(p["blockers"], json!([]), "{p}");
+    assert_eq!(p["commits_at_risk"], Value::Null, "{p}");
+}
+
+/// Files in the folder of a submodule that is not checked out are in no Git listing at all.
+#[test]
+fn files_in_the_folder_of_an_absent_submodule_are_counted() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/sub", "sub");
+    let head = sb.git(&wt, &["rev-parse", "HEAD"]);
+    let link = format!("160000,{head},dep");
+    sb.git(&wt, &["update-index", "--add", "--cacheinfo", &link]);
+    std::fs::create_dir(wt.join("dep")).unwrap();
+    sb.git(&wt, &["commit", "-q", "-m", "a submodule"]);
+    std::fs::write(wt.join("work.txt"), "not committed\n").unwrap();
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+    let preview = || server_preview(&server, &ids[&wt]);
+    let p = preview();
+    assert_eq!(p["local_data"]["untracked_files"], 1, "{p}");
+    std::fs::write(wt.join("dep/notes"), "not committed\n").unwrap();
+    let p = preview();
+    assert_eq!(p["local_data"]["untracked_files"], 2, "{p}");
+}
+
+/// Two clients can look at one worktree. What the second was shown says nothing about what
+/// the first one agreed to.
+#[test]
+fn a_force_removal_is_confirmed_on_what_that_client_was_shown() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/two", "two");
+    std::fs::write(wt.join("work.txt"), "first\n").unwrap();
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+    let id = &ids[&wt];
+    let (a, _a) = server.connect();
+    let (b, _b) = server.connect();
+    let ask = |conn: &Conn, method: &str, params: Value| -> Value {
+        let out = server.handle_line(conn, &req(1, method, params));
+        serde_json::from_str::<Value>(&out.lines[0]).unwrap()["result"].clone()
+    };
+    let look = json!({"worktree_id": id, "dry_run": true});
+    let force = json!({"worktree_id": id, "confirm_path": wt.to_str().unwrap()});
+
+    ask(&a, "worktrees.remove", look.clone());
+    std::fs::write(wt.join("work.txt"), "second\n").unwrap();
+    ask(&b, "worktrees.remove", look.clone());
+    let r = ask(&a, "worktrees.forceRemove", force.clone());
+    assert_eq!(r["result"]["reason"], "changed", "{r}");
+    assert!(wt.join("work.txt").exists());
+
+    // A client that went away agreed to nothing any more.
+    ask(&a, "worktrees.remove", look);
+    server.disconnect(&a);
+    let r = ask(&a, "worktrees.forceRemove", force.clone());
+    assert_eq!(r["result"]["reason"], "changed", "{r}");
+    // The second client was shown what is there now.
+    let r = ask(&b, "worktrees.forceRemove", force);
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+}
+
+fn server_preview(server: &Server, id: &str) -> Value {
+    let params = json!({"worktree_id": id, "dry_run": true});
+    ok(server, "worktrees.remove", params)["preview"].clone()
+}
+
 /// Audit A F1: a repository inside an ignored directory is named in the preview (as an
 /// absolute path, as the schema says), normal removal skips it, and force still works.
 #[test]
