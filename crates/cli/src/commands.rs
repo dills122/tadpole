@@ -139,7 +139,7 @@ fn resolve_repo(client: &Client, reference: Option<&str>) -> Result<Value, CliEr
 /// The Git directory `dir` belongs to (a primary checkout's `.git`, shared by its linked
 /// worktrees), asked of Git. The caller's repository-selecting variables are dropped so the
 /// answer is about `dir`, not about `GIT_DIR`. `None` when Git cannot say.
-fn git_common_dir(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn git_common_dir(dir: &Path) -> Option<PathBuf> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .current_dir(dir)
