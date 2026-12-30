@@ -88,6 +88,17 @@ impl Server {
         *lock(&self.removal.settled.0)
     }
 
+    /// Workers taking queued looks now. None means that every look is over and has announced
+    /// what it changed; [`Server::looks_finished`] counts a look before it announces. For tests.
+    #[cfg(test)]
+    pub(in crate::server) fn look_workers_running(&self) -> usize {
+        lock(&self.removal.looks)
+            .repos
+            .values()
+            .filter(|q| q.running)
+            .count()
+    }
+
     /// Looks ever queued, by any caller (tests).
     #[cfg(test)]
     pub(in crate::server) fn looks_queued(&self) -> usize {

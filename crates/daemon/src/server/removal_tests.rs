@@ -3270,6 +3270,8 @@ fn a_changed_policy_announces_the_rows_it_affects_and_walks_nothing() {
     let one = sb.merged(&main, "wts/one", "one");
     let (server, repo, ids) = sb.enrolled_server(&main);
     listed(&server, &one);
+    // The list stops waiting for a slow look, which then announces its own result.
+    super::waits::until("no look is running", || server.look_workers_running() == 0);
     let (_conn, rx) = subscribe(&server, json!(["worktrees"]));
     let id = &ids[&one];
     let announced = || {
