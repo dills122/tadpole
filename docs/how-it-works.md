@@ -130,7 +130,6 @@ Every step is written to a journal as started, then done. Between registration a
 | Background service | Built. Registry, enrollment, reconcile, restart recovery and release. **All 15 RPC methods have a handler**, including worktree removal, forced removal and cleanup |
 | CLI | Built as a client of the service: `enroll`, `pause`, `resume`, `release`, `status`, `inventory`, `coverage`, `doctor`, `shim install`, `service start` and `stop`, `deps status`. It needs the service running. Removal, cleanup, space and settings are app-only for the MVP |
 | Menu bar app | SwiftUI package with repositories and worktrees views, enroll, pause, resume, remove-from-app and Cleanup screens, removal and forced removal screens, and settings and attention. A size shows "unknown" until measured, never 0 B. **Not packaged**: it is not part of the alpha path, and no `.app` bundle or installer exists. A new UI design (summary popover plus main window) is a proposal in [app UI](design/app-ui.md) |
-| Savings demo | Merged: `tadpole-demo`, see [what you can try today](#what-you-can-try-today) |
 | Space accounting, cleanup, removal | Built and merged (backlog items 4.1 to 4.6 and 5.1 to 5.5). Gate 5, the owner's safety review, is still open |
 | Dependency sharing (Tier B) | In progress. The key, the seed store, the shim hook and `tadpole deps status` are merged; the setting and the acceptance re-run are waiting for the owner's approval. See [Gate 1c](gates/gate-1c.md) |
 | Packaging, signing, installer | Not started. The unsigned package comes after the rename and Gate 5, and the owner performs signing |
@@ -201,13 +200,6 @@ There is no installer and no supported way to use Tadpole inside your own projec
 
 - **Read how it was designed and tested.** Start with the [architecture](architecture/README.md) and the [evidence files](gates/evidence/).
 - **Run the checks** (see [Build and test](#build-and-test)). The conformance tests create small disposable APFS disk images and compare the clone path with plain Git.
-- **The savings demo.** `tadpole-demo` makes a disposable copy of a Git repository, creates worktrees both ways (plain Git, then Tadpole's clone engine) on fresh isolated disk images by default, and prints the time and disk each cost, plus a check that every worktree matches plain Git. It only reads your repository, installs nothing and cleans up after itself. From a checkout of this repository:
-
-  ```sh
-  cargo run -p tadpole-demo --release -- <path-to-a-git-repository> --worktrees 5
-  ```
-
-  Options, a no-repository-of-your-own recipe and how disk is measured are in [docs/demo.md](demo.md). It prints the creation-time cost every run, which today is slower than plain Git on small files. 
 - **The research scripts** in [docs/spikes](spikes/README.md) reset and delete their own temporary worktrees. Run them only on disposable repositories, as that guide says.
 
 ## Build and test
@@ -228,13 +220,12 @@ That is the single check command. It runs, in order, and stops at the first fail
 | `crates/git-shim` | The `git` shim binary, see its [README](../crates/git-shim/README.md). Never put it on your own PATH |
 | `crates/daemon` | `tadpoled`: registry, RPC server, enrollment, reconcile |
 | `crates/cli` | `tadpole` command line, a client of the service |
-| `crates/demo` | `tadpole-demo`, the savings demo |
 | `crates/conformance` | Test harness: fixtures, plain-Git oracle, scenarios, disk measurement |
 | `app/` | SwiftUI menu bar app (a Swift package) |
 | `api/` | The JSON-RPC schema and golden messages between the service and its clients |
 | `vfs/` | The virtual filesystem experiment (NFS loopback server and benchmarks) |
 | `scripts/` | `check.sh`, and `census/` for surveying disposable copies of real repositories |
-| `docs/` | Design, decisions, plans, gate results and evidence; also [naming](naming.md), [demo](demo.md) and [brand](brand.md) |
+| `docs/` | Design, decisions, plans, gate results and evidence; also [naming](naming.md) and [brand](brand.md) |
 
 ## Where to read more
 
@@ -242,7 +233,7 @@ That is the single check command. It runs, in order, and stops at the first fail
 |---|---|
 | The original design sketch and its models | [Archived design](design/tech-design.md) |
 | What the first release includes and the screens | [First release](first-release.md), [developer walkthrough](developer-walkthrough.md), [overview](overview.md) |
-| Try it, and the name | [Alpha tester guide](alpha.md), [savings demo](demo.md), [naming](naming.md), [brand](brand.md) |
+| Try it, and the name | [Alpha tester guide](alpha.md), [naming](naming.md), [brand](brand.md) |
 | What we judge it against | [Use cases and scenarios](use-cases.md) |
 | Measured results and gate records | [Gates](gates/README.md) and [evidence](gates/evidence/) |
 | What is left to build, item by item | [Backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) <!-- legacy-name: the link target is a historical file whose name is kept --> |

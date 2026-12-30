@@ -496,7 +496,7 @@ pub fn inventory(
                 .any(|w| space_view(w.get("space")) == SpaceView::NotMeasured)
             {
                 block.push(
-                    "  \"not measured\" means Tadpole has not measured that worktree's disk use. It is not 0 bytes.\n  `tadpole-demo` measures the savings on a disposable copy."
+                    "  \"not measured\" means Tadpole has not measured that worktree's disk use. It is not 0 bytes."
                         .into(),
                 );
             }
