@@ -15,8 +15,22 @@ Layout: a Cargo workspace of six crates (`crates/core`, `daemon`, `cli`, `git-sh
 - **Dependencies.** `core` depends on `libc`, `serde_json`, `sha1`, `sha2` (dev: `tempfile`); see each `Cargo.toml`. Adding one is an owner-visible change (checklist 1.6).
 - **Frozen files.** `crates/core/src/backend.rs` and `crates/core/src/types.rs` are frozen contracts; see the [charter](../swarm-charter.md).
 
+## Splitting a file
+
+**Owner's direction, 2026-12-30:** break up the very large files so the code is easier to maintain. The rules below are how that work is done. Unlike the rest of this page, they are rules and not a record of habits.
+
+1. **Split by job, not by length.** You can say what a module is for in one short sentence without "and". It keeps the state and constants of that job to itself. A module that exposes a lot and hides little is cut in the wrong place.
+2. **Move first, change later.** The first commit only moves code: no change to behaviour, names, signatures, log or journal text, or the order of steps. Only imports, module lines and visibility differ. Prove it by comparing every item before and after, and the list of test names. Moving and changing in one step hides the change ([Google's guide to small changes](https://google.github.io/eng-practices/review/developer/small-cls.html)).
+3. **Dependencies go one way.** Plain types and pure rules at the bottom, then file and Git helpers, then the operations that use them. No cycles between the new modules.
+4. **Keep visibility as narrow as it will go.** Private first, then `pub(super)`, then the nearest parent that needs it. The original file stays at its path, stays thin, and re-exports by name only what callers outside already use. No glob re-exports. The [rust-analyzer style guide](https://rust-analyzer.github.io/book/contributing/style.html) is wary of new `pub` items and re-exports for the same reason.
+5. **Size is a hint, not a limit.** A few hundred lines of production code is comfortable to read. A module that grows well past that should have a reason, and a small one is fine when it hides one rule. Never cut something that belongs together to reach a number.
+6. **Tests come along unharmed.** None is deleted, weakened or renamed. A test's module path is part of its name in `scripts/ci-tiers.txt`, so moving a test between modules renames it. Keep a large test module in its own file, not inline, so that editing tests does not rebuild the library ([matklad](https://matklad.github.io/2021/02/27/delete-cargo-integration-tests.html)).
+7. **Long functions and repeated code are later, separate steps.** List them while you split. Merge two pieces only when they change for the same reason; a little repetition costs less than [the wrong abstraction](https://sandimetz.com/blog/2016/1/20/the-wrong-abstraction).
+
+Worked example: [`clone/backend.rs`](../../crates/core/src/clone/backend.rs) and the modules under it.
+
 ## Not written here yet
 
-Naming, module layout, logging in the daemon, panic policy and async runtime use are not recorded as rules. Add them when the owner or a reviewer states one.
+Naming, logging in the daemon, panic policy and async runtime use are not recorded as rules. Add them when the owner or a reviewer states one.
 
 See also: the [core tenets](core-tenets.md) and the [review checklist](review-checklist.md).
