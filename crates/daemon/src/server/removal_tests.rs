@@ -1136,6 +1136,81 @@ fn a_worktree_force_cannot_read_is_not_shown_as_holding_nothing() {
     assert_eq!(p["commits_at_risk"], Value::Null, "{p}");
 }
 
+/// Something else blocks force, so nothing looked for repositories past where the normal
+/// check stops. That is not "none".
+#[test]
+fn commits_are_not_counted_as_none_when_an_ignored_folder_was_not_searched() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/deep", "deep");
+    sb.commit_file(&wt, ".gitignore", "deep/\n");
+    let bottom = wt.join("deep/".repeat(40));
+    std::fs::create_dir_all(&bottom).unwrap();
+    std::fs::write(bottom.join("f"), "x").unwrap();
+    sb.git(&main, &["worktree", "lock", wt.to_str().unwrap()]);
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+    let p = server_preview(&server, &ids[&wt]);
+    assert_ne!(p["blockers"], json!([]), "{p}");
+    assert_eq!(p["commits_at_risk"], Value::Null, "{p}");
+}
+
+/// Files in the folder of a submodule that is not checked out are in no Git listing at all.
+#[test]
+fn files_in_the_folder_of_an_absent_submodule_are_counted() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/sub", "sub");
+    let head = sb.git(&wt, &["rev-parse", "HEAD"]);
+    let link = format!("160000,{head},dep");
+    sb.git(&wt, &["update-index", "--add", "--cacheinfo", &link]);
+    std::fs::create_dir(wt.join("dep")).unwrap();
+    sb.git(&wt, &["commit", "-q", "-m", "a submodule"]);
+    std::fs::write(wt.join("work.txt"), "not committed\n").unwrap();
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+    let preview = || server_preview(&server, &ids[&wt]);
+    let p = preview();
+    assert_eq!(p["local_data"]["untracked_files"], 1, "{p}");
+    std::fs::write(wt.join("dep/notes"), "not committed\n").unwrap();
+    let p = preview();
+    assert_eq!(p["local_data"]["untracked_files"], 2, "{p}");
+}
+
+/// Two clients can look at one worktree. What the second was shown says nothing about what
+/// the first one agreed to.
+#[test]
+fn a_force_removal_is_confirmed_on_what_that_client_was_shown() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/two", "two");
+    std::fs::write(wt.join("work.txt"), "first\n").unwrap();
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+    let id = &ids[&wt];
+    let (a, _a) = server.connect();
+    let (b, _b) = server.connect();
+    let ask = |conn: &Conn, method: &str, params: Value| -> Value {
+        let out = server.handle_line(conn, &req(1, method, params));
+        serde_json::from_str::<Value>(&out.lines[0]).unwrap()["result"].clone()
+    };
+    let look = json!({"worktree_id": id, "dry_run": true});
+    let force = json!({"worktree_id": id, "confirm_path": wt.to_str().unwrap()});
+
+    ask(&a, "worktrees.remove", look.clone());
+    std::fs::write(wt.join("work.txt"), "second\n").unwrap();
+    ask(&b, "worktrees.remove", look.clone());
+    let r = ask(&a, "worktrees.forceRemove", force.clone());
+    assert_eq!(r["result"]["reason"], "changed", "{r}");
+    assert!(wt.join("work.txt").exists());
+
+    // A client that went away agreed to nothing any more.
+    ask(&a, "worktrees.remove", look);
+    server.disconnect(&a);
+    let r = ask(&a, "worktrees.forceRemove", force.clone());
+    assert_eq!(r["result"]["reason"], "changed", "{r}");
+    // The second client was shown what is there now.
+    let r = ask(&b, "worktrees.forceRemove", force);
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+}
+
 fn server_preview(server: &Server, id: &str) -> Value {
     let params = json!({"worktree_id": id, "dry_run": true});
     ok(server, "worktrees.remove", params)["preview"].clone()

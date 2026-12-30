@@ -45,7 +45,11 @@
 //! worktree against it. **Nothing is confirmed during execution.** With no kept review (never
 //! previewed, a daemon restart, already used) or a worktree that differs from it, the call
 //! deletes nothing and answers `changed` (`worktrees.remove`) or `skipped` with `changed`
-//! (force and cleanup): the user previews again. A kept review is used up by the call that
+//! (force and cleanup): the user previews again. A force review answers only for the
+//! connection it was shown on, and goes with it: with one review per worktree, a second
+//! client's look would confirm for the first what the first never saw (#1057). The other two
+//! are not tied to a connection, because the command line opens one per call.
+//! A kept review is used up by the call that
 //! uses it, whatever its outcome, so a withdrawn request cannot be retried on the old
 //! review. Only a wrong typed path leaves a force review in place.
 //!
@@ -730,22 +734,24 @@ pub(super) struct Glance {
     observed: Option<i64>,
 }
 
-/// The reviews a dry run keeps. One entry per worktree and kind; a new dry run of a
-/// worktree replaces all of its entries, and an entry is used up by the call that uses it.
+/// The reviews a dry run keeps. One entry per worktree and kind (and connection, for force); a
+/// new dry run of a worktree replaces its entries, and an entry is used up by the call that
+/// uses it.
 #[derive(Default)]
 struct Kept {
     /// `worktrees.remove`: the confirmation of a preview that was removable.
     normal: HashMap<String, Confirmation>,
-    /// `worktrees.forceRemove`: the review of a preview normal removal would refuse.
-    force: HashMap<String, ForceReview>,
+    /// `worktrees.forceRemove`: the review of a preview normal removal would refuse, by the
+    /// connection it was shown on.
+    force: HashMap<(u64, String), ForceReview>,
     /// `cleanup.remove`: the offered entries of a preview that were ready.
     offered: HashMap<String, Offered>,
 }
 
 impl Kept {
-    fn forget(&mut self, id: &str) {
+    fn forget(&mut self, conn: u64, id: &str) {
         self.normal.remove(id);
-        self.force.remove(id);
+        self.force.remove(&(conn, id.to_owned()));
         self.offered.remove(id);
     }
 }
@@ -2529,8 +2535,8 @@ impl Server {
         estimate: u64,
     ) -> Value {
         let c = &p.classification;
-        // Repositories below untracked entries and of submodules (force's search) and inside
-        // ignored ones (every preview), absolute as the schema says.
+        // Repositories anywhere in it (force's search) and the ones that hold a normal removal
+        // (every preview), absolute as the schema says.
         let mut nested: Vec<PathBuf> = review
             .into_iter()
             .flat_map(|r| &r.risks)
@@ -2556,8 +2562,14 @@ impl Server {
             .collect();
         // A branch stays after removal, so its commits are not at risk. A detached HEAD's
         // commit may be on no branch; how many is not counted, so the count is unknown. The
-        // same goes for the commits of a repository inside it, a submodule's too (#1057).
-        let commits_at_risk = if p.branch.is_some() && nested.is_empty() {
+        // same goes for the commits of a repository inside it, a submodule's too (#1057), and
+        // for ignored folders nothing has looked all through.
+        let not_searched = review.is_none()
+            && p.at_risk
+                .ignored_held
+                .iter()
+                .any(|h| matches!(h.held, Held::TooLarge | Held::Unreadable));
+        let commits_at_risk = if p.branch.is_some() && nested.is_empty() && !not_searched {
             json!(0)
         } else {
             Value::Null
@@ -2571,10 +2583,19 @@ impl Server {
         } else {
             blockers_of(c)
         };
+        let mut local_data = local_data(&self.git_for_removal(), &p.path);
+        for risk in review.iter().flat_map(|r| &r.risks) {
+            if let (Risk::InAbsentSubmodules(folders), Some(listed)) =
+                (risk, local_data["untracked_files"].as_u64())
+            {
+                // One each, as Git counts an untracked folder.
+                local_data["untracked_files"] = json!(listed + folders.len() as u64);
+            }
+        }
         json!({
             "worktree_id": s.id(),
             "path": p.path.to_string_lossy(),
-            "local_data": local_data(&self.git_for_removal(), &p.path),
+            "local_data": local_data,
             "commits_at_risk": commits_at_risk,
             "blockers": blockers,
             "nested_repositories": nested,
@@ -2666,7 +2687,7 @@ impl Server {
             let mut review = None;
             let mut unreadable = false;
             let mut kept = lock(&self.removal.kept);
-            kept.forget(id.as_str());
+            kept.forget(call.conn.id, id.as_str());
             if let Some(confirm) = Confirmation::from_preview(&preview) {
                 kept.normal.insert(id.as_str().to_owned(), confirm);
             } else {
@@ -2677,7 +2698,8 @@ impl Server {
                 let forcer = self.force_remover(&clock, s.settings.clone());
                 match forcer.review(&req) {
                     Ok(r) => {
-                        kept.force.insert(id.as_str().to_owned(), r.clone());
+                        let shown_to = (call.conn.id, id.as_str().to_owned());
+                        kept.force.insert(shown_to, r.clone());
                         review = Some(r);
                     }
                     Err(e) => {
@@ -2742,6 +2764,11 @@ impl Server {
 
     // ---- worktrees.forceRemove ----------------------------------------------
 
+    pub(super) fn forget_reviews(&self, conn: &super::Conn) {
+        let mut kept = lock(&self.removal.kept);
+        kept.force.retain(|(shown_to, _), _| *shown_to != conn.id);
+    }
+
     pub(super) fn worktrees_force_remove(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
         unknown_keys(call.params, &["worktree_id", "confirm_path"], "")?;
         let id = worktree_id_of(call.params.get("worktree_id"), "worktree_id")?;
@@ -2798,7 +2825,8 @@ impl Server {
         if typed != s.wt.path.to_string_lossy() {
             return Err(mismatch());
         }
-        let kept = lock(&self.removal.kept).force.get(id.as_str()).cloned();
+        let shown_to = (call.conn.id, id.as_str().to_owned());
+        let kept = lock(&self.removal.kept).force.get(&shown_to).cloned();
         let Some(review) = kept else {
             // A read-only look says why, but it is never confirmed: the answer is
             // `changed` unless something blocks the worktree outright.
@@ -2815,7 +2843,7 @@ impl Server {
             // The service's own look did not end in time: delete nothing, keep the review.
             return Ok(skipped("skipped", "busy"));
         }
-        lock(&self.removal.kept).force.remove(id.as_str());
+        lock(&self.removal.kept).force.remove(&shown_to);
 
         let free_before = free_now(&s.repo);
         let (status, reason) = match forcer.force_remove(&req, &confirm) {
@@ -3095,7 +3123,7 @@ impl Server {
                 // Keep what was offered: the real call removes only these entries.
                 let mut kept = lock(&self.removal.kept);
                 for s in group {
-                    kept.forget(s.id());
+                    kept.forget(call.conn.id, s.id());
                 }
                 for o in &offer.ready {
                     if let Some(s) = subject_of(&o.item.worktree) {
