@@ -908,12 +908,6 @@ impl Step for UpgradePrep {
             )),
         }
     }
-    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        if let Some(root) = previous_dir(ctx) {
-            let _ = fs::remove_dir_all(root);
-        }
-        Ok("removed ~/.tadpole/previous".into())
-    }
 }
 
 // ---- step: upgrade-verify ---------------------------------------------------------------------
@@ -1038,9 +1032,6 @@ impl Step for UpgradeVerify {
     }
     fn verify(&self, _ctx: &Ctx<'_>) -> Result<(), Problem> {
         Ok(())
-    }
-    fn undo(&self, _ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        Ok("nothing to undo".into())
     }
 }
 

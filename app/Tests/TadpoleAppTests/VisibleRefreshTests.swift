@@ -6,7 +6,6 @@ import TadpoleCore
 import TadpoleSettings
 @testable import TadpoleCleanup
 @testable import TadpoleRepos
-@testable import TadpoleSpace
 @testable import TadpoleWorktrees
 import TadpoleTestSupport
 @testable import TadpoleApp
@@ -264,7 +263,7 @@ final class VisibleRefreshAppTests: XCTestCase {
     private func model() -> AppModel {
         var environment = AppEnvironment.testing(
             client: DaemonClient(socketPath: "/tmp/fixture-not-started/s.sock"), reposSource: repos,
-            cleanupPerformer: cleanup, spaceSource: worktrees, worktreesSource: worktrees, settingsPerformer: settings)
+            cleanupPerformer: cleanup, worktreesSource: worktrees, settingsPerformer: settings)
         let clock = self.clock
         environment.screens = screens
         environment.visibleRefreshTiming = VisibleRefreshTiming(now: { clock.now }, sleeper: waits.sleeper)
@@ -337,11 +336,10 @@ final class VisibleRefreshAppTests: XCTestCase {
         await settle()
         let table = worktrees.loads
         // What the app does by itself while minimised: a popover link, or the page's own task.
-        model.navigate(to: .space)
         model.navigate(to: .settings)
         model.navigate(to: .cleanup)
         await settle()
-        XCTAssertEqual(worktrees.loads, table, "space")
+        XCTAssertEqual(worktrees.loads, table)
         XCTAssertEqual(settings.loads, 0)
         XCTAssertEqual(cleanup.loads, 0)
         screens.windowOnScreen = true
@@ -351,36 +349,30 @@ final class VisibleRefreshAppTests: XCTestCase {
         await finish(model)
     }
 
-    /// Space and Cleanup keep listening behind other sections. A window that comes back showing Settings must not
-    /// read them; each is read when it is shown.
+    /// Cleanup keeps listening behind other sections. A window that comes back showing Settings must not read it; it
+    /// is read when it is shown.
     func testAWindowComingBackOnAnotherSectionReadsARetainedScreenOnlyWhenItIsShown() async throws {
-        for section in [MainSection.space, .cleanup] {
-            let model = model()
-            screens.windowOnScreen = true
-            try await openRepository(model)
-            model.navigate(to: section)
-            model.workspace.space?.pollSleeper = polls.sleeper
-            model.workspace.cleanup?.pollSleeper = polls.sleeper
-            await Wait.until("the first read") {
-                model.workspace.space?.hasLoaded == true || model.workspace.cleanup?.hasLoaded == true
-            }
-            model.navigate(to: .settings)
-            await settle()
-            screens.windowOnScreen = false
-            screens.changed?(true)
-            screens.windowOnScreen = true
-            screens.changed?(true)
-            await settle()
-            let loads = { section == .space ? self.worktrees.loads : self.cleanup.loads }
-            let hidden = loads()
-            await settle()
-            XCTAssertEqual(loads(), hidden, "\(section): only Settings is on screen")
-            model.navigate(to: section)
-            await Wait.until("showing it reads what it missed") { loads() > hidden }
-            await settle()
-            XCTAssertEqual(loads(), hidden + 1, "\(section): once")
-            await finish(model)
-        }
+        let model = model()
+        screens.windowOnScreen = true
+        try await openRepository(model)
+        model.navigate(to: .cleanup)
+        model.workspace.cleanup?.pollSleeper = polls.sleeper
+        await Wait.until("the first read") { model.workspace.cleanup?.hasLoaded == true }
+        model.navigate(to: .settings)
+        await settle()
+        screens.windowOnScreen = false
+        screens.changed?(true)
+        screens.windowOnScreen = true
+        screens.changed?(true)
+        await settle()
+        let hidden = cleanup.loads
+        await settle()
+        XCTAssertEqual(cleanup.loads, hidden, "only Settings is on screen")
+        model.navigate(to: .cleanup)
+        await Wait.until("showing it reads what it missed") { self.cleanup.loads > hidden }
+        await settle()
+        XCTAssertEqual(cleanup.loads, hidden + 1, "once")
+        await finish(model)
     }
 
     /// The Cleanup list of the open repository, read once, with one row selected.

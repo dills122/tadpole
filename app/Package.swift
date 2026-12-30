@@ -10,7 +10,6 @@ let package = Package(
         .library(name: "TadpoleRepos", targets: ["TadpoleRepos"]),
         .library(name: "TadpoleWorktrees", targets: ["TadpoleWorktrees"]),
         .library(name: "TadpoleEnroll", targets: ["TadpoleEnroll"]),
-        .library(name: "TadpoleSpace", targets: ["TadpoleSpace"]),
         .library(name: "TadpoleCleanup", targets: ["TadpoleCleanup"]),
         .library(name: "TadpoleRemove", targets: ["TadpoleRemove"]),
         .library(name: "TadpoleSettings", targets: ["TadpoleSettings"]),
@@ -39,8 +38,6 @@ let package = Package(
         .target(name: "TadpoleWorktrees", dependencies: ["TadpoleClient", "TadpoleCore", "TadpoleUI"], path: "Sources/Worktrees"),
         // Item 3.4: enroll, pause, resume, remove dialogs and honest launcher coverage wording.
         .target(name: "TadpoleEnroll", dependencies: ["TadpoleClient", "TadpoleCore", "TadpoleUI"], path: "Sources/Enroll"),
-        // Item 4.6: space screen (ignored bytes by directory, package manager detection).
-        .target(name: "TadpoleSpace", dependencies: ["TadpoleClient", "TadpoleCore", "TadpoleUI"], path: "Sources/Space"),
         // Item 4.6: cleanup screen over cleanup.candidates and cleanup.remove.
         .target(name: "TadpoleCleanup", dependencies: ["TadpoleClient", "TadpoleCore", "TadpoleUI"], path: "Sources/Cleanup"),
         // Item 5.5: removal screens, the single-worktree flow and the separate force flow.
@@ -58,7 +55,7 @@ let package = Package(
             name: "TadpoleApp",
             dependencies: [
                 "TadpoleClient", "TadpoleCore", "TadpoleRepos", "TadpoleWorktrees", "TadpoleEnroll",
-                "TadpoleSpace", "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings", "TadpoleSetup", "TadpoleUI",
+                "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings", "TadpoleSetup", "TadpoleUI",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             path: "Sources/App",
@@ -92,7 +89,7 @@ let package = Package(
             // against the golden-serving TestDaemon that lives in this target.
             dependencies: [
                 "TadpoleClient", "TadpoleApp", "TadpoleCore", "TadpoleRepos", "TadpoleWorktrees", "TadpoleEnroll",
-                "TadpoleSpace", "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings", "TadpoleSetup", "TadpoleUI", "TadpoleTestSupport",
+                "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings", "TadpoleSetup", "TadpoleUI", "TadpoleTestSupport",
             ],
             path: "Tests/TadpoleClientTests"
         ),
@@ -117,11 +114,6 @@ let package = Package(
             name: "TadpoleEnrollTests",
             dependencies: ["TadpoleEnroll", "TadpoleClient", "TadpoleCore", "TadpoleUI", "TadpoleTestSupport"],
             path: "Tests/TadpoleEnrollTests"
-        ),
-        .testTarget(
-            name: "TadpoleSpaceTests",
-            dependencies: ["TadpoleSpace", "TadpoleClient", "TadpoleCore", "TadpoleUI", "TadpoleTestSupport"],
-            path: "Tests/TadpoleSpaceTests"
         ),
         .testTarget(
             name: "TadpoleCleanupTests",
@@ -154,7 +146,7 @@ let package = Package(
             // Repos and Cleanup: the window navigation tests feed AppModel fake sources.
             // Enroll, Remove and Settings: UpdateSafetyTests drives the removal models with fakes through AppModel.
             dependencies: [
-                "TadpoleApp", "TadpoleClient", "TadpoleCore", "TadpoleRepos", "TadpoleCleanup", "TadpoleSpace", "TadpoleSetup", "TadpoleUI",
+                "TadpoleApp", "TadpoleClient", "TadpoleCore", "TadpoleRepos", "TadpoleCleanup", "TadpoleSetup", "TadpoleUI",
                 "TadpoleWorktrees", "TadpoleEnroll", "TadpoleRemove", "TadpoleSettings", "TadpoleTestSupport",
             ],
             path: "Tests/TadpoleAppTests"

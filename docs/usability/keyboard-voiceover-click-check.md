@@ -6,7 +6,7 @@ Turn on Full Keyboard Access (System Settings, Keyboard) for steps 1 to 3 and Vo
 
 | # | Do | Expect | Fail if |
 |---|---|---|---|
-| 1 | **Scan one worktree by keyboard.** Space screen, Tab into the list, Down to a row, press Control-Return, then Return. | A menu with **Scan ignored folders** opens at that row; Return starts that worktree's scan. A row already scanning, or one that cannot be scanned, opens no menu. | No menu, a menu away from the row, or the wrong worktree scans. |
+| 1 | Removed 2026-12-30 with the Space screen ([S147](../sources.md)). | | |
 | 2 | **Search ring.** Worktrees, press Tab until the search box has focus (or ⌘F). | A blue focus ring is drawn around the whole search box. | No visible ring. |
 | 3 | **Overview menu at the card.** Overview, Tab into the list, Down to a card, move the pointer to the far side of the screen, press Control-Return. | The Pause / Resume / Remove from Tadpole… menu opens at the card, not at the pointer. | The menu opens where the pointer is. |
 | 4 | **Destructive buttons name their target.** With VoiceOver, open Remove from Tadpole… on a repository, a failed worktree removal's result (Force Remove…), and Cleanup's removal review. | VoiceOver reads the repository name or the worktree path (Cleanup: the first path and how many more) with the button. | "Remove from Tadpole" or "Remove 3 worktrees" with no subject. |

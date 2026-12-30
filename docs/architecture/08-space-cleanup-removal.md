@@ -22,7 +22,7 @@ Account for disk honestly (shared, private, reclaimable, unmeasurable), classify
 | Force removal | `crates/daemon/src/force.rs` (`ForceRemover`, `ForceReview`, `ForceConfirmation`, `Risk`, `Refused`) |
 | RPC wiring, kept reviews | `crates/daemon/src/server/removal.rs` (`RemovalState`, `Kept`) |
 | Release a repository | `crates/daemon/src/leave.rs` (`leave`), called by `repos.remove` in `server/repos.rs` |
-| App screens | `app/Sources/Space/`, `Cleanup/`, `Remove/` (piece 10) |
+| App screens | `app/Sources/Cleanup/`, `Remove/` (piece 10) |
 
 ## Space accounting
 
@@ -41,7 +41,6 @@ For a selection `S`: `private_bytes` (exactly one measured file, in `S`), `share
 - **Bounded:** at most `MAX_FILES` = 200,000 files per repository per scan (plus the Tier B allowance below, capped at `deps_report::DEP_FILES_CAP`), cache fresh for `CACHE_TTL` = 5 min [design choices, not measured]. Over the budget every worktree of that repository is "not measured" (all-zero on the wire), and the repository is not scanned again for `TOO_LARGE_RETRY` = 30 min [design choice, not measured] unless its set of worktrees changes; a changed set is measured again at once (#929). *Superseded 2026-12-17 (#929):* `CACHE_TTL` was 30 s, and an over-budget repository was rescanned on the next `peek` after every expiry with no back-off (issues #719 and #638), which reopened up to 200,000 files each time only to report "not measured" again. Contained: only below each worktree's root, symlinks neither followed nor entered, a nested worktree not counted in its parent.
 - **Wire encoding of "not measured"** (no schema change): every byte field `0` (including `unmeasurable.allocated_upper_bound_bytes`) and `unmeasurable.files` `0`. Partly measured: real numbers plus `unmeasurable.files ≥ 1` and `allocated_upper_bound_bytes` where known. A truly empty worktree is also all-zero. One function (`wire`) owns this encoding; evidence `docs/gates/evidence/4.1.md`.
 - **Tier B:** seed directories under `<common>/tadpole/deps/seeds` join the same scan as one more owner (so a cloned `node_modules` reads as shared) and the file budget grows by an allowance capped at `deps_report::DEP_FILES_CAP`.
-- The app's Space screen adds a per-directory scan of ignored files in the app itself (piece 10).
 
 **Low-space policy** (`space_policy.rs`, owner decision S43): `warn` by default, with an optional minimum free space per volume. The module parses the stored `app.low_space` setting; it is read only for the `low_space` attention item (pieces 01, 07). The admission engine that would have declined new managed worktrees below a minimum never had a call site in the create path; it was archived by tag (`archive/low-space-admission-2026-12-17`) and deleted on the owner's 2026-12-14 decision (brief item 13). The frozen schema setting and the `low_space` error kind stay.
 

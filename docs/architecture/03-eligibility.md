@@ -10,7 +10,7 @@ Decide, as a pure function, whether a creation request may use the clone flow, a
 
 - `crates/core/src/clone/eligibility.rs`: `decide`, `gather_facts`, `RepoFacts`, `AddFlags`, `CloneEntry`, `FileMode`, `ConfigTransform`, `DelegateReason` (payload-carrying, with `kind()` to the frozen payload-free enum), `Decision`.
 - `crates/core/src/types.rs`: the frozen payload-free `DelegateReason` (17 variants) that crosses the storage contract and the wire; `CreateOutcome::Delegate(reason)` is `#[must_use]`.
-- `crates/core/src/clone/probe.rs`: the volume probe (`probe`, `probe_same_volume`), the other half of "can we clone here".
+- `crates/core/src/clone/probe.rs`: the volume probe (`probe`), the other half of "can we clone here".
 - `crates/core/src/git/` (`attr.rs`, `config.rs`, `tree.rs`, `worktree.rs`, `rev.rs`, `command.rs`): the typed Git wrappers that read the facts.
 - `crates/core/src/clone/post_checkout.rs`: lets the caller take over the `post-checkout` hook so it need not delegate.
 

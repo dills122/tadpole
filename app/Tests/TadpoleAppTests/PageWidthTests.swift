@@ -123,11 +123,6 @@ final class PageWidthTests: XCTestCase {
         }
     }
 
-    private func spaceSource() throws -> ScriptedSpaceSource {
-        let result: WorktreesListResult = try golden("worktrees.list")
-        return ScriptedSpaceSource(lists: [result.worktrees])
-    }
-
     // MARK: - Screens without a repository
 
     func testOverviewUsesTheFullWidthAtEveryWindowWidth() async throws {
@@ -184,27 +179,15 @@ final class PageWidthTests: XCTestCase {
     func testARepositoryChooserUsesTheFullWidthAtEveryWindowWidth() async throws {
         let model = makeWindowTestModel(emptyRepos: false)
         await model.repos.refresh()
-        await model.open(section: .space)
-        XCTAssertNil(model.workspace.space, "no repository is open, so the chooser shows")
+        await model.open(section: .cleanup)
+        XCTAssertNil(model.workspace.cleanup, "no repository is open, so the chooser shows")
         for width in Self.widths {
-            assertFullWidth(try measure(model, width: width, "Space chooser"), window: width, "Space chooser", painted: true)
+            assertFullWidth(try measure(model, width: width, "Cleanup chooser"), window: width, "Cleanup chooser", painted: true)
         }
         await model.stop()
     }
 
     // MARK: - A repository's screens
-
-    func testSpaceUsesTheFullWidthAtEveryWindowWidth() async throws {
-        let model = makeWindowTestModel(emptyRepos: false, space: try spaceSource())
-        await model.repos.refresh()
-        await model.openRepository("repo_a", section: .space)
-        await model.workspace.space?.refresh()
-        XCTAssertNotNil(model.workspace.space)
-        for width in Self.widths {
-            assertFullWidth(try measure(model, width: width, "Space"), window: width, "Space", painted: true)
-        }
-        await model.stop()
-    }
 
     func testCleanupUsesTheFullWidthAtEveryWindowWidth() async throws {
         let performer = ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")])
@@ -259,7 +242,6 @@ final class PageWidthTests: XCTestCase {
         let presentation = SettingsPresentation.make(
             app: nil, overrides: [], status: nil, repos: [], shim: .first(dir: "/s"), serviceDown: false)
         assertFillsColumn(SettingsContentView(presentation: presentation), "Settings form")
-        assertFillsColumn(SettingsGroupsView(presentation: presentation), "Settings groups")
     }
 
     /// The Launchers rows put Set Up and Undo at the column's right edge at every width.

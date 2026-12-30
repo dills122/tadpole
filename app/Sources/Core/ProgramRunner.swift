@@ -94,8 +94,6 @@ public struct ProgramRunner: Sendable {
         public var pipeStillOpen: Bool
         /// False when nothing was started (the task was cancelled before the run): the child never ran.
         public var didStart = true
-
-        public var succeeded: Bool { outcome == .exited && status == 0 }
     }
 
     public struct StartFailure: Error, Equatable, Sendable {

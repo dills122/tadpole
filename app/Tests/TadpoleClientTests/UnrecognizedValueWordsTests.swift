@@ -59,10 +59,6 @@ final class UnrecognizedValueWordsTests: XCTestCase {
         XCTAssertEqual(presentation, ReposPresentation.make(list: list, attention: []))
     }
 
-    func testAnUnrecognizedKindOpensTheAttentionPage() {
-        XCTAssertEqual(MainSection.forAttention(.unrecognized("update_available")), .attention)
-    }
-
     // MARK: Coverage is never claimed
 
     func testAnUnrecognizedCoverageStateIsWordedAsUnknownNeverAsCovered() {

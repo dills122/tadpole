@@ -1,7 +1,7 @@
 import XCTest
 @testable import TadpoleCore
 
-/// The rule Space and Worktrees each carried a copy of, now in one place (swift-arch WP2, step 1: a pure move).
+/// The rule two screens each carried a copy of, now in one place (swift-arch WP2, step 1: a pure move).
 final class ListContentTests: XCTestCase {
     func testEveryCombinationOfTheThreeFacts() {
         // hasLoaded, loadError, isEmpty -> content

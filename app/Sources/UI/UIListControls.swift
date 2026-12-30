@@ -206,43 +206,8 @@ private final class ClosureMenuItem: NSMenuItem {
     @objc private func fire() { run() }
 }
 
-/// A disclosure chevron (right when closed, down when open) with its title, as one click target. VoiceOver reads the
-/// title with "show details" or "hide details" and opens it with its default action.
-public struct UIListDisclosure<Label: View>: View {
-    let isExpanded: Bool
-    let accessibilityLabel: String
-    let toggle: @MainActor () -> Void
-    let label: Label
-
-    public init(
-        isExpanded: Bool, accessibilityLabel: String, toggle: @escaping @MainActor () -> Void, @ViewBuilder label: () -> Label
-    ) {
-        self.isExpanded = isExpanded
-        self.accessibilityLabel = accessibilityLabel
-        self.toggle = toggle
-        self.label = label()
-    }
-
-    public var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                .font(UIType.font(.subheadline)).foregroundStyle(.tertiary)
-                .frame(width: UIShape.iconColumn).accessibilityHidden(true)
-            label
-        }
-        // At least the minimum target tall: the name line alone is 16 pt (swift audit A9).
-        .frame(minHeight: UIShape.minimumHitTarget)
-        .contentShape(Rectangle())
-        .onTapGesture { toggle() }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { toggle() }
-    }
-}
-
 /// A button inside a row, drawn: `.plain` is words only (Cleanup's "Details"), `.bordered` is the small bordered push
-/// button (Space's "Scan"). It acts on release inside it, dims while pressed or disabled, and VoiceOver reads it as a
+/// button (Overview's "Resume"). It acts on release inside it, dims while pressed or disabled, and VoiceOver reads it as a
 /// button with its own label.
 public struct UIListRowButton: View {
     public enum Style: Sendable { case plain, bordered }

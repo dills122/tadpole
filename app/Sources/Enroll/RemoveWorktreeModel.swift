@@ -173,8 +173,7 @@ public final class RemoveWorktreeModel: MutatingFlow {
     /// (`forceNote(for:)`). Nil after a timeout, a lost connection, an unreadable reply, a reply with
     /// no result, or a failed preview: then the first removal may still be running (issue #525).
     public private(set) var forceNote: String?
-    /// The three-way explanation, with this one marked as the one being asked for.
-    public let choice = RemovalGuide.choice(.removeWorktree)
+    /// The other two things a person can mean by "remove", for the dialog to name.
     public var otherChoices: [RemovalChoice] { RemovalGuide.alternatives(to: .removeWorktree) }
 
     @ObservationIgnored private let performer: WorktreeRemovalPerformer

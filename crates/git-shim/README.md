@@ -16,9 +16,8 @@ an opted-in launcher, or a test, to place first on `PATH` deliberately.
    - `worktree add <path>` (a new branch named after the path's last
      component; an existing branch, an invalid name or a remote-tracking branch
      of that name is Git's to handle)
-3. Hands a supported form to an `AddHandler` (`dispatch.rs`). The default
-   handler, `PassThrough`, declines. There is no clone path here; item 1.5 and
-   the daemon supply a handler later.
+3. Hands a supported form to an `AddHandler` (`dispatch.rs`). The handler that
+   creates worktrees is `CloneHandler` (`handler.rs`); it may decline.
 4. Everything else, and anything uncertain, `exec`s the pinned real Git with the
    original arguments, working directory, stdio and environment (plus the
    marker below). Exit status and output are therefore Git's own.

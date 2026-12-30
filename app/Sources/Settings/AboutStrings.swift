@@ -16,7 +16,6 @@ public enum AboutStrings: String, CaseIterable, Sendable {
     case speedLine = "Making a worktree takes longer than with plain Git: about three times as long in a repository of many small files."
     case installedLine = "The programs Tadpole set up on this Mac are version {version}."
     case licenseLine = "Free and open source under the Apache License 2.0."
-    case updateTitle = "Updates"
     case updateNote = "Tadpole never checks for updates by itself unless you turn the daily check on. When it checks, it asks tadpole.shrimpworks.dev for the list of versions. Like any web request, that shows your internet address to that site. The request carries the app's name and version and the ordinary headers any web request carries; it carries no system profile and nothing about your repositories. It installs nothing until you choose Install Update. If you do, the update downloads from github.com, where Tadpole's releases are published, so that site sees your internet address too."
     case updateShortNote = "A check asks tadpole.shrimpworks.dev for the list of versions. Nothing about your repositories is sent."
     case dailyCheck = "Check for updates once a day"

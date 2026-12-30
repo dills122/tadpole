@@ -9,7 +9,6 @@ import TadpoleRemove
 import TadpoleRepos
 import TadpoleSettings
 import TadpoleSetup
-import TadpoleSpace
 import TadpoleWorktrees
 
 /// The sheets the main window shows. One at a time (#670, #676): see `AppModel.mayOpen(_:)`.
@@ -412,11 +411,6 @@ public final class AppModel {
             }
         }
         visibleRefresh.evaluate()
-    }
-
-    /// An attention item's deep link: the section that explains it.
-    public func openAttention(_ kind: AttentionKind) async {
-        await open(section: MainSection.forAttention(kind))
     }
 
     /// The sidebar badge: groups of attention items needing a look, not items (owner decision

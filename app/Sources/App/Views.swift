@@ -5,7 +5,6 @@ import TadpoleEnroll
 import TadpoleRemove
 import TadpoleRepos
 import TadpoleSettings
-import TadpoleSpace
 import TadpoleUI
 import TadpoleWorktrees
 

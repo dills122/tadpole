@@ -8,7 +8,7 @@ import TadpoleApp
 @testable import TadpoleRemove
 @testable import TadpoleSettings
 
-/// The Space, Cleanup, Remove and Force remove screens are reachable from the main window (item
+/// The Cleanup, Remove and Force remove screens are reachable from the main window (item
 /// UI-2 moved them there from the menu bar popover, which is a summary now), and their models are
 /// built with the real `DaemonClient` (item APP-WIRE-2). Real `AppModel` against the
 /// golden-serving stub on a temp socket; nothing here touches launchd or the real daemon.
@@ -26,7 +26,6 @@ final class MenuBarScreensWiringTests: XCTestCase {
         XCTAssertTrue(opened)
         await Wait.until("the \(section) screen loads") {
             switch section {
-            case .space: return model.workspace.space?.hasLoaded == true
             case .cleanup: return model.workspace.cleanup?.hasLoaded == true
             default: return model.workspace.worktrees?.hasLoaded == true
             }
@@ -41,22 +40,15 @@ final class MenuBarScreensWiringTests: XCTestCase {
         }
     }
 
-    func testSpaceAndCleanupAreReachableFromAnOpenRepoAndUseTheRealClient() async throws {
+    func testCleanupIsReachableFromAnOpenRepoAndUsesTheRealClient() async throws {
         let daemon = try TestDaemon()
         let model = try await started(daemon)
         let repoId = try await openRepo(model)
         XCTAssertEqual(model.section, .worktrees)
         XCTAssertEqual(model.workspace.worktrees?.repoId, repoId)
 
-        let listCalls = try requests(daemon, "worktrees.list").count
-        try await openRepo(model, section: .space)
-        XCTAssertEqual(model.section, .space)
-        XCTAssertEqual(model.workspace.space?.repoId, repoId)
-        XCTAssertGreaterThan(try requests(daemon, "worktrees.list").count, listCalls, "space reads through the client")
-
         try await openRepo(model, section: .cleanup)
         XCTAssertEqual(model.section, .cleanup)
-        XCTAssertNil(model.workspace.space, "one screen at a time")
         XCTAssertEqual(model.workspace.cleanup?.repoId, repoId)
         XCTAssertEqual(model.workspace.cleanup?.hasLoaded, true)
         XCTAssertEqual(try requests(daemon, "cleanup.candidates").map { $0["repo_id"] as? String }, [repoId])
@@ -76,9 +68,7 @@ final class MenuBarScreensWiringTests: XCTestCase {
     func testScreensNeedAnOpenRepository() async throws {
         let daemon = try TestDaemon()
         let model = try await started(daemon)
-        await model.open(section: .space)
         await model.open(section: .cleanup)
-        XCTAssertNil(model.workspace.space)
         XCTAssertNil(model.workspace.cleanup)
         XCTAssertTrue(try requests(daemon, "cleanup.candidates").isEmpty)
         await model.stop()
@@ -172,11 +162,10 @@ final class MenuBarScreensWiringTests: XCTestCase {
         XCTAssertTrue(model.workspace.navigationLocked)
 
         XCTAssertFalse(model.navigate(to: .worktrees))
-        XCTAssertFalse(model.navigate(to: .space))
+        XCTAssertFalse(model.navigate(to: .settings))
         XCTAssertFalse(model.navigateToRepository("repo_other"))
         XCTAssertTrue(model.workspace.cleanup === cleanup, "same model, result still reachable")
         XCTAssertEqual(model.section, .cleanup)
-        XCTAssertNil(model.workspace.space)
         XCTAssertEqual(model.workspace.worktrees?.repoId, repoId)
 
         await cleanup.dismissOutcome()

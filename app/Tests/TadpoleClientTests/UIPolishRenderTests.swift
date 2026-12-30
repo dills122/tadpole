@@ -228,11 +228,10 @@ final class UIPolishRenderTests: RenderHarness {
             window(model, section.rawValue)
         }
         let id = try XCTUnwrap(model.repos.presentation.groups.flatMap(\.rows).first?.id)
-        for section in [MainSection.worktrees, .space, .cleanup] {
+        for section in [MainSection.worktrees, .cleanup] {
             _ = await model.openRepository(id, section: section)
             try await waitFor("\(section) loaded") {
                 switch section {
-                case .space: return model.workspace.space?.hasLoaded == true
                 case .cleanup: return model.workspace.cleanup?.hasLoaded == true
                 default: return model.workspace.worktrees?.hasLoaded == true
                 }

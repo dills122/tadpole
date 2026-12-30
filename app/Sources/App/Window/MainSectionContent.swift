@@ -6,7 +6,6 @@ import TadpoleEnroll
 import TadpoleRepos
 import TadpoleSettings
 import TadpoleSetup
-import TadpoleSpace
 import TadpoleUI
 import TadpoleWorktrees
 
@@ -105,7 +104,6 @@ struct MainSectionContent: View {
             titleBlock
             WorktreesTableView(
                 model: detail,
-                storage: model.workspace.storage.map { WorktreeStorageSlot(scans: $0) },
                 onRemove: { id in Task { await model.requestRemoveWorktree(worktreeId: id) } },
                 onForceRemove: { id in Task { await model.requestForceRemove(worktreeId: id) } })
         }
@@ -131,12 +129,6 @@ struct MainSectionContent: View {
         case .worktrees:
             // Shown by `worktreesScreen` once a repository is open.
             chooser("Choose a repository to see its worktrees.")
-        case .space:
-            if let space = model.workspace.space {
-                SpaceView(model: space)
-            } else if model.workspace.worktrees == nil {
-                chooser("Choose a repository to see its disk space.")
-            }
         case .cleanup:
             if let cleanup = model.workspace.cleanup {
                 CleanupView(model: cleanup, notice: cleanupNotice)

@@ -16,7 +16,7 @@ Make additional Git worktrees of one repository cost about only what differs, by
 | Command line | `crates/cli/` | `tadpole-cli`, binary `tadpole` |
 | Test harness, oracle, fixtures, benchmarks | `crates/conformance/` | `tadpole-conformance` (library plus integration tests) |
 | Savings demo | `crates/demo/` | `tadpole-demo` (library and binary) |
-| Menu-bar app | `app/` (SwiftPM package `Tadpole`) | executable `TadpoleMenuBar`; library targets `TadpoleClient`, `TadpoleCore`, `TadpoleUI`, `TadpoleApp` and one per feature screen (`TadpoleRepos`, `TadpoleWorktrees`, `TadpoleEnroll`, `TadpoleSpace`, `TadpoleCleanup`, `TadpoleRemove`, `TadpoleSettings`, `TadpoleSetup`); target table in [piece 10](10-app.md) |
+| Menu-bar app | `app/` (SwiftPM package `Tadpole`) | executable `TadpoleMenuBar`; library targets `TadpoleClient`, `TadpoleCore`, `TadpoleUI`, `TadpoleApp` and one per feature screen (`TadpoleRepos`, `TadpoleWorktrees`, `TadpoleEnroll`, `TadpoleCleanup`, `TadpoleRemove`, `TadpoleSettings`, `TadpoleSetup`); target table in [piece 10](10-app.md) |
 | Wire contract | `api/schema.json`, `api/golden/*.json` | frozen, see [piece 06](06-api-protocol.md) |
 | Scripts | `scripts/` (`check.sh`, `heavy.sh`, app bundle and release, census, CI helpers) | shell |
 | Parked VFS prototype | `vfs/` | not part of the product path |

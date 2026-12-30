@@ -13,7 +13,7 @@ final class WorktreesSeedTests: XCTestCase {
     private func loadedWindow() async throws -> WindowWorkspace {
         let list: WorktreesListResult = try golden("worktrees.list")
         let window = WindowWorkspace(
-            client: absentClient("tp-995"), worktreesSource: ScriptedSpaceSource(lists: [list.worktrees]))
+            client: absentClient("tp-995"), worktreesSource: ScriptedWorktreesSource(lists: [list.worktrees]))
         window.repositoriesListed([repo], roots: [(repo, root)])
         XCTAssertTrue(window.navigateToRepository(repo))
         await Wait.until("live worktrees") { window.worktrees?.lastUpdated != nil }
@@ -108,15 +108,15 @@ final class WorktreesSeedTests: XCTestCase {
     }
 
     func testResumingAPausedSeedChecksExpiryBeforeTheTimerFires() async throws {
-        for inSpace in [true, false] {
+        for inCleanup in [true, false] {
             let window = try await loadedWindow()
             defer { window.stop() }
-            if !inSpace { window.setVisible(false) }
-            XCTAssertTrue(window.navigateToRepository(repo, section: inSpace ? .space : .worktrees))
+            if !inCleanup { window.setVisible(false) }
+            XCTAssertTrue(window.navigateToRepository(repo, section: inCleanup ? .cleanup : .worktrees))
             let model = try XCTUnwrap(window.worktrees)
             XCTAssertTrue(model.hasLoaded)
             window.worktreesNow = { .now.advanced(by: .seconds(3600)) }
-            if inSpace {
+            if inCleanup {
                 XCTAssertTrue(window.navigate(to: .worktrees))
             } else {
                 window.setVisible(true)

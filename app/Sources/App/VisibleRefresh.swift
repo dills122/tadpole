@@ -90,7 +90,7 @@ public struct VisibleRefreshTiming {
 /// make a hidden screen read.
 @MainActor
 final class VisibleRefresh {
-    enum Target: Hashable, Sendable { case repositories, worktrees, space, cleanup }
+    enum Target: Hashable, Sendable { case repositories, worktrees, cleanup }
 
     /// One list that is on screen now, when the service last answered it, and how to read it.
     struct Read {
