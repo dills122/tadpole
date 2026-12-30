@@ -29,7 +29,7 @@ import urllib.request
 HERE = Path(__file__).resolve().parent
 REAL_ID = "io.github.dills122.tadpole"
 SCRATCH_ID = REAL_ID + ".guirun"
-# The scratch identifiers a bundle may get: this run's, and the UI check's (scripts/gui-ui-check.sh), so the two never
+# The scratch identifiers a bundle may get: this run's, and that of the UI check archived on 2026-12-30, so the two never
 # share preferences, Sparkle caches or installer jobs.
 SCRATCH_IDS = (SCRATCH_ID, REAL_ID + ".uicheck")
 # Info.plist must hold an https address or the app never builds its updater (UpdateConfiguration.isUsable). This one

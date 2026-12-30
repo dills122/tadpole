@@ -1,6 +1,8 @@
 # E6-lite · per-file metadata and Git-index slope at 1, 10 and 25 worktrees of a 100,000-file repository
 
-2026-12-07 · backlog v2 item E6-lite ([backlog](../../superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md)) · harness `crates/conformance/tests/metadata_scale.rs` (merged in PR 65) · raw data [`docs/gates/data/e6-lite/`](../data/e6-lite/) (`rungs.jsonl`, rebuilt into `summary.md` by the ignored test `summarize_e6_lite`)
+2026-12-07 · backlog v2 item E6-lite ([backlog](../../superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md)) · harness `metadata_scale.rs` (conformance tests, merged in PR 65) · raw data [`docs/gates/data/e6-lite/`](../data/e6-lite/) (`rungs.jsonl`, rebuilt into `summary.md` by the ignored test `summarize_e6_lite`)
+
+> The harness left the main branch on 2026-12-30 ([where it is and how to restore it](../../archived/harnesses-and-demo-2026-12-30.md)). The results stand.
 
 Labels follow the [charter](../../swarm-charter.md) section 7. Every [measured] number below is read from the committed `rungs.jsonl`; a figure derived from them by arithmetic is [modeled]; a guess about a cause is [inferred] or [unverified]. No number here is a Gate 1 pass line. The free-space deltas are the result; wall times are secondary (see the load note).
 

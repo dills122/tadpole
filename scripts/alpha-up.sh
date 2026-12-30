@@ -99,7 +99,6 @@ Then, on a COPY of a repository (never start on one you care about):
   tadpole inventory
   tadpole coverage
   tadpole doctor                           # checks the shim, PATH, markers and the service
-  '$BIN_DIR/tadpole-demo' '$ROOT/repo' --worktrees 5   # measured savings (if built)
 
 What works and what does not yet: docs/alpha.md ("Known gaps").
 

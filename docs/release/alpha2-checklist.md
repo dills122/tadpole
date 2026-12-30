@@ -166,7 +166,7 @@ These need your Mac and your keychain once. Estimated time for all of section 2:
 
 ## 7. Afterwards
 
-- [ ] **7.1 A documentation pull request** (a worker can do it once you say the release is public): `README.md` line 38 and `docs/install.md` line 30 say alpha.1 is "the first alpha"; `SECURITY.md` line 23 names the supported version; `docs/trust.md` was "checked against the real release `v0.1.0-alpha.1`" and must be re-checked against alpha.2; `scripts/adopt-alpha-live.sh` defaults to alpha.1; `docs/brief.md` gets a dated line that alpha.2 was released. No version text in the repository changes otherwise.
+- [ ] **7.1 A documentation pull request** (a worker can do it once you say the release is public): `README.md` line 38 and `docs/install.md` line 30 say alpha.1 is "the first alpha"; `SECURITY.md` line 23 names the supported version; `docs/trust.md` was "checked against the real release `v0.1.0-alpha.1`" and must be re-checked against alpha.2; `adopt-alpha-live.sh` (removed 2026-12-30) defaults to alpha.1; `docs/brief.md` gets a dated line that alpha.2 was released. No version text in the repository changes otherwise.
 - [ ] **7.2 Remove the release clone and the scratch files**: `rm -rf /tmp/alpha1-*.md /tmp/live-appcast.xml /tmp/alpha2-download /tmp/sparkle-appcast /tmp/alpha2-mnt`. The clone's `dist/` holds the signed image and the feed; keep a copy of `appcast.xml` and `SHA256SUMS` if you want a record.
 
 ## 8. What was not verified
