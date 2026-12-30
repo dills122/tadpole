@@ -1,3 +1,17 @@
+//! Has Git build the index and write every file that was not published.
+//!
+//! # Order
+//!
+//! 1. `read-tree` builds the index in a private file, which is published with an
+//!    exclusive hard link. An index that is already there is somebody's staged
+//!    work: it stays and the step fails.
+//! 2. `checkout-index -z --stdin` writes the paths we did not publish, without
+//!    `-f`, so Git refuses an occupied name.
+//! 3. Only names that collide inside this very run are written again with `-f`,
+//!    and only when refusals are all Git reported.
+//!
+//! Tadpole never writes index contents.
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;

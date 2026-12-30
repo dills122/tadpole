@@ -1,3 +1,25 @@
+//! Has Git register the new worktree at the target commit, with no files in it.
+//!
+//! `create` holds the per-repository lock around all of this.
+//!
+//! # Order
+//!
+//! 1. For a hidden build, the operation's own directory is made first.
+//! 2. `git worktree add --no-checkout --lock --reason initializing`. Git's
+//!    `locked` file stays until `finish`.
+//! 3. The operation takes `index.lock` **as soon as Git returns**, before
+//!    anything is checked (#629, see `guard`).
+//! 4. The registered `HEAD` is read again. A registration started by name (a
+//!    typed start point, or an implicit `HEAD`) whose HEAD is not the target is
+//!    taken back (`undo_registration`) and returns `StartMoved`: delegated for a
+//!    typed start point, retried once by commit id otherwise, which cannot move
+//!    (#736). A mismatch on a by-id registration is a failure.
+//! 5. A soft reset leaves what plain Git's own `reset --hard` leaves
+//!    (`ORIG_HEAD`, the first `HEAD` reflog line).
+//!
+//! Only Git's own transient lock refusals are retried, and `worktree add` only
+//! when the failed attempt left nothing behind.
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io;

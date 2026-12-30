@@ -1,3 +1,9 @@
+//! Which existing checkouts a creation may clone from.
+//!
+//! A worktree another operation is still building is never a source, and while an
+//! operation record cannot be read, only the main checkout and worktrees marked
+//! as managed are.
+
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;

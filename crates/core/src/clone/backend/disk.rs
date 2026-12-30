@@ -1,11 +1,13 @@
+//! Small questions to the file system: what is at a path, and whether an error
+//! or a volume says the disk is full.
+//!
+//! [`exists`] reads "cannot tell" (permissions, I/O) as "nothing there". A caller
+//! that would delete on the answer needs more proof than that.
+
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-
-// ---------------------------------------------------------------------------
-// Paths and metadata
-// ---------------------------------------------------------------------------
 
 pub(in crate::clone) fn exists(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()

@@ -1,3 +1,36 @@
+//! Answers the frozen [`StorageBackend`] trait: what a worktree this backend made
+//! is, what it holds, and letting go of it.
+//!
+//! `reshare_candidates` and `estimate_reclaim` are real. `reshare` is retired
+//! (2026-12-09, archive tag `archive/reshare-lane-2026-12-09`): the trait method
+//! stays because the trait is frozen, and it always answers `Skipped` with
+//! `Unsupported` after checking that the view is ours. `create_view` is one call
+//! into `create`.
+//!
+//! # Order of a release
+//!
+//! `release` `Intent`, then check that Git can read `HEAD`, then remove the
+//! marker, then `Done`. On doubt before the marker goes nothing is released and
+//! the `Intent` is closed `Undone`. If removing the marker failed, it is closed
+//! `Undone` only when a marker is provably still there; otherwise it stays open,
+//! so `recover` keeps the partial release visible (#512 F7).
+//!
+//! # Limits
+//!
+//! `inspect` measures every worktree of the repository in one E24 space
+//! inventory (the same scan as item 4.1), the main checkout included as the
+//! clones' source: files at any path, tracked or untracked, and the kernel's
+//! clone attributes. Blocks that a copy at another path, or outside the
+//! scanned worktrees, shares are shared, not private. A scan that cannot
+//! finish (the root is gone, over the file budget, I/O) is an error, never a
+//! zero report. A non-empty file whose extents cannot be mapped is counted in
+//! the report's `unmeasurable` slot (files, and `st_blocks * 512` as an upper
+//! bound, a hard-linked file once). It is in no other number: not shared, not
+//! private, not reclaimable. Zero-length files are exactly zero bytes and are
+//! not in the slot. Bytes whose sharing no kernel signal could check
+//! (`uncertain_bytes`) are in no number either; the frozen report has no slot
+//! for them, and they are never counted as reclaimable.
+
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;

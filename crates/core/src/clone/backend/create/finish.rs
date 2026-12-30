@@ -1,3 +1,24 @@
+//! Takes the final name and declares the worktree finished.
+//!
+//! # Order
+//!
+//! `relocate` (hidden publication only) takes the per-repository lock, releases
+//! Git's `locked` and no more, because `git worktree move` refuses a locked
+//! worktree, and moves the tree. The operation still holds `index.lock`.
+//!
+//! `finish` then goes, in this order:
+//!
+//! 1. the operation's `index.lock`, then Git's `locked`;
+//! 2. the marker in the worktree's Git admin directory, written durably: the view
+//!    is managed;
+//! 3. `finish` `Done` in the journal, while the record still exists;
+//! 4. the operation record (staging went after publishing).
+//!
+//! Success is returned only now. Once the marker is durable, a failure of the
+//! journal append or record removal no longer makes the creation fail, because
+//! the tree is complete and recovery closes what is left from the marker (#509,
+//! #511).
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io;

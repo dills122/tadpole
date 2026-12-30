@@ -1,3 +1,7 @@
+//! The directory Git keeps for a linked worktree (`<common>/worktrees/<id>`):
+//! how to find it from either end, and the marker in it that says Tadpole manages
+//! the worktree.
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -5,10 +9,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::disk::canon;
-
-// ---------------------------------------------------------------------------
-// Operation context and steps
-// ---------------------------------------------------------------------------
 
 pub(in crate::clone) const MARKER: &str = "tadpole-managed";
 

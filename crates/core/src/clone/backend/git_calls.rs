@@ -1,3 +1,10 @@
+//! Runs the pinned Git and puts what it says into types.
+//!
+//! The Git children this backend starts itself go through [`run_git`]: they get
+//! the pinned Git's environment policy, are fed and drained at the same time, and
+//! can be stopped by a cancel token. Plain lookups use the wrappers in
+//! [`crate::git`].
+
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -9,10 +16,6 @@ use std::time::Duration;
 
 use crate::git::{wait_or_cancel_polling, Git, GitError, Waited, Worktree};
 use crate::types::BackendError;
-
-// ---------------------------------------------------------------------------
-// Git helpers
-// ---------------------------------------------------------------------------
 
 pub(super) fn map_git(context: &str, e: &GitError) -> BackendError {
     match e {

@@ -1,3 +1,10 @@
+//! The per-repository lock: an `flock` on `<common>/tadpole/lock`, so it holds
+//! across threads and processes and goes when its owner dies.
+//!
+//! It is held while a creation registers its worktree, and again for the moment
+//! a hidden build takes its final name. Cloning never runs under it, so several
+//! creations proceed in parallel.
+
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -5,10 +12,6 @@ use std::path::Path;
 
 use crate::clone::journal::{ensure_state_dirs, state_dir};
 use crate::types::BackendError;
-
-// ---------------------------------------------------------------------------
-// Per-repository state: lock, operation records
-// ---------------------------------------------------------------------------
 
 pub(in crate::clone) struct RepoLock {
     _file: File,

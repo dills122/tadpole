@@ -1,3 +1,31 @@
+//! Runs one creation, from the first check to the finished worktree.
+//!
+//! # Order
+//!
+//! 1. **Eligibility before any mutation.** Facts come from the Git inspector
+//!    and [`decide`] answers. `Delegate` is returned as
+//!    [`CreateOutcome::Delegate`] with a typed [`DelegateReason`]; nothing was
+//!    created and the caller runs plain Git. So are "no checkout to share with",
+//!    "volume cannot clone" and a typed "start point moved".
+//! 2. **Lock, then look again.** The branch name and path are re-checked under
+//!    [`RepoLock`]: one of several racing requests wins, the rest get
+//!    `BranchInUse` or `PathExists`. The sources are ranked under it too.
+//! 3. **Record before acting.** The operation is marked as running in this
+//!    process ([`recovery::Active`]) until `create` returns, so that recovery on
+//!    another thread never takes it for a dead one. Then the operation record
+//!    (anchored on the parent volume and target commit) is written, then
+//!    `register` `Intent`, and only then does Git register anything, so a
+//!    registered but unfinished worktree is never chosen as a clone source. If
+//!    that `Intent` cannot be written, the record goes again.
+//! 4. **Register**, journal it `Done`, and only then drop the lock. Everything
+//!    after that runs in parallel with other creations.
+//! 5. **Stage, publish, fill, refresh**, then **move** (hidden publication only),
+//!    then **finish**: each a journaled step, in that order.
+//!
+//! A failure or a [`CancelToken`](super::CancelToken) after registration keeps
+//! what exists and returns `NeedsRecovery` (`NoSpace` when the disk is full). A
+//! cancel that `undo` can still take back returns `Busy` instead.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

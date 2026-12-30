@@ -1,3 +1,21 @@
+//! Keeps other Git processes from committing in an unfinished worktree (#629).
+//!
+//! `git worktree add --no-checkout` leaves a registered worktree with no index.
+//! Plain Git, in that state, holds `locked` (`initializing`) in the admin
+//! directory and its `reset --hard` holds `index.lock`; Git's own commands then
+//! refuse to commit there. A creation keeps the same two files from registration
+//! until `finish`: Git writes `locked` itself (`--lock --reason initializing`),
+//! and the creation takes `index.lock` as soon as Git returns. Without them a
+//! `git commit` in the half-made worktree records a tree with every file deleted.
+//!
+//! # Order
+//!
+//! - Each lock is removed only while it still says it is ours: `index.lock` names
+//!   the operation, `locked` still says `initializing`.
+//! - Where both go together, `index.lock` goes first, as in plain Git.
+//! - [`refresh_held`] works on a private copy of the index and replaces the index
+//!   only when Git exited 0 or 1 **and** the lock still names the operation.
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -8,18 +26,6 @@ use super::git_calls::{run_git, RunError, RunOut};
 use crate::clone::publish;
 use crate::git::Git;
 use crate::types::OpId;
-
-// ---------------------------------------------------------------------------
-// The guard of an unfinished worktree (#629)
-// ---------------------------------------------------------------------------
-//
-// `git worktree add --no-checkout` leaves a registered worktree with no index.
-// Plain Git, in that state, holds `locked` (`initializing`) in the admin
-// directory and its `reset --hard` holds `index.lock`; Git's own commands then
-// refuse to commit there. A creation keeps the same two files from registration
-// until `finish`: Git writes `locked` itself (`--lock --reason initializing`),
-// and the creation takes `index.lock` as soon as Git returns. Without them a
-// `git commit` in the half-made worktree records a tree with every file deleted.
 
 /// What Git writes into a worktree's `locked` file while `git worktree add`
 /// runs; a creation keeps it there until it is finished.

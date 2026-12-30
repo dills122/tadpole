@@ -1,3 +1,31 @@
+//! Takes back a creation that stopped, when what goes is provably our own.
+//!
+//! # Order
+//!
+//! Both ways back, `undo_registration` and `take_back`, begin alike:
+//!
+//! 1. The new directory must hold nothing but Git's `.git` file. Otherwise
+//!    nothing is taken.
+//! 2. Git's file goes, then the directory with `rmdir`, which refuses one that
+//!    holds anything. If it refuses, Git's file is put back.
+//! 3. Git's `locked` goes, then plain `git worktree remove` drops the
+//!    registration. Never `--force`.
+//!
+//! Then `undo_registration` deletes the branch, only if Git made it for this
+//! request and it still points where Git put it. `take_back` keeps the branch, as
+//! plain Git does on Ctrl-C; it removes staging and scaffolding, journals the
+//! steps `Undone`, and removes the record last. `abandon`, for when nothing was
+//! registered, also journals `Undone` before the record goes.
+//!
+//! # What is kept
+//!
+//! A failure or a cancel after registration stops running Git children and keeps
+//! the worktree, staging and operation record. A cancel while the new directory
+//! still holds only Git's `.git` file (every file still in private staging)
+//! instead takes the worktree back, and the result is `Busy` (#629). A kept
+//! worktree stays locked `initializing` with its index locked, and the view then
+//! reports `Coverage::Pending`. Nothing else is deleted by the operation itself.
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io;

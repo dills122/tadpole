@@ -2,110 +2,49 @@
 //!
 //! New worktrees share storage with an existing checkout of the same
 //! repository by APFS clones. Git still owns registration, refs and the index.
-//! This module implements `probe`, `create_view`, `inspect` and `release`.
-//! `reshare_candidates` and `estimate_reclaim` are real. `reshare` is retired
-//! (2026-12-09, archive tag `archive/reshare-lane-2026-12-09`): the trait method
-//! stays because the trait is frozen, and it always answers `Skipped` with
-//! `Unsupported` after checking that the view is ours. The trait's `recover` only
-//! reports from the journal. Acting on an
-//! interrupted operation is [`CloneBackend::recover_repo`] (item 1.11).
+//! This file holds what the backend is: its types, its settings and the calls
+//! that need no operation of their own. The modules under it do the work.
 //!
-//! # Creation path
+//! # How a worktree is made
 //!
-//! [`CloneBackend::create`] follows the design's creation sequence:
+//! [`CloneBackend::create`] goes through these steps in this order. The rules
+//! each step must keep are in the documentation of the module named.
 //!
-//! 1. **Eligibility before any mutation.** Facts come from the Git inspector
-//!    and [`decide`] answers. `Delegate` is returned as
-//!    [`CreateOutcome::Delegate`] with a typed [`DelegateReason`]; nothing was
-//!    created and the caller runs plain Git. So are "no checkout to share with",
-//!    "volume cannot clone" and a typed "start point moved". A request with no
-//!    typed start point that finds `HEAD` moved during registration retries
-//!    once by commit id, which cannot move (#736).
-//! 2. **Register** with `git worktree add --no-checkout --lock --reason
-//!    initializing` under the per-repository lock (an `flock` on
-//!    `<common>/tadpole/lock`, so it holds across threads and processes). The
-//!    branch name and path are re-checked under the lock: one of several racing
-//!    requests wins, the rest get `BranchInUse` or `PathExists`. An operation
-//!    record (anchored on the parent volume and target commit) is written first,
-//!    so a registered but unfinished worktree is never chosen as a clone source.
-//!    Registration also leaves what plain Git's own `reset --hard` leaves
-//!    (`ORIG_HEAD`, the first `HEAD` reflog line), by a soft reset.
-//!    A registration started by name (a typed start point, or an implicit `HEAD`)
-//!    whose HEAD is not the target is taken back (`undo_registration`) and
-//!    returns `StartMoved` (delegated for a typed start point, retried once by
-//!    commit id otherwise). A mismatch on a by-id registration is a failure.
-//!    The new worktree keeps plain Git's guards of a half-made worktree until
-//!    `finish` (#629): Git's `locked` file (`--lock --reason initializing`) and
-//!    an `index.lock` the operation takes as soon as Git returns, so no
-//!    `git commit` there can record a tree with every file deleted.
-//!    The lock is dropped after registration; cloning runs in parallel.
-//! 3. **Stage.** Verified clones ([`clone_file`]) of the clone set from a
-//!    ranked source checkout (same volume, HEAD at the target commit first) go
-//!    into private staging next to the worktree. Every file is checked against
-//!    its expected blob, so a mutable or edited source only costs sharing.
-//! 4. **Publish** the staged trees and files into the worktree by moving them
-//!    with `renameatx_np(RENAME_EXCL)`, which fails instead of replacing a name
-//!    that already exists. Nothing existing is overwritten.
-//! 5. **Fill and refresh.** Git builds the index from the tree (`read-tree`
-//!    into a private file, published with an exclusive hard link), writes every
-//!    path we did not publish with `checkout-index -z --stdin` (only names that
-//!    collide inside this run are re-written with `-f`), and refreshes the index
-//!    (`update-index -q --refresh` on a private copy that replaces the index only
-//!    on exit 0 or 1, since the operation holds `index.lock`). Tadpole never
-//!    writes index contents.
-//! 6. **Finish.** The operation's `index.lock` and Git's `locked` go (for a
-//!    hidden build `locked` goes just before `git worktree move`, which refuses
-//!    a locked worktree). A marker in the worktree's Git admin directory says
-//!    the view is managed. Then `finish` is journaled `Done` and the operation
-//!    record is removed (staging went after publishing). Success is returned
-//!    only now; once the marker is durable, a failure of the journal append or
-//!    record removal no longer makes the creation fail, because the tree is
-//!    complete and recovery closes what is left from the marker (#509, #511).
+//! 1. Decide, before anything changes, whether plain Git must do it (`create`,
+//!    with `sources` for which checkouts can be cloned from).
+//! 2. Write the operation record, then have Git register an empty worktree,
+//!    under the per-repository lock (`create`, `create/register`, `lock`). From
+//!    here until the end no Git can commit in the half-made worktree (`guard`).
+//! 3. Clone verified files into a private staging directory (`create/staging`).
+//! 4. Publish them into the worktree without replacing anything
+//!    (`create/staging`).
+//! 5. Have Git build the index and write what is still missing (`create/fill`),
+//!    then refresh the index (`guard`).
+//! 6. Move a hidden build to its final name, mark the worktree managed and close
+//!    the operation (`create/finish`). Success is returned only now.
 //!
-//! Case-only and Unicode-normalization collisions inside the tree are found by
-//! the volume itself (two spellings that resolve to one inode in staging).
-//! Every path involved is withheld from publishing so Git writes them in its
-//! own order, exactly as plain Git would. Any other anomaly while staging means
-//! nothing is published and Git writes everything.
+//! `create/operation` is the running creation those steps share, and
+//! `create/undo` is the way back when one stops early. `view` answers the frozen
+//! trait for worktrees that exist. `admin`, `disk`, `git_calls`, `guard` and
+//! `lock` are also used by [`crate::clone::recovery`].
+//!
+//! Dependencies go one way: `view`, then `create`, then its steps, then
+//! `create/operation`, then the rest. Only the name [`CloneBackend`] is used
+//! upwards, so that its fields can stay private.
 //!
 //! # Interruption and failure
 //!
 //! Every step is journaled `Intent` then `Done` through [`FileJournal`]
-//! (`<common>/tadpole/journal.log`), written as it happens. A failure or a
-//! [`CancelToken`] after registration stops running Git children, keeps the
-//! worktree, staging and operation record, and returns `NeedsRecovery`
-//! (`NoSpace` when the disk is full). A cancel while the new directory still
-//! holds only Git's `.git` file (every file still in private staging) instead
-//! takes the worktree back as plain Git does on Ctrl-C: directory, registration,
-//! scaffolding and record go, a branch Git made stays, and the result is `Busy`
-//! (#629). A kept worktree stays locked `initializing` with its index locked.
-//! The view then reports `Coverage::Pending`. Nothing is deleted by the operation itself.
-//! [`CloneBackend::recover_repo`] settles what a dead process left (rules and
-//! limits in [`crate::clone::recovery`]); the journal format here is the seam it
-//! reads. The journal and
-//! the operation records live in [`crate::clone::journal`], which also states
-//! the process-crash and power-loss guarantees and why the file journal, not
-//! SQLite, decides what an interrupted operation did. `recover` calls an
-//! operation complete only when its last entry is the `Done` of a terminal step.
+//! (`<common>/tadpole/journal.log`), written as it happens. The journal and the
+//! operation records live in [`crate::clone::journal`], which also states the
+//! process-crash and power-loss guarantees and why the file journal, not SQLite,
+//! decides what an interrupted operation did.
 //!
-//! # Limits
-//!
-//! - Publishing walks the worktree by path, not by descriptor. The worktree is
-//!   unannounced until creation returns, but a hostile local process could race
-//!   it. The staging side is descriptor-relative (item 1.2).
-//! - `inspect` measures every worktree of the repository in one E24 space
-//!   inventory (the same scan as item 4.1), the main checkout included as the
-//!   clones' source: files at any path, tracked or untracked, and the kernel's
-//!   clone attributes. Blocks that a copy at another path, or outside the
-//!   scanned worktrees, shares are shared, not private. A scan that cannot
-//!   finish (the root is gone, over the file budget, I/O) is an error, never a
-//!   zero report. A non-empty file whose extents cannot be mapped is counted in
-//!   the report's `unmeasurable` slot (files, and `st_blocks * 512` as an upper
-//!   bound, a hard-linked file once). It is in no other number: not shared, not
-//!   private, not reclaimable. Zero-length files are exactly zero bytes and are
-//!   not in the slot. Bytes whose sharing no kernel signal could check
-//!   (`uncertain_bytes`) are in no number either; the frozen report has no slot
-//!   for them, and they are never counted as reclaimable.
+//! The trait's `recover` only reports from the journal: it calls an operation
+//! complete only when its last entry is the `Done` of a terminal step. Acting on
+//! an interrupted operation is [`CloneBackend::recover_repo`] (item 1.11), which
+//! settles what a dead process left (rules and limits in
+//! [`crate::clone::recovery`]). The journal format is the seam it reads.
 //!
 //! No file contents are read into logs, errors or the journal.
 
@@ -152,10 +91,6 @@ pub(in crate::clone) use lock::RepoLock;
 #[cfg(test)]
 use extents::{extents, merge, overlap_bytes, span_bytes};
 use git_calls::map_git;
-
-// ---------------------------------------------------------------------------
-// Public types
-// ---------------------------------------------------------------------------
 
 /// Resolves a repository id to its Git common directory. The backend is
 /// constructed with one (gate 0 decision, item 1.5). The registry supplies the
@@ -208,7 +143,7 @@ impl RepoResolver for PathRepoResolver {
 pub type CancelToken = Arc<AtomicBool>;
 
 /// What the caller knows about the invocation besides the frozen
-/// [`CreateRequest`]. The shim fills it from its parsed command line.
+/// [`CreateRequest`](crate::types::CreateRequest). The shim fills it from its parsed command line.
 #[derive(Debug, Clone, Default)]
 pub struct CreateOptions {
     /// Options of the original `git worktree add` the clone flow cannot
@@ -237,7 +172,8 @@ pub struct CreateOptions {
     /// this call returns `Created`. The default, `false`, keeps delegating on an
     /// enabled `post-checkout` hook: the backend never starts user code.
     pub caller_runs_post_checkout: bool,
-    /// `-B` instead of `-b` for a [`Target::NewBranch`]: registration runs
+    /// `-B` instead of `-b` for a [`Target::NewBranch`](crate::types::Target::NewBranch):
+    /// registration runs
     /// `git worktree add -B`, so Git creates the branch or resets an existing
     /// one, with its own reflog text. An existing branch that a registered
     /// worktree has checked out is `BranchInUse` before anything is changed
@@ -246,7 +182,8 @@ pub struct CreateOptions {
     /// a lost start-point race never deletes a branch that existed before.
     /// Unlike `add_flags.reset_branch`, which only asks for a delegation.
     pub force_branch: bool,
-    /// `--no-track` for a [`Target::NewBranch`]: given to Git's registration,
+    /// `--no-track` for a [`Target::NewBranch`](crate::types::Target::NewBranch):
+    /// given to Git's registration,
     /// so Git sets up no upstream whatever `branch.autoSetupMerge` says.
     pub no_track: bool,
 }
@@ -304,7 +241,8 @@ impl CloneBackend {
         self
     }
 
-    /// The journal of `repo`. Pass it to [`StorageBackend::recover`].
+    /// The journal of `repo`. Pass it to
+    /// [`StorageBackend::recover`](crate::backend::StorageBackend::recover).
     pub fn journal(&self, repo: &RepoId) -> Result<FileJournal, BackendError> {
         let common = self.resolver.common_dir(repo)?;
         Ok(FileJournal::at(state_dir(&common).join("journal.log")))
@@ -316,7 +254,8 @@ impl CloneBackend {
     /// (leaving everything as found) any operation it cannot prove. Idempotent.
     /// See [`crate::clone::recovery`] for the rules.
     ///
-    /// This is the acting counterpart of [`StorageBackend::recover`]. The frozen
+    /// This is the acting counterpart of
+    /// [`StorageBackend::recover`](crate::backend::StorageBackend::recover). The frozen
     /// trait method receives only a journal, which names no repository, so it can
     /// report but not act; a caller that knows the repository (the shim at start
     /// and the daemon at restart) calls this.
@@ -378,7 +317,6 @@ impl CloneBackend {
         read_failure_cause(&common, op)
     }
 
-    /// `self.git` with `-c` values passed as `GIT_CONFIG_*` variables.
     /// Which `post-checkout` file plain `git worktree add` would run when
     /// invoked in `invoking_dir` with the caller's `-c` options `git_config`.
     /// Read-only. See [`crate::clone::post_checkout`].
@@ -406,6 +344,7 @@ impl CloneBackend {
         })
     }
 
+    /// `self.git` with `-c` values passed as `GIT_CONFIG_*` variables.
     fn git_with(&self, config: &[OsString]) -> Git {
         let mut git = self.git.clone();
         if config.is_empty() {

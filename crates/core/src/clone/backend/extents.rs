@@ -1,13 +1,12 @@
+//! Physical extents, for tests only: `inspect` itself measures with the E24 space
+//! inventory ([`crate::space::measure`]).
+
 use std::fs::OpenOptions;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::os::macos::fs::MetadataExt as MacMetadataExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-
-// ---------------------------------------------------------------------------
-// Physical extents (test-only: the E24 inventory maps files for `inspect`)
-// ---------------------------------------------------------------------------
 
 /// Device byte ranges of a regular file's data, merged and sorted, or `None`
 /// when they cannot be trusted (compressed, sparse, unmappable). Reads sizes

@@ -1,3 +1,14 @@
+//! One running creation: its journal, its cancel switch and the way it runs Git.
+//!
+//! # Order
+//!
+//! [`Cx::step`] journals `Intent`, looks at the cancel token, runs the step, then
+//! journals `Done`. A failure or a cancel leaves the `Intent` as the last word on
+//! the step, which is how recovery sees where it stopped. Two steps journal their
+//! own lines: `register`, because `create` must settle a failed registration
+//! before it gives up the lock, and `finish`, because its `Done` belongs between
+//! the marker and the removal of the record.
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;

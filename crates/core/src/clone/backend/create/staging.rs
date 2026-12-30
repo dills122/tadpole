@@ -1,3 +1,34 @@
+//! The private staging directory, from its creation to its removal: verified
+//! clones go in, and what may be published moves out.
+//!
+//! # Order
+//!
+//! 1. **Stage.** Verified clones ([`clone_batch`]) of the clone set from the
+//!    ranked source checkouts (same volume, HEAD at the target commit first) go
+//!    into private staging next to the worktree. Every file is checked against
+//!    its expected blob, so a mutable or edited source only costs sharing.
+//! 2. **Discard first.** What must not be published leaves staging before
+//!    anything moves, so a directory can be moved whole. If a removal fails,
+//!    directories are no longer moved whole.
+//! 3. **Publish** the staged trees and files into the worktree by moving them
+//!    with `renameatx_np(RENAME_EXCL)`, which fails instead of replacing a name
+//!    that already exists. Nothing existing is overwritten.
+//! 4. Staging is removed before `publish` is journaled `Done`.
+//!
+//! # Collisions
+//!
+//! Case-only and Unicode-normalization collisions inside the tree are found by
+//! the volume itself (two spellings that resolve to one inode in staging).
+//! Every path involved is withheld from publishing so Git writes them in its
+//! own order, exactly as plain Git would. Any other anomaly while staging means
+//! nothing is published and Git writes everything.
+//!
+//! # Limits
+//!
+//! Publishing walks the worktree by path, not by descriptor. The worktree is
+//! unannounced until creation returns, but a hostile local process could race
+//! it. The staging side is descriptor-relative (item 1.2).
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
