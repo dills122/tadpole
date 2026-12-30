@@ -44,7 +44,13 @@ pub struct RealPurger<'a> {
 fn release_outcome(result: Result<Output, CliError>) -> Result<(), String> {
     match result {
         Ok(out) if out.code == exit::OK => Ok(()),
-        Ok(out) => Err(out.text),
+        // The text starts with what did work.
+        Ok(out) => Err(out
+            .text
+            .lines()
+            .find(|l| l.contains("was NOT removed"))
+            .unwrap_or(&out.text)
+            .to_string()),
         Err(e) => Err(e.human()),
     }
 }
@@ -223,16 +229,25 @@ fn and_list(names: &[String]) -> String {
     }
 }
 
-/// Whether a repository that could not be released has nothing of Tadpole's in it: it was
-/// deleted, or released before. It is taken as deleted only when the folder it was in is still
-/// there; otherwise the disk it is on may just not be connected.
+fn missing(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether there is no repository at `repo` any more: it was deleted, or moved with Tadpole's
+/// folder in it. When the folder it was in is missing too, it is not taken as gone: the disk it
+/// is on may just not be connected.
+fn gone(repo: &Path) -> bool {
+    // A checkout has a `.git`, a bare repository a `HEAD`.
+    missing(&repo.join(".git"))
+        && missing(&repo.join("HEAD"))
+        && (repo.is_dir()
+            || repo
+                .parent()
+                .is_some_and(|p| p.is_dir() && p != Path::new("/Volumes")))
+}
+
+/// Whether a repository that could not be released was released before: it has no Tadpole folder.
 fn nothing_left_in(repo: &Path) -> bool {
-    let missing = |p: &Path| matches!(fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-    if missing(repo) {
-        return repo
-            .parent()
-            .is_some_and(|p| p.is_dir() && p != Path::new("/Volumes"));
-    }
     crate::commands::git_common_dir(repo).is_some_and(|common| missing(&common.join("tadpole")))
 }
 
@@ -252,8 +267,15 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
                 if repos.len() == 1 { "its" } else { "their" },
             ),
             run: Box::new(|env, m| {
-                let (mut ok, mut clean, mut refused) = (0, Vec::new(), Vec::new());
+                let (mut ok, mut clean, mut lost, mut refused) = (0, vec![], vec![], vec![]);
                 for r in m.repos.clone() {
+                    // Not asked about: for a path it does not know, the service answers with the
+                    // repository around it.
+                    if gone(Path::new(&r)) {
+                        m.repos.retain(|x| *x != r);
+                        lost.push(r);
+                        continue;
+                    }
                     match env.purger.release_purge(Path::new(&r)) {
                         Ok(()) => ok += 1,
                         Err(_) if nothing_left_in(Path::new(&r)) => clean.push(r.clone()),
@@ -274,7 +296,13 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
                 }
                 let mut said = format!("released {ok} and removed their state folders");
                 if !clean.is_empty() {
-                    said.push_str(&format!("; nothing of Tadpole's was left in: {}", clean.join(", ")));
+                    said.push_str(&format!("; nothing of Tadpole's was left in {}", clean.join(", ")));
+                }
+                if !lost.is_empty() {
+                    said.push_str(&format!(
+                        "; no repository was found at {} (if you moved it, Tadpole's folder is still in it, at `.git/tadpole`)",
+                        lost.join(", ")
+                    ));
                 }
                 Ok(Done::Removed(said))
             }),
@@ -1350,39 +1378,84 @@ mod tests {
         assert_eq!(fs::read_to_string(&zsh).unwrap(), "# mine\n");
     }
 
-    /// A deleted repository, or one released before, has no Tadpole files left to remove and
-    /// could never be released, so stopping for it would stop every run. One whose surrounding
-    /// folder is missing too may be on a disk that is not connected.
+    /// A repository that is gone could never be released, so stopping for it would stop every
+    /// run. It may also have been moved, with Tadpole's folder in it, so nothing says it is
+    /// clean. One whose surrounding folder is missing too may be on a disk that is not connected.
     #[test]
-    fn purge_goes_on_only_past_a_repository_with_nothing_of_tadpole_left_in_it() {
-        for (rel, reachable) in [
-            ("deleted", true),
-            ("Volumes/Disk/repo", false),
+    fn purge_goes_on_only_past_a_repository_that_is_gone_or_already_released() {
+        for (rel, said) in [
+            ("gone", Some("no repository was found at")),
+            // The folder is still there, without a repository in it.
+            ("emptied", Some("no repository was found at")),
+            ("Volumes/Disk/repo", None),
             // Released with `tadpole release --purge` before: a repository, no state folder.
-            ("released", true),
-            ("refused", false),
+            ("released", Some("nothing of Tadpole's was left in")),
+            ("refused", None),
+            ("refused-bare", None),
         ] {
             let home = tempfile::tempdir().unwrap();
             let h = home.path();
-            let git = h.join(rel).join(".git");
-            if ["released", "refused"].contains(&rel) {
+            let root = h.join(rel);
+            let git = if rel == "refused-bare" {
+                root.clone()
+            } else {
+                root.join(".git")
+            };
+            if rel == "emptied" {
+                fs::create_dir(&root).unwrap();
+            }
+            if rel.starts_with("re") {
                 fs::create_dir_all(git.join("objects")).unwrap();
                 fs::create_dir_all(git.join("refs")).unwrap();
                 fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
             }
-            if rel == "refused" {
+            if rel.starts_with("refused") {
                 fs::create_dir_all(git.join("tadpole")).unwrap();
             }
-            let repo = h.join(rel).display().to_string();
+            let repo = root.display().to_string();
             let (_, support) = placed_with_repos(h, &[&repo]);
             let fake = Fake::default();
             fake.refuse.borrow_mut().push(repo.clone());
             let out = purge_yes(h, &fake);
-            let want = if reachable { exit::OK } else { exit::FAILURE };
+            let want = if said.is_some() {
+                exit::OK
+            } else {
+                exit::FAILURE
+            };
             assert_eq!(out.code, want, "{rel}: {}", out.text);
-            assert_eq!(support.exists(), !reachable, "{rel}");
-            assert!(out.text.contains(&repo), "{rel}: {}", out.text);
+            assert_eq!(support.exists(), said.is_none(), "{rel}");
+            let line = format!("{} {repo}", said.unwrap_or("not running):"));
+            assert!(out.text.contains(&line), "{rel}: {}", out.text);
         }
+    }
+
+    /// The service answers for the repository around a path it does not know, so asking about
+    /// one that is gone could release another one.
+    #[test]
+    fn purge_never_asks_the_service_to_release_a_repository_that_is_gone() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let gone = h.join("outer/gone").display().to_string();
+        fs::create_dir_all(h.join("outer/.git")).unwrap();
+        placed_with_repos(h, &[&gone]);
+        let fake = Fake::default();
+        let out = purge_yes(h, &fake);
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        let calls = fake.calls.borrow();
+        assert!(!calls.iter().any(|c| c.starts_with("release")), "{calls:?}");
+    }
+
+    #[test]
+    fn a_release_that_left_the_state_folder_gives_that_as_the_reason() {
+        let left = "The repository is released, but /r/.git/tadpole was NOT removed: denied";
+        let text =
+            format!("Released r: Tadpole no longer manages it.\nNothing was deleted.\n{left}");
+        let out = Output {
+            json: json!({}),
+            text,
+            code: exit::FAILURE,
+        };
+        assert_eq!(release_outcome(Ok(out)), Err(left.to_string()));
     }
 
     #[test]
