@@ -69,7 +69,7 @@
 //!   ([`ForceRemoved::detached_commit`]) so it can be kept with `git branch`; it stays
 //!   in the object database until Git prunes it (the worktree's own reflog is deleted with it).
 
-use std::collections::{hash_map::DefaultHasher, BTreeSet};
+use std::collections::hash_map::DefaultHasher;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -140,8 +140,10 @@ pub enum Risk {
 
 /// A digest of everything force would delete, taken from file content rather than names:
 /// the diff of tracked files and the index against HEAD (staged and unstaged), the content of
-/// every untracked file (uncapped), and the size and modification time of ignored entries. A
-/// confirmation is tied to it, because `--force` removes Git's own dirty-state guard.
+/// every untracked file (uncapped), and the size and modification time of ignored entries. The
+/// same for every submodule checked out in it, and the branches and commits of every submodule's
+/// repository (#1057). A confirmation is tied to it, because `--force` removes Git's own
+/// dirty-state guard.
 ///
 /// Limits: files inside an untracked or ignored directory are compared by size and
 /// modification time, not content (an edit that keeps both is not seen); a 64-bit digest.
@@ -363,12 +365,13 @@ impl<'a> ForceRemover<'a> {
         if preview.removable() {
             return Err(Refused::NotNeeded);
         }
-        let local = self
-            .local_state(&preview.path)
-            .map_err(Refused::StateUnreadable)?;
         let submodules = self
-            .submodule_repositories(&preview.path)
+            .submodules(&preview.path)
             .map_err(Refused::StateUnreadable)?;
+        let local = self
+            .local_state(&preview.path, &submodules)
+            .map_err(Refused::StateUnreadable)?;
+        let submodules = submodules.into_iter().map(|s| s.name).collect();
         Ok(ForceReview {
             local,
             risks: risks_of(&preview, submodules),
@@ -399,7 +402,10 @@ impl<'a> ForceRemover<'a> {
         // `--force` turns off Git's own dirty check, so the files must still hold what was
         // reviewed right up to the call. An edit made while the journal was written is seen
         // here. Git was not called: the line is closed `undone`.
-        match self.local_state(&now.path) {
+        let local = self
+            .submodules(&now.path)
+            .and_then(|submodules| self.local_state(&now.path, &submodules));
+        match local {
             Ok(state) if state == confirm.local => {}
             Ok(_) => {
                 entry.not_attempted();
@@ -471,8 +477,33 @@ impl<'a> ForceRemover<'a> {
     }
 
     /// The [`LocalState`] of the worktree now. `Err` when Git or the disk would not say.
-    fn local_state(&self, wt: &Path) -> Result<LocalState, String> {
+    fn local_state(&self, wt: &Path, submodules: &[Submodule]) -> Result<LocalState, String> {
         let mut h = DefaultHasher::new();
+        self.hash_checkout(wt, &mut h)?;
+        // The worktree's own diff says only that a submodule is dirty or at another commit, and
+        // not even that when `submodule.<name>.ignore` hides it.
+        for s in submodules {
+            s.name.hash(&mut h);
+            // An explicit work tree, or Git looks for the one in the submodule's config, which
+            // is gone when the submodule is not checked out.
+            self.git_output(
+                &s.git_dir,
+                &["--git-dir=.", "--work-tree=.", "for-each-ref"],
+            )?
+            .hash(&mut h);
+            // The log has the commits that were made on no branch.
+            for file in ["HEAD", "logs/HEAD"] {
+                hash_path(&s.git_dir.join(file), true, &mut h)?;
+            }
+            if s.checked_out {
+                self.hash_checkout(&wt.join(&s.name), &mut h)?;
+            }
+        }
+        Ok(LocalState(h.finish()))
+    }
+
+    /// Hashes what a checkout holds beyond its commit: changes, untracked and ignored files.
+    fn hash_checkout(&self, wt: &Path, h: &mut DefaultHasher) -> Result<(), String> {
         let diff = self.git_output(
             wt,
             // `diff-index`, not `diff`: it prints the same patch and never refreshes the
@@ -489,7 +520,7 @@ impl<'a> ForceRemover<'a> {
                 "HEAD",
             ],
         )?;
-        diff.hash(&mut h);
+        diff.hash(h);
         let untracked = self.git_output(
             wt,
             &[
@@ -501,8 +532,8 @@ impl<'a> ForceRemover<'a> {
             ],
         )?;
         for entry in entries(&untracked) {
-            entry.hash(&mut h);
-            hash_path(&wt.join(OsStr::from_bytes(entry)), true, &mut h)?;
+            entry.hash(h);
+            hash_path(&wt.join(OsStr::from_bytes(entry)), true, h)?;
         }
         let ignored = self.git_output(
             wt,
@@ -516,34 +547,60 @@ impl<'a> ForceRemover<'a> {
             ],
         )?;
         for entry in entries(&ignored) {
-            entry.hash(&mut h);
-            hash_path(&wt.join(OsStr::from_bytes(entry)), false, &mut h)?;
+            entry.hash(h);
+            hash_path(&wt.join(OsStr::from_bytes(entry)), false, h)?;
         }
-        Ok(LocalState(h.finish()))
+        Ok(())
     }
 
     /// The submodule repositories that go with `wt` (#1057). A linked worktree has its own copy
     /// of each, in `<git dir>/modules`, so a commit made in one may exist nowhere else, and
     /// `git status` and `.gitmodules` do not always show it: the first is clean once the
     /// worktree has committed the submodule's new commit, the second is gone on a branch
-    /// without it. `Err` when the disk would not say: force never runs blind.
-    fn submodule_repositories(&self, wt: &Path) -> Result<Vec<PathBuf>, String> {
-        let mut found = BTreeSet::new();
-        // A clone that was made in the worktree and added has its `.git` right there.
-        let index = self.git_output(wt, &["ls-files", "--stage", "-z"])?;
-        for entry in entries(&index).filter(|e| e.starts_with(b"160000 ")) {
-            if let Some(tab) = entry.iter().position(|b| *b == b'\t') {
-                let path = Path::new(OsStr::from_bytes(&entry[tab + 1..]));
-                if fs::symlink_metadata(wt.join(path).join(".git")).is_ok() {
-                    found.insert(path.to_path_buf());
-                }
-            }
-        }
+    /// without it. `Err` when Git or the disk would not say: force never runs blind.
+    fn submodules(&self, wt: &Path) -> Result<Vec<Submodule>, String> {
+        let mut found = Vec::new();
+        self.checked_out_submodules(wt, Path::new(""), &mut found)?;
         if let Some(git_dir) = git_dir_of(wt) {
-            stored_submodules(&git_dir.join("modules"), Path::new(""), wt, &mut found)
-                .map_err(|e| format!("could not look for submodules: {e}"))?;
+            stored_submodules(&git_dir.join("modules"), &mut found).map_err(unlisted)?;
         }
-        Ok(found.into_iter().collect())
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(found)
+    }
+
+    /// Adds the submodules checked out in `at`, a folder of `wt`, and the ones inside them. A
+    /// clone that was made there and added has its `.git` in place, not in `modules`.
+    fn checked_out_submodules(
+        &self,
+        wt: &Path,
+        at: &Path,
+        found: &mut Vec<Submodule>,
+    ) -> Result<(), String> {
+        let index = self.git_output(&wt.join(at), &["ls-files", "--stage", "-z"])?;
+        for entry in entries(&index).filter(|e| e.starts_with(b"160000 ")) {
+            let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+                continue;
+            };
+            let name = at.join(OsStr::from_bytes(&entry[tab + 1..]));
+            let dir = wt.join(&name);
+            let is_dir = fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
+            if !is_dir || fs::symlink_metadata(dir.join(".git")).is_err() {
+                continue;
+            }
+            let git_dir = git_dir_of(&dir).unwrap_or_else(|| dir.join(".git"));
+            let git_dir = fs::canonicalize(git_dir).map_err(unlisted)?;
+            // A path in conflict is in the index more than once.
+            if found.iter().any(|s| s.git_dir == git_dir) {
+                continue;
+            }
+            found.push(Submodule {
+                name: name.clone(),
+                git_dir,
+                checked_out: true,
+            });
+            self.checked_out_submodules(wt, &name, found)?;
+        }
+        Ok(())
     }
 
     /// Stdout of a read-only Git command run in `cwd`, with `--no-optional-locks` so it
@@ -816,15 +873,24 @@ const NESTED_DEPTH: usize = 8;
 /// Most directory entries read per shown untracked entry.
 const NESTED_BUDGET: usize = 20_000;
 
-/// Adds every repository below `dir`, a `modules` directory of Git's. A submodule's name may
-/// hold slashes, and a submodule keeps its own submodules in a `modules` directory of its own.
-/// Each is named by where it is checked out in `wt`, or by its own path when it is not.
-fn stored_submodules(
-    dir: &Path,
-    name: &Path,
-    wt: &Path,
-    found: &mut BTreeSet<PathBuf>,
-) -> io::Result<()> {
+/// A submodule's repository that `--force` deletes with the worktree.
+struct Submodule {
+    /// Where it is checked out, relative to the worktree, or its own path when it is not.
+    name: PathBuf,
+    /// Canonical, so that a repository found in both places is recognised.
+    git_dir: PathBuf,
+    checked_out: bool,
+}
+
+fn unlisted(e: io::Error) -> String {
+    format!("could not look for submodules: {e}")
+}
+
+/// Adds every repository below `dir`, a `modules` directory of Git's, that no folder in `found`
+/// is a checkout of. The names there say nothing about where one is checked out: a submodule
+/// keeps its name when it moves, and another may take its folder. A name may hold slashes, and a
+/// submodule keeps its own submodules in a `modules` directory of its own.
+fn stored_submodules(dir: &Path, found: &mut Vec<Submodule>) -> io::Result<()> {
     let children = match fs::read_dir(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         children => children?,
@@ -834,14 +900,20 @@ fn stored_submodules(
         if !child.file_type()?.is_dir() {
             continue;
         }
-        let (path, name) = (child.path(), name.join(child.file_name()));
+        let path = child.path();
         if fs::symlink_metadata(path.join("HEAD")).is_err() {
-            stored_submodules(&path, &name, wt, found)?;
+            stored_submodules(&path, found)?;
             continue;
         }
-        stored_submodules(&path.join("modules"), &name, wt, found)?;
-        let checked_out = fs::symlink_metadata(wt.join(&name).join(".git")).is_ok();
-        found.insert(if checked_out { name } else { path });
+        stored_submodules(&path.join("modules"), found)?;
+        let git_dir = fs::canonicalize(&path)?;
+        if !found.iter().any(|s| s.git_dir == git_dir) {
+            found.push(Submodule {
+                name: path,
+                git_dir,
+                checked_out: false,
+            });
+        }
     }
     Ok(())
 }
@@ -1021,7 +1093,7 @@ mod tests {
     fn a_submodule_repository_is_named_however_it_got_there() {
         let clk = clock();
         type Setup = fn(&Fx, &Path) -> Vec<PathBuf>;
-        let cases: [(&str, Setup); 5] = [
+        let cases: [(&str, Setup); 8] = [
             ("a clean submodule", |fx, wt| {
                 submodule_with_own_commit(fx, wt, "libs/dep");
                 vec!["libs/dep".into()]
@@ -1039,6 +1111,38 @@ mod tests {
                 fx.git(wt, &["commit", "-q", "-m", "drop it"]);
                 let admin = fx.git(wt, &["rev-parse", "--absolute-git-dir"]);
                 vec![Path::new(&admin).join("modules/dep")]
+            }),
+            // The repository keeps the name of the first folder.
+            ("moved to another folder", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                fs::create_dir(wt.join("third")).unwrap();
+                fx.git(wt, &["mv", "dep", "third/dep"]);
+                fx.git(wt, &["commit", "-qm", "move it"]);
+                vec!["third/dep".into()]
+            }),
+            // The folder is the new one's: the old one must not be taken for it.
+            ("replaced by another at the same path", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                fx.git(wt, &["rm", "-qf", "dep", ".gitmodules"]);
+                fx.git(wt, &["commit", "-q", "-m", "drop it"]);
+                let new = fx.repo("new-lib");
+                let mut add = vec!["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+                add.extend(["--name", "new", new.to_str().unwrap(), "dep"]);
+                fx.git(wt, &add);
+                fx.git(wt, &["commit", "-qm", "another"]);
+                let admin = fx.git(wt, &["rev-parse", "--absolute-git-dir"]);
+                vec!["dep".into(), Path::new(&admin).join("modules/dep")]
+            }),
+            ("a clone added inside a submodule", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                let inner = wt.join("dep/inner");
+                fs::create_dir(&inner).unwrap();
+                fx.git(&inner, &["init", "-q", "-b", "main"]);
+                fx.commit_file(&inner, "only-here.txt", "unpushed\n");
+                fx.git(&wt.join("dep"), &["add", "inner"]);
+                fx.git(&wt.join("dep"), &["commit", "-qm", "inner"]);
+                fx.git(wt, &["commit", "-qam", "inner"]);
+                vec!["dep".into(), "dep/inner".into()]
             }),
             // `git add` of a clone made inside the worktree: no `.gitmodules`, and `.git` is
             // a folder in the worktree.
@@ -1072,18 +1176,110 @@ mod tests {
         }
     }
 
+    /// Commits `.gitmodules` telling `git status` and `git diff` to hide changes in `dep`.
+    fn hide_changes(fx: &Fx, wt: &Path, ignore: &str) {
+        let set = ["config", "-f", ".gitmodules", "submodule.dep.ignore"];
+        fx.git(wt, &[&set[..], &[ignore]].concat());
+        fx.git(wt, &["commit", "-qam", "hide changes"]);
+    }
+
+    /// Work done in a submodule after the review was never shown, and the worktree's own
+    /// `git status` misses most of it.
     #[test]
-    fn a_commit_made_in_a_submodule_after_the_review_withdraws_the_confirmation() {
+    fn any_change_in_a_submodule_after_the_review_withdraws_the_confirmation() {
+        let clk = clock();
+        type Act = fn(&Fx, &Path);
+        let cases: [(&str, Act, Act); 7] = [
+            // Git says `-dirty` both times.
+            (
+                "another edit",
+                |_, wt| fs::write(wt.join("dep/only-here.txt"), "one\n").unwrap(),
+                |_, wt| fs::write(wt.join("dep/only-here.txt"), "two\n").unwrap(),
+            ),
+            (
+                "an edit that is hidden",
+                |fx, wt| hide_changes(fx, wt, "dirty"),
+                |_, wt| fs::write(wt.join("dep/only-here.txt"), "two\n").unwrap(),
+            ),
+            (
+                "a commit that is hidden",
+                |fx, wt| hide_changes(fx, wt, "all"),
+                |fx, wt| fx.commit_file(&wt.join("dep"), "later.txt", "x\n"),
+            ),
+            (
+                "a commit on another branch",
+                |_, _| {},
+                |fx, wt| {
+                    let dep = wt.join("dep");
+                    fx.git(&dep, &["checkout", "-q", "-b", "other"]);
+                    fx.commit_file(&dep, "later.txt", "x\n");
+                    fx.git(&dep, &["checkout", "-q", "-"]);
+                },
+            ),
+            // Only the submodule's own log of HEAD still has it.
+            (
+                "a commit on no branch",
+                |_, _| {},
+                |fx, wt| {
+                    let dep = wt.join("dep");
+                    fx.git(&dep, &["checkout", "-q", "--detach"]);
+                    fx.commit_file(&dep, "later.txt", "x\n");
+                    fx.git(&dep, &["checkout", "-q", "main"]);
+                },
+            ),
+            (
+                "a commit in a repository that is not checked out",
+                |fx, wt| {
+                    fx.git(wt, &["rm", "-qf", "dep", ".gitmodules"]);
+                    fx.git(wt, &["commit", "-qm", "drop it"]);
+                },
+                |fx, wt| {
+                    let admin = fx.git(wt, &["rev-parse", "--absolute-git-dir"]);
+                    let dep = Path::new(&admin).join("modules/dep");
+                    let bare = ["--git-dir=.", "--work-tree=."];
+                    let tree = ["commit-tree", "-m", "later", "HEAD^{tree}"];
+                    let made = fx.git(&dep, &[&bare[..], &tree].concat());
+                    let keep = ["update-ref", "refs/heads/later", &made];
+                    fx.git(&dep, &[&bare[..], &keep].concat());
+                },
+            ),
+            (
+                "a submodule checked out for the first time",
+                |fx, wt| {
+                    fx.git(wt, &["submodule", "--quiet", "deinit", "-f", "dep"]);
+                    let admin = fx.git(wt, &["rev-parse", "--absolute-git-dir"]);
+                    fs::remove_dir_all(Path::new(&admin).join("modules")).unwrap();
+                },
+                |fx, wt| {
+                    let dep = wt.join("dep");
+                    fx.git(&dep, &["init", "-q", "-b", "main"]);
+                    fx.commit_file(&dep, "later.txt", "x\n");
+                },
+            ),
+        ];
+        for (what, before, after) in cases {
+            let fx = Fx::new();
+            let (main, wt) = fx.unmerged();
+            submodule_with_own_commit(&fx, &wt, "dep");
+            before(&fx, &wt);
+            let remover = fx.remover(&clk);
+            let confirm = typed(&remover.review(&req(&main, &wt)).unwrap());
+            after(&fx, &wt);
+            let out = remover.force_remove(&req(&main, &wt), &confirm);
+            assert!(matches!(out, Outcome::Withdrawn(_)), "{what}: {out:?}");
+            assert!(wt.is_dir(), "{what}");
+        }
+
+        // Nothing changed: what was confirmed goes.
         let fx = Fx::new();
         let (main, wt) = fx.unmerged();
         submodule_with_own_commit(&fx, &wt, "dep");
-        let clk = clock();
+        fs::write(wt.join("dep/only-here.txt"), "one\n").unwrap();
         let remover = fx.remover(&clk);
         let confirm = typed(&remover.review(&req(&main, &wt)).unwrap());
-        fx.commit_file(&wt.join("dep"), "later.txt", "after the review\n");
         let out = remover.force_remove(&req(&main, &wt), &confirm);
-        assert!(matches!(out, Outcome::Withdrawn(_)), "{out:?}");
-        assert!(wt.join("dep/later.txt").is_file());
+        assert!(matches!(out, Outcome::Removed(_)), "{out:?}");
+        assert!(!wt.exists());
     }
 
     #[test]

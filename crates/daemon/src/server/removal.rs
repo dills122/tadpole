@@ -2664,6 +2664,7 @@ impl Server {
             // Keep what is shown: the confirmation if normal removal would work, else
             // the force review if force can be offered.
             let mut review = None;
+            let mut unreadable = false;
             let mut kept = lock(&self.removal.kept);
             kept.forget(id.as_str());
             if let Some(confirm) = Confirmation::from_preview(&preview) {
@@ -2674,17 +2675,30 @@ impl Server {
                 // (the strict check is unknown for most worktrees on a stock Mac) do not
                 // decide it. The review applies every hard block itself.
                 let forcer = self.force_remover(&clock, s.settings.clone());
-                if let Ok(r) = forcer.review(&req) {
-                    kept.force.insert(id.as_str().to_owned(), r.clone());
-                    review = Some(r);
+                match forcer.review(&req) {
+                    Ok(r) => {
+                        kept.force.insert(id.as_str().to_owned(), r.clone());
+                        review = Some(r);
+                    }
+                    Err(e) => {
+                        unreadable = matches!(
+                            e,
+                            force::Refused::StateUnreadable(_) | force::Refused::ListFailed(_)
+                        );
+                    }
                 }
             }
             drop(kept);
-            return Ok(Reply::ok(json!({
-                "dry_run": true,
-                "preview": self.preview_value(&s, &preview, review.as_ref(), s.estimate(self.space, &mut wait)),
-                "result": null,
-            })));
+            let estimate = s.estimate(self.space, &mut wait);
+            let mut shown = self.preview_value(&s, &preview, review.as_ref(), estimate);
+            if unreadable {
+                // What force would delete could not be read, so nothing here may say "nothing".
+                shown["blockers"] = json!(["unavailable"]);
+                shown["commits_at_risk"] = Value::Null;
+            }
+            return Ok(Reply::ok(
+                json!({"dry_run": true, "preview": shown, "result": null}),
+            ));
         }
 
         let estimate = s.estimate(self.space, &mut wait);

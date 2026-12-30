@@ -1104,6 +1104,41 @@ fn a_submodule_is_named_in_the_preview_that_force_removal_is_confirmed_on() {
     let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
     assert_eq!(r["result"]["status"], "skipped", "{r}");
     assert!(dep.join("only-here.txt").is_file());
+
+    // Git is told not to show changes in it. They are deleted all the same.
+    let hide = ["config", "-f", ".gitmodules", "submodule.dep.ignore", "all"];
+    sb.git(&wt, &hide);
+    sb.git(&wt, &["commit", "-qam", "hide changes"]);
+    std::fs::write(dep.join("only-here.txt"), "not committed\n").unwrap();
+    let p = server_preview(&server, id);
+    assert_eq!(p["local_data"]["unstaged_files"], 1, "{p}");
+}
+
+/// #1057: when the worktree cannot be read well enough to say what force would delete, force
+/// refuses. The preview must say so too, not show that nothing is at risk.
+#[test]
+fn a_worktree_force_cannot_read_is_not_shown_as_holding_nothing() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/sub", "sub");
+    fs::write(wt.join("work.txt"), "not committed\n").unwrap();
+    let admin = sb.git(&wt, &["rev-parse", "--absolute-git-dir"]);
+    let modules = Path::new(&admin).join("modules");
+    fs::create_dir(&modules).unwrap();
+    let mode = |m| fs::set_permissions(&modules, fs::Permissions::from_mode(m)).unwrap();
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+
+    mode(0o000);
+    let p = server_preview(&server, &ids[&wt]);
+    mode(0o700);
+    assert_eq!(p["blockers"], json!(["unavailable"]), "{p}");
+    assert_eq!(p["commits_at_risk"], Value::Null, "{p}");
+}
+
+fn server_preview(server: &Server, id: &str) -> Value {
+    let params = json!({"worktree_id": id, "dry_run": true});
+    ok(server, "worktrees.remove", params)["preview"].clone()
 }
 
 /// Audit A F1: a repository inside an ignored directory is named in the preview (as an
