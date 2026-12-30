@@ -26,8 +26,6 @@ pub struct TreeEntry {
     pub path: PathBuf,
 }
 
-impl TreeEntry {}
-
 impl Git {
     /// Every non-directory entry of `treeish`, recursively, with paths from
     /// the repository root regardless of `cwd`.

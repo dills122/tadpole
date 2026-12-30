@@ -350,9 +350,6 @@ impl Git {
         if cancel.is_some() {
             cmd.process_group(0);
         }
-        for (k, v) in opts.extra_env {
-            cmd.env(k, v);
-        }
         let mut child = cmd.spawn().map_err(|e| GitError::Spawn {
             program: self.program.clone(),
             kind: e.kind(),
@@ -504,7 +501,6 @@ pub(crate) fn wait_or_cancel_polling(
 #[derive(Default)]
 pub(crate) struct RunOpts<'a> {
     pub stdin: Option<&'a [u8]>,
-    pub extra_env: &'a [(&'a str, &'a OsStr)],
     /// Set to `true` to stop the run. When present the child runs in its own
     /// process group and a cancel kills the whole group. See [`Git::run`].
     pub cancel: Option<&'a AtomicBool>,
