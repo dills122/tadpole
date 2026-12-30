@@ -125,7 +125,9 @@ pub struct StatusOptions {
 impl Git {
     /// Status of the worktree at `cwd`. Runs with `core.fsmonitor=false` so it
     /// never starts a file-system monitor daemon, and with
-    /// `--no-optional-locks` so it never refreshes the index on disk.
+    /// `--no-optional-locks` so it never refreshes the index on disk. Changes in submodules are
+    /// listed even when the repository's config hides them (`submodule.<name>.ignore`): callers
+    /// ask what a removal would delete.
     ///
     /// Always runs the pinned Git, never [`Git::spawn_path`]: status runs clean
     /// filters, and they must answer as they do under plain Git (#949).
@@ -151,6 +153,7 @@ impl Git {
                 OsStr::new("--branch"),
                 OsStr::new(untracked),
                 OsStr::new(ignored),
+                OsStr::new("--ignore-submodules=none"),
             ],
             RunOpts {
                 pinned: true,

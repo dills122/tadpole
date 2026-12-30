@@ -885,9 +885,10 @@ impl Server {
         (Conn { id, tx }, rx)
     }
 
-    /// Forget a connection's subscriptions.
+    /// Forget a connection's subscriptions, and what it was shown.
     pub fn disconnect(&self, conn: &Conn) {
         lock(&self.hub).subs.retain(|s| s.conn != conn.id);
+        self.forget_reviews(conn);
     }
 
     /// Handle one request line. A request without an `id` is a notification and gets no

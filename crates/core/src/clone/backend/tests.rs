@@ -1745,6 +1745,93 @@ fn a_cancel_before_any_file_was_published_takes_the_worktree_back_like_plain_git
     }
 }
 
+// ---- #1056: `worktree.useRelativePaths` (Git 2.48 and later) --------------------------------
+
+impl Fx {
+    /// From here on Git writes relative paths in both of a worktree's pointer files.
+    pub(crate) fn use_relative_paths(&self) {
+        self.g(&self.main, &["config", "worktree.useRelativePaths", "true"]);
+    }
+}
+
+/// The worktree's `.git` file as text, checked to hold a relative path: a Git that does
+/// not know the setting would make these tests prove nothing.
+#[track_caller]
+fn assert_relative_pointer(wt: &Path) {
+    let text = fs::read_to_string(wt.join(".git")).unwrap();
+    let to = text.trim_end().strip_prefix("gitdir: ").unwrap();
+    assert!(Path::new(to).is_relative(), "not a relative pointer: {to}");
+}
+
+#[test]
+fn a_repository_with_relative_worktree_paths_gets_the_same_worktree_as_plain_git() {
+    for mode in MODES {
+        // Outside the repository, and inside it (where agents put theirs).
+        for inside in [false, true] {
+            let tag = format!("{mode:?} inside={inside}");
+            let fx = Fx::new("relative");
+            fx.use_relative_paths();
+            let mut req = fx.branch("rel", "rel-branch");
+            if inside {
+                fs::write(fx.common_dir().join("info/exclude"), ".agents/\n").unwrap();
+                req.worktree_path = fx.main.join(".agents/worktrees/rel");
+            }
+            let b = fx.backend_with(mode);
+            let view = created(
+                b.create(&req, &CreateOptions::default())
+                    .unwrap_or_else(|e| panic!("{tag}: {e:?}")),
+            );
+            assert_relative_pointer(&view.path);
+            assert_eq!(
+                b.inspect(&view).unwrap().coverage,
+                Coverage::Managed,
+                "{tag}"
+            );
+            assert_same_as_plain_git(&fx, &view.path);
+            assert_no_leftovers(&fx);
+        }
+    }
+}
+
+/// The folder a relative pointer starts from is gone by the time its lock is released.
+#[test]
+fn a_cancelled_creation_with_relative_paths_is_taken_back_like_plain_git() {
+    let fx = Fx::new("relative-cancel");
+    fx.use_relative_paths();
+    let token: CancelToken = Arc::new(AtomicBool::new(false));
+    let b = backend_cancelled_by(&fx, &token);
+    let opts = cancel_at(&b, token, "publish");
+    let req = fx.branch("back", "back-branch");
+    let err = b.create(&req, &opts).unwrap_err();
+    assert!(matches!(err, BackendError::Busy), "{err:?}");
+    assert!(!fx.listed().contains(&req.worktree_path));
+    assert!(!req.worktree_path.exists());
+    assert!(!fx.common_dir().join("worktrees/back").exists());
+}
+
+/// With the folder gone, only Git's own `worktrees/<id>/gitdir` ties the path to its id.
+#[test]
+fn the_admin_directory_of_a_missing_worktree_is_found_through_a_relative_pointer() {
+    let fx = Fx::new("relative-missing");
+    fx.use_relative_paths();
+    let wt = fx.wt("gone");
+    fx.g(
+        &fx.main,
+        &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()],
+    );
+    assert_relative_pointer(&wt);
+    let want = canon(&fx.common_dir().join("worktrees/gone"));
+    assert_eq!(
+        admin_dir(&wt, &fx.common_dir()).map(|p| canon(&p)),
+        Some(want.clone())
+    );
+    fs::remove_dir_all(&wt).unwrap();
+    assert_eq!(
+        admin_dir(&wt, &fx.common_dir()).map(|p| canon(&p)),
+        Some(want)
+    );
+}
+
 /// #629: a cancel once files are in the new directory cannot prove the
 /// directory holds only what Tadpole made, so the worktree is kept, recorded
 /// and guarded like plain Git's own half-made worktree: no commit can record

@@ -93,6 +93,32 @@ fn a_folder_then_its_linked_checkout_is_one_enrollment() {
     assert_eq!(reg.worktrees(&repo.id).unwrap().len(), 3);
 }
 
+/// #1056: with `worktree.useRelativePaths` (Git 2.48 and later) Git writes `gitdir` relative to
+/// the worktree's admin directory. One such worktree must not stop the whole repository, also
+/// when its folder (and the folder around it) is gone.
+#[test]
+fn a_repository_with_relative_worktree_paths_is_enrolled() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    sb.git(&main, &["config", "worktree.useRelativePaths", "true"]);
+    sb.linked(&main, "wts/here", "here");
+    let gone = sb.linked(&main, "old/deep/gone", "gone");
+    let written = std::fs::read_to_string(main.join(".git/worktrees/here/gitdir")).unwrap();
+    assert!(
+        Path::new(written.trim_end()).is_relative(),
+        "Git wrote an absolute path: {written}"
+    );
+    std::fs::remove_dir_all(sb.root.join("old")).unwrap();
+
+    let out = enroll(&sb, &mut reg, &main);
+    let repo = repo_of(&out);
+    assert_eq!(admin_ids(&reg, repo), ["", "gone", "here"]);
+    let rows = reg.worktrees(&repo.id).unwrap();
+    let row = rows.iter().find(|w| w.path == gone).expect("listed path");
+    assert_eq!(row.admin_id, "gone");
+}
+
 #[test]
 fn a_linked_checkout_first_enrolls_the_repository_it_belongs_to() {
     let sb = Sandbox::new();

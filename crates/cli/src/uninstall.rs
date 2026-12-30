@@ -30,7 +30,8 @@ pub trait Purger {
     fn enrolled(&self) -> Option<Value> {
         None
     }
-    fn release_purge(&self, repo: &Path) -> Result<(), String>;
+    /// Whether there was anything to release. `Err` whenever that is not certain.
+    fn release_purge(&self, repo: &Path) -> Result<bool, String>;
 }
 
 /// Releases a repository and removes its `tadpole/` folder through the service.
@@ -44,7 +45,13 @@ pub struct RealPurger<'a> {
 fn release_outcome(result: Result<Output, CliError>) -> Result<(), String> {
     match result {
         Ok(out) if out.code == exit::OK => Ok(()),
-        Ok(out) => Err(out.text),
+        // The text starts with what did work.
+        Ok(out) => Err(out
+            .text
+            .lines()
+            .find(|l| l.contains("was NOT removed"))
+            .unwrap_or(&out.text)
+            .to_string()),
         Err(e) => Err(e.human()),
     }
 }
@@ -54,14 +61,9 @@ impl Purger for RealPurger<'_> {
         self.client.call("repos.list", json!({})).ok()
     }
 
-    fn release_purge(&self, repo: &Path) -> Result<(), String> {
-        release_outcome(crate::commands::release(
-            self.client,
-            Some(&repo.display().to_string()),
-            true,
-            true,
-            |_| Ok(false),
-        ))
+    fn release_purge(&self, repo: &Path) -> Result<bool, String> {
+        let result = crate::commands::purge_recorded(self.client, repo).transpose();
+        result.map_or(Ok(false), |r| release_outcome(r).map(|()| true))
     }
 }
 
@@ -223,6 +225,22 @@ fn and_list(names: &[String]) -> String {
     }
 }
 
+fn missing(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether there is no repository at `repo` any more: it was deleted, or moved with Tadpole's
+/// folder in it. Not when the way there ends at a link to nothing or at a folder disks are
+/// mounted in (`/Volumes`, `/`): the disk it is on may just not be connected.
+fn gone(repo: &Path) -> bool {
+    // A checkout has a `.git`, a bare repository a `HEAD`.
+    let nearest = || repo.ancestors().find(|p| !missing(p));
+    missing(&repo.join(".git"))
+        && missing(&repo.join("HEAD"))
+        && nearest()
+            .is_some_and(|p| p.is_dir() && ![Path::new("/Volumes"), Path::new("/")].contains(&p))
+}
+
 fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
     let mut out: Vec<Planned> = Vec::new();
     let bin = env.home.join(".tadpole/bin");
@@ -239,24 +257,46 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
                 if repos.len() == 1 { "its" } else { "their" },
             ),
             run: Box::new(|env, m| {
-                let (mut ok, mut skipped) = (0, Vec::new());
+                let (mut ok, mut clean, mut lost, mut refused) = (0, vec![], vec![], vec![]);
                 for r in m.repos.clone() {
-                    match env.purger.release_purge(Path::new(&r)) {
-                        Ok(()) => {
-                            ok += 1;
-                            m.repos.retain(|x| *x != r);
-                        }
-                        Err(why) => skipped.push(format!("{r}: {}", why.lines().next().unwrap_or(""))),
+                    if gone(Path::new(&r)) {
+                        lost.push(r);
+                        continue;
                     }
+                    match env.purger.release_purge(Path::new(&r)) {
+                        Ok(true) => ok += 1,
+                        Ok(false) => clean.push(r.clone()),
+                        Err(why) => {
+                            refused.push(format!("{r}: {}", why.lines().next().unwrap_or("")));
+                            continue;
+                        }
+                    }
+                    m.repos.retain(|x| *x != r);
                 }
-                if skipped.is_empty() {
-                    Ok(Done::Removed(format!("released {ok} and removed their state folders")))
+                let lost_note = if lost.is_empty() {
+                    String::new()
                 } else {
-                    Ok(Done::Left(format!(
-                        "released {ok}; skipped (the service refused, or is not running): {}",
-                        skipped.join("; ")
-                    )))
+                    format!(
+                        "; no repository was found at {} (if you moved it, Tadpole's folder is still in it, at `.git/tadpole`)",
+                        lost.join(", ")
+                    )
+                };
+                if !refused.is_empty() {
+                    // A step that stops the run does not save; these are released all the same.
+                    // The ones that were not found stay in the record, for the next run to say.
+                    save(env, m)?;
+                    return Err(format!(
+                        "released {ok}; not released (the service refused, or is not running): {}{lost_note}. Nothing else was removed. To uninstall and leave these repositories' `.git/tadpole` folders, the registry and the log in place, run `tadpole uninstall` without `--purge`.",
+                        refused.join("; ")
+                    ));
                 }
+                let mut said = format!("released {ok} and removed their state folders");
+                if !clean.is_empty() {
+                    said.push_str(&format!("; nothing of Tadpole's was left in {}", clean.join(", ")));
+                }
+                said.push_str(&lost_note);
+                m.repos.clear();
+                Ok(Done::Removed(said))
             }),
         });
     }
@@ -526,6 +566,10 @@ fn is_recorded_repo(recorded: &str, repo: &Value) -> bool {
     if recorded == primary || same_file(Path::new(recorded), Path::new(primary)) {
         return true;
     }
+    // What is read below is then the repository around it.
+    if gone(Path::new(recorded)) {
+        return false;
+    }
     let Ok(recorded_common) = crate::deps::common_git_dir(Path::new(recorded)) else {
         return false;
     };
@@ -590,7 +634,7 @@ fn leaves(home: &Path, purge: bool) -> Vec<String> {
     ));
     if purge {
         v.push(
-            "the `.git/tadpole` folder of a repository setup enrolled where `release --purge` refused (it is listed above), and of every repository enrolled with `tadpole enroll` (setup has no record of those; run `tadpole release --purge <repo>` in each first, while the service is up)"
+            "the `.git/tadpole` folder of every repository enrolled with `tadpole enroll` (setup has no record of those; run `tadpole release --purge <repo>` in each first, while the service is up)"
                 .into(),
         );
     } else {
@@ -661,14 +705,17 @@ pub fn run(
             code: exit::REFUSED,
         });
     }
-    let linked: Vec<_> = removals
+    let to_confirm: Vec<_> = removals
         .iter()
-        .filter(|r| r.linked)
+        .filter(|r| r.confirm)
         .map(|r| r.detail.clone())
         .collect();
     let mut planned = plan(env, &manifest, opts.purge);
+    // Releasing the repositories stays first: it is the step that may stop the run, and it
+    // must do so before anything else is gone (#1041).
+    let after_repos = usize::from(planned.first().is_some_and(|p| p.id == "repos"));
     planned.splice(
-        0..0,
+        after_repos..after_repos,
         removals.into_iter().map(|r| Planned {
             id: "path-line",
             plan: r.detail.clone(),
@@ -764,18 +811,18 @@ pub fn run(
         }
     }
 
-    for detail in linked {
+    for detail in to_confirm {
         if !interactive || opts.yes {
             return Ok(Output {
                 json: doc(&lines, "refused", false),
                 text: render(
                     &lines,
-                    "Run uninstall in a terminal without --yes to confirm the linked target.",
+                    "Run uninstall in a terminal without --yes to confirm the startup file that is a link or was replaced, or delete the line ending in `# added by Tadpole` from it yourself and run this again.",
                 ),
                 code: exit::REFUSED,
             });
         }
-        if !ask(&format!("{detail}\nEdit this linked target? [y/N] "))? {
+        if !ask(&format!("{detail}\nEdit this file? [y/N] "))? {
             return Ok(Output::ok(
                 doc(&lines, "declined", false),
                 render(&lines, "Nothing was changed."),
@@ -833,7 +880,7 @@ pub fn run(
                         lines[n].status = "FAILED";
                         lines[n].detail = e;
                         let note = shim_gone_note(&env.home, shim_step_ran);
-                        let mut out = stopped(&lines, n, &render, &doc, note);
+                        let mut out = stopped(&lines, n, &render, &doc, note, opts.purge);
                         add_reopen(&mut out.json, &mut out.text, note.is_some(), &apps);
                         return Ok(out);
                     }
@@ -843,7 +890,7 @@ pub fn run(
                 lines[n].status = "FAILED";
                 lines[n].detail = e;
                 let note = shim_gone_note(&env.home, shim_step_ran);
-                let mut out = stopped(&lines, n, &render, &doc, note);
+                let mut out = stopped(&lines, n, &render, &doc, note, opts.purge);
                 add_reopen(&mut out.json, &mut out.text, note.is_some(), &apps);
                 return Ok(out);
             }
@@ -863,11 +910,13 @@ fn stopped(
     render: &dyn Fn(&[Line], &str) -> String,
     doc: &dyn Fn(&[Line], &str, bool) -> Value,
     note: Option<&str>,
+    purge: bool,
 ) -> Output {
+    let again = if purge { " --purge" } else { "" };
     let mut json = doc(lines, "stopped", true);
     let mut text = render(
         lines,
-        &format!("STOPPED at step {}. Fix the problem above and run `tadpole uninstall` again: finished steps are kept and skipped.", n + 1),
+        &format!("STOPPED at step {}. Fix the problem above and run `tadpole uninstall{again}` again: finished steps are kept and skipped.", n + 1),
     );
     add_note(&mut json, &mut text, note);
     Output {
@@ -934,6 +983,8 @@ mod tests {
         /// A home whose `~/.tadpole` lock is looked at each time a step changes something.
         lock_probe: RefCell<Option<PathBuf>>,
         locked_at: RefCell<Vec<bool>>,
+        /// The socket of a stand-in service: repositories are released through the real client.
+        service: Option<PathBuf>,
     }
 
     impl Fake {
@@ -1002,7 +1053,11 @@ mod tests {
         fn enrolled(&self) -> Option<Value> {
             self.enrolled.clone()
         }
-        fn release_purge(&self, repo: &Path) -> Result<(), String> {
+        fn release_purge(&self, repo: &Path) -> Result<bool, String> {
+            if let Some(socket) = &self.service {
+                let client = &crate::client::Client::new(socket.clone());
+                return RealPurger { client }.release_purge(repo);
+            }
             let name = repo.display().to_string();
             if self.refuse.borrow().contains(&name) {
                 return Err("unfinished operations are still in it".into());
@@ -1010,7 +1065,7 @@ mod tests {
             self.calls
                 .borrow_mut()
                 .push(format!("release_purge {name}"));
-            Ok(())
+            Ok(true)
         }
     }
 
@@ -1233,44 +1288,382 @@ mod tests {
         assert!(!home.path().join(".tadpole").exists());
     }
 
-    #[test]
-    fn purge_releases_the_repositories_setup_enrolled_and_lists_the_ones_that_refuse() {
-        let home = tempfile::tempdir().unwrap();
-        let mut m = placed(home.path());
-        m.repos = vec!["/r/one".into(), "/r/two".into()];
-        m.save(&home.path().join(".tadpole/install.json")).unwrap();
-        let support = home.path().join("Library/Application Support/Tadpole");
+    fn purge_yes(home: &Path, fake: &Fake) -> Output {
+        let opts = Options {
+            purge: true,
+            ..yes()
+        };
+        go(home, fake, opts, false, &mut |q| panic!("asked: {q}"))
+    }
+
+    /// Setup's files, its zsh line, the service's state folder and these enrolled repositories.
+    fn placed_with_repos(home: &Path, repos: &[&str]) -> (PathBuf, PathBuf) {
+        use crate::setup::manifest::records::{Line, Origin, Placement};
+        use crate::setup::path_line::Shell;
+        use std::os::unix::fs::MetadataExt;
+        let mut m = placed(home);
+        m.repos = repos.iter().map(|r| r.to_string()).collect();
+        let zsh = home.join(".zprofile");
+        fs::write(&zsh, format!("# mine\n{}\n", Shell::Zsh.line())).unwrap();
+        let mut records = m.shell_records();
+        records.lines.insert(
+            zsh.display().to_string(),
+            Line {
+                shell: Some(Shell::Zsh),
+                line: Shell::Zsh.line().into(),
+                created: false,
+                setup: true,
+                origin: Origin::Tadpole,
+                placement: Some(Placement {
+                    target: zsh.canonicalize().unwrap().display().to_string(),
+                    device: 1,
+                    inode: fs::metadata(&zsh).unwrap().ino(),
+                    separator: false,
+                    before: "ab".repeat(32),
+                    after: "cd".repeat(32),
+                }),
+            },
+        );
+        m.records = Some(records);
+        m.save(&home.join(".tadpole/install.json")).unwrap();
+        let support = home.join("Library/Application Support/Tadpole");
         fs::create_dir_all(&support).unwrap();
         fs::write(support.join("registry.db"), "x").unwrap();
+        (zsh, support)
+    }
+
+    /// #1041: the state folders and the record are what a retry needs, so a repository that
+    /// cannot be released stops the run while all of them, and the service, are still there.
+    #[test]
+    fn purge_stops_before_anything_else_goes_when_a_repository_refuses_and_can_be_run_again() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let (zsh, support) = placed_with_repos(h, &["/r/one", "/r/two"]);
+        let line = fs::read(&zsh).unwrap();
+        let fake = Fake::default();
+        fake.answering.set(true);
+        fake.refuse.borrow_mut().push("/r/two".into());
+
+        let out = purge_yes(h, &fake);
+        assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+        assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+        assert!(!out.text.contains("Tadpole is uninstalled"), "{}", out.text);
+        for said in [
+            "/r/two: unfinished operations are still in it",
+            "`tadpole uninstall --purge` again",
+            "without `--purge`",
+        ] {
+            assert!(out.text.contains(said), "{said}: {}", out.text);
+        }
+        assert_eq!(
+            *fake.calls.borrow(),
+            ["release_purge /r/one"],
+            "the service was not stopped"
+        );
+        assert!(support.join("registry.db").exists());
+        assert!(h.join(".tadpole/shimbin/git").exists());
+        assert_eq!(fs::read(&zsh).unwrap(), line, "the PATH line stays too");
+        let left = Manifest::load(&h.join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            left.repos,
+            ["/r/two"],
+            "the released one is not tried again"
+        );
+
+        fake.refuse.borrow_mut().clear();
+        fake.calls.borrow_mut().clear();
+        let out = purge_yes(h, &fake);
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(fake.calls.borrow()[0], "release_purge /r/two");
+        assert!(!support.exists() && !h.join(".tadpole").exists());
+        assert_eq!(fs::read_to_string(&zsh).unwrap(), "# mine\n");
+    }
+
+    /// A repository that is gone could never be released, so stopping for it would stop every
+    /// run. It may also have been moved, with Tadpole's folder in it, so nothing says it is
+    /// clean. One on a disk that is not connected is still there.
+    #[test]
+    fn purge_goes_on_only_past_a_repository_that_is_gone() {
+        for (rel, said) in [
+            ("gone", Some("no repository was found at")),
+            // The folder is still there, without a repository in it.
+            ("emptied", Some("no repository was found at")),
+            ("/Volumes/no such disk/repo", None),
+            ("refused", None),
+            ("refused-bare", None),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let h = home.path();
+            let root = h.join(rel);
+            let git = if rel == "refused-bare" {
+                root.clone()
+            } else {
+                root.join(".git")
+            };
+            if rel == "emptied" {
+                fs::create_dir(&root).unwrap();
+            }
+            if rel.starts_with("re") {
+                fs::create_dir_all(git.join("objects")).unwrap();
+                fs::create_dir_all(git.join("refs")).unwrap();
+                fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            }
+            if rel.starts_with("refused") {
+                fs::create_dir_all(git.join("tadpole")).unwrap();
+            }
+            let repo = root.display().to_string();
+            let (_, support) = placed_with_repos(h, &[&repo]);
+            let fake = Fake::default();
+            fake.refuse.borrow_mut().push(repo.clone());
+            let out = purge_yes(h, &fake);
+            let want = if said.is_some() {
+                exit::OK
+            } else {
+                exit::FAILURE
+            };
+            assert_eq!(out.code, want, "{rel}: {}", out.text);
+            assert_eq!(support.exists(), said.is_none(), "{rel}");
+            let line = format!("{} {repo}", said.unwrap_or("not running):"));
+            assert!(out.text.contains(&line), "{rel}: {}", out.text);
+        }
+    }
+
+    /// The service answers for the repository around a path it does not know, so asking about
+    /// one that is gone could release another one.
+    #[test]
+    fn purge_never_asks_the_service_to_release_a_repository_that_is_gone() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let outer = h.join("outer").display().to_string();
+        let gone = h.join("outer/gone").display().to_string();
+        fs::create_dir_all(h.join("outer/.git")).unwrap();
+        fs::create_dir(&gone).unwrap();
+        placed_with_repos(h, &[&gone]);
+        let fake = Fake {
+            enrolled: Some(json!({"repos": [{"id": "repo_a", "primary_path": outer}]})),
+            ..Fake::default()
+        };
+        let out = purge_yes(h, &fake);
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        let said = format!("{outer} is outside the setup record");
+        assert!(out.text.contains(&said), "{}", out.text);
+        let calls = fake.calls.borrow();
+        assert!(!calls.iter().any(|c| c.starts_with("release")), "{calls:?}");
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .env("HOME", dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    /// A repository at `at` with Tadpole's folder in it.
+    fn enrolled_repo(at: &Path) {
+        fs::create_dir_all(at).unwrap();
+        git(at, &["init", "-q"]);
+        git(at, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        fs::create_dir(at.join(".git/tadpole")).unwrap();
+    }
+
+    /// A service that lists `repos` (id, primary checkout) and answers `repos.remove` with
+    /// `refusal`, or by releasing. Gives its socket and the ids it was asked to release.
+    fn service(
+        dir: &Path,
+        repos: &[(&str, &Path)],
+        refusal: Option<&'static str>,
+    ) -> (PathBuf, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let list: Vec<Value> = repos
+            .iter()
+            .map(|(id, at)| {
+                let at = at.canonicalize().unwrap();
+                json!({"id": id, "display_name": id, "primary_path": at, "common_dir": at.join(".git")})
+            })
+            .collect();
+        let socket = dir.join("s.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let Ok(call) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let mut reply = json!({"id": call["id"], "result": {"repos": list}});
+                if call["method"] == "repos.remove" {
+                    let id = call["params"]["repo_id"].as_str().unwrap();
+                    log.lock().unwrap().push(id.to_string());
+                    reply["result"] = json!({"released_worktrees": 0});
+                    if let Some(why) = refusal {
+                        reply = json!({"id": call["id"], "error": {"message": why}});
+                    }
+                }
+                let _ = writeln!(stream, "{reply}");
+            }
+        });
+        (socket, asked)
+    }
+
+    /// The repository around a recorded path is another one: its state is not ours to remove.
+    #[test]
+    fn purge_releases_the_recorded_repository_and_never_the_one_around_it() {
+        type Setup = fn(&Path, &Path);
+        let cases: [(&str, Setup, &[&str], &str); 4] = [
+            (
+                "a linked worktree of another repository",
+                |root, inner| {
+                    enrolled_repo(&root.join("b"));
+                    let to = inner.to_str().unwrap();
+                    git(&root.join("b"), &["worktree", "add", "-q", "--detach", to]);
+                },
+                &["repo_b"],
+                "released 1",
+            ),
+            (
+                "released before",
+                |_, inner| {
+                    enrolled_repo(inner);
+                    fs::remove_dir(inner.join(".git/tadpole")).unwrap();
+                },
+                &[],
+                "nothing of Tadpole's was left in",
+            ),
+            (
+                "released before, with the folder left",
+                |_, inner| enrolled_repo(inner),
+                &[],
+                "released 1",
+            ),
+            (
+                "deleted with the folder it was in",
+                |_, _| {},
+                &[],
+                "no repository was found at",
+            ),
+        ];
+        for (what, setup, want, said) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let (a, inner) = (root.join("a"), root.join("a/x/inner"));
+            enrolled_repo(&a);
+            setup(&root, &inner);
+            let mut listed = vec![("repo_a", a.as_path())];
+            let b = root.join("b");
+            if b.exists() {
+                listed.push(("repo_b", b.as_path()));
+            }
+            let (socket, asked) = service(&root, &listed, None);
+            let home = tempfile::tempdir().unwrap();
+            placed_with_repos(home.path(), &[inner.to_str().unwrap()]);
+            let fake = Fake {
+                service: Some(socket),
+                ..Fake::default()
+            };
+            let out = purge_yes(home.path(), &fake);
+            assert_eq!(*asked.lock().unwrap(), want, "{what}: {}", out.text);
+            assert_eq!(out.code, exit::OK, "{what}: {}", out.text);
+            assert!(out.text.contains(said), "{what}: {}", out.text);
+            assert!(a.join(".git/tadpole").is_dir(), "{what}");
+            for released in [b.join(".git/tadpole"), inner.join(".git/tadpole")] {
+                assert!(!released.exists(), "{what}");
+            }
+        }
+    }
+
+    /// No Tadpole folder does not mean released: the service still has the repository.
+    #[test]
+    fn a_refused_release_stops_purge_when_the_state_folder_is_missing_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("r");
+        enrolled_repo(&repo);
+        fs::remove_dir(repo.join(".git/tadpole")).unwrap();
+        let (socket, asked) = service(tmp.path(), &[("repo_a", &repo)], Some("It is busy."));
+        let home = tempfile::tempdir().unwrap();
+        let (_, support) = placed_with_repos(home.path(), &[repo.to_str().unwrap()]);
+        let fake = Fake {
+            service: Some(socket),
+            ..Fake::default()
+        };
+        let out = purge_yes(home.path(), &fake);
+        assert_eq!(*asked.lock().unwrap(), ["repo_a"], "{}", out.text);
+        assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+        assert!(out.text.contains("It is busy."), "{}", out.text);
+        assert!(support.exists());
+        assert!(home.path().join(".tadpole/install.json").exists());
+    }
+
+    /// What is told only once must be told by the run that stops, and by the one that ends.
+    #[test]
+    fn a_stopped_purge_still_names_the_repositories_it_did_not_find() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let moved = h.join("moved").display().to_string();
+        placed_with_repos(h, &[&moved, "/r/two"]);
         let fake = Fake::default();
         fake.refuse.borrow_mut().push("/r/two".into());
-        let out = go(
-            home.path(),
-            &fake,
-            Options {
-                purge: true,
-                yes: true,
-                ..Options::default()
-            },
-            false,
-            &mut |q| panic!("asked: {q}"),
-        );
-        assert_eq!(out.code, exit::OK, "{}", out.text);
-        assert_eq!(*fake.calls.borrow(), ["release_purge /r/one"]);
-        assert!(
-            out.text.contains("/r/two") && out.text.contains("skipped"),
-            "{}",
-            out.text
-        );
-        assert!(!support.exists(), "the state folders go with --purge");
-        // Without --purge no repository is released at all.
+        let said = format!("no repository was found at {moved} (if you moved it");
+        for code in [exit::FAILURE, exit::OK] {
+            let out = purge_yes(h, &fake);
+            assert_eq!(out.code, code, "{}", out.text);
+            assert!(out.text.contains(&said), "{}", out.text);
+            assert!(out.json.to_string().contains(&said), "{}", out.json);
+            fake.refuse.borrow_mut().clear();
+        }
+    }
+
+    #[test]
+    fn a_missing_repository_is_gone_unless_its_disk_may_be_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = tmp.path();
+        std::os::unix::fs::symlink("/Volumes/no such disk", h.join("link")).unwrap();
+        for (path, want) in [
+            (h.join("repo"), true),
+            (h.join("batch/of/repos/repo"), true),
+            (h.join("link/repo"), false),
+            ("/Volumes/no such disk/code/repo".into(), false),
+            ("/no such mount/repo".into(), false),
+        ] {
+            assert_eq!(gone(&path), want, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_release_that_left_the_state_folder_gives_that_as_the_reason() {
+        let left = "The repository is released, but /r/.git/tadpole was NOT removed: denied";
+        let text =
+            format!("Released r: Tadpole no longer manages it.\nNothing was deleted.\n{left}");
+        let out = Output {
+            json: json!({}),
+            text,
+            code: exit::FAILURE,
+        };
+        assert_eq!(release_outcome(Ok(out)), Err(left.to_string()));
+    }
+
+    #[test]
+    fn without_purge_no_repository_is_released() {
         let home = tempfile::tempdir().unwrap();
-        let mut m = placed(home.path());
-        m.repos = vec!["/r/one".into()];
-        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let (_, support) = placed_with_repos(home.path(), &["/r/one"]);
         let fake = Fake::default();
-        uninstall_yes(home.path(), &fake);
+        fake.refuse.borrow_mut().push("/r/one".into());
+        let out = uninstall_yes(home.path(), &fake);
+        assert_eq!(out.code, exit::OK, "{}", out.text);
         assert!(fake.calls.borrow().is_empty());
+        assert!(support.exists());
     }
 
     #[test]

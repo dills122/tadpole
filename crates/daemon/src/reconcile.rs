@@ -79,7 +79,7 @@ use std::time::{Duration, Instant};
 use tadpole_core::git::{Git, Marker, Worktree, WorktreeHead};
 use tadpole_core::types::{RepoId, VolumeId};
 
-use crate::enroll::canonical;
+use crate::enroll::{admin_ids, canonical};
 use crate::registry::{
     derive_worktree_id, ApplyReport, Availability, GitFacts, Head, Presence, RebuildDefaults,
     Registry, RegistryError, RepoFacts, RepoRecord, WorktreeFacts, WorktreeId, WorktreeRecord,
@@ -829,30 +829,6 @@ fn head_of(w: &Worktree) -> Result<Head, String> {
             .ok_or_else(|| "detached worktree without a commit".to_owned()),
         WorktreeHead::Bare => Err("bare entry among worktrees".to_owned()),
     }
-}
-
-/// Admin directory name of every linked worktree, keyed by the worktree path Git
-/// registered, read from Git's own `<common>/worktrees/<id>/gitdir` files.
-fn admin_ids(common_dir: &Path) -> HashMap<PathBuf, String> {
-    let mut map = HashMap::new();
-    let Ok(entries) = fs::read_dir(common_dir.join("worktrees")) else {
-        return map;
-    };
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Ok(text) = fs::read(entry.path().join("gitdir")) else {
-            continue;
-        };
-        let text = text.strip_suffix(b"\n").unwrap_or(&text);
-        let gitfile = PathBuf::from(OsStr::from_bytes(text));
-        if let Some(wt) = gitfile.parent() {
-            map.insert(wt.to_path_buf(), name.clone());
-            map.insert(canonical(wt), name);
-        }
-    }
-    map
 }
 
 /// Worktree path (raw and canonical) to operation id, for creations the service has
