@@ -196,6 +196,19 @@ fn boundary(_i: usize, _at: Boundary) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `now` is the file the line was written to. The device number is left out: macOS
+/// renumbers it at a restart (#1058).
+pub(super) fn same_file(now: &Snapshot, line: &Placement) -> bool {
+    now.identity.is_some_and(|(_, inode)| inode == line.inode)
+}
+
+/// Whether another file took the place of the one the line was written to, and it is not a
+/// copy with the bytes Tadpole left. The line may be something else in it, such as text in a
+/// here-document, so only a person can say that it is still Tadpole's.
+pub(super) fn replaced(now: &Snapshot, line: &Placement) -> bool {
+    !same_file(now, line) && sha256::hex(&now.body) != line.after
+}
+
 /// Build a reversible byte delta. Never infer a separator from the current
 /// contents alone. An editor may have appended more lines since placement.
 fn without(before: &Snapshot, line: &Line) -> Result<Option<Vec<u8>>, String> {
@@ -203,6 +216,8 @@ fn without(before: &Snapshot, line: &Line) -> Result<Option<Vec<u8>>, String> {
     if line.origin != Origin::Tadpole || before.target != Path::new(&p.target) {
         return Err(UNCERTAIN.into());
     }
+    // Setup made the file it wrote to, not one that took its place.
+    let created = line.created && same_file(before, p);
     let mut count = 0;
     let mut bytes = Vec::new();
     for piece in before.body.split_inclusive(|b| *b == b'\n') {
@@ -223,7 +238,7 @@ fn without(before: &Snapshot, line: &Line) -> Result<Option<Vec<u8>>, String> {
     {
         bytes.pop();
     }
-    Ok((!line.created || !bytes.is_empty() || before.linked).then_some(bytes))
+    Ok((!created || !bytes.is_empty() || before.linked).then_some(bytes))
 }
 
 pub(super) fn apply(

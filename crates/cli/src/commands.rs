@@ -140,8 +140,22 @@ fn resolve_repo(client: &Client, reference: Option<&str>) -> Result<Value, CliEr
 /// worktrees), asked of Git. The caller's repository-selecting variables are dropped so the
 /// answer is about `dir`, not about `GIT_DIR`. `None` when Git cannot say.
 pub(crate) fn git_common_dir(dir: &Path) -> Option<PathBuf> {
+    git_path(dir, "--git-common-dir")
+}
+
+/// The Git directory of the repository whose top folder is `path`. Git answers for any folder
+/// inside a repository, so this is `None` for one that is only inside another repository.
+fn own_common_dir(path: &Path) -> Option<PathBuf> {
+    let common = git_path(path, "--git-common-dir")?;
+    // A bare repository has no checkout: it is its own Git directory.
+    let top = git_path(path, "--show-toplevel").unwrap_or_else(|| common.clone());
+    (top.canonicalize().ok()? == path.canonicalize().ok()?).then_some(common)
+}
+
+/// One path `git rev-parse` gives for `dir`.
+fn git_path(dir: &Path, which: &str) -> Option<PathBuf> {
     let out = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .args(["rev-parse", "--path-format=absolute", which])
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .env_remove("GIT_DIR")
@@ -323,6 +337,42 @@ pub fn release(
         text,
         code,
     })
+}
+
+/// `release --purge` for the repository a setup record names, with nobody there to ask. A person
+/// may mean the repository around a path ([`resolve_repo`]); a record never does, so only the
+/// repository whose top folder this is counts, by its Git directory. `None`: it was released
+/// before, so the service does not manage it and Tadpole's folder is not in it.
+pub fn purge_recorded(client: &Client, path: &Path) -> Result<Option<Output>, CliError> {
+    let common = own_common_dir(path).ok_or_else(|| {
+        CliError::Local("Git does not find a repository there (it may be on a disk that is not connected). Nothing was changed.".into())
+    })?;
+    let listed = client.call("repos.list", json!({}))?;
+    let repos = listed["repos"]
+        .as_array()
+        .ok_or_else(|| CliError::Protocol("the service did not list its repositories".into()))?;
+    let ours = spellings(&common);
+    let is_ours = |repo: &&Value| {
+        let theirs = spellings(Path::new(str_of(repo, "common_dir")));
+        theirs.iter().any(|c| ours.contains(c))
+    };
+    let mut found = repos.iter().filter(is_ours);
+    let no_question = |_: &str| Ok(false);
+    match (found.next(), found.next()) {
+        (Some(repo), None) => {
+            release(client, Some(str_of(repo, "id")), true, true, no_question).map(Some)
+        }
+        (Some(_), Some(_)) => Err(CliError::Local(
+            "The service lists this repository more than once. Nothing was changed.".into(),
+        )),
+        (None, _) => match std::fs::symlink_metadata(common.join("tadpole")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            _ => {
+                let path = path.display().to_string();
+                purge_released(Some(&path), true, no_question).map(Some)
+            }
+        },
+    }
 }
 
 /// `release --purge` for a repository the service already let go of: remove what the earlier

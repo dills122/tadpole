@@ -45,9 +45,19 @@ pub(crate) struct Choice {
     snapshot: Option<Snapshot>,
     action: &'static str,
     reason: Option<String>,
+    /// A line is to go from a file that took the place of the one it was written to
+    /// ([`journal::replaced`]).
+    replaced: bool,
 }
 
+const REPLACED: &str = "This file was replaced after the line was added (an editor or a dotfile tool may do that). Check that the line in it is still Tadpole's, or say no and delete it yourself.";
+
 impl Choice {
+    /// Only a person who looked at the file may agree to this edit.
+    fn needs_a_look(&self) -> bool {
+        self.replaced || self.snapshot.as_ref().is_some_and(|s| s.linked)
+    }
+
     fn json(&self, records: &Records) -> Value {
         let name = self.file.to_string_lossy();
         let claim = records.lines.get(name.as_ref());
@@ -74,7 +84,7 @@ impl Choice {
         let target = j["target"].as_str().unwrap_or("unknown");
         let shown = self.file.to_string_lossy().replace(['\r', '\n'], "�");
         format!(
-            "{} — {} {} (target {})\n  {}\n  {}. Origin {}. Setup claim {}. Launchers {}. {} {}",
+            "{} — {} {} (target {})\n  {}\n  {}. Origin {}. Setup claim {}. Launchers {}. {} {}{}",
             self.shell.name(),
             self.action,
             shown,
@@ -85,7 +95,8 @@ impl Choice {
             j["setup"],
             j["launchers"],
             undo,
-            self.reason.as_deref().unwrap_or_default()
+            self.reason.as_deref().unwrap_or_default(),
+            if self.replaced { REPLACED } else { "" }
         )
         .chars()
         .map(|c| {
@@ -188,6 +199,7 @@ fn choice(
         snapshot: None,
         action: "blocked",
         reason: None,
+        replaced: false,
     };
     let check = || -> Result<(&'static str, Option<Snapshot>), String> {
         let file = &choice.file;
@@ -246,10 +258,9 @@ fn choice(
         if !op.adding() && matches!(action, Action::Append | Action::Create) {
             return Ok(("keep", Some(snapshot)));
         }
-        // The path must still lead to the same file name. The device and inode it had are not
-        // compared (#1058): macOS renumbers a volume's device at a restart, and an editor that
-        // saves by renaming gives the file a new inode. Neither says anything about the line,
-        // which `classify` has found exactly once with no other Tadpole reference around it.
+        // The path must still lead to the same file name. Another file there, as an editor that
+        // saves by renaming leaves, does not stop this, but the line only goes from it when a
+        // person agrees (`replaced` below, #1058).
         if claim
             .and_then(|c| c.placement.as_ref())
             .is_some_and(|p| Path::new(&p.target) != snapshot.target)
@@ -285,6 +296,12 @@ fn choice(
         Ok((action, snapshot)) => {
             choice.action = action;
             choice.snapshot = snapshot;
+            let claim = records.lines.get(choice.file.to_string_lossy().as_ref());
+            choice.replaced = action == "remove"
+                && claim
+                    .and_then(|c| c.placement.as_ref())
+                    .zip(choice.snapshot.as_ref())
+                    .is_some_and(|(p, now)| journal::replaced(now, p));
         }
         Err(why) => choice.reason = Some(why),
     }
@@ -451,9 +468,9 @@ impl Plan {
                     c.action == "blocked"
                         || (c.action == "unavailable"
                             && matches!(self.selection, Selection::Named(_)))
-                        || c.snapshot.as_ref().is_some_and(|v| v.linked)
+                        || c.needs_a_look()
                 }) {
-                    return Err("A target needs review. Select safe files separately and confirm links in a terminal.".into());
+                    return Err("A target needs review. Select safe files separately and confirm links and replaced files in a terminal.".into());
                 }
                 accepted.extend(self.choices.iter().filter(|c| c.actionable()));
             }
@@ -466,10 +483,16 @@ impl Plan {
                     ))
                     .map_err(|e| e.human())?
                     {
-                        if c.snapshot.as_ref().is_some_and(|v| v.linked)
-                            && !ask("Edit the resolved link target shown above? [y/N] ")
-                                .map_err(|e| e.human())?
-                        {
+                        let mut agreed = true;
+                        if c.snapshot.as_ref().is_some_and(|v| v.linked) {
+                            agreed = ask("Edit the resolved link target shown above? [y/N] ")
+                                .map_err(|e| e.human())?;
+                        }
+                        if agreed && c.replaced {
+                            agreed = ask(&format!("{REPLACED} Remove it? [y/N] "))
+                                .map_err(|e| e.human())?;
+                        }
+                        if !agreed {
                             continue;
                         }
                         status.insert(c.file.clone(), "untouched");
@@ -655,7 +678,8 @@ impl Request {
 pub(crate) struct Removal {
     choice: Choice,
     pub detail: String,
-    pub linked: bool,
+    /// The file is a link or was replaced: never edited without a person's answer.
+    pub confirm: bool,
     /// A line Tadpole cannot prove it wrote, in a file that needs review (#876). Uninstall
     /// never removes such a line, so it is reported with a manual step and left alone, file
     /// and record both, instead of stopping the whole uninstall.
@@ -723,19 +747,20 @@ pub(crate) fn removals(home: &Path, m: &Manifest) -> Result<Vec<Removal>, String
                         snapshot: None,
                         action: "keep",
                         reason: Some(why),
+                        replaced: false,
                     },
-                    linked: false,
+                    confirm: false,
                     skip: true,
                 });
                 continue;
             }
         };
-        let linked = c.snapshot.as_ref().is_some_and(|p| p.linked) && c.action == "remove";
+        let confirm = c.needs_a_look() && c.action == "remove";
         let detail = c.describe(&op, records);
         result.push(Removal {
             choice: c,
             detail,
-            linked,
+            confirm,
             skip: false,
         });
     }
@@ -781,11 +806,16 @@ pub(crate) fn retractions(
                 "{file} is a link. Remove that line with `tadpole uninstall` in a terminal instead."
             ));
         }
+        if c.replaced {
+            return Err(format!(
+                "{file} was replaced after the line was added. Remove that line with `tadpole uninstall` in a terminal instead."
+            ));
+        }
         let detail = c.describe(&op, records);
         result.push(Removal {
             choice: c,
             detail,
-            linked: false,
+            confirm: false,
             skip: false,
         });
     }

@@ -966,26 +966,69 @@ fn a_recorded_line_is_removed_exactly_after_the_volume_got_another_device_number
     assert!(load(h).shell_records().lines.is_empty());
 }
 
+/// Puts `body` in a new file at `~/.zprofile`, as many editors and dotfile tools save.
+fn replace_zprofile(h: &Path, body: &str) {
+    fs::write(h.join(".zprofile.new"), body).unwrap();
+    fs::rename(h.join(".zprofile.new"), h.join(".zprofile")).unwrap();
+}
+
+/// A replaced file that holds the line may hold it as something else, so a person has to look.
 #[test]
-fn a_recorded_line_is_removed_from_a_file_an_editor_replaced_and_nothing_else_is() {
+fn a_recorded_line_leaves_a_replaced_file_only_when_a_person_confirms() {
+    let line = Shell::Zsh.line();
+    for body in [
+        format!("# mine\nexport EDITOR=vi\n{line}\nalias g=git\n"),
+        format!("cat > /dev/null <<'END'\n{line}\nEND\n"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let s = with_zsh_line(h, b"export EDITOR=vi\n");
+        replace_zprofile(h, &body);
+        let read = || fs::read_to_string(h.join(".zprofile")).unwrap();
+
+        let of = |m: &Manifest| removals(h, m).unwrap_or_else(|why| panic!("refused: {why}"));
+        let r = &of(&load(h))[0];
+        assert!(r.confirm, "uninstall asks first");
+        assert!(r.detail.contains("was replaced"), "{}", r.detail);
+        let why = retractions(h, &load(h), &[h.join(".zprofile").display().to_string()]);
+        assert!(why.err().unwrap().contains("was replaced"));
+        let all = Operation::Uninstall("all".into());
+        let p = preview(h, &s, all, Selection::Named(vec![Shell::Zsh]));
+        assert!(p
+            .apply(h, &s, Consent::Fingerprint(&p.fingerprint))
+            .is_err());
+        let mut asked = Vec::new();
+        let mut ask = |q: &str| {
+            asked.push(q.to_string());
+            Ok(asked.len() == 1)
+        };
+        assert_eq!(p.apply(h, &s, Consent::Ask(&mut ask)), Ok(vec![]));
+        assert!(
+            asked.len() == 2 && asked[1].contains("was replaced"),
+            "{asked:?}"
+        );
+        assert_eq!(read(), body, "nothing was confirmed");
+
+        remove_all(h);
+        assert_eq!(read(), body.replace(&format!("{line}\n"), ""));
+    }
+}
+
+/// The same bytes setup wrote, in another file: a copy, as after moving to another Mac. The
+/// line can go without a question, but the file is not the one setup made.
+#[test]
+fn a_copy_of_the_file_setup_made_loses_the_line_and_stays() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
-    with_zsh_line(h, b"export EDITOR=vi\n");
-    let rc = h.join(".zprofile");
-    let before = fs::metadata(&rc).unwrap().ino();
-    // Many editors save by writing a new file and renaming it over the old one.
-    let saved = format!(
-        "# mine\nexport EDITOR=vi\n{}\nalias g=git\n",
-        Shell::Zsh.line()
-    );
-    fs::write(h.join(".zprofile.new"), saved).unwrap();
-    fs::rename(h.join(".zprofile.new"), &rc).unwrap();
-    assert_ne!(fs::metadata(&rc).unwrap().ino(), before);
+    let s = installed(h);
+    let p = preview(h, &s, Operation::Setup, Selection::Named(vec![Shell::Zsh]));
+    p.apply(h, &s, Consent::Fingerprint(&p.fingerprint))
+        .unwrap();
+    let made = fs::read_to_string(h.join(".zprofile")).unwrap();
+    replace_zprofile(h, &made);
+    assert!(!removals(h, &load(h)).unwrap()[0].confirm);
     remove_all(h);
-    assert_eq!(
-        fs::read_to_string(&rc).unwrap(),
-        "# mine\nexport EDITOR=vi\nalias g=git\n"
-    );
+    assert_eq!(fs::read(h.join(".zprofile")).unwrap(), b"");
 }
 
 /// What still stops: the path now leads to another file, or the line is not there exactly once.

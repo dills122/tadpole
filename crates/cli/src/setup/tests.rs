@@ -3597,7 +3597,7 @@ fn removing_the_line_from_a_symlinked_startup_file_keeps_the_link() {
 struct NoPurge;
 
 impl crate::uninstall::Purger for NoPurge {
-    fn release_purge(&self, repo: &Path) -> Result<(), String> {
+    fn release_purge(&self, repo: &Path) -> Result<bool, String> {
         panic!(
             "nothing was enrolled, yet asked to purge {}",
             repo.display()
