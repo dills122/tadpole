@@ -51,7 +51,7 @@ new_repo() {
 build_main_fixture() {
     local d="$1" c
     mkdir -p "$d/crates/conformance/tests" "$d/crates/core/src" "$d/crates/daemon/src" \
-        "$d/crates/cli/src" "$d/crates/git-shim/src" "$d/crates/demo/src" "$d/app/Sources" \
+        "$d/crates/cli/src" "$d/crates/git-shim/src" "$d/app/Sources" \
         "$d/api/golden" "$d/scripts" "$d/.github/workflows" "$d/vfs" "$d/docs/spikes" \
         "$d/docs/brand" "$d/docs/images" "$d/docs/gates/data" "$d/src"
     # A stand-in for a test that compiles a docs file in. The real parity.rs stopped reading
@@ -70,10 +70,9 @@ RS
     echo 'let p = "../../docs/swiftreads.txt"' >"$d/app/Sources/a.swift"
     echo 'cat "docs/scriptreads.txt"' >"$d/scripts/read.sh"
     echo 'x = "docs/scriptreads2.txt"' >"$d/scripts/read2.py"
-    for c in core daemon cli git-shim demo; do echo p >"$d/crates/$c/Cargo.toml"; done
+    for c in core daemon cli git-shim; do echo p >"$d/crates/$c/Cargo.toml"; done
     echo p >"$d/crates/daemon/src/main.rs"
     echo p >"$d/crates/git-shim/src/main.rs"
-    echo p >"$d/crates/demo/src/main.rs"
     echo p >"$d/crates/conformance/Cargo.toml"
     echo p >"$d/crates/conformance/tests/other.rs"
     echo p >"$d/api/golden/a.json"
@@ -198,7 +197,6 @@ check "$M" "crates/daemon only (rust, and swift: the Swift tests build the daemo
 check "$M" "crates/core only (rust, and swift: the daemon depends on core)" both 'echo x >>crates/core/src/new.rs'
 check "$M" "crates/cli only (rust only)" rust 'echo x >>crates/cli/src/new.rs'
 check "$M" "crates/git-shim only (rust only)" rust 'echo x >>crates/git-shim/src/main.rs'
-check "$M" "crates/demo only (rust only)" rust 'echo x >>crates/demo/src/main.rs'
 check "$M" "crates/conformance only (rust only)" rust 'echo x >>crates/conformance/tests/other.rs'
 check "$M" "api golden only (both)" both 'echo x >>api/golden/a.json'
 check "$M" "api schema only (both)" both 'echo x >>api/schema.json'

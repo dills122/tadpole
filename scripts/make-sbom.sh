@@ -10,7 +10,7 @@
 # they link, with the version and the SHA-256 that Cargo.lock records, from `cargo tree` and
 # Cargo.lock. scope is "required" for a crate linked into a program and "excluded" for one used
 # only while building (for example a C-compiler helper). Dev and test crates (tempfile,
-# jsonschema, the conformance and demo crates) are not shipped and are not listed; the file says
+# jsonschema, the conformance crate) are not shipped and are not listed; the file says
 # so in its properties. Each program's entry lists its direct dependencies only.
 #
 # Swift: the app has exactly one third-party package, Sparkle (the update client, owner decision 2026-12-09),
@@ -138,7 +138,7 @@ BEGIN {
     print "    \"properties\": ["
     print "      { \"name\": \"tadpole:source-commit\", \"value\": " q(commit) " },"
     print "      { \"name\": \"tadpole:swift-packages\", \"value\": \"Sparkle " spver " only (the update client, pinned with exact: in app/Package.swift, revision " sprev "); app/Package.swift has no other .package( dependency and Package.resolved has no other pin (checked when this file was made)\" },"
-    print "      { \"name\": \"tadpole:not-listed\", \"value\": \"dev and test crates (not shipped), the tadpole-conformance and tadpole-demo crates, the workspace crate tadpole-core (part of the programs), the Swift toolchain and the macOS system frameworks\" },"
+    print "      { \"name\": \"tadpole:not-listed\", \"value\": \"dev and test crates (not shipped), the tadpole-conformance crate, the workspace crate tadpole-core (part of the programs), the Swift toolchain and the macOS system frameworks\" },"
     print "      { \"name\": \"tadpole:scope\", \"value\": \"required: linked into a program; excluded: used only while building\" },"
     print "      { \"name\": \"tadpole:dependencies\", \"value\": \"each program lists its direct dependencies only\" }"
     print "    ]"

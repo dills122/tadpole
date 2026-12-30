@@ -25,12 +25,12 @@ git -C "$D" config user.email test@example.invalid
 git -C "$D" config user.name test
 mkdir -p "$D/crates/core/src/clone" "$D/crates/core/src/git" "$D/crates/core/src/space" \
     "$D/crates/core/src/classify" "$D/crates/git-shim/src" "$D/crates/conformance/tests" \
-    "$D/crates/daemon/src" "$D/crates/cli/src" "$D/crates/demo/src" "$D/app" "$D/api" \
+    "$D/crates/daemon/src" "$D/crates/cli/src" "$D/app" "$D/api" \
     "$D/scripts" "$D/.github/workflows" "$D/docs/spikes"
 for f in crates/core/src/clone/a.rs crates/core/src/git/a.rs crates/core/src/space/a.rs \
     crates/core/src/classify/a.rs crates/core/src/backend.rs crates/core/src/types.rs \
     crates/core/src/lib.rs crates/git-shim/src/a.rs crates/conformance/tests/a.rs \
-    crates/daemon/src/a.rs crates/cli/src/a.rs crates/demo/src/a.rs app/a.swift api/schema.json \
+    crates/daemon/src/a.rs crates/cli/src/a.rs app/a.swift api/schema.json \
     scripts/check.sh scripts/ci-tiers.txt scripts/other.sh scripts/ci-changes.sh \
     .github/workflows/ci.yml rust-toolchain.toml Cargo.toml Cargo.lock \
     docs/spikes/parity.py docs/a.md README.md; do
@@ -84,7 +84,6 @@ check "the rest of core (classify)" "fast" 'echo x >>crates/core/src/classify/a.
 check "crates/core/src/lib.rs" "fast" 'echo x >>crates/core/src/lib.rs'
 check "the daemon" "fast" 'echo x >>crates/daemon/src/a.rs'
 check "the CLI" "fast" 'echo x >>crates/cli/src/a.rs'
-check "the demo" "fast" 'echo x >>crates/demo/src/a.rs'
 check "the app" "fast" 'echo x >>app/a.swift'
 check "api/" "fast" 'echo x >>api/schema.json'
 check "another script" "fast" 'echo x >>scripts/other.sh'
