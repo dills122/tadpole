@@ -87,7 +87,7 @@ enum InspectorWords {
     }
 
     /// Private and shared as the table's Size column words them; reclaimable only where Tadpole could remove
-    /// something. The main checkout is "not removable", never "reclaimable 0 B" (issue #604 says the same in Space).
+    /// something. The main checkout is "not removable", never "reclaimable 0 B" (issue #604).
     static func space(_ w: Worktree) -> String {
         let s = w.space
         if WorktreesPresentation.isUnmeasured(s) {

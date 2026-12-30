@@ -239,7 +239,7 @@ What the app is meant to handle, so a feature does not quietly assume more. Thes
 | Limit | Promise | Why that number |
 |---|---|---|
 | **Worktrees per repository** | **5,000** (owner decision Q5, 2026-12-12, [S124](../sources.md)). Above it the app is not promised to stay smooth or even to fit in one reply. | The owner's choice of what to support. For context, not as a promise: `UILongList` scrolled flat at 10,000 rows in the long-list spike [measured, spike LIST-SCROLL, #697]; one reply line is capped at 16 MiB (`maxLineBytes`), about 20,900 rows at roughly 800 bytes a row [inferred: arithmetic from the report's row-size estimate]; and the line reader rescans its buffer for each chunk, so a very large single reply costs quadratic time (8 MiB: 1.75 s in a release-build copy of the loop [measured by the report]). WP5 fixes the framing. |
-| **Cached data** | One repository at a time per screen; nothing is kept across launches. | Keeps memory flat (`Space`, `Worktrees`, `Cleanup` models free after `stop()` [measured by three reviewers]). |
+| **Cached data** | One repository at a time per screen; nothing is kept across launches. | Keeps memory flat (`Worktrees`, `Cleanup` models free after `stop()` [measured by three reviewers]). |
 | **Event buffer** | 256 events per listener, then a resync. | `Broadcaster.events()` (B2). |
 | **Request time** | 10 s for a read, 300 s for a removal. | `DaemonClient` timeouts. |
 
@@ -262,7 +262,7 @@ A screen shows the previous presentation while a refresh runs and keeps it if th
 - **Do** model refusals as typed values and map them to words in one place (`StatusMapping`, `CoverageExplanation`, `SettingsPresentation`). Example of good copy: `"The Tadpole shim is first on this app's PATH (\(dir))."` and the caveat line under it, "This app checks its own PATH. A terminal or an agent program can have a different one." (`Settings/SettingsPresentation.swift`).
 - **Do** say what is unknown. `AppModel.coverage` is `nil` until the daemon has answered "so nothing is claimed without data".
 - **Do** keep the previous good data on screen when a read fails (section 8).
-- **The raw-error gap found on 2026-12-08 is closed** [measured: `grep -rn '"\\(error)"' app/Sources` printed nothing on 2026-12-12]. `Repos`, `Space`, `Worktrees`, `Cleanup` and `Settings` models all store `RepoActionWording.failure(error)` (`Repos/RepoActions.swift`) in `loadError` and keep `RepoActionWording.developerDetails(error)` for the Details control (issue [#378](https://github.com/dills122/tadpole/issues/378)). **Don't** reopen the gap: a new model uses the same mapper. What is still open is *how a failed first load is drawn*: at least four different ways [reviewers, confirmed in part by the round-2 report] ([ADR-2](#adr-2--reads-newest-answer-wins-and-one-load-state-contract), issue #723).
+- **The raw-error gap found on 2026-12-08 is closed** [measured: `grep -rn '"\\(error)"' app/Sources` printed nothing on 2026-12-12]. `Repos`, `Worktrees`, `Cleanup` and `Settings` models all store `RepoActionWording.failure(error)` (`Repos/RepoActions.swift`) in `loadError` and keep `RepoActionWording.developerDetails(error)` for the Details control (issue [#378](https://github.com/dills122/tadpole/issues/378)). **Don't** reopen the gap: a new model uses the same mapper. What is still open is *how a failed first load is drawn*: at least four different ways [reviewers, confirmed in part by the round-2 report] ([ADR-2](#adr-2--reads-newest-answer-wins-and-one-load-state-contract), issue #723).
 
 ## 10. Logging
 
