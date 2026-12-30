@@ -10,7 +10,7 @@
 # they link, with the version and the SHA-256 that Cargo.lock records, from `cargo tree` and
 # Cargo.lock. scope is "required" for a crate linked into a program and "excluded" for one used
 # only while building (for example a C-compiler helper). Dev and test crates (tempfile,
-# jsonschema, the conformance and demo crates) are not shipped and are not listed; the file says
+# jsonschema, the conformance crate) are not shipped and are not listed; the file says
 # so in its properties. Each program's entry lists its direct dependencies only.
 #
 # Swift: the app has exactly one third-party package, Sparkle (the update client, owner decision 2026-12-09),

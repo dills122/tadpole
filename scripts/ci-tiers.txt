@@ -13,7 +13,7 @@
 #             parity). Runs on a PR that touches the clone path (scripts/check.sh
 #             pick-tiers), and on every push to main and nightly.
 #   extended  measurement harnesses, evidence-only suites and the heavy swarm,
-#             build and demo runs. Main pushes and nightly only, never on a PR.
+#             and build runs. Main pushes and nightly only, never on a PR.
 #   measure   tests that need a real mounted volume or another host disk service (hdiutil,
 #             diskutil, mount, launchctl), and tests whose pass or fail depends on what the
 #             runner's disk does (the free-space delta of a real image against a prediction).

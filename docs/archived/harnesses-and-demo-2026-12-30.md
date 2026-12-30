@@ -1,6 +1,6 @@
 # Measurement suites, savings demo and one-off scripts · removed 2026-12-30
 
-The owner approved taking these off the main branch on 2026-12-30 (S147). Nothing in the product used them. They are not tagged: the last commit on `main` that holds them is [`646eda7c`](https://github.com/dills122/tadpole/tree/646eda7c541eee5f9c73cb3b21e8af137cb4f4a2/).
+The owner approved taking these off the main branch on 2026-12-30 (S147). Nothing in the product used them. They are not tagged. A commit on `main` that holds them is [`646eda7c`](https://github.com/dills122/tadpole/tree/646eda7c541eee5f9c73cb3b21e8af137cb4f4a2/).
 
 The three suites were in `crates/conformance/tests/`.
 

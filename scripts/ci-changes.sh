@@ -25,7 +25,7 @@
 #   docs/images/*, *.png and *.svg under docs/    no gate, unless code reads the file
 #   crates/core/*, crates/daemon/*                 rust and swift (the Swift tests build
 #                                                  the daemon, and the daemon depends on core)
-#   crates/{cli,conformance,demo,git-shim}/*       rust
+#   crates/{cli,conformance,git-shim}/*            rust
 #   app/*                                          swift
 #   api/*                                          rust and swift (both read golden and schema)
 #   Cargo.toml, Cargo.lock, rust-toolchain.toml    rust and swift (the daemon is built from them)
