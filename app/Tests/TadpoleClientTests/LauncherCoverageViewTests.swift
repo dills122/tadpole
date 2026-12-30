@@ -6,7 +6,7 @@ import TadpoleClient
 import TadpoleApp
 @testable import TadpoleEnroll
 
-/// The launcher coverage screen is a pure function of `diagnostics.status`.
+/// What the Launchers page says about coverage is a pure function of `diagnostics.status`.
 @MainActor
 final class LauncherCoverageViewTests: XCTestCase {
     func testCoverageScreenIsBuiltFromTheDaemonsStatusAndOnlyManagedIsCovered() async throws {
@@ -19,7 +19,11 @@ final class LauncherCoverageViewTests: XCTestCase {
         await Wait.until("the daemon's status") { model.status != nil }
         let c = try XCTUnwrap(model.coverage)
         XCTAssertEqual(c.launchers.map(\.isCovered), [true, true, false])
-        let renderer = ImageRenderer(content: LauncherCoverageView(explanation: c).frame(width: 600))
+        let content = VStack {
+            LauncherCoverageSummaryView(explanation: c, isExpanded: .constant(true))
+            LauncherCoverageFootnote(explanation: c)
+        }
+        let renderer = ImageRenderer(content: content.frame(width: 600))
         renderer.scale = 1
         XCTAssertNotNil(renderer.cgImage)
         await model.stop()
@@ -28,7 +32,7 @@ final class LauncherCoverageViewTests: XCTestCase {
 
     func testNoLauncherSeenIsSaidNotShownAsAllClear() {
         XCTAssertEqual(
-            LauncherCoverageView.emptyText,
+            LauncherCoverageFootnote.emptyText,
             "Tadpole has not seen any program create a worktree yet, so nothing is known to be covered.")
     }
 }

@@ -152,6 +152,6 @@ sequenceDiagram
 ## Not built yet
 
 - Signed, notarized, packaged app: `scripts/make-app-bundle.sh` makes an ad hoc signed `~/.tadpole/Tadpole.app` for the building Mac (piece 12). The `SMAppService` path needs the agent plist inside a bundle that does not exist yet, so "Start service" reports `notFound` from a bare build.
-- A grouped Attention screen as the design describes it: today every attention kind is explained on an existing screen chosen by `MainSection.forAttention` (the source comment says "until the grouped Attention screen (UI-8)"). [unverified whether UI-8 has since changed this]
+- A grouped Attention screen as the design describes it: today it is a flat list, and only some lines have a button: low space opens Cleanup, and missed coverage opens Worktrees or Launchers (`SettingsPresentation`, `MainSectionContent`).
 - An on-disk cache of the last lists for an instant first paint across launches.
 - Screenshots in tests: none are compared; the look was checked by hand only.

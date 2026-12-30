@@ -239,23 +239,6 @@ fn shown(home: &Path, path: &Path) -> String {
     }
 }
 
-/// `real_git` from a `git-shim.conf` text (`key = value`, `#` comments), as the shim reads it.
-fn conf_real_git(text: &str) -> Option<String> {
-    let mut found = None;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            if k.trim() == "real_git" {
-                found = Some(v.trim().to_string());
-            }
-        }
-    }
-    found.filter(|v| !v.is_empty())
-}
-
 struct Program {
     name: &'static str,
     path: PathBuf,
@@ -579,7 +562,7 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
     needs_a_look.extend(permission_checks.into_iter().map(|c| c.detail));
     let shim = program("git shim", shim_path.clone(), &record);
     let conf = Conf::next_to(&shim_path);
-    let real_git = conf.text.as_deref().and_then(conf_real_git);
+    let real_git = conf.text.as_deref().and_then(crate::shim::conf_real_git);
     let conf_matches = conf_matches_record(&conf, &record);
     // The pin is only run when its config is the one setup recorded and no other account can
     // replace either file. Bytes alone establish nothing on an install that is not private.

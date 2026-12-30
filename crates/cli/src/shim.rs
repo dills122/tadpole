@@ -59,7 +59,7 @@ fn has_shim_conf(dir: &Path) -> bool {
 }
 
 /// Same directory by identity when both exist, else by spelling.
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
@@ -80,7 +80,7 @@ pub fn export_line(dir: &Path) -> String {
 }
 
 /// `real_git` from a `git-shim.conf` text, as the shim reads it (`key = value`, `#` comments).
-fn conf_real_git(text: &str) -> Option<String> {
+pub(crate) fn conf_real_git(text: &str) -> Option<String> {
     let mut found = None;
     for line in text.lines() {
         let line = line.trim();

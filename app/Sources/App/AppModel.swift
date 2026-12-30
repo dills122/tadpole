@@ -414,11 +414,6 @@ public final class AppModel {
         visibleRefresh.evaluate()
     }
 
-    /// An attention item's deep link: the section that explains it.
-    public func openAttention(_ kind: AttentionKind) async {
-        await open(section: MainSection.forAttention(kind))
-    }
-
     /// The sidebar badge: groups of attention items needing a look, not items (owner decision
     /// 2026-12-08). Zero until the daemon has answered.
     public var attentionGroupCount: Int { AttentionGroups.count(status?.attention ?? []) }

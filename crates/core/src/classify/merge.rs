@@ -145,17 +145,6 @@ pub enum MergeVerdict {
     Unknown,
 }
 
-impl MergeVerdict {
-    /// The label from the first-release spec.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Included => "Included in target",
-            Self::NotConfirmed => "Not confirmed",
-            Self::Unknown => "Unknown",
-        }
-    }
-}
-
 /// What kind of ref the target is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetKind {
@@ -953,13 +942,6 @@ mod tests {
         let r = assess(&sb.git(), &fresh(&plain, "main"));
         assert_eq!(r.verdict, MergeVerdict::Unknown);
         assert!(r.target.is_none() || !r.notes.is_empty());
-    }
-
-    #[test]
-    fn labels_match_the_spec() {
-        assert_eq!(MergeVerdict::Included.label(), "Included in target");
-        assert_eq!(MergeVerdict::NotConfirmed.label(), "Not confirmed");
-        assert_eq!(MergeVerdict::Unknown.label(), "Unknown");
     }
 
     #[test]

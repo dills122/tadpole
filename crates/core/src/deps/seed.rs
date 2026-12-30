@@ -29,7 +29,7 @@ use super::clone::{FsOps, SysOps};
 use super::events::{self, Event, Kind, Reason};
 use super::hash;
 use super::key::{compute_key, DepsKey};
-use super::pm::{run_check, CleanEnv, PmKind, PmRunner};
+use super::pm::{run_check, CleanEnv, PmRunner};
 use super::scripts::{scan_installed, ScriptScan, ScriptsPolicy};
 use super::stage::{self, identity, Op, Store, SweepReport};
 use super::verify::{
@@ -944,6 +944,3 @@ fn refuse_findings(f: &hash::Findings) -> Flow<()> {
     }
     Ok(())
 }
-
-/// The package managers a seed can be for (kept here so tests can iterate them).
-pub const SUPPORTED: [PmKind; 2] = [PmKind::Npm, PmKind::YarnClassic];

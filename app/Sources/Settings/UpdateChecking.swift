@@ -83,7 +83,6 @@ public struct UpdateState: Equatable, Sendable {
         self.isAvailable = isAvailable
         self.dailyCheckOn = dailyCheckOn
     }
-    public static let unavailable = UpdateState(isAvailable: false, dailyCheckOn: false)
 }
 
 /// Decides, from the app's own `Info.plist`, whether the update client may be started at all. Pure.

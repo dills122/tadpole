@@ -80,10 +80,9 @@ final class WorktreesTableLayoutTests: XCTestCase {
     }
 
     func testTheBranchColumnIsKeptFromTheDefaultWindowDownToTheWidthItsColumnsNeed() {
-        XCTAssertTrue(WorktreesTable.showsBranchColumn(paneWidth: 840), "default window")
-        XCTAssertTrue(WorktreesTable.showsBranchColumn(paneWidth: WorktreesTable.fullColumnsMinWidth))
-        XCTAssertFalse(WorktreesTable.showsBranchColumn(paneWidth: WorktreesTable.fullColumnsMinWidth - 1))
-        XCTAssertFalse(WorktreesTable.showsBranchColumn(paneWidth: 600), "smallest window")
+        XCTAssertEqual(WorktreesTable.branchVisibilityChange(paneWidth: 840), true, "default window")
+        XCTAssertNil(WorktreesTable.branchVisibilityChange(paneWidth: WorktreesTable.fullColumnsMinWidth), "kept as it was")
+        XCTAssertEqual(WorktreesTable.branchVisibilityChange(paneWidth: 600), false, "smallest window")
     }
 
     func testTheTableIsOneScrollAreaOfItsOwnAndItsHeaderNamesEveryColumn() throws {

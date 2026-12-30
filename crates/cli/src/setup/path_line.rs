@@ -477,30 +477,4 @@ impl Step for PathLine {
             }),
         }
     }
-    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        let Some(r) = ctx.manifest.path_line.clone() else {
-            return Ok("setup added no line".into());
-        };
-        match remove_line(Path::new(&r.file), &r.line, r.created, r.added_newline.as_deref()) {
-            Ok(Removal::Removed) => {
-                ctx.manifest.path_line = None;
-                Ok(format!("removed the line from {}", ctx.tilde(Path::new(&r.file))))
-            }
-            Ok(Removal::RemovedFile) => {
-                ctx.manifest.path_line = None;
-                Ok(format!(
-                    "removed the line and {}, which setup had created for it and which held nothing else",
-                    ctx.tilde(Path::new(&r.file))
-                ))
-            }
-            Ok(Removal::NotFound) => Ok(format!(
-                "left {} alone: the line setup added is no longer in it exactly as written. If you want it gone, look for `# added by Tadpole` there.",
-                ctx.tilde(Path::new(&r.file))
-            )),
-            Err(what) => Err(Problem {
-                what,
-                fix: "Remove the line yourself (it ends with `# added by Tadpole`).".into(),
-            }),
-        }
-    }
 }

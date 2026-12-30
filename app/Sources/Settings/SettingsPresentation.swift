@@ -128,7 +128,6 @@ public struct SettingsPresentation: Equatable, Sendable {
     public let shimNeedsLook: Bool
     public let attention: [AttentionLine]
 
-    public var attentionCount: Int { attention.count }
     public var isServiceDown: Bool { attention.contains { $0.source == .serviceDown } }
 
     /// How much is known about which repositories are paused (#976). "None" is said only when the service answered.

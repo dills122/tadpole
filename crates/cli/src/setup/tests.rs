@@ -397,21 +397,6 @@ impl enrol::Enroller for Fake {
         self.enrolled.borrow_mut().push(common);
         Ok(())
     }
-    fn release(&self, root: &Path, purge: bool) -> Result<(), String> {
-        self.calls
-            .borrow_mut()
-            .push(format!("release {} purge={purge}", root.display()));
-        let common = self
-            .repos
-            .borrow()
-            .iter()
-            .find(|r| r.root == root)
-            .unwrap()
-            .common_dir
-            .clone();
-        self.enrolled.borrow_mut().retain(|c| *c != common);
-        Ok(())
-    }
     fn selftest(&self, _git: &Path, _shim: &Path) -> Result<String, String> {
         self.calls.borrow_mut().push("selftest".into());
         self.selftest.borrow().clone()
@@ -748,9 +733,6 @@ impl Step for Place {
     fn verify(&self, _ctx: &Ctx<'_>) -> Result<(), Problem> {
         Ok(())
     }
-    fn undo(&self, _ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        Ok("removed".into())
-    }
 }
 
 fn with_places(fail_second: bool) -> Vec<Box<dyn Step>> {
@@ -866,16 +848,6 @@ fn a_dry_run_runs_no_apply_even_with_yes() {
     assert!(out.text.contains("place three"), "{}", out.text);
     assert!(c.manifest.files.is_empty());
     assert!(!s.home.path().join(".tadpole").exists());
-}
-
-#[test]
-fn undo_of_the_manifest_step_removes_the_file() {
-    let s = scratch();
-    let host = Fake::good();
-    let mut c = ctx(&s, &host);
-    setup_run(&mut c, yes());
-    ManifestStep.undo(&mut c).unwrap();
-    assert!(!s.home.path().join(".tadpole/install.json").exists());
 }
 
 #[test]
@@ -1382,8 +1354,20 @@ fn a_link_as_the_shell_file_is_edited_only_after_it_is_shown_and_confirmed() {
     );
 }
 
+/// Take the recorded line out of its file with the call `tadpole uninstall` makes.
+fn remove_recorded_line(c: &Ctx<'_>) -> path_line::Removal {
+    let r = c.manifest.path_line.as_ref().expect("a recorded line");
+    path_line::remove_line(
+        Path::new(&r.file),
+        &r.line,
+        r.created,
+        r.added_newline.as_deref(),
+    )
+    .unwrap()
+}
+
 #[test]
-fn undo_removes_the_recorded_line_and_nothing_else_and_leaves_a_changed_file_alone() {
+fn removal_takes_the_recorded_line_and_nothing_else_and_leaves_a_changed_file_alone() {
     let s = scratch();
     let host = Fake::good();
     std::fs::write(s.home.path().join(".zprofile"), "export A=1\n").unwrap();
@@ -1395,15 +1379,13 @@ fn undo_removes_the_recorded_line_and_nothing_else_and_leaves_a_changed_file_alo
     let mut text = std::fs::read_to_string(&file).unwrap();
     text.push_str("alias g=git\n");
     std::fs::write(&file, &text).unwrap();
-    let msg = path_line::PathLine.undo(&mut c).unwrap();
-    assert!(msg.contains("removed"), "{msg}");
+    assert_eq!(remove_recorded_line(&c), path_line::Removal::Removed);
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         "export A=1\nalias g=git\n"
     );
-    assert!(c.manifest.path_line.is_none());
 
-    // The user edited the line: undo says so and leaves the file alone.
+    // The user edited the line: removal says so and leaves the file alone.
     let mut c = with_shell(&s, &host, "zsh");
     c.flags.add_path_line = true;
     setup_run(&mut c, yes());
@@ -1411,13 +1393,8 @@ fn undo_removes_the_recorded_line_and_nothing_else_and_leaves_a_changed_file_alo
         .unwrap()
         .replace("# added by Tadpole", "# mine now");
     std::fs::write(&file, &edited).unwrap();
-    let msg = path_line::PathLine.undo(&mut c).unwrap();
-    assert!(msg.contains("left") && msg.contains("alone"), "{msg}");
+    assert_eq!(remove_recorded_line(&c), path_line::Removal::NotFound);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
-    assert!(
-        c.manifest.path_line.is_some(),
-        "still recorded: nothing was removed"
-    );
 }
 
 // ---- service and login agents (#336) -------------------------------------------------------------
@@ -1857,24 +1834,6 @@ fn enrolling_with_the_service_down_stops_with_how_to_start_it() {
     assert!(out.text.contains("tadpole service start"), "{}", out.text);
     let m = installed_manifest(&s);
     assert!(m.repos.is_empty(), "a failed step is not recorded");
-}
-
-#[test]
-fn undoing_the_enrol_step_releases_only_what_setup_enrolled_and_deletes_nothing() {
-    let s = scratch();
-    let host = Fake::good();
-    let root = repo_dir(&s, "acme");
-    host.repos.borrow_mut().push(facts(&root));
-    let mut c = ctx(&s, &host);
-    c.flags.repos = vec![root.display().to_string()];
-    setup_run(&mut c, yes());
-    enrol::Enrol.undo(&mut c).unwrap();
-    assert_eq!(
-        *host.calls.borrow().last().unwrap(),
-        format!("release {} purge=false", root.display())
-    );
-    assert!(host.enrolled.borrow().is_empty());
-    assert!(c.manifest.repos.is_empty());
 }
 
 #[test]
@@ -3526,8 +3485,7 @@ fn a_shell_file_that_is_not_utf8_gets_the_line_once_recorded_and_removed_again()
     }
     let mut c = with_shell(&s, &host, "zsh");
     c.manifest = installed_manifest(&s);
-    let msg = path_line::PathLine.undo(&mut c).unwrap();
-    assert!(msg.contains("removed"), "{msg}");
+    assert_eq!(remove_recorded_line(&c), path_line::Removal::Removed);
     assert_eq!(std::fs::read(&file).unwrap(), original);
 }
 
@@ -3697,13 +3655,16 @@ fn a_shell_file_setup_created_goes_with_the_line_only_while_nothing_else_is_in_i
                 .unwrap();
             std::io::Write::write_all(&mut f, user_adds.as_bytes()).unwrap();
         }
-        let msg = path_line::PathLine.undo(&mut c).unwrap();
-        assert!(msg.contains("removed"), "{msg}");
-        assert_eq!(file.exists(), file_stays, "{before:?} {user_adds:?}: {msg}");
+        let want = if file_stays {
+            path_line::Removal::Removed
+        } else {
+            path_line::Removal::RemovedFile
+        };
+        assert_eq!(remove_recorded_line(&c), want, "{before:?} {user_adds:?}");
+        assert_eq!(file.exists(), file_stays, "{before:?} {user_adds:?}");
         if file_stays {
             assert_eq!(std::fs::read_to_string(&file).unwrap(), user_adds);
         }
-        assert!(c.manifest.path_line.is_none());
     }
 }
 

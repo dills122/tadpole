@@ -62,18 +62,6 @@ public enum MainSection: String, CaseIterable, Identifiable, Sendable, Hashable 
         default: return false
         }
     }
-
-    /// Where an attention item of this kind is explained. Until the grouped Attention screen
-    /// (UI-8) every kind has a home that exists today.
-    public static func forAttention(_ kind: AttentionKind) -> MainSection {
-        switch kind {
-        case .lowSpace: return .cleanup
-        case .volumeOffline, .repoMoved: return .overview
-        case .missedCoverage: return .launcherCoverage
-        case .daemonTrouble: return .settings
-        case .unrecognized: return .attention
-        }
-    }
 }
 
 /// How many groups of attention items need a look (`AttentionItem.groupKey`): one per kind and repository, one per
