@@ -33,7 +33,7 @@ Embed the files in the binary (for example with `include_str!`) so the CLI does 
 - `--version`, which stays one line.
 - Shell completion output, and anything piped or redirected.
 
-No banner is printed by the daemon, the git shim or `tadpole-demo` output that the user may compare or parse.
+No banner is printed by the daemon or in git shim output that the user may compare or parse.
 
 ## 3. Decision order
 

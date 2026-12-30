@@ -2,7 +2,7 @@
 
 **STATUS: DRAFT FOR OWNER APPROVAL. Brief, grow later.** This file only lists conventions that can be read from the Rust code today. It invents no rules. Where something is a habit and not a rule, it says so.
 
-Layout: a Cargo workspace of six crates (`crates/core`, `daemon`, `cli`, `git-shim`, `conformance`, `demo`) in the root `Cargo.toml`. The compiler is pinned in `rust-toolchain.toml` (`channel = "1.97.1"`, with `rustfmt` and `clippy`).
+Layout: a Cargo workspace of five crates (`crates/core`, `daemon`, `cli`, `git-shim`, `conformance`) in the root `Cargo.toml`. The compiler is pinned in `rust-toolchain.toml` (`channel = "1.97.1"`, with `rustfmt` and `clippy`).
 
 ## What the code does now
 

@@ -15,17 +15,16 @@ Make additional Git worktrees of one repository cost about only what differs, by
 | Daemon | `crates/daemon/` | `tadpole-daemon`, binaries `tadpoled` and `tadpole-stub` (`src/stub.rs`, answers from golden files) |
 | Command line | `crates/cli/` | `tadpole-cli`, binary `tadpole` |
 | Test harness, oracle, fixtures, benchmarks | `crates/conformance/` | `tadpole-conformance` (library plus integration tests) |
-| Savings demo | `crates/demo/` | `tadpole-demo` (library and binary) |
 | Menu-bar app | `app/` (SwiftPM package `Tadpole`) | executable `TadpoleMenuBar`; library targets `TadpoleClient`, `TadpoleCore`, `TadpoleUI`, `TadpoleApp` and one per feature screen (`TadpoleRepos`, `TadpoleWorktrees`, `TadpoleEnroll`, `TadpoleCleanup`, `TadpoleRemove`, `TadpoleSettings`, `TadpoleSetup`); target table in [piece 10](10-app.md) |
 | Wire contract | `api/schema.json`, `api/golden/*.json` | frozen, see [piece 06](06-api-protocol.md) |
 | Scripts | `scripts/` (`check.sh`, `heavy.sh`, app bundle and release, census, CI helpers) | shell |
 | Parked VFS prototype | `vfs/` | not part of the product path |
 
-The workspace is declared in `Cargo.toml` (six members, `rust-version = 1.97`, toolchain pinned to 1.97.1 in `rust-toolchain.toml`).
+The workspace is declared in `Cargo.toml` (five members, `rust-version = 1.97`, toolchain pinned to 1.97.1 in `rust-toolchain.toml`).
 
 ## Technology and why
 
-- **Rust, no async runtime.** The product crates (core, git-shim, daemon, cli) depend only on `libc`, `serde_json`, `sha1`/`sha2`, and (daemon only) `rusqlite` with the `bundled` feature. The test harness `tadpole-conformance` also uses `serde` (with `derive`) and `toml` for its trace files, and `tadpole-demo` links the harness. There is no `tokio` anywhere in the workspace. The daemon uses plain threads and blocking Unix sockets. [inferred from `Cargo.toml` files; reason: a small, auditable, dependency-light binary for something that sits in front of every `git` call.]
+- **Rust, no async runtime.** The product crates (core, git-shim, daemon, cli) depend only on `libc`, `serde_json`, `sha1`/`sha2`, and (daemon only) `rusqlite` with the `bundled` feature. The test harness `tadpole-conformance` also uses `serde` (with `derive`) and `toml` for its trace files. There is no `tokio` anywhere in the workspace. The daemon uses plain threads and blocking Unix sockets. [inferred from `Cargo.toml` files; reason: a small, auditable, dependency-light binary for something that sits in front of every `git` call.]
 - **Direct macOS system calls through `libc`**: `clonefile`/`fclonefileat` (APFS clone), `renameatx_np` with `RENAME_EXCL` and `RENAME_SWAP`, `flock`, `F_FULLFSYNC`, libproc (`proc_listpids`, `proc_pidinfo`, `proc_pidfdinfo`) for "is anything using this folder". macOS and APFS only for sharing; on anything else the engine delegates to plain Git.
 - **Real Git as a subprocess, never reimplemented.** Every Git operation is the pinned Git binary, started through the typed wrappers in `crates/core/src/git/`. Tadpole never writes the Git index itself.
 - **SQLite for the registry only**, and only in the daemon (`crates/daemon/src/registry/`). The crash-safety journal is a plain file, deliberately not SQLite (piece 04).

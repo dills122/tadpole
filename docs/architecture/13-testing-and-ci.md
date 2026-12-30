@@ -9,7 +9,7 @@ State how correctness is established (the oracle method), what kinds of tests ex
 ## Where the code lives
 
 - `crates/conformance/` (package `tadpole-conformance`): `src/fixtures/` (seeded disposable repositories: `kinds.rs`, `git.rs`, `rng.rs`, `scratch.rs`), `src/oracle.rs` (`snapshot`), `src/runner.rs` (`run_trace`, `Trace`), `src/parity.rs` (`ParityCase`, `run_parity`), `src/swarm.rs` (many worktrees, many threads), `src/clone_arm.rs` (`CloneArm`), `src/physical.rs` (`physical_extents`, `cohort`, `IsolatedVolume`). Data: `traces/*.toml`, `traces/parity/*.toml` (25 files), `traces/swarm/s03..s05.toml`, `traces/build/`. Integration suites in `crates/conformance/tests/` (25 files).
-- Crate-local tests: `#[cfg(test)]` modules and `tests/` folders in each crate (`crates/git-shim/tests/`, `crates/cli/tests/`, `crates/core/tests/`, `crates/demo/tests/`; the daemon keeps tests beside modules, for example `server/tests.rs`, `reconcile/tests.rs`).
+- Crate-local tests: `#[cfg(test)]` modules and `tests/` folders in each crate (`crates/git-shim/tests/`, `crates/cli/tests/`, `crates/core/tests/`; the daemon keeps tests beside modules, for example `server/tests.rs`, `reconcile/tests.rs`).
 - Swift: `app/Tests/` (11 test targets).
 - Contract files read by both sides: `api/schema.json`, `api/golden/*.json`.
 - Entry point and CI: `scripts/check.sh`, `scripts/ci-tiers.txt`, `scripts/ci-changes.sh`, `scripts/ci-retry-decision.sh`, `scripts/test-ci-*.sh`, `.github/workflows/ci.yml` and `ci-retry.yml`. Long-form: [CI guide](../ci.md), [test profile](../ci-test-profile.md), [spike rules](../spikes/README.md), [swarm charter](../swarm-charter.md).
@@ -25,7 +25,7 @@ State how correctness is established (the oracle method), what kinds of tests ex
 - **Golden contract tests.** The daemon's tests validate its replies against `api/schema.json` (with `jsonschema`) and pin the method and error tables to `x-methods` and `x-errors`; `tadpole-stub` serves every method from `api/golden/`; the CLI tests run against it; the Swift tests decode the same files with the real models (`GoldenDecodingTests`) and talk to a golden-serving `TestDaemon` and to the real daemon in `RealDaemonTests`. A change under `api/` therefore runs both the Rust and the Swift jobs.
 - **Source guards.** Tests that read the source: no `print!` or `exit` in the deps hook; no Git write except the two lock commands in `collect.rs`; no test constructs the real login-item or launch-agent type. (The BRAND-R1 grep and binary-string test, `naming.rs`, was removed 2026-12-09 on the owner's order; see [test-prune.md](../test-prune.md). The `legacy-name:` tags in source stay as plain comments.)
 - **Offscreen render tests** for SwiftUI (piece 10), layout and "not blank" checks, no screenshot comparison.
-- **Evidence labels.** Measurement suites (`g1*_space`, `latency`, `metadata_scale`, `corpus_census`, `build`, `prune`, `indexer`, `swarm`) write raw data that the gate documents cite as **[measured]**; numbers that are arithmetic on those are **[modeled]**.
+- **Evidence labels.** Measurement suites (`corpus_census`, `build`, `prune`, `swarm`, and the [archived](../archived/harnesses-and-demo-2026-12-30.md) ones) write raw data that the gate documents cite as **[measured]**; numbers that are arithmetic on those are **[modeled]**.
 
 ## Test tiers
 
@@ -35,7 +35,7 @@ State how correctness is established (the oracle method), what kinds of tests ex
 |---|---|---|
 | `fast` | CLI, daemon, shim unit tests, core unit tests (Git wrappers, classification, idle, eligibility, primitive, probe, space), fixtures and oracle helpers | every pull request that changes code, when macOS jobs run |
 | `clone` | clone-path correctness: `parity`, `hooks_path`, `alpha_e2e`, shim suites (`clone_create`, `shim`, `signals`, `conformance`), slow kill-at-every-step and disk-image tests in `clone::backend` and `clone::recovery` | a pull request that touches `crates/core/src/clone/`, `crates/core/src/git/`, `crates/git-shim/` or `crates/conformance/` (and the frozen `backend.rs`, `types.rs`), and every push to `main` and nightly |
-| `extended` | measurement harnesses and evidence-only suites (`metadata_scale`, `indexer`, `build`, `prune`, `corpus_census`, `swarm`, the demo's end-to-end tests) | pushes to `main` and nightly only, never on a PR |
+| `extended` | measurement harnesses and evidence-only suites (`build`, `prune`, `corpus_census`, `swarm`) | pushes to `main` and nightly only, never on a PR |
 
 `#[ignore]`d hand-run measurements stay ignored in every tier. Plain `cargo test --workspace` runs everything.
 

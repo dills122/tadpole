@@ -25,7 +25,7 @@
 #   docs/images/*, *.png and *.svg under docs/    no gate, unless code reads the file
 #   crates/core/*, crates/daemon/*                 rust and swift (the Swift tests build
 #                                                  the daemon, and the daemon depends on core)
-#   crates/{cli,conformance,demo,git-shim}/*       rust
+#   crates/{cli,conformance,git-shim}/*            rust
 #   app/*                                          swift
 #   api/*                                          rust and swift (both read golden and schema)
 #   Cargo.toml, Cargo.lock, rust-toolchain.toml    rust and swift (the daemon is built from them)
@@ -60,7 +60,7 @@ mark_both() { need_code=1 need_rust=1 need_swift=1; }
 mark_path() {
     case "$1" in
     crates/core/* | crates/daemon/*) mark_both ;;
-    crates/cli/* | crates/conformance/* | crates/demo/* | crates/git-shim/*) mark_rust ;;
+    crates/cli/* | crates/conformance/* | crates/git-shim/*) mark_rust ;;
     app/*) mark_swift ;;
     api/*) mark_both ;;
     Cargo.toml | Cargo.lock | rust-toolchain.toml) mark_both ;;
