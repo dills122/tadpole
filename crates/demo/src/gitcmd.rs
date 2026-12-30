@@ -70,13 +70,4 @@ impl PlainGit {
             )))
         }
     }
-
-    /// The exit status only: `true` when Git exits 0.
-    pub fn succeeds(&self, cwd: &Path, args: &[&str]) -> bool {
-        self.command(cwd, args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    }
 }

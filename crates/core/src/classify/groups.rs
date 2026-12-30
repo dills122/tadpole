@@ -156,17 +156,6 @@ pub enum Group {
     Unknown,
 }
 
-impl Group {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Current => "Current",
-            Self::NeedsReview => "Needs review",
-            Self::ReadyToRemove => "Ready to remove",
-            Self::Unknown => "Unknown",
-        }
-    }
-}
-
 /// One piece of evidence behind a group, or one unresolved check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
@@ -1183,14 +1172,6 @@ mod tests {
             }
         }
         assert_eq!(ready_seen, 1);
-    }
-
-    #[test]
-    fn labels_match_the_spec() {
-        assert_eq!(Group::Current.label(), "Current");
-        assert_eq!(Group::NeedsReview.label(), "Needs review");
-        assert_eq!(Group::ReadyToRemove.label(), "Ready to remove");
-        assert_eq!(Group::Unknown.label(), "Unknown");
     }
 
     // ---- S12 scenarios on real Git ------------------------------------------------

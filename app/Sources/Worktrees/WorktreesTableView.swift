@@ -250,8 +250,6 @@ public struct WorktreesTable: View {
     /// Size fits "Measuring…", Coverage "Outside Tadpole"; Last active wraps its longest words.
     nonisolated static let fullColumnsMinWidth: CGFloat = 720
 
-    static func showsBranchColumn(paneWidth: CGFloat) -> Bool { paneWidth >= fullColumnsMinWidth }
-
     /// Geometry transforms are Sendable. Classify width without capturing the view's actor-isolated state;
     /// nil keeps the previous visibility within the hysteresis band.
     nonisolated static func branchVisibilityChange(paneWidth: CGFloat) -> Bool? {

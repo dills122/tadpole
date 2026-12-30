@@ -2,10 +2,7 @@
 //!
 //! Every wrapper runs the pinned Git binary ([`Git::program`]) with `-z`
 //! output where Git offers it, so paths with spaces, newlines or non-UTF-8
-//! bytes survive intact. Wrappers only read repository state, with two
-//! deliberate exceptions that are both Git commands writing private data:
-//! [`Git::read_tree_into`] writes a caller-chosen *temporary* index file and
-//! refuses to write the repository's own index.
+//! bytes survive intact. Wrappers only read repository state.
 //!
 //! # Environment
 //!

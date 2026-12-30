@@ -103,12 +103,6 @@ public final class WorktreeTableState {
     }
     public var isFiltering: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filters != .init() }
 
-    /// Only ticks on rows hidden by this query count. The inspector highlight is independent.
-    public func hiddenTickCount(_ ticks: Set<String>) -> Int {
-        guard !ticks.isEmpty, visible.count != rows.count else { return 0 }
-        return ticks.intersection(rows.map(\.id)).subtracting(visible.map(\.id)).count
-    }
-
     public func count(_ chip: WorktreeTableQuery.Chip) -> Int {
         chipCounts[chip] ?? 0
     }

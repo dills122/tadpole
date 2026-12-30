@@ -14,7 +14,7 @@ use crate::deps::pm::{
     detect, npm, resolve_in_path, resolve_versions, run_check, yarn_classic, CleanEnv, PmKind,
     PmOutput, ScriptedRunner, SystemRunner,
 };
-use crate::deps::scripts::{scan_installed, scan_npm_lockfile, ScriptsPolicy};
+use crate::deps::scripts::{scan_installed, ScriptsPolicy};
 use crate::deps::workspace;
 use crate::deps::Refusal;
 
@@ -879,34 +879,6 @@ fn scripts_scan_of_a_missing_directory_is_empty() {
     let scan = scan_installed(&d.path().join("node_modules"));
     assert_eq!(scan.packages, 0);
     assert!(scan.verdict(ScriptsPolicy::Strict).permitted());
-}
-
-#[test]
-fn lockfile_scan_applies_the_same_policy() {
-    let lock = r#"{"lockfileVersion":3,"packages":{
-        "":{"name":"x"},
-        "node_modules/fsevents":{"version":"2.3.3","hasInstallScript":true,"optional":true},
-        "node_modules/vite/node_modules/esbuild":{"version":"0.2","hasInstallScript":true},
-        "node_modules/plain":{"version":"1.0.0"}}}"#;
-    let scan = scan_npm_lockfile(lock).unwrap();
-    assert_eq!(scan.packages, 3);
-    let v = scan.verdict(ScriptsPolicy::AllowFseventsEsbuild);
-    assert!(v.permitted(), "{v:?}");
-    assert_eq!(v.allowed.len(), 2);
-    assert!(!scan.verdict(ScriptsPolicy::Strict).permitted());
-
-    let bad = r#"{"lockfileVersion":3,"packages":{
-        "node_modules/fsevents":{"hasInstallScript":true,"name":"not-fsevents"},
-        "node_modules/@x/esbuild":{"hasInstallScript":true},
-        "node_modules/husky":{"hasInstallScript":true}}}"#;
-    let v = scan_npm_lockfile(bad)
-        .unwrap()
-        .verdict(ScriptsPolicy::AllowFseventsEsbuild);
-    assert_eq!(v.refused.len(), 3, "{v:?}");
-    assert!(v.allowed.is_empty());
-
-    assert!(scan_npm_lockfile(r#"{"lockfileVersion":1,"dependencies":{}}"#).is_none());
-    assert!(scan_npm_lockfile("not json").is_none());
 }
 
 // ---------------------------------------------------------------------------

@@ -82,10 +82,6 @@ public struct CleanupPresentation: Equatable, Sendable {
     /// Current worktrees the list leaves out until "Show current" is on.
     public let hiddenCurrentCount: Int
 
-    /// The selection summary beside "Review removal…": a count, never a size. What a selection would
-    /// free comes from the preview (a sum of per-row estimates is wrong), so it is not guessed here.
-    public var toolbarSummary: String { selectionText }
-
     /// "Flag after 14 days idle": the label of the per-repository stepper.
     public static func idleText(days: Int) -> String { "Flag after \(days) day\(days == 1 ? "" : "s") idle" }
 

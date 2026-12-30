@@ -14,7 +14,7 @@ After the shim has created a worktree and printed Git's two lines, optionally cl
 | `crates/core/src/deps/mod.rs` | module map, `Refusal` |
 | `crates/core/src/deps/pm/` | package-manager detection from the lockfile, `PmRunner` trait, cleaned environment, adapters `npm` and `yarn_classic` |
 | `crates/core/src/deps/key.rs` | `DepsKey`: what must be equal for a seed to be used |
-| `crates/core/src/deps/scripts.rs` | install-script policy (`ScriptsPolicy`, `scan_installed`, `scan_npm_lockfile`) |
+| `crates/core/src/deps/scripts.rs` | install-script policy (`ScriptsPolicy`, `scan_installed`) |
 | `crates/core/src/deps/workspace.rs` | workspace shape (sorted `package.json` paths) |
 | `crates/core/src/deps/seed.rs` | `Engine`: `run`, capture, materialize, `sweep`, `evict`, `Outcome`, `Reason`, `Points` (kill points) |
 | `crates/core/src/deps/stage.rs` | store directories, lock, stage directories, sweep |

@@ -43,14 +43,6 @@ final class MainSectionTests: XCTestCase {
     func testOnlyRepositorySectionsNeedAnOpenRepository() {
         XCTAssertEqual(MainSection.sidebar.filter(\.needsRepository), [.worktrees, .space, .cleanup])
     }
-
-    func testAnAttentionItemOpensTheSectionThatExplainsIt() {
-        XCTAssertEqual(MainSection.forAttention(.lowSpace), .cleanup)
-        XCTAssertEqual(MainSection.forAttention(.volumeOffline), .overview)
-        XCTAssertEqual(MainSection.forAttention(.repoMoved), .overview)
-        XCTAssertEqual(MainSection.forAttention(.missedCoverage), .launcherCoverage)
-        XCTAssertEqual(MainSection.forAttention(.daemonTrouble), .settings)
-    }
 }
 
 /// The sidebar badge counts groups needing a look, not items (owner decision 2026-12-08, section 6 item 8).

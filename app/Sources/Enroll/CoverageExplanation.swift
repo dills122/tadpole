@@ -56,8 +56,6 @@ public struct CoverageExplanation: Equatable, Sendable {
         public let text: String
     }
 
-    public static let screenTitle = "Launchers"
-    public static let screenQuestion = "Which programs make your worktrees, and does Tadpole see them?"
     static let purposeText =
         "Tadpole saves disk space only for worktrees made through its Git shim. This page shows what it has actually seen."
 

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{problem, Check, Consent, Ctx, Problem, Step};
+use crate::shim::same_dir;
 
 /// What a read-only look at a repository found. Nothing here writes to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,9 +37,6 @@ pub trait Enroller {
     /// Does the service know this repository? `None` when the service cannot be asked.
     fn is_enrolled(&self, common_dir: &Path) -> Option<bool>;
     fn enroll(&self, root: &Path) -> Result<(), String>;
-    /// Take the repository out of Tadpole (deletes nothing); with `purge` also its state folder.
-    #[allow(dead_code)] // `tadpole uninstall` (#339)
-    fn release(&self, root: &Path, purge: bool) -> Result<(), String>;
     /// The throwaway end-to-end check. Leaves nothing behind, whatever happens.
     fn selftest(&self, git: &Path, shim: &Path) -> Result<String, String>;
     /// `tadpole doctor`, as text and its exit code.
@@ -273,18 +271,6 @@ impl Step for Enrol {
         }
         Ok(())
     }
-    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        let repos = std::mem::take(&mut ctx.manifest.repos);
-        for r in &repos {
-            ctx.enroller
-                .release(Path::new(r), false)
-                .map_err(|e| problem(e, format!("Run `tadpole release {r}`.")))?;
-        }
-        Ok(format!(
-            "released {} repositories (nothing deleted)",
-            repos.len()
-        ))
-    }
 }
 
 // ---- step: selftest ---------------------------------------------------------------------------
@@ -326,9 +312,6 @@ impl Step for SelfTest {
     }
     fn verify(&self, _ctx: &Ctx<'_>) -> Result<(), Problem> {
         Ok(())
-    }
-    fn undo(&self, _ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        Ok("nothing to undo: the self-test cleans up after itself".into())
     }
 }
 
@@ -518,13 +501,6 @@ fn free_bytes(path: &Path) -> Option<u64> {
     Some(avail * 1024)
 }
 
-fn same_dir(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => a == b,
-    }
-}
-
 fn listed(client: &crate::client::Client, common_dir: &Path) -> Option<bool> {
     let result = client.call("repos.list", serde_json::json!({})).ok()?;
     let repos = result.get("repos")?.as_array()?;
@@ -607,17 +583,6 @@ impl Enroller for RealEnroller<'_> {
         crate::commands::enroll(self.client, Some(&root.display().to_string()))
             .map(|_| ())
             .map_err(|e| e.human())
-    }
-    fn release(&self, root: &Path, purge: bool) -> Result<(), String> {
-        crate::commands::release(
-            self.client,
-            Some(&root.display().to_string()),
-            purge,
-            true,
-            |_| Ok(false),
-        )
-        .map(|_| ())
-        .map_err(|e| e.human())
     }
     fn selftest(&self, git: &Path, shim: &Path) -> Result<String, String> {
         selftest_with(

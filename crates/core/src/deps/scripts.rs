@@ -5,14 +5,11 @@
 //! `fsevents` and `esbuild` under [`ScriptsPolicy::AllowFseventsEsbuild`]. Tadpole never runs
 //! these scripts here; this module only reads.
 //!
-//! Two inputs, one policy:
-//! * [`scan_installed`] walks an installed `node_modules`: **real package roots only**
+//! [`scan_installed`] walks an installed `node_modules`: **real package roots only**
 //!   (a directory with a `package.json` directly under `node_modules`, `node_modules/@scope`
 //!   or a package's own `node_modules`, at any depth). `package.json` files bundled inside a
 //!   package (test fixtures, examples) are never package roots; counting them was the NB1
 //!   review finding on PR #139. Symlinks and dot entries are skipped.
-//! * [`scan_npm_lockfile`] reads `hasInstallScript` from an npm lockfile of version 2 or 3.
-//!   yarn classic's lockfile does not record scripts, so its trees are scanned only.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -185,31 +182,4 @@ fn package(p: &Path, key: &str, dir_name: &str, out: &mut ScriptScan) {
         }
     }
     modules(&p.join("node_modules"), &format!("{key}/node_modules"), out);
-}
-
-/// Applies the policy's input to an npm lockfile (version 2 or 3): every entry other than the
-/// root with `hasInstallScript: true`. An entry's name is trusted when the last component of
-/// its key and its `name` field, if it has one, agree. `None` for version 1 or text that is
-/// not a lockfile.
-pub fn scan_npm_lockfile(text: &str) -> Option<ScriptScan> {
-    let j: Value = serde_json::from_str(text).ok()?;
-    if !matches!(j["lockfileVersion"].as_u64(), Some(2 | 3)) {
-        return None;
-    }
-    let pk = j.get("packages")?.as_object()?;
-    let mut out = ScriptScan::default();
-    for (key, v) in pk.iter().filter(|(k, _)| !k.is_empty()) {
-        out.packages += 1;
-        if v["hasInstallScript"].as_bool() != Some(true) {
-            continue;
-        }
-        let by_key = key.rsplit("node_modules/").next().unwrap_or("");
-        let trusted = (v["name"].as_str().is_none_or(|n| n == by_key)).then(|| by_key.to_string());
-        out.flagged.push(Flagged {
-            key: key.clone(),
-            trusted_name: trusted,
-            reasons: vec!["hasInstallScript"],
-        });
-    }
-    Some(out)
 }

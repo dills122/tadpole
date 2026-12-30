@@ -102,15 +102,6 @@ final class MainWindowNavigationTests: XCTestCase {
         await model.stop()
     }
 
-    func testAttentionItemDeepLinksGoToTheirSection() async {
-        let model = makeModel()
-        await model.openAttention(.daemonTrouble)
-        XCTAssertEqual(model.section, .settings)
-        await model.openAttention(.missedCoverage)
-        XCTAssertEqual(model.section, .launcherCoverage)
-        await model.stop()
-    }
-
     // MARK: navigationLocked
 
     /// Opens a repository's cleanup, selects the one selectable row and previews it.
@@ -142,7 +133,6 @@ final class MainWindowNavigationTests: XCTestCase {
         }
         let linked = await model.openRepository("repo_b")
         XCTAssertFalse(linked)
-        await model.openAttention(.daemonTrouble)
         XCTAssertEqual(model.section, .cleanup)
         XCTAssertTrue(model.workspace.cleanup === cleanup)
         XCTAssertEqual(model.workspace.worktrees?.repoId, "repo_a")
