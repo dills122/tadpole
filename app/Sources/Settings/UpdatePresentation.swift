@@ -155,8 +155,10 @@ public struct UpdatePresentation: Equatable, Sendable {
                 dot: true, line: true, pill: true, label: "\(Words.didNotFinish). \(stillUsing).")
         case .failedStuck(let reason, let old):
             var buttons = [Button(Words.copyReport, .finish(.copyReport))]
-            if let old, UpdateVersionText.setupGoesBack(to: old) {
-                buttons.append(Button(Words.goBack(short(old)), .finish(.goBack)))
+            if let old {
+                // Setup does not put the early alphas back: the guide says how to install one again (S147).
+                buttons.append(UpdateVersionText.setupGoesBack(to: old)
+                    ? Button(Words.goBack(short(old)), .finish(.goBack)) : Button("Open install guide", .openInstallGuide))
             }
             buttons.append(Button(Words.tryAgain, .finish(.tryAgain), primary: true))
             return card(

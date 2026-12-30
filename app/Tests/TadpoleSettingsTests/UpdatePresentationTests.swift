@@ -7,15 +7,19 @@ import TadpoleUI
 final class UpdatePresentationTests: XCTestCase {
     private func p(_ s: UpdateStatus) -> UpdatePresentation { UpdatePresentation.make(s) }
 
-    /// S147: setup does not go back to 0.1.0-alpha.1 to alpha.3, so S12 offers no button for it. The helper's own
-    /// sentence, which says how to install that version again, is shown instead.
-    func testAStuckUpdateOffersGoBackOnlyToAVersionSetupPutsBack() {
-        for (old, offered) in [("0.1.0-alpha.1", false), ("0.1.0-alpha.2", false), ("0.1.0-alpha.3", false),
-                               ("0.1.0-alpha.4", true), ("0.1.0-alpha.10", true), ("0.1.0", true)] {
-            let popover = p(.failedStuck(reason: "Why, and how to install it again.", old: old)).popover
-            XCTAssertEqual(popover?.buttons.contains { $0.action == .finish(.goBack) }, offered, old)
-            XCTAssertEqual(popover?.buttons.last?.action, .finish(.tryAgain), old)
-            XCTAssertEqual(popover?.message.contains("how to install it again"), true, old)
+    /// S147: setup does not go back to 0.1.0-alpha.1 to alpha.3, so S12 offers the install guide in place of that
+    /// button. It never relies on the reason for the way back: a helper that gave no answer names none.
+    func testAStuckUpdateFromAVersionSetupDoesNotPutBackOffersTheInstallGuideInstead() {
+        let early = ["0.1.0-alpha.1", "0.1.0-alpha.2", "0.1.0-alpha.3", "0.1.0-alpha.3-rc2", "0.1.0-alpha.2+build.7",
+                     "0.1.0-alpha.1-rc1+build.7"]
+        let later = ["0.1.0-alpha.4", "0.1.0-alpha.4-rc1", "0.1.0-alpha.10", "0.1.0-alpha.30", "0.1.0-alpha.3-rc",
+                     "0.1.0-alpha.3-rcx", "0.1.0", "0.1.1-alpha.1", "1.0.0-alpha.2"]
+        for (old, goesBack) in early.map({ ($0, false) }) + later.map({ ($0, true) }) {
+            let popover = p(.failedStuck(reason: UpdateFinishController.Words.noAnswer, old: old)).popover
+            XCTAssertEqual(popover?.buttons.map(\.action), [
+                .finish(.copyReport), goesBack ? .finish(.goBack) : .openInstallGuide, .finish(.tryAgain),
+            ], old)
+            XCTAssertEqual(popover?.buttons.filter(\.primary).map(\.action), [.finish(.tryAgain)], old)
         }
     }
 

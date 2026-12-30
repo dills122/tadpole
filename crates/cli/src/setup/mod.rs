@@ -1112,7 +1112,10 @@ fn run_selected(
                 }
                 lines[n].status = Status::Failed;
                 lines[n].detail = p.what;
-                lines[n].fix = Some(p.fix);
+                lines[n].fix = Some(match upgrade::way_back_after_failure(ctx) {
+                    Some(back) => format!("{} {back}", p.fix),
+                    None => p.fix,
+                });
                 for l in lines.iter_mut().skip(n + 1) {
                     if l.status == Status::WouldDo {
                         l.status = Status::NotChecked;

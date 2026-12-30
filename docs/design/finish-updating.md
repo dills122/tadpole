@@ -482,6 +482,8 @@ A successful `tadpole setup --rollback` (from Terminal or from the app) writes `
 
 `--keep-app` now also applies to `--rollback`: the app is not asked to quit (it guards its own work). Everything else about the rollback is unchanged: the same refusals, the kept state copy, and the outcomes `rolled_back`, `refused`, `declined`, `stopped`, `failed`. After `rolled_back` the hold of 13.5 is in place, so the next launch shows S10 `held_after_rollback` instead of upgrading again.
 
+**Not to 0.1.0-alpha.1, alpha.2 or alpha.3 (2026-12-30, [S147](../sources.md)).** `--rollback` refuses these and says how to install that version again. After an update from one of them, the `fix` of any failed step, and so `finish.reason`, ends with the same steps until the update has passed its check. S12 shows **Open install guide** in place of **Go back to {old}**.
+
 ### 13.7 The old service is started again after an early failure
 
 This also applies to Terminal runs. When `upgrade-prep` has stopped the old service and then fails before any program is replaced (it cannot create or fill `~/.tadpole/previous`), it starts the old service again from the untouched old programs. The step's detail ends with "The old service was started again." or "The old service could not be started again: {why}." `finish` reports `failed_before_replace` with `service_restarted`.

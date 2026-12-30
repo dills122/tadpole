@@ -1,4 +1,4 @@
-//! TEST FIXTURE: the writer of the older install record layout, as 0.1.0-alpha.4 to alpha.8 had it
+//! TEST FIXTURE: the writer of the older install record layout, as 0.1.0-alpha.4 and later had it until S147
 //! for a rollback to alpha.2 or alpha.3 (#871). Setup no longer writes that layout (S147), but it
 //! still reads it, because a Mac that went back once may have it. The tests of the reader make
 //! their records with this code, moved here unchanged.

@@ -168,13 +168,51 @@ pub(crate) fn early_alpha(version: &str) -> Option<&'static str> {
         })
 }
 
-/// How to use an early alpha again, now that `--rollback` does not put it back
-/// (docs/install.md, sections 3 and 9). Uninstall takes the install record with it, so the old
-/// setup starts clean, and leaves the list of repositories, which every release reads.
-fn reinstall(release: &str) -> String {
+/// How to use an early alpha again, now that `--rollback` does not put it back (docs/install.md,
+/// section 8). Uninstall takes the install record with it, so the old setup starts clean, and
+/// leaves the list of repositories, which every release reads. It also deletes the kept copy of
+/// the service's data, and leaves every program that is not the recorded one: so the copy comes
+/// first, and before that this version's own `setup` when the programs were only partly replaced.
+fn reinstall(ctx: &Ctx<'_>, prev: &Previous, release: &str) -> String {
+    let (first, after) = if damaged_programs(ctx).is_empty() {
+        (String::new(), "")
+    } else {
+        (
+            format!(
+                " First run `{} setup`: the programs in ~/.tadpole are only partly replaced.",
+                own_program(ctx)
+            ),
+            " after that",
+        )
+    };
     format!(
-        "Setup does not go back to version {release}. To use it again, run `~/.tadpole/bin/tadpole uninstall`, download Tadpole-{release}.dmg from https://github.com/dills122/tadpole/releases/tag/v{release}, drag Tadpole to Applications, open it and set it up."
+        "Setup does not go back to version {release}.{first} To use it again{after}, copy {}/state somewhere else if you may need the service's data from before the update (uninstall deletes it). Then run `~/.tadpole/bin/tadpole uninstall`, download Tadpole-{release}.dmg from https://github.com/dills122/tadpole/releases/tag/v{release}, drag Tadpole to Applications, open it and set it up.",
+        ctx.tilde(&prev.dir)
     )
+}
+
+/// This version's own `tadpole`, to name in a command. Never the installed one: that may still
+/// be, or be again, the old version's.
+fn own_program(ctx: &Ctx<'_>) -> String {
+    let bin = ctx.install_dir().map(|d| d.join("bin"));
+    let helpers = |app: &str| Path::new(app).join("Contents/Helpers");
+    let dir = source_dir(ctx)
+        .ok()
+        .filter(|d| Some(d) != bin.as_ref())
+        .or_else(|| ctx.manifest.app_path.as_deref().map(helpers))
+        .unwrap_or_else(|| helpers("/Applications/Tadpole.app"));
+    ctx.tilde(&dir.join("tadpole"))
+}
+
+/// What a failed step adds while an update from an early alpha has not passed its check: the app
+/// offers no way back to those versions, so every failure has to say how to install one again. Not
+/// when an older build already went back to it (`rolled_back`): then that version is installed.
+pub(super) fn way_back_after_failure(ctx: &Ctx<'_>) -> Option<String> {
+    let prev = find_previous(ctx)?;
+    let release = early_alpha(&prev.version)?;
+    let unchecked =
+        prev.record["verified"] == json!(false) && prev.record["rolled_back"] != json!(true);
+    unchecked.then(|| reinstall(ctx, &prev, release))
 }
 
 /// Why setup will not pick a kept version: there is more than one with a record.
@@ -249,21 +287,22 @@ fn write_record(prev: &Previous, record: &Value) -> Result<(), Problem> {
 /// A rollback to an early alpha that an older build began, and that stopped between two programs,
 /// counts too: it cannot be finished any more, so the update is finished instead, over the mixed
 /// programs and without keeping them. Until that is checked, what `install.json` says is installed
-/// may be either version.
+/// may be either version. A complete set of programs under a later version is not that: it is kept.
 fn interrupted_upgrade(ctx: &Ctx<'_>) -> Option<Previous> {
     let prev = find_previous(ctx)?;
     let record = &prev.record;
     let whole = ["bin/tadpole", "bin/tadpoled"]
         .iter()
         .all(|rel| prev.dir.join(rel).is_file());
-    let early = early_alpha(&prev.version).is_some();
     let rolling_back = record["rolling_back"] == json!(true);
-    let unfinished = record["verified"] == json!(false)
-        && record["rolled_back"] != json!(true)
-        && (early || (!rolling_back && prev.version == ctx.manifest.version));
-    let stopped_rollback = early && rolling_back && programs_mixed(ctx);
-    (whole && record["from_version"] == json!(prev.version) && (unfinished || stopped_rollback))
-        .then_some(prev)
+    let unchecked = record["verified"] == json!(false) && record["rolled_back"] != json!(true);
+    let same = prev.version == ctx.manifest.version;
+    let unfinished = if early_alpha(&prev.version).is_some() {
+        (unchecked && same) || ((unchecked || rolling_back) && !damaged_programs(ctx).is_empty())
+    } else {
+        unchecked && !rolling_back && same
+    };
+    (whole && record["from_version"] == json!(prev.version) && unfinished).then_some(prev)
 }
 
 /// Is the installed pair of programs not the one `install.json` records?
@@ -550,8 +589,12 @@ pub(super) fn upgrade_only_gate(ctx: &Ctx<'_>) -> Option<Gate> {
     if !interrupted
         && version_order(&ctx.manifest.version, ctx.version) == std::cmp::Ordering::Greater
     {
-        let back = match find_previous(ctx).and_then(|p| early_alpha(&p.version)) {
-            Some(release) => reinstall(release),
+        let kept = find_previous(ctx);
+        let back = match kept
+            .as_ref()
+            .and_then(|p| Some((p, early_alpha(&p.version)?)))
+        {
+            Some((prev, release)) => reinstall(ctx, prev, release),
             None => "To go back a version on purpose, use `tadpole setup --rollback`.".into(),
         };
         return Some(Gate::Needs(
@@ -920,8 +963,10 @@ impl Step for UpgradeVerify {
                 "Run `tadpole doctor`.",
             )
         })?;
-        let back = match early_alpha(&prev.version) {
-            Some(release) => reinstall(release),
+        let early = early_alpha(&prev.version);
+        let back = match early {
+            // The engine adds how to install that version again (`way_back_after_failure`).
+            Some(_) => "Run `tadpole doctor` to see what it finds.".to_string(),
             None => format!(
                 "Run `tadpole setup --rollback` to put version {} back.",
                 prev.version
@@ -939,7 +984,9 @@ impl Step for UpgradeVerify {
             return Ok(format!(
                 "version {} is installed but not checked: that needs the service (--no-service). {}",
                 ctx.version,
-                back.trim_end_matches('.')
+                early
+                    .map_or(back, |release| reinstall(ctx, &prev, release))
+                    .trim_end_matches('.')
             ));
         }
         // A check with the service is being tried: whatever comes of it, the record no longer
@@ -1324,7 +1371,7 @@ pub fn rollback(
     if let Some(release) = early_alpha(&prev.version) {
         return Ok(refused(format!(
             "{} Nothing was changed.",
-            reinstall(release)
+            reinstall(ctx, &prev, release)
         )));
     }
     let home = ctx

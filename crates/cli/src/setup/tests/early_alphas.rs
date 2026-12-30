@@ -58,6 +58,8 @@ fn rollback_flags() -> Flags {
 fn assert_reinstall(text: &str, version: &str) {
     for part in [
         "`~/.tadpole/bin/tadpole uninstall`".to_string(),
+        // Uninstall deletes the only copy of the service's data from before the update.
+        format!("~/.tadpole/previous/{version}/state"),
         format!("Tadpole-{version}.dmg"),
         format!("https://github.com/dills122/tadpole/releases/tag/v{version}"),
     ] {
@@ -103,12 +105,7 @@ fn a_failed_check_after_an_update_from_an_early_alpha_says_how_to_install_it_aga
         let (s, host) = ready_to_update(from);
         *host.snapshot.borrow_mut() = Some(snap(2, 7));
         *host.snapshot_after_stop.borrow_mut() = Some(snap(2, 6));
-        let flags = Flags {
-            upgrade_only: true,
-            keep_app: true,
-            ..Flags::default()
-        };
-        let out = run_as(&s, &host, NOW, flags, yes());
+        let out = run_as(&s, &host, NOW, automatic(), yes());
         assert_eq!(out.json["finish"]["result"], "failed_after_replace");
         assert_reinstall(out.json["finish"]["reason"].as_str().unwrap(), from);
 
@@ -122,6 +119,181 @@ fn a_failed_check_after_an_update_from_an_early_alpha_says_how_to_install_it_aga
         assert_eq!(status_of(&out, "upgrade-verify"), "done", "{}", out.text);
         assert_reinstall(&out.text, from);
     }
+}
+
+fn automatic() -> Flags {
+    Flags {
+        upgrade_only: true,
+        keep_app: true,
+        ..Flags::default()
+    }
+}
+
+/// `text` sends the person to this version's own `setup` before it says anything about uninstall.
+fn assert_setup_first(s: &Scratch, text: &str) {
+    let setup = format!("`{}/tadpole setup`", s.src.path().display());
+    let at = |part: &str| {
+        text.find(part)
+            .unwrap_or_else(|| panic!("no {part}: {text}"))
+    };
+    assert!(at(&setup) < at("tadpole uninstall`"), "{text}");
+}
+
+/// The way back does not depend on which step failed: the app shows this reason and no button.
+#[test]
+fn an_update_from_an_early_alpha_that_fails_at_another_step_says_how_to_install_it_again() {
+    for flags in [Flags::default(), automatic()] {
+        for from in EARLY {
+            let (s, host) = ready_to_update(from);
+            // The first run, then a second try: both stop because the new service does not start.
+            for _ in 0..2 {
+                host.fail_next_start.set(true);
+                let out = run_as(&s, &host, NOW, flags.clone(), yes());
+                assert_eq!(status_of(&out, "service"), "failed", "{}", out.text);
+                assert_reinstall(&out.text, from);
+                if flags.upgrade_only {
+                    assert_eq!(out.json["finish"]["result"], "failed_after_replace");
+                    assert_reinstall(out.json["finish"]["reason"].as_str().unwrap(), from);
+                }
+            }
+        }
+        // Setup goes back to alpha.4, and a first install has nothing to go back to.
+        let (s, host) = ready_to_update("0.1.0-alpha.4");
+        host.fail_next_start.set(true);
+        let out = run_as(&s, &host, NOW, flags, yes());
+        assert_eq!(status_of(&out, "service"), "failed", "{}", out.text);
+        assert!(!out.text.contains("does not go back"), "{}", out.text);
+    }
+}
+
+/// An older build went back to alpha.3 after its own update failed, so alpha.3 is installed and
+/// works. A new update that stops before it replaces anything must not say to install it again.
+#[test]
+fn an_early_alpha_that_is_installed_again_is_not_something_to_reinstall() {
+    let from = "0.1.0-alpha.3";
+    let (s, host) = updated_from(from);
+    let kept = s.home.path().join(".tadpole/previous").join(from);
+    for rel in ["bin/tadpole", "bin/tadpoled", "shimbin/git"] {
+        let to = s.home.path().join(".tadpole").join(rel);
+        steps_files::copy_checked(&kept.join(rel), &to, 0o755).unwrap();
+    }
+    // `install.json` as that rollback left it, and its marks in the kept record.
+    let path = s.home.path().join(".tadpole/install.json");
+    let mut m = Manifest::load(&path).unwrap().unwrap();
+    m.version = from.into();
+    for f in &mut m.files {
+        f.sha256 = steps_files::sha_of(Path::new(&f.path)).unwrap();
+    }
+    m.save(&path).unwrap();
+    let mut record = before_record(&s, from);
+    record["verified"] = json!(false);
+    record["rolled_back"] = json!(true);
+    std::fs::write(kept.join("before.json"), record.to_string()).unwrap();
+    host.stop_fails.set(true);
+    let out = run_as(&s, &host, NOW, Flags::default(), yes());
+    assert_eq!(status_of(&out, "upgrade-prep"), "failed", "{}", out.text);
+    assert!(!out.text.contains("does not go back"), "{}", out.text);
+}
+
+/// Uninstall leaves a program that is not the recorded one, so a half replaced pair has to be
+/// made whole first.
+#[test]
+fn an_update_that_stops_between_two_programs_says_to_finish_it_before_uninstall() {
+    use std::os::unix::fs::PermissionsExt;
+    let (s, host) = ready_to_update("0.1.0-alpha.3");
+    let unreadable = std::fs::Permissions::from_mode(0o111);
+    std::fs::set_permissions(s.src.path().join("tadpoled"), unreadable).unwrap();
+    let out = run_as(&s, &host, NOW, automatic(), yes());
+    assert_eq!(status_of(&out, "binaries"), "failed", "{}", out.text);
+    let bin = s.home.path().join(".tadpole/bin");
+    assert_eq!(
+        bytes(&bin.join("tadpole")),
+        bytes(&s.src.path().join("tadpole"))
+    );
+    let reason = out.json["finish"]["reason"].as_str().unwrap();
+    assert_reinstall(reason, "0.1.0-alpha.3");
+    assert_setup_first(&s, reason);
+}
+
+/// An older build's rollback to alpha.3 stopped part way: the installed `tadpole` may be
+/// alpha.3's, which refuses to uninstall a record it does not know.
+#[test]
+fn rollback_after_a_stopped_one_to_an_early_alpha_says_to_go_forward_first() {
+    for replaced in [
+        &["bin/tadpole"][..],
+        &["bin/tadpole", "bin/tadpoled", "shimbin/git"][..],
+    ] {
+        let from = "0.1.0-alpha.3";
+        let (s, host) = updated_from(from);
+        let tad = s.home.path().join(".tadpole");
+        let kept = tad.join("previous").join(from);
+        let mut record = before_record(&s, from);
+        record["rolling_back"] = json!(true);
+        std::fs::write(kept.join("before.json"), record.to_string()).unwrap();
+        for rel in replaced {
+            steps_files::copy_checked(&kept.join(rel), &tad.join(rel), 0o755).unwrap();
+        }
+        let before = tree(s.home.path());
+        let out = run_as(&s, &host, NOW, rollback_flags(), yes());
+        assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+        assert_reinstall(&out.text, from);
+        assert_setup_first(&s, &out.text);
+        assert!(host.calls.borrow().is_empty(), "{:?}", host.calls.borrow());
+        assert!(tree(s.home.path()) == before, "a file changed");
+    }
+}
+
+/// A stop between moving `install.json` forward and marking the kept record as checked leaves a
+/// complete install. The next update keeps it, as it does when the kept version is a later one.
+#[test]
+fn a_complete_version_is_kept_even_when_the_early_alpha_before_it_was_never_marked_checked() {
+    for flags in [Flags::default(), automatic()] {
+        let from = "0.1.0-alpha.3";
+        let (s, host) = updated_from(from);
+        let mut record = before_record(&s, from);
+        record["verified"] = json!(false);
+        let kept = s.home.path().join(".tadpole/previous").join(from);
+        std::fs::write(kept.join("before.json"), record.to_string()).unwrap();
+        let complete = old_install(&s);
+        new_build(&s, "v3");
+        let out = run_as(&s, &host, "0.1.0-alpha.10", flags, yes());
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(names_in(&s.home.path().join(".tadpole/previous")), [NOW]);
+        let back = run_as(&s, &host, "0.1.0-alpha.10", rollback_flags(), yes());
+        assert_eq!(back.json["outcome"], "rolled_back", "{}", back.text);
+        assert_eq!(
+            bytes(&s.home.path().join(".tadpole/bin/tadpoled")),
+            complete.tadpoled
+        );
+    }
+}
+
+#[test]
+fn uninstall_says_that_the_data_kept_from_before_the_update_goes_too() {
+    let plan = |s: &Scratch, host: &Fake| {
+        let out = crate::uninstall::run(
+            &crate::uninstall::Env {
+                home: s.home.path().to_owned(),
+                services: host,
+                purger: &NoPurge,
+            },
+            crate::uninstall::Options {
+                dry_run: true,
+                ..Default::default()
+            },
+            false,
+            &mut no_questions(),
+        )
+        .unwrap();
+        detail_of(&out, "record").to_string()
+    };
+    let (s, host) = ready_to_update("0.1.0-alpha.3");
+    assert!(!plan(&s, &host).contains("previous"), "nothing is kept yet");
+    let out = run_as(&s, &host, NOW, Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let text = plan(&s, &host);
+    assert!(text.contains("~/.tadpole/previous"), "{text}");
+    assert!(text.contains("service's data"), "{text}");
 }
 
 #[test]
@@ -194,16 +366,11 @@ fn an_update_from_an_early_alpha_goes_through_and_so_does_the_next_one() {
 /// them as a version to go back to.
 #[test]
 fn a_stopped_rollback_to_an_early_alpha_is_repaired_by_going_forward() {
-    let automatic = Flags {
-        upgrade_only: true,
-        keep_app: true,
-        ..Flags::default()
-    };
     for (verified, flags) in [
         (json!(true), Flags::default()),
-        (json!(true), automatic.clone()),
+        (json!(true), automatic()),
         (json!("skipped"), Flags::default()),
-        (json!(false), automatic),
+        (json!(false), automatic()),
     ] {
         let from = "0.1.0-alpha.3";
         let (s, host) = updated_from(from);
@@ -244,12 +411,7 @@ fn doctor_and_an_older_app_do_not_offer_a_rollback_to_an_early_alpha() {
     // An app older than the programs, with alpha.3 kept.
     let (s, host) = updated_from("0.1.0-alpha.3");
     new_build(&s, "v0");
-    let flags = Flags {
-        upgrade_only: true,
-        keep_app: true,
-        ..Flags::default()
-    };
-    let out = run_as(&s, &host, "0.1.0-alpha.8", flags, yes());
+    let out = run_as(&s, &host, "0.1.0-alpha.8", automatic(), yes());
     assert_eq!(out.json["finish"]["needs_attention_kind"], "downgrade");
     assert_reinstall(
         out.json["finish"]["reason"].as_str().unwrap(),
@@ -322,6 +484,7 @@ fn only_the_three_early_alphas_count_as_early() {
         assert_eq!(upgrade::early_alpha(v), Some(v));
         assert_eq!(upgrade::early_alpha(&format!("{v}-rc2")), Some(v));
         assert_eq!(upgrade::early_alpha(&format!("{v}+build.7")), Some(v));
+        assert_eq!(upgrade::early_alpha(&format!("{v}-rc1+build.7")), Some(v));
     }
     for v in [
         "0.0.0",
@@ -330,6 +493,8 @@ fn only_the_three_early_alphas_count_as_early() {
         "0.1.0-alpha.4-rc1",
         "0.1.0-alpha.10",
         "0.1.0-alpha.30",
+        "0.1.0-alpha.3-rc",
+        "0.1.0-alpha.3-rcx",
         "0.1.1-alpha.1",
         "1.0.0-alpha.2",
         "",

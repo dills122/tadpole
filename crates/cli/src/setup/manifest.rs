@@ -34,7 +34,7 @@ pub const CARRIER_ID: &str = "PATH lines that a newer Tadpole recorded";
 /// The mechanism of that entry. Version-1 helpers from 0.1.0-alpha.2 keep any entry with a
 /// mechanism they do not know, byte for byte, and refuse `uninstall` and `launchers` while it
 /// is listed (#581 item 3). Nothing writes it any more (S147): a Mac that went back to alpha.2 or
-/// alpha.3 with alpha.4 to alpha.8 may still have it, so it is still read and kept.
+/// alpha.3 with alpha.4 or later may still have it, so it is still read and kept.
 pub const CARRIER_MECHANISM: &str = "shell_records";
 
 /// What a helper program must be able to do before it may be installed over this record.

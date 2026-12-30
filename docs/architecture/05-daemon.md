@@ -211,7 +211,7 @@ Notes on the order, from `main.rs`: the socket is bound **before** the database 
 - **Slow client:** each connection has a bounded outbound queue (256). When full, events are dropped (their `seq` is consumed, so the client sees a gap) and the next delivery is preceded by `events.resync`.
 - **Oversized request:** over 1 MiB is `invalid_request` and the connection is closed; invalid UTF-8 is `parse_error`.
 - **Second daemon:** fails at bind with "another daemon is already listening" before opening the database.
-- **Old-name state present next to new:** the daemon refuses to start or move (`migrate::UserDirMove::Refused/NeedsAttention`) and logs one line; `tadpole doctor` reports the same without the daemon (piece 09).
+- **Old-name state present next to new in a repository:** the daemon moves nothing (`migrate::RepoMove::NeedsAttention`), logs one line, raises a `daemon_trouble` attention item for that repository and starts as usual; the repository uses plain Git until someone sorts it out (piece 12).
 
 ## Not built yet
 

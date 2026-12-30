@@ -524,7 +524,7 @@ fn alpha3_kept_allows_the_zsh_line_and_rollback_forward_and_uninstall_keep_every
     assert_eq!(records.lines[&fish].origin, Origin::Legacy);
     assert_eq!(records.launchers["codex_desktop"].files.len(), 2);
 
-    // What alpha.4 to alpha.8 wrote before they put alpha.3 back.
+    // What alpha.4 and later wrote before they put alpha.3 back (until S147).
     let mut m = load(h);
     m.project_v1().unwrap();
     assert!(m.carried());
