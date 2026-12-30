@@ -20,7 +20,7 @@ path = "src/stub.rs"
 
 [dependencies]
 libc = "0.2.191"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde_json = "1"
 tadpole-core = { version = "0.0.0", path = "../core" }
 
