@@ -467,10 +467,16 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
             }),
         });
     }
+    let kept = if env.home.join(".tadpole/previous").exists() {
+        ", the version kept from before the last update with its copy of the service's data (~/.tadpole/previous)"
+    } else {
+        ""
+    };
     out.push(Planned {
         id: "record",
-        plan: "remove ~/.tadpole/install.json, and ~/.tadpole itself if nothing else is in it"
-            .into(),
+        plan: format!(
+            "remove ~/.tadpole/install.json{kept}, and ~/.tadpole itself if nothing else is in it"
+        ),
         run: Box::new(|env, _| {
             let dir = env.home.join(".tadpole");
             // The one previous version that an upgrade keeps is setup's own, and goes with it,

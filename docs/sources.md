@@ -306,4 +306,4 @@ Entries S60 to S85 back [vfs-mounts.md](gates/vfs-mounts.md). S86 records the ow
 
 [S146] Owner decision, 2026-12-25, relayed by the coordinating orchestrator (session treepool-673) in messages kept outside Git: build the fix proposed on [#1044](https://github.com/dills122/tadpole/issues/1044), keeping the overlap case as it is.
 
-[S147] Owner decisions, 2026-12-30, relayed by the coordinating session in a message kept outside Git, on a list of possible cuts that is also kept outside Git. The reasons given: the interface code is rough for the most part, and a rollback to such old alphas is not worth keeping. See the [decisions](brief.md#2026-12-30-owner-decisions-a-smaller-app-and-repository-s147).
+[S147] Owner decisions, 2026-12-30, relayed by the coordinating session in a message kept outside Git, on a list of possible cuts that is also kept outside Git. The reasons given: the interface code is rough for the most part, and a rollback to such old alphas is not worth keeping. A second message the same day, also kept outside Git, made the rollback decision precise. See the [decisions](brief.md#2026-12-30-owner-decisions-a-smaller-app-and-repository-s147).

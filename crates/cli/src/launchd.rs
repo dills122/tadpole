@@ -24,10 +24,6 @@ pub const APP_LABEL: &str = "io.github.dills122.tadpole.app";
 /// carries it, so a plist someone else put at the same path is never deleted.
 pub const OWNER_MARK: &str = "Written by `tadpole` (Tadpole). Remove with `tadpole";
 
-/// The line plists written before the rename carry. Still ours to read, rewrite and remove:
-/// `service install` rewrites such a plist and `uninstall` removes it (R1 change request 7.2).
-const LEGACY_OWNER_MARK: &str = "Written by `treepool` (Tadpole). Remove with `treepool"; // legacy-name: plists written before the rename
-
 /// What `launchctl print` says about a loaded job.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LoadedJob {
@@ -271,18 +267,13 @@ pub fn program_arguments(plist: &str) -> Vec<String> {
         .collect()
 }
 
-/// Was this plist written before the rename (it carries the old owner line)?
-pub fn is_legacy(plist: &str) -> bool {
-    plist.contains(LEGACY_OWNER_MARK) && !plist.contains(OWNER_MARK)
-}
-
 // ---- files ----------------------------------------------------------------------------
 
 /// Is there a plist of ours at `path`? `Ok(None)` if no file; `Err` text if a file we did
 /// not write is there.
 pub fn read_ours(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
-        Ok(text) if text.contains(OWNER_MARK) || text.contains(LEGACY_OWNER_MARK) => Ok(Some(text)),
+        Ok(text) if text.contains(OWNER_MARK) => Ok(Some(text)),
         Ok(_) => Err(format!(
             "{} exists but Tadpole did not write it, so it was left alone.",
             path.display()

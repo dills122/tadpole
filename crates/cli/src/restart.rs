@@ -290,11 +290,8 @@ fn bash_file_name(home: Option<&Path>) -> String {
 }
 
 /// What is wrong with our service agent file, or `None`. It must name an existing program,
-/// the installed `tadpoled` when one is known, and carry the current name.
+/// the installed `tadpoled` when one is known.
 fn service_agent_problem(plist: &str, installed: Option<&Path>) -> Option<String> {
-    if launchd::is_legacy(plist) {
-        return Some("was written under the old name".into());
-    }
     let args = launchd::program_arguments(plist);
     let Some(program) = args.first().map(PathBuf::from) else {
         return Some("names no program".into());
@@ -319,9 +316,6 @@ fn service_agent_problem(plist: &str, installed: Option<&Path>) -> Option<String
 
 /// What is wrong with our login agent file, or `None`: it must open the installed bundle.
 fn app_agent_problem(plist: &str, bundle: &Path) -> Option<String> {
-    if launchd::is_legacy(plist) {
-        return Some("was written under the old name".into());
-    }
     let args = launchd::program_arguments(plist);
     let Some(opens) = args.get(2).map(PathBuf::from) else {
         return Some("names no app".into());
@@ -684,23 +678,6 @@ mod tests {
         let why = i.service_agent_stale.expect("stale");
         assert!(why.contains(&other.display().to_string()), "{why}");
         assert!(why.contains(&bin.display().to_string()), "{why}");
-    }
-
-    #[test]
-    fn a_service_agent_under_the_old_name_is_stale_even_if_the_file_exists() {
-        let (home, agents) = agent_home();
-        let bin = home.path().join(".tadpole/bin/tadpoled");
-        touch(&bin);
-        let plist = write_service_agent(&agents, &bin);
-        let old_name = "treepool"; // legacy-name: a plist written before the rename
-        let text = std::fs::read_to_string(&plist).unwrap().replace(
-            "`tadpole` (Tadpole). Remove with `tadpole",
-            &format!("`{old_name}` (Tadpole). Remove with `{old_name}"),
-        );
-        std::fs::write(&plist, text).unwrap();
-        let i = gather_with(home.path(), None);
-        let why = i.service_agent_stale.expect("stale");
-        assert!(why.contains("old name"), "{why}");
     }
 
     #[test]

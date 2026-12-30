@@ -9,7 +9,7 @@ Say precisely what is on disk, who writes it, who may delete it, how the rename 
 ## Where the code lives
 
 - Install and uninstall of pieces: `crates/cli/src/shim.rs`, `service.rs`, `launchd.rs`, `app_login.rs`; app bundle: `scripts/make-app-bundle.sh`; throwaway alpha setup: `scripts/alpha-up.sh`, `scripts/alpha-smoke.sh`.
-- Migration: `crates/daemon/src/migrate.rs` (`migrate_repo`, `migrate_user_dir`, `migrate_if_default`, `migrate_registered`), the shim's refusal in `crates/git-shim/src/handler.rs` (`LEGACY_STATE_DIR`), `crates/core/src/clone/backend/admin.rs` and `recovery.rs` (reading both marker names and both temp names), `crates/cli/src/commands.rs` (`unmoved_service_dir_check`), `crates/cli/src/launchd.rs` (both owner marks).
+- Migration: `crates/daemon/src/migrate.rs` (`migrate_repo`, `migrate_registered`), the shim's refusal in `crates/git-shim/src/handler.rs` (`LEGACY_STATE_DIR`), `crates/core/src/clone/backend/admin.rs` and `recovery.rs` (reading both marker names and both temp names).
 - Specification and the owner's live cut-over record: [R1 change request](../change-requests/r1-rename-to-tadpole.md) sections 3, 7 and 8.
 
 ## What an install is today
@@ -74,34 +74,27 @@ The product was renamed on 2026-12-06 and the internals followed in one PR (R1).
 
 Old to new (each line is a name that existed before the rename):
 
-- per-user folder `Application Support/Treepool` to `Application Support/Tadpole` <!-- legacy-name: the pre-rename folder -->
+- per-user folder `Application Support/Treepool` to `Application Support/Tadpole`; **no longer moved or read since 2026-12-30** ([S147](../sources.md)), because no release ever wrote it <!-- legacy-name: the pre-rename folder -->
 - socket `treepool.sock` to `tadpole.sock` <!-- legacy-name: the pre-rename socket file -->
 - per-repository `<common>/treepool/` to `<common>/tadpole/` (one `rename(2)`, same parent, so journal, `ops/`, `swap/`, `spool/` and `deps/` move together and nothing inside is rewritten) <!-- legacy-name: the pre-rename state folder -->
 - per-worktree marker `treepool-managed` to `tadpole-managed`; every reader accepts both, existing files are never rewritten, removal and recovery delete whichever exists (`LEGACY_MARKER` in `clone/backend/admin.rs`) <!-- legacy-name: the pre-rename marker file -->
 - temp names with the old prefix to `.tadpole-stage-<op>`, `index.tadpole-<op>`; recovery recognises both for operations in a migrated journal <!-- legacy-name: the pre-rename temp prefixes -->
 - environment variables `TADPOLE_SOCKET`, `TADPOLE_GIT_SHIM_ACTIVE`, `TADPOLE_GIT_SHIM_CONFIG`, `TADPOLE_GIT_SHIM_EXPLAIN`, `TADPOLE_LAUNCHER`: the old spellings are not honoured, **except** the shim's recursion guard variable, which the shim sets and honours in both spellings for one release so an old and a new shim on one `PATH` cannot loop (`guard.rs`)
 - wire version `tadpole/0` (the old version string is refused as `unsupported_version`, on purpose)
-- launchd agent comment mark: new plists carry the new mark; `read_ours` still accepts the old one so an old plist can be uninstalled
+- launchd agent comment mark: new plists carry the new mark; since 2026-12-30 ([S147](../sources.md)) a plist with only the old mark is left alone like a stranger's
 - **kept on purpose:** the dependency seed key's hash domain string, because changing it would orphan every seed; pinned by `crates/core/tests/legacy_names.rs` <!-- legacy-name: hash domain, changing it invalidates every seed -->
 
 ### Daemon start with migration (the order that matters)
 
 See also the start-up sequence in [piece 05](05-daemon.md#start-up-with-migration-and-recovery).
 
-1. **User directory** (`migrate_user_dir`, only when the socket and database sit directly in the default directory, `migrate_if_default`): a socket in the old directory that still accepts a connection means an old daemon is alive, so refuse and change nothing. If the new directory exists but is "empty" (none of `registry.db`, `installed_at`, `epochs.json`, `tadpole.sock`, which happens when `tadpole service start` or the app made it first), rename it aside to `Tadpole.pre-migrate`, rename the old directory to the new name, move the few files the CLI and the app made (log, pid, lock) back in, remove the aside directory if empty, delete the stale old socket file. A crash between the two renames leaves the old directory intact; the next start repeats from the second rename. Four invariants: state moves atomically; the directories are never both populated; a daemon never opens a new empty registry while a non-empty old one exists; no data is lost.
-2. **Both exist** (both populated) or either is a symlink or not a directory: touch nothing; the daemon logs one line and does not start; `tadpole doctor` reads only the two folders and reports the same without the daemon (check `state`).
-3. **Per repository** (`migrate_registered`, before recovery): if `<common>/tadpole` is absent and the old directory is a real directory, rename it; if both exist or either is a symlink, report the repository as needing attention (surfaced as a `daemon_trouble` attention item because the wire has no kind for it) and touch nothing.
-4. **Shim** meanwhile: it reads only `<common>/tadpole/enabled`, and treats a repository with an old-named state entry of **any kind** as not enabled (plain Git), so an upgraded shim in front of an un-migrated repository passes through and never creates against half-moved state.
-5. Recovery then runs on the new paths.
+1. **Per repository** (`migrate_registered`, before recovery): if `<common>/tadpole` is absent and the old directory is a real directory, rename it; if both exist or either is a symlink, report the repository as needing attention (surfaced as a `daemon_trouble` attention item because the wire has no kind for it) and touch nothing.
+2. **Shim** meanwhile: it reads only `<common>/tadpole/enabled`, and treats a repository with an old-named state entry of **any kind** as not enabled (plain Git), so an upgraded shim in front of an un-migrated repository passes through and never creates against half-moved state.
+3. Recovery then runs on the new paths.
 
 ```mermaid
 flowchart TD
-  s(["tadpoled starts"]) --> alive{"old socket still<br/>accepts a connection?"}
-  alive -- "yes" --> r1["refuse to start, change nothing"]
-  alive -- "no" --> both{"old and new user dirs<br/>both populated?"}
-  both -- "yes" --> r2["refuse, log one line,<br/>doctor explains"]
-  both -- "no" --> mv["rename old to new<br/>aside-and-swap if new is empty"]
-  mv --> reg["open registry in place"]
+  s(["tadpoled starts"]) --> reg["open registry in place"]
   reg --> each["for each registered repo"]
   each --> repo{"old state dir real<br/>and new absent?"}
   repo -- "yes" --> rn["rename once, atomically"]

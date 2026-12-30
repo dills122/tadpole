@@ -855,7 +855,7 @@ Decided 2026-12-14 by the owner, relayed by the coordinating orchestrator (sessi
 11. **[#396](https://github.com/dills122/tadpole/issues/396) cargo-deny?** **A nightly job only, not per PR; advisories do not block.** This is the owner's approval for that one workflow change.
 12. **Schema change request bundle for the next gate window** (with [#799](https://github.com/dills122/tadpole/issues/799) option 1): #538 item 1, [#332](https://github.com/dills122/tadpole/issues/332) with #364, #245, #168, #282? **Decide each at the gate window; only #538 item 1 and #332 go in now, the rest stay `later`.** No frozen file changes before the gate window opens.
 13. **[#452](https://github.com/dills122/tadpole/issues/452) F4, the low-space admission engine** (~380 lines, never called)? **Archive it by tag and delete it, keeping the frozen schema setting.** That also settles the four remaining #811 items. This answers the open question left by the low-space decision of 2026-12-05 for the uncalled engine only; the setting and the space warning path are unchanged.
-14. **Refactor owner items:** [#450](https://github.com/dills122/tadpole/issues/450) archives (`vfs/`, spike scripts, `scripts/census`, superseded design docs, the ci-test-profile table), #452 F2 and F3, [#453](https://github.com/dills122/tadpole/issues/453) items 8 to 10, [#454](https://github.com/dills122/tadpole/issues/454) C1 and C2? **Yes to the low-risk archive-by-tag items in #450 (about 28k lines; VFS stays parked). Defer engine and legacy-migration deletions (F2, C2) until the rollback window ends.** Archive means an annotated tag, a stub and rewritten links, never a silent delete (unchanged from 2026-12-08).
+14. **Refactor owner items:** [#450](https://github.com/dills122/tadpole/issues/450) archives (`vfs/`, spike scripts, `scripts/census`, superseded design docs, the ci-test-profile table), #452 F2 and F3, [#453](https://github.com/dills122/tadpole/issues/453) items 8 to 10, [#454](https://github.com/dills122/tadpole/issues/454) C1 and C2? **Yes to the low-risk archive-by-tag items in #450 (about 28k lines; VFS stays parked). Defer engine and legacy-migration deletions (F2, C2) until the rollback window ends.** *(Partly ended 2026-12-30, [S147](sources.md): the move of the old per-user folder is deleted. The old state folder inside a repository and the shim's old guard name stay, because they decide how a worktree is created.)* Archive means an annotated tag, a stub and rewritten links, never a silent delete (unchanged from 2026-12-08).
 15. **[#774](https://github.com/dills122/tadpole/issues/774) AGENTS.md branch wording?** **Yes: workers commit only on their own worker branch (`orchestrator/<session>/...` or legacy `ao/...`), never on main or another worker's branch.** Applied to AGENTS.md lines 7 and 9 in the same PR as this entry, keeping the [S58] and [S87] references. This amends the wording of the 2026-12-05 and 2026-12-06 authorizations, not their scope; older dated records that say "`ao/` branch" are kept as written and read with this meaning.
 16. **#640 and #641 written-rule changes** ("we never write the index ourselves"; "no blanket directory clone from an agent-writable tree")? **Not now (see decision 9).** Both rules stand.
 17. **Next-release tracker: create an "alpha.4" tracker for the held-draft landing and the #648 leftovers?** **Yes.** Created as #828.
@@ -889,6 +889,8 @@ The owner approved a narrow allowlist and logging for [#874](https://github.com/
 This supersedes the shim's blanket refusal when `GIT_CONFIG_COUNT` was set. The [core runner decision](#2026-12-14-owner-decision-on-the-git-child-environment-s131) still applies. The specific names and count limit are [implementation choices](architecture/02-shim.md#indexed-settings-and-codex-desktop).
 
 ## 2026-12-15 Owner decision: shell lines after an alpha.3 upgrade (#871) [S134]
+
+> **Superseded 2026-12-30 ([S147](sources.md)):** setup does not go back to 0.1.0-alpha.1, alpha.2 or alpha.3 any more. Items 2 and 3 are removed and item 4 no longer applies to alpha.1. Item 1 stands for every later kept version, which must read the records.
 
 The owner chose option B of the read-only [#871](https://github.com/dills122/tadpole/issues/871) design options ([S134](sources.md)), and that their own hand-added zsh line is removed by hand before rc2 so that setup places it.
 
@@ -1008,6 +1010,14 @@ The owner finds the app too big and its interface code rough. From a list of pos
 - **The staged Settings layout in four groups goes** ([#1000](https://github.com/dills122/tadpole/issues/1000)). Today's page is the only one.
 - **Three measurement suites, the savings demo and the one-off scripts leave the main branch.** They stay in Git history. `vfs/` stays.
 - **Rolling back to alpha.1, alpha.2 or alpha.3 goes**, with the old "treepool" names. Uninstall and `doctor` still have to read what those versions left on a Mac, updates from alpha.4 and later still have to work, and markers in existing worktrees stay readable.
+
+The owner made the last item precise the same day ([#1068](https://github.com/dills122/tadpole/pull/1068)):
+
+- **`tadpole setup --rollback` refuses alpha.1, alpha.2 and alpha.3** before it stops or changes anything, and says how to go back: install that version again ([the steps](install.md#8-update)). All of the rollback goes, not only its special handling of the older PATH records and `--remove-added-shell-lines` ([S134](sources.md)).
+- **A failed update from one of them gives the same steps** and never names `--rollback`. `doctor` and the app do not suggest going back to them either.
+- **Updating from alpha.1, alpha.2 and alpha.3 keeps working**, and so does going back to alpha.4 and later. Uninstall and `doctor` read the records those versions left, origin `legacy` included.
+
+Implementation choices, not owner decisions: the app offers the install guide in place of **Go back**; the steps say that uninstall deletes the service data saved before the update; and the old state folder in a repository, the shim's old guard name and the old lock reason stay, because they decide how worktrees are created and removed.
 
 Not decided: the Launchers page with `tadpole launchers setup` and `undo`. Nothing else on the list was approved.
 
