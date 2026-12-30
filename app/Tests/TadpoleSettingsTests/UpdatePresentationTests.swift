@@ -7,6 +7,18 @@ import TadpoleUI
 final class UpdatePresentationTests: XCTestCase {
     private func p(_ s: UpdateStatus) -> UpdatePresentation { UpdatePresentation.make(s) }
 
+    /// S147: setup does not go back to 0.1.0-alpha.1 to alpha.3, so S12 offers no button for it. The helper's own
+    /// sentence, which says how to install that version again, is shown instead.
+    func testAStuckUpdateOffersGoBackOnlyToAVersionSetupPutsBack() {
+        for (old, offered) in [("0.1.0-alpha.1", false), ("0.1.0-alpha.2", false), ("0.1.0-alpha.3", false),
+                               ("0.1.0-alpha.4", true), ("0.1.0-alpha.10", true), ("0.1.0", true)] {
+            let popover = p(.failedStuck(reason: "Why, and how to install it again.", old: old)).popover
+            XCTAssertEqual(popover?.buttons.contains { $0.action == .finish(.goBack) }, offered, old)
+            XCTAssertEqual(popover?.buttons.last?.action, .finish(.tryAgain), old)
+            XCTAssertEqual(popover?.message.contains("how to install it again"), true, old)
+        }
+    }
+
     func testEveryStateHasWordsAndASymbolNeverColourAlone() {
         for s in UpdateStatusTests.every {
             let x = p(s)

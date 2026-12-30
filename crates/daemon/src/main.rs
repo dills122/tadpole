@@ -124,30 +124,8 @@ fn prepare(
     Ok((listener, registry))
 }
 
-/// Move old-name per-user state first (CR 7.6: only for the default directory), then bind
-/// and open the registry. Split from `run` so tests can start without blocking in `serve`.
-fn start(
-    config: &Config,
-    home: Option<&std::path::Path>,
-) -> Result<(std::os::unix::net::UnixListener, registry::Registry), String> {
-    if let Some(home) = home {
-        match migrate::migrate_if_default(home, &config.socket, &config.database)? {
-            migrate::UserDirMove::Moved => {
-                eprintln!("tadpoled: moved the per-user directory to its new name");
-            }
-            migrate::UserDirMove::NothingToDo => {}
-            migrate::UserDirMove::Refused(why) | migrate::UserDirMove::NeedsAttention(why) => {
-                return Err(format!(
-                    "not starting, the old per-user directory was not moved: {why}"
-                ));
-            }
-        }
-    }
-    prepare(config)
-}
-
-fn run(config: Config, home: Option<PathBuf>) -> Result<(), String> {
-    let (listener, registry) = start(&config, home.as_deref())?;
+fn run(config: Config) -> Result<(), String> {
+    let (listener, registry) = prepare(&config)?;
     for (repo, why) in migrate::migrate_registered(&registry) {
         eprintln!("tadpoled: repository {repo}: state not migrated: {why}");
     }
@@ -182,14 +160,14 @@ fn run(config: Config, home: Option<PathBuf>) -> Result<(), String> {
 
 fn main() -> std::process::ExitCode {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let config = match parse_args(std::env::args().skip(1), home.clone()) {
+    let config = match parse_args(std::env::args().skip(1), home) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("tadpoled: {e}");
             return std::process::ExitCode::from(2);
         }
     };
-    match run(config, home) {
+    match run(config) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("tadpoled: {e}");

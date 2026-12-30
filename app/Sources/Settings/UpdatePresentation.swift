@@ -155,7 +155,9 @@ public struct UpdatePresentation: Equatable, Sendable {
                 dot: true, line: true, pill: true, label: "\(Words.didNotFinish). \(stillUsing).")
         case .failedStuck(let reason, let old):
             var buttons = [Button(Words.copyReport, .finish(.copyReport))]
-            if let old { buttons.append(Button(Words.goBack(short(old)), .finish(.goBack))) }
+            if let old, UpdateVersionText.setupGoesBack(to: old) {
+                buttons.append(Button(Words.goBack(short(old)), .finish(.goBack)))
+            }
             buttons.append(Button(Words.tryAgain, .finish(.tryAgain), primary: true))
             return card(
                 tone: .critical, symbol: "xmark.octagon.fill", title: Words.stoppedPartWay, detail: Words.gitStillWorks,

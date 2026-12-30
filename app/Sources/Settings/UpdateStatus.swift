@@ -130,4 +130,10 @@ public enum UpdateVersionText {
               parts[0].split(separator: ".").allSatisfy({ Int($0) != nil }) else { return version }
         return String(parts[1])
     }
+
+    /// False for the three releases `tadpole setup --rollback` refuses (S147; `early_alpha` in the command line's
+    /// `setup/upgrade.rs`). The helper's reason then says how to install that version again.
+    static func setupGoesBack(to version: String) -> Bool {
+        !["0.1.0-alpha.1", "0.1.0-alpha.2", "0.1.0-alpha.3"].contains(version)
+    }
 }

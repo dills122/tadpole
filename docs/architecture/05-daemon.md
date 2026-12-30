@@ -172,8 +172,6 @@ sequenceDiagram
   participant S as Server and live loops
   L->>D: start tadpoled
   D->>D: parse flags, default dir under Application Support
-  D->>FS: migrate_if_default: move old-name user dir (R1)
-  Note over D,FS: refuse if an old daemon still answers on its socket
   D->>FS: bind socket (0700 dir, stale socket replaced, 0600)
   D->>R: open, WAL pragmas, migrate_up to schema 2
   D->>R: install_epoch ensure (record install date once)
@@ -187,7 +185,7 @@ sequenceDiagram
   D->>S: serve: accept loop
 ```
 
-Notes on the order, from `main.rs`: the socket is bound **before** the database is touched; user-directory migration happens before the bind and only when the socket and database sit directly in the default directory (`migrate_if_default`); per-repository state migration happens before recovery, so recovery reads the new names; recovery runs before the server accepts a request; markers are synced before the live loops start, so a rebuilt registry (repositories `Paused`) turns the shim off for them. A failure to write a marker is logged and counted, not fatal; a marker for a repository whose `.git` directory is gone is skipped silently.
+Notes on the order, from `main.rs`: the socket is bound **before** the database is touched; per-repository state migration happens before recovery, so recovery reads the new names; recovery runs before the server accepts a request; markers are synced before the live loops start, so a rebuilt registry (repositories `Paused`) turns the shim off for them. A failure to write a marker is logged and counted, not fatal; a marker for a repository whose `.git` directory is gone is skipped silently.
 
 ## Inputs, outputs and neighbours
 

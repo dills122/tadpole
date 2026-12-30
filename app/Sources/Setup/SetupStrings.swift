@@ -32,7 +32,7 @@ public enum SetupStrings: String, CaseIterable, Sendable {
     case finishGuideIntro = "This copy of the app is newer than the programs it set up on this Mac, so the background service and the Git helper are still the old version. Finishing the update replaces them and keeps one copy of the old version."
     case finishGuideStep = "Open Terminal, paste this line and press Return:"
     case finishGuideAsks = "Setup shows every step first and asks before it changes anything. Tadpole stays open while it works."
-    case finishGuideBack = "If something goes wrong, run the same line again with --rollback added at the end. It puts the previous version back."
+    case finishGuideBack = "If something goes wrong, run the same line again with --rollback added at the end. It puts the previous version back. For 0.1.0-alpha.3 or earlier it says how to install it again instead."
     case buttonCopyCommand = "Copy Command"
     case a11yCommand = "The line to run in Terminal"
 
@@ -155,7 +155,7 @@ public enum SetupStrings: String, CaseIterable, Sendable {
     case stepAppLoginUndo = "To undo: turn off \"Start Tadpole at login\" in Settings."
     case stepUpgradePrepTitle = "Keep the old version"
     case stepUpgradePrepDoes = "Because this app is newer than the programs on this Mac: quits the app and the service, and keeps the old programs and a copy of the service's records, so you can go back."
-    case stepUpgradePrepUndo = "To undo: run \"~/.tadpole/bin/tadpole setup --rollback\" in Terminal. It puts the old version back."
+    case stepUpgradePrepUndo = "To undo: run \"~/.tadpole/bin/tadpole setup --rollback\" in Terminal. It puts the old version back. For 0.1.0-alpha.3 or earlier it says how to install it again instead."
     case stepUpgradeVerifyTitle = "Check the new version"
     case stepUpgradeVerifyDoes = "After the update, checks that the service answers and that your repositories and worktrees are as they were."
     case stepUpgradeVerifyUndo = "Nothing to undo: it only checks."

@@ -153,9 +153,8 @@ fn checked_shim(home: &Path, m: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
-/// A shell-record write must not cost the person their rollback (owner Q6). A kept helper
-/// that reads version 2, or that keeps unknown launcher entries (0.1.0-alpha.2 and later),
-/// is fine: `setup --rollback` hands the latter a version-1 record with a carrier (#871).
+/// A shell-record write must not cost the person their rollback (owner Q6): the kept helper must
+/// read version 2. An early alpha does not, but setup never goes back to it, so it is not asked.
 fn compatible(home: &Path) -> Result<(), String> {
     let previous = home.join(".tadpole/previous");
     let why="The version kept for rollback in ~/.tadpole/previous cannot keep the new shell records. To add the line, first stop keeping that version with `tadpole setup --retire-rollback` (you can then no longer roll back to it), or add the line manually.";
@@ -170,9 +169,13 @@ fn compatible(home: &Path) -> Result<(), String> {
         _ => return Err(why.into()),
     }
     for entry in fs::read_dir(previous).map_err(|_| why)? {
-        let p = entry.map_err(|_| why)?.path().join("bin/tadpole");
+        let entry = entry.map_err(|_| why)?;
+        if crate::setup::upgrade::early_alpha(&entry.file_name().to_string_lossy()).is_some() {
+            continue;
+        }
+        let p = entry.path().join("bin/tadpole");
         crate::install_permissions::validate(home, &p)?;
-        if !manifest::reads_shell_records(&p) && !manifest::keeps_newer_entries(&p) {
+        if !manifest::reads_shell_records(&p) {
             return Err(why.into());
         }
     }
@@ -761,61 +764,6 @@ pub(crate) fn removals(home: &Path, m: &Manifest) -> Result<Vec<Removal>, String
             choice: c,
             detail,
             confirm,
-            skip: false,
-        });
-    }
-    Ok(result)
-}
-
-/// `setup --rollback --remove-added-shell-lines` (#871): drop every claim on these files and
-/// remove each exact line Tadpole wrote. Other recorded files are not looked at, so an
-/// earlier line that needs review elsewhere does not block this. Links are refused here:
-/// confirm those with `tadpole uninstall` in a terminal.
-pub(crate) fn retractions(
-    home: &Path,
-    m: &Manifest,
-    files: &[String],
-) -> Result<Vec<Removal>, String> {
-    crate::install_permissions::validate(home, &home.join(".tadpole/install.json"))?;
-    let records = m.records.as_ref().ok_or("No shell records.")?;
-    if records.pending.is_some() || records.launchers.values().any(|d| d.unresolved.is_some()) {
-        return Err(
-            "A PATH change needs review. Preview the shell plan and resolve it first.".into(),
-        );
-    }
-    let sources = Sources::current();
-    let op = Operation::Uninstall("all".into());
-    let mut result = Vec::new();
-    for file in files {
-        let line = records
-            .lines
-            .get(file)
-            .filter(|l| l.origin == Origin::Tadpole)
-            .ok_or(
-                "The recorded PATH lines changed. Run the rollback again to see the new plan.",
-            )?;
-        let shell = line
-            .shell
-            .ok_or("An old PATH line needs manual review first.")?;
-        let c = choice(home, &sources, shell, file.into(), true, records, &op);
-        if let Some(why) = &c.reason {
-            return Err(format!("Review {file} first. {why}"));
-        }
-        if c.snapshot.as_ref().is_some_and(|p| p.linked) && c.action == "remove" {
-            return Err(format!(
-                "{file} is a link. Remove that line with `tadpole uninstall` in a terminal instead."
-            ));
-        }
-        if c.replaced {
-            return Err(format!(
-                "{file} was replaced after the line was added. Remove that line with `tadpole uninstall` in a terminal instead."
-            ));
-        }
-        let detail = c.describe(&op, records);
-        result.push(Removal {
-            choice: c,
-            detail,
-            confirm: false,
             skip: false,
         });
     }
