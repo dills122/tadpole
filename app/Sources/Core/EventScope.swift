@@ -11,7 +11,7 @@ public enum EventScope: Equatable, Sendable {
     case repoList
     /// The Attention and Settings page: its settings, the repository list, and the status it shows.
     case settings
-    /// The worktrees and the Space screen of one repository.
+    /// The worktrees of one repository.
     case repository(String)
     /// The cleanup list of one repository, or of every repository when `repoId` is nil.
     case cleanup(repoId: String?)

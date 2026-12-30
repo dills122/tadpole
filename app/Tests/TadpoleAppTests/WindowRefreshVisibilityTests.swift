@@ -45,7 +45,7 @@ final class WindowRefreshVisibilityTests: XCTestCase {
         model.table.select(id)
         model.table.search = "topic"
         model.table.setSort([WorktreeSort(.branch)])
-        for section in [MainSection.overview, .space, .cleanup, .settings, .attention, .launcherCoverage] {
+        for section in [MainSection.overview, .cleanup, .settings, .attention, .launcherCoverage] {
             let initial = source.loads
             workspace.navigate(to: section)
             XCTAssertFalse(model.clock.isRunning, "\(section)")

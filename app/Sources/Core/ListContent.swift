@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the body of a list screen shows (Space and Worktrees, issue #669 and #526 F8), decided from three facts.
+/// What the body of a list screen shows (Worktrees, issue #669 and #526 F8), decided from three facts.
 ///
 /// A failed first load is `failed`, never `loading`: nothing is loading then, and the next try waits for Retry or for a
 /// change from the service. This is the one copy of the rule; both screens used to carry an identical one.

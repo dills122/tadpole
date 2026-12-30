@@ -3,16 +3,14 @@ import XCTest
 import TadpoleTestSupport
 
 /// Rule 1 of `UILongList.swift`: the rows of every long list are lean. A `Toggle`, `Button`, `Menu`, `Link` or pointer
-/// modifier in a row is what made Cleanup, Overview and Space choppy (issue #697). The scroll harness catches most of
+/// modifier in a row is what made Cleanup and Overview choppy (issue #697). The scroll harness catches most of
 /// them by counting AppKit views, but not all: inside a list row a bordered `Button` measured no AppKit view at all
 /// (#700), so this reads the row types' sources too.
 final class LeanRowSourceTests: XCTestCase {
-    /// The row types drawn by a `UILongList`, by file. Details shown only when a row is opened (Space's folders and
-    /// their "Read the evidence" links, in `SpaceSectionView`) are not row types.
+    /// The row types drawn by a `UILongList`, by file. Details shown only when a row is opened are not row types.
     static let rows: [(file: String, type: String)] = [
         ("Cleanup/CleanupView.swift", "CleanupRowView"),
         ("Repos/ReposView.swift", "RepoRowView"),
-        ("Space/SpaceView.swift", "SpaceRowView"),
     ]
 
     /// A control type used as a call (`Button(`, `Menu {`), not a name that ends with one (`onToggle(`, `actionsMenu(`),

@@ -84,7 +84,7 @@ public struct ReposListView: View {
         self.showsPausedDetails = showsPausedDetails && loadError == nil
     }
 
-    /// What the body shows: the one rule is `ListContent` in the shared kernel (issue #723; Space #669, Worktrees #526 F8).
+    /// What the body shows: the one rule is `ListContent` in the shared kernel (issue #723; #669, Worktrees #526 F8).
     static func content(hasLoaded: Bool, loadError: String?, isEmpty: Bool) -> ListContent {
         ListContent.classify(hasLoaded: hasLoaded, loadError: loadError, isEmpty: isEmpty)
     }

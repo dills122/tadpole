@@ -1,10 +1,10 @@
 import Foundation
 
-/// When a Space or Cleanup list painted from the last time (issue #327) says so: only once the service has not answered
+/// When a Cleanup list painted from the last time (issue #327) says so: only once the service has not answered
 /// for a short while, or at once when the refresh failed (FIX-SECTION-SWAP, owner report 2026-12-11).
 ///
 /// The service usually answers within a moment of the screen opening. A note shown at once then came and went on every
-/// swap between Space and Cleanup: it flashed on screen and the rows jumped under it. Waiting first keeps the note for
+/// swap to Cleanup: it flashed on screen and the rows jumped under it. Waiting first keeps the note for
 /// when it tells the person something: the list is old and the service is slow, or it could not be refreshed.
 /// The list itself is still marked from the last time from the first paint (Cleanup keeps selection off until then).
 public struct FromLastTimeNotice: Sendable {

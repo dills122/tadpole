@@ -275,7 +275,7 @@ final class WorktreesReturnTests: XCTestCase {
             { $0.stop() },
         ]
         for invalidate in invalidations {
-            let app = await open(ScriptedSpaceSource(lists: [list.worktrees]))
+            let app = await open(ScriptedWorktreesSource(lists: [list.worktrees]))
             let window = app.workspace
             defer { window.stop() }
             await Wait.until("table loaded") { window.worktrees?.lastUpdated != nil }
@@ -291,7 +291,7 @@ final class WorktreesReturnTests: XCTestCase {
             entries[0]["path"] = "/elsewhere/another-checkout"
             result["worktrees"] = entries
         }
-        let app = await open(ScriptedSpaceSource(lists: [list.worktrees]))
+        let app = await open(ScriptedWorktreesSource(lists: [list.worktrees]))
         let window = app.workspace
         defer { window.stop() }
         await Wait.until("first list") { window.worktrees?.lastUpdated != nil }
@@ -302,7 +302,7 @@ final class WorktreesReturnTests: XCTestCase {
     func testAnIDWithoutAnAcceptedRootDoesNotSeedEvenWhenTheMainRowMatches() async throws {
         let list: WorktreesListResult = try golden("worktrees.list")
         let window = WindowWorkspace(
-            client: absentClient("tp-995"), worktreesSource: ScriptedSpaceSource(lists: [list.worktrees]))
+            client: absentClient("tp-995"), worktreesSource: ScriptedWorktreesSource(lists: [list.worktrees]))
         defer { window.stop() }
         window.repositoriesListed([repo])
         XCTAssertTrue(window.navigateToRepository(repo))

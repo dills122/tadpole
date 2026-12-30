@@ -6,18 +6,13 @@ import TadpoleUI
 /// the app menu (owner decision 13, 2026-12-17). A section of its own so it composes with any page layout.
 public struct UpdatesSectionView: View {
     let model: UpdatesModel
-    /// Settings (owner decision 2026-12-15, the default): one short line here; the full note is under "What an update
-    /// check sends" (`UpdateNoteView`), and the section has no heading of its own among the everyday controls. False
-    /// shows the full note under the "Updates" heading.
-    let foldsNote: Bool
-    public init(model: UpdatesModel, foldsNote: Bool = true) {
-        self.model = model
-        self.foldsNote = foldsNote
-    }
+    public init(model: UpdatesModel) { self.model = model }
 
     public var body: some View {
         let p = model.presentation
-        UISection(foldsNote ? nil : AboutStrings.updateTitle.text) {
+        // One short line here (owner decision 2026-12-15): the full note is under "What an update check sends"
+        // (`UpdateNoteView`), and the section has no heading of its own among the everyday controls.
+        UISection {
             if p.updatesInApp {
                 // Check now moved to the sidebar footer and Tadpole ▸ Check for Updates… (owner decision 13, 2026-12-17, #909).
                 HStack(spacing: UISpacing.betweenRows) {
@@ -37,11 +32,7 @@ public struct UpdatesSectionView: View {
             }
             // What installing an update also changes, before the person installs one (owner decision 1, 2026-12-17).
             if p.updatesInApp { Text(UpdatePresentation.Words.consent).uiExplanation().textSelection(.enabled) }
-            if foldsNote {
-                Text(p.updatesInApp ? AboutStrings.updateShortNote.text : AboutStrings.openReleasesHelp.text).uiExplanation()
-            } else {
-                UpdateNoteView(model: model)
-            }
+            Text(p.updatesInApp ? AboutStrings.updateShortNote.text : AboutStrings.openReleasesHelp.text).uiExplanation()
             // Safety: an update waiting to be finished is never folded.
             if p.offersFinishUpdating {
                 Text(AboutStrings.finishUpdatingNote.text).uiExplanation()
@@ -57,7 +48,7 @@ public struct UpdatesSectionView: View {
 }
 
 /// What an update check asks and sends (docs/trust.md), word for word, and the installed programs' version when it
-/// differs. Under its own folded line in Settings, in full in the Updates section elsewhere.
+/// differs. Under its own folded line in Settings.
 public struct UpdateNoteView: View {
     let model: UpdatesModel
     public init(model: UpdatesModel) { self.model = model }

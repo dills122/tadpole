@@ -23,7 +23,7 @@ extension AppEnvironment {
         client: DaemonClient, registrar: LaunchAgentRegistrar = NoLaunchd(), firstLaunch: FirstLaunchStore = MemoryFirstLaunchStore(),
         workGuard: WorkGuard = WorkGuard(), loginItem: LoginItemControl = UnavailableLoginItem(), setup: SetupModel = .unavailable,
         aboutSource: AboutSource = .none, launchers: LaunchersModel = .unavailable,
-        reposSource: ReposSource? = nil, cleanupPerformer: CleanupPerformer? = nil, spaceSource: WorktreesSource? = nil,
+        reposSource: ReposSource? = nil, cleanupPerformer: CleanupPerformer? = nil,
         worktreesSource: WorktreesSource? = nil, settingsPerformer: SettingsPerformer? = nil,
         worktreeRemoval: WorktreeRemovalPerformer? = nil, forceRemoval: ForceRemovalPerformer? = nil
     ) -> AppEnvironment {
@@ -33,7 +33,6 @@ extension AppEnvironment {
         environment.shimProbe = WindowTestShim()
         if let reposSource { environment.reposSource = reposSource }
         if let cleanupPerformer { environment.cleanup = cleanupPerformer }
-        if let spaceSource { environment.spaceSource = spaceSource }
         if let worktreesSource { environment.worktreesSource = worktreesSource }
         if let settingsPerformer { environment.settings = settingsPerformer }
         if let worktreeRemoval { environment.worktreeRemoval = worktreeRemoval }
@@ -48,26 +47,26 @@ extension AppModel {
     convenience init(
         client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore = MemoryFirstLaunchStore(),
         reposSource: ReposSource? = nil, cleanupPerformer: CleanupPerformer? = nil, loginItem: LoginItemControl = UnavailableLoginItem(),
-        spaceSource: WorktreesSource? = nil, setup: SetupModel = .unavailable, aboutSource: AboutSource = .none,
+        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none,
         worktreeRemoval: WorktreeRemovalPerformer? = nil, forceRemoval: ForceRemovalPerformer? = nil,
         workGuard: WorkGuard = WorkGuard(), launchers: LaunchersModel = .unavailable, worktreesSource: WorktreesSource? = nil
     ) {
         self.init(environment: .testing(
             client: client, registrar: registrar, firstLaunch: firstLaunch, workGuard: workGuard, loginItem: loginItem, setup: setup,
             aboutSource: aboutSource, launchers: launchers, reposSource: reposSource, cleanupPerformer: cleanupPerformer,
-            spaceSource: spaceSource, worktreesSource: worktreesSource, worktreeRemoval: worktreeRemoval, forceRemoval: forceRemoval))
+            worktreesSource: worktreesSource, worktreeRemoval: worktreeRemoval, forceRemoval: forceRemoval))
     }
 }
 
 extension WindowWorkspace {
     @MainActor
     convenience init(
-        client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil, spaceSource: WorktreesSource? = nil,
+        client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil,
         loginItem: LoginItemControl = UnavailableLoginItem(), worktreesSource: WorktreesSource? = nil,
         settingsPerformer: SettingsPerformer? = nil
     ) {
         self.init(environment: .testing(
-            client: client, loginItem: loginItem, cleanupPerformer: cleanupPerformer, spaceSource: spaceSource,
+            client: client, loginItem: loginItem, cleanupPerformer: cleanupPerformer,
             worktreesSource: worktreesSource, settingsPerformer: settingsPerformer))
     }
 }

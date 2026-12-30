@@ -6,7 +6,6 @@ import TadpoleTestSupport
 import TadpoleUI
 @testable import TadpoleCleanup
 @testable import TadpoleRepos
-@testable import TadpoleSpace
 
 /// L3 of the UI verification ladder (issue #694) for the standard long list (issue #697): every migrated list drawn
 /// offscreen through the AppKit host path (a hosting controller in a window that is never shown), in light and dark,
@@ -64,21 +63,6 @@ final class LongListSnapshotTests: XCTestCase {
                 return repo
             }
         }
-        let space: WorktreesListResult = try golden("worktrees.list") { r in
-            let template = (r["worktrees"] as! [[String: Any]])[0]
-            r["worktrees"] = (0..<200).map { i -> [String: Any] in
-                var w = template
-                w["id"] = "wt_\(i)"
-                w["branch"] = "b\(i)"
-                w["kind"] = "linked"
-                w["protections"] = [String]()
-                w["space"] = [
-                    "private_bytes": 1_000_000 * (200 - i), "shared_bytes": 2_000, "estimated_reclaimable_bytes": 900_000,
-                    "unmeasurable": ["files": 0, "allocated_upper_bound_bytes": 0],
-                ] as [String: Any]
-                return w
-            }
-        }
         let review = CleanupReview(
             willRemove: (0..<200).map { .init(id: "wt_\($0)", text: "/Users/dev/code/acme-worktrees/wt-\($0)") },
             wontRemove: [.init(id: "x", text: "/Users/dev/code/acme-worktrees/busy: skipped. A program is using it.")],
@@ -92,9 +76,6 @@ final class LongListSnapshotTests: XCTestCase {
             Shot(name: "overview", view: AnyView(ProbePage {
                 ReposListView(presentation: .make(list: repos, attention: []), onSelect: { _ in }, onRowAction: { _, _ in })
             }), keys: [.move(1)]),
-            Shot(name: "space", view: AnyView(ProbePage {
-                SpaceContentView(presentation: .make(worktrees: space.worktrees, scans: [:]))
-            }), keys: [.move(1), .expand]),
             Shot(name: "review-sheet", view: AnyView(
                 UISheet(CleanupSheet.spec(phase: .reviewing(review)), perform: { _ in }) { CleanupReviewBody(review: review) }),
                  width: 520, height: 500),

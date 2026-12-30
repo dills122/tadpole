@@ -6,7 +6,7 @@ BO-0 (2026-12-08) proposed a shared seed engine with an adapter per ecosystem. I
 
 ## Build advice from the Space screen
 
-The app links here for three ecosystems. The original proposals below predate the Gate 1e measurements.
+The app's Space screen linked here for three ecosystems until it was removed on 2026-12-30 ([S147](../sources.md)). The original proposals below predate the Gate 1e measurements.
 
 ### 4.3 C and C++ (CMake and Ninja)
 

@@ -13,14 +13,14 @@ import SwiftUI
 // The rules a list here keeps (each is checked by the scroll-cost harness in the tests):
 //
 // 1. **Lean rows.** A row holds text, shapes, symbols and the kit's drawn controls (`UIListCheckbox`,
-//    `UIRowMenuButton`, `UIListDisclosure`, `UIListRowButton`): no `Toggle`, `Button`, `Menu`, `Link`, `TextField` or
+//    `UIRowMenuButton`, `UIListRowButton`): no `Toggle`, `Button`, `Menu`, `Link`, `TextField` or
 //    `uiPointer()` per row. Controls that exist once per section (a section heading's button) are fine.
 // 2. **Identity and equality.** Rows are `Identifiable` by the daemon's id and `Equatable`; the list compares each row
 //    with `==` (`EquatableView`), so an unchanged row does not run its body when the data, the selection, the focus or
 //    another row changes. Callbacks are not part of a row's value.
 // 3. **Row height.** `.fixed(h)` when nothing in the row can wrap or expand: the lazy stack's estimate is then exact,
 //    the scroller never jumps and a drag to the end builds one screenful. `.selfSizing(minimum:)` for rows that wrap a
-//    sentence or expand (Cleanup's Details, Space's folders, Overview's chips), with the smallest real height as the
+//    sentence or expand (Cleanup's Details, Overview's chips), with the smallest real height as the
 //    minimum, so the estimate starts close.
 // 4. **State outside the rows.** A row's expansion lives in the list, not in the row's `@State`: a lazy stack deletes a
 //    row's state some time after it scrolls out. It also goes when a row moves section, where the row is a new view

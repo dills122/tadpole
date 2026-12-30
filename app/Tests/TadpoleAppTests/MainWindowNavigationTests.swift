@@ -3,7 +3,6 @@ import TadpoleTestSupport
 import TadpoleCleanup
 import TadpoleClient
 import TadpoleRepos
-import TadpoleSpace
 @testable import TadpoleApp
 
 /// `AppModel` navigation for the main window (UI-1): sections, deep links, the lock during a
@@ -44,11 +43,10 @@ final class MainWindowNavigationTests: XCTestCase {
 
     func testRepositorySectionsWithNoRepositoryOpenSelectButBuildNothing() async {
         let model = makeModel()
-        for s in [MainSection.worktrees, .space, .cleanup] {
+        for s in [MainSection.worktrees, .cleanup] {
             await model.open(section: s)
             XCTAssertEqual(model.section, s)
             XCTAssertNil(model.workspace.worktrees)
-            XCTAssertNil(model.workspace.space)
             XCTAssertNil(model.workspace.cleanup)
         }
         await model.stop()
@@ -63,15 +61,11 @@ final class MainWindowNavigationTests: XCTestCase {
         await model.stop()
     }
 
-    func testARepositoryDeepLinkCanLandOnSpaceOrCleanup() async {
+    func testARepositoryDeepLinkCanLandOnCleanup() async {
         let model = makeModel(cleanup: GatedCleanupPerformer())
-        await model.openRepository("repo_a", section: .space)
-        XCTAssertEqual(model.section, .space)
-        XCTAssertNotNil(model.workspace.space)
         await model.openRepository("repo_a", section: .cleanup)
         XCTAssertEqual(model.section, .cleanup)
         XCTAssertNotNil(model.workspace.cleanup)
-        XCTAssertNil(model.workspace.space)
         // A section that is not about one repository falls back to the worktrees.
         await model.openRepository("repo_b", section: .settings)
         XCTAssertEqual(model.section, .worktrees)
@@ -82,10 +76,7 @@ final class MainWindowNavigationTests: XCTestCase {
     func testSwitchingSectionsInsideARepositoryMovesBetweenItsScreens() async {
         let model = makeModel(cleanup: GatedCleanupPerformer())
         await model.openRepository("repo_a")
-        await model.open(section: .space)
-        XCTAssertNotNil(model.workspace.space)
         await model.open(section: .cleanup)
-        XCTAssertNil(model.workspace.space)
         XCTAssertNotNil(model.workspace.cleanup)
         await model.open(section: .worktrees)
         XCTAssertNil(model.workspace.cleanup)
@@ -157,7 +148,7 @@ final class MainWindowNavigationTests: XCTestCase {
     /// Review of #251: a preview still waiting for the daemon must not outlive the Cleanup screen,
     /// or its late failure would lock navigation where the result cannot be reached.
     func testLeavingCleanupDuringAPreviewCancelsItSoALateAnswerCannotLockNavigation() async throws {
-        for target in [MainSection.overview, .attention, .settings, .launcherCoverage, .worktrees, .space] {
+        for target in [MainSection.overview, .attention, .settings, .launcherCoverage, .worktrees] {
             let gate = GatedCleanupPerformer(gateDryRun: true)
             let model = makeModel(cleanup: gate)
             await model.openRepository("repo_a", section: .cleanup)
@@ -173,7 +164,7 @@ final class MainWindowNavigationTests: XCTestCase {
             gate.release()
             await preview.value
             XCTAssertFalse(model.workspace.navigationLocked, "\(target): a late answer must not lock navigation")
-            if let c = model.workspace.cleanup, target != .worktrees, target != .space {
+            if let c = model.workspace.cleanup, target != .worktrees {
                 XCTAssertEqual(c.phase, .list, "\(target)")
             }
             let again = await model.open(section: .overview)
@@ -207,7 +198,6 @@ final class MainWindowNavigationTests: XCTestCase {
     func testTheWindowBuildsTheScreensAndTheModelHoldsNoCopyForThePopover() async {
         let model = makeModel(cleanup: GatedCleanupPerformer())
         await model.open(section: .settings)
-        await model.openRepository("repo_a", section: .space)
         await model.openRepository("repo_a", section: .cleanup)
         XCTAssertNotNil(model.workspace.settings)
         XCTAssertNotNil(model.workspace.worktrees)
@@ -376,30 +366,6 @@ final class CachedFirstPaintTests: XCTestCase {
         await model.stop()
         model.navigateToRepository("repo_b", section: .cleanup)
         XCTAssertFalse(try XCTUnwrap(model.workspace.cleanup).hasLoaded, "stop forgets the cached paths")
-        await model.stop()
-    }
-
-    func spaceLists() throws -> (old: [Worktree], fresh: [Worktree]) {
-        let r: WorktreesListResult = try golden("worktrees.list")
-        return (r.worktrees, Array(r.worktrees.prefix(1)))
-    }
-
-    func testSpaceComesBackFromTheLastListAndTheRefreshReplacesIt() async throws {
-        let (old, fresh) = try spaceLists()
-        let model = makeWindowTestModel(space: ScriptedSpaceSource(lists: [old, fresh]))
-        await model.openRepository("repo_a", section: .space)
-        await model.workspace.space?.refresh()  // the first read; then the repository's own observe may add more
-        // Only the newest read applies, so this call can return while the observe's read is still the newest one.
-        let first = try XCTUnwrap(model.workspace.space)
-        await Wait.until("the service has answered") { first.hasLoaded && !first.isFromLastTime }
-        XCTAssertTrue(model.navigate(to: .worktrees))
-        XCTAssertTrue(model.navigate(to: .space))
-        let again = try XCTUnwrap(model.workspace.space)
-        XCTAssertTrue(again.hasLoaded, "first paint from the last list")
-        XCTAssertTrue(again.isFromLastTime)
-        await again.refresh()
-        await Wait.until("the service has answered again") { !again.isFromLastTime }
-        XCTAssertEqual(again.presentation.sections.count, 1, "replaced by the service's newer list")
         await model.stop()
     }
 }

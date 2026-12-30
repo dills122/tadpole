@@ -119,7 +119,7 @@ final class UpdateFooterRenderTests: XCTestCase {
     /// The footer at the bottom of a sidebar-like column (210 pt, the window's sections above it) for the pictures in the PR:
     /// the main window's own sidebar does not paint offscreen.
     func testTheFooterAtTheBottomOfASidebarColumn() {
-        let sections = ["Overview", "Worktrees", "Space", "Cleanup", "Attention", "Launchers", "Settings"]
+        let sections = ["Overview", "Worktrees", "Cleanup", "Attention", "Launchers", "Settings"]
         for state in [UpdateStatus.upToDate(version: "0.1.0-alpha.4", lastChecked: nil), .checkFailed, .done(version: "0.1.0-alpha.5"),
                       .available(version: "0.1.0-alpha.5"),
                       .finishing(step: 3, of: 6), .needsAttention(UpdateAttention(kind: .changedOutsideTadpole)),

@@ -210,7 +210,7 @@ sandbox-exec -p '(version 1)(allow default)(deny network*)' tadpole status
 | `/bin/launchctl` | load and unload the two login agents; only for the opt-in commands |
 | a repository's `post-checkout` hook | the shim runs it itself in a repository that has one (owner decision D-H1, 2026-12-08, [git-hooks design](git-hooks.md)). **This is the user's own hook; Tadpole does not add code to it.** |
 | `npm ls --all --offline` | only when dependency sharing is on (default off) |
-| The app: `/usr/bin/env git -C <worktree> ls-files --others --ignored …` (read only, timeout 30 s) and the `tadpole` command for the login switch | the Space screen and the Start-at-login switch |
+| The app: the `tadpole` command | the Start-at-login switch |
 
 `hdiutil` is used by tests only (they make disposable disk images); it is not run by the shipped programs [measured: awk scan of non-test `Command::new` calls, 2026-12-09].
 

@@ -387,7 +387,7 @@ public final class ScreenFeed<Value: Sendable> {
     /// Ends every read this feed has in flight or waiting: answers on the way are dropped, no event starts another,
     /// the poll and notice waits end. Hiding the window pauses with this (ADR-3.3); `observe` starts it again.
     ///
-    /// By default a read that is started afterwards without `observe` is refused too (Space, Repos, Worktrees).
+    /// By default a read that is started afterwards without `observe` is refused too (Repos, Worktrees).
     /// `refusingLaterReads: false` drops only what is on the way and lets a later read apply (Cleanup keeps this).
     public func pause(refusingLaterReads: Bool = true) {
         newest.stop()

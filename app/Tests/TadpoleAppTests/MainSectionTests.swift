@@ -9,9 +9,9 @@ final class MainSectionTests: XCTestCase {
     func testTheSidebarHasExactlyTheseSectionsInThisOrder() {
         XCTAssertEqual(
             MainSection.sidebar.map(\.title),
-            ["Overview", "Worktrees", "Space", "Cleanup", "Attention", "Launchers", "Settings"])
+            ["Overview", "Worktrees", "Cleanup", "Attention", "Launchers", "Settings"])
         XCTAssertEqual(MainSection.sidebar, MainSection.allCases)
-        XCTAssertEqual(Set(MainSection.sidebar.map(\.rawValue)).count, 7, "no duplicates")
+        XCTAssertEqual(Set(MainSection.sidebar.map(\.rawValue)).count, 6, "no duplicates")
     }
 
     /// Issue #603: the Pause and Remove from Tadpole sheets laid out 592 pt tall, taller than the 540 pt smallest window, so
@@ -35,13 +35,12 @@ final class MainSectionTests: XCTestCase {
         XCTAssertEqual(MainSection.launcherCoverage.shortcut, "4")
         XCTAssertEqual(MainSection.settings.shortcut, ",")
         XCTAssertNil(MainSection.worktrees.shortcut)
-        XCTAssertNil(MainSection.space.shortcut)
         let keys = MainSection.sidebar.compactMap(\.shortcut)
         XCTAssertEqual(Set(keys).count, keys.count, "a key opens one section")
     }
 
     func testOnlyRepositorySectionsNeedAnOpenRepository() {
-        XCTAssertEqual(MainSection.sidebar.filter(\.needsRepository), [.worktrees, .space, .cleanup])
+        XCTAssertEqual(MainSection.sidebar.filter(\.needsRepository), [.worktrees, .cleanup])
     }
 
     func testAnAttentionItemOpensTheSectionThatExplainsIt() {

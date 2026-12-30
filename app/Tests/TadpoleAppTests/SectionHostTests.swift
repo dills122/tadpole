@@ -19,13 +19,11 @@ final class SectionHostTests: XCTestCase {
         let listens: [SectionHostKey: Set<MainSection>] = [
             .worktrees: [.worktrees],
             .settings: [.attention, .settings],
-            .space: Set(MainSection.allCases),
             .cleanup: Set(MainSection.allCases),
         ]
         let refreshes: [SectionHostKey: Set<MainSection>] = [
             .worktrees: [.worktrees],
             .settings: Set(MainSection.allCases),
-            .space: Set(MainSection.allCases),
             .cleanup: Set(MainSection.allCases),
         ]
         XCTAssertEqual(Set(listens.keys), Set(SectionHostKey.allCases), "every key is pinned")
@@ -38,33 +36,34 @@ final class SectionHostTests: XCTestCase {
     }
 
     func testTheNeededModelsKeyChangesWhenAModelAppearsOrTheRepositoryChanges() {
-        let source = CountingSource()
-        let workspace = WindowWorkspace(client: DaemonClient(socketPath: "/tmp/made-up-needed.sock"), spaceSource: source)
+        let workspace = WindowWorkspace(client: DaemonClient(socketPath: "/tmp/made-up-needed.sock"), worktreesSource: CountingSource())
         let none = workspace.neededModels
         XCTAssertEqual(none, workspace.neededModels, "unchanged state is the same key")
-        _ = workspace.navigateToRepository("repo_a", section: .space)
-        let withSpace = workspace.neededModels
-        XCTAssertNotEqual(none, withSpace)
-        XCTAssertTrue(withSpace.present.contains(.space))
-        XCTAssertTrue(withSpace.present.contains(.worktrees))
-        XCTAssertEqual(withSpace.repoId, "repo_a")
-        _ = workspace.navigateToRepository("repo_b", section: .space)
-        XCTAssertNotEqual(withSpace, workspace.neededModels)
+        _ = workspace.navigateToRepository("repo_a", section: .cleanup)
+        let withCleanup = workspace.neededModels
+        XCTAssertNotEqual(none, withCleanup)
+        XCTAssertTrue(withCleanup.present.contains(.cleanup))
+        XCTAssertTrue(withCleanup.present.contains(.worktrees))
+        XCTAssertEqual(withCleanup.repoId, "repo_a")
+        _ = workspace.navigateToRepository("repo_b", section: .cleanup)
+        XCTAssertNotEqual(withCleanup, workspace.neededModels)
         workspace.stop()
         XCTAssertEqual(workspace.neededModels.present, [])
     }
 
     func testHidingTheWindowPausesEveryModelAndShowingItReadsAgain() async {
         let source = CountingSource()
-        let workspace = WindowWorkspace(client: DaemonClient(socketPath: "/tmp/made-up-hosts.sock"), spaceSource: source)
-        _ = workspace.navigateToRepository("repo_a", section: .space)
-        await Wait.until("space loads") { source.loads == 1 }
+        let workspace = WindowWorkspace(client: DaemonClient(socketPath: "/tmp/made-up-hosts.sock"), worktreesSource: source)
+        _ = workspace.navigateToRepository("repo_a")
+        await Wait.until("the table loads") { source.loads == 1 }
+        let original = workspace.worktrees
         workspace.setVisible(false)
         for _ in 0..<100 { await Task.yield() }
         await workspace.refresh()
         XCTAssertEqual(source.loads, 1, "a hidden window reads nothing, not even through Refresh")
         workspace.setVisible(true)
         await Wait.until("showing it reads again") { source.loads == 2 }
+        XCTAssertTrue(original === workspace.worktrees, "the same model")
         workspace.stop()
     }
 }

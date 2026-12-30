@@ -104,7 +104,8 @@ public struct CleanupPresentation: Equatable, Sendable {
         "This is the list from the last time you looked, and it could not be refreshed, so it may be out of date. Selecting is off."
 
     public static let estimateNotice =
-        "Sizes here are estimates. The real amount freed is measured after removal and can differ."
+        "Sizes here are estimates. The real amount freed is measured after removal and can differ. "
+        + "On a Mac with Time Machine local snapshots, the space actually freed by a removal can be lower than these numbers."
 
     /// `measuring` is true while the app is still asking the service for sizes it has not measured yet.
     /// `current` is false when the list may be out of date (a seed, or a failed refresh).

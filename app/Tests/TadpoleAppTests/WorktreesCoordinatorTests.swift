@@ -85,10 +85,10 @@ final class WorktreesCoordinatorTests: XCTestCase {
         return result.worktrees
     }
 
-    private func makeApp() async throws -> AppModel {
+    private func makeApp(cleanup: ScriptedCleanupPerformer? = nil) async throws -> AppModel {
         let app = AppModel(environment: .testing(
             client: absentClient("tp-999"), reposSource: FakeReposSource(empty: false),
-            cleanupPerformer: ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")]),
+            cleanupPerformer: try cleanup ?? ScriptedCleanupPerformer(lists: [golden("cleanup.candidates")]),
             worktreesSource: source, worktreeRemoval: NoDeletion(), forceRemoval: NoDeletion()))
         await app.repos.refresh()
         return app
@@ -218,29 +218,22 @@ final class WorktreesCoordinatorTests: XCTestCase {
         return result.worktrees
     }
 
-    /// #1016: the screen is built again on the way back, and still shows the same place and search. In both layouts.
+    /// #1016: the screen is built again on the way back, and still shows the same place and search.
     func testReturningAfterACleanupRemovalKeepsTheSearchAndScrollPosition() async throws {
         try await ScrollerStyle.with(.overlay) {
-            for stagesStorage in [false, true] {
-                source.failRest()
-                source = WorktreesReturnSource()
-                try await returnToTheSamePlace(stagesStorage: stagesStorage)
-            }
+            try await returnToTheSamePlace()
         }
     }
 
-    private func returnToTheSamePlace(stagesStorage: Bool) async throws {
-        let layoutName = stagesStorage ? "storage layout" : "current layout"
+    private func returnToTheSamePlace() async throws {
         let app = try await makeApp()
         defer { app.workspace.stop() }
-        app.workspace.stagesWorktreesStorage = stagesStorage
         XCTAssertTrue(app.workspace.navigateToRepository(repo))
         let model = try XCTUnwrap(app.workspace.worktrees)
         await Wait.until("first read") { self.source.calls.count == 1 }
         source.answer(1, .success(try longList()))
         await Wait.until("first table") { model.lastUpdated != nil }
         model.table.search = "a"
-        model.table.showsStorage = stagesStorage
         // A selected row far from where the person scrolls to must not pull the table back to itself.
         model.table.select(other)
 
@@ -257,61 +250,36 @@ final class WorktreesCoordinatorTests: XCTestCase {
         table.scrollRowToVisible(150)
         await layout(host)
         let offset = try XCTUnwrap(table.enclosingScrollView).contentView.bounds.minY
-        XCTAssertGreaterThan(offset, 1000, "exercise a deeply scrolled table, \(layoutName)")
+        XCTAssertGreaterThan(offset, 1000, "exercise a deeply scrolled table")
 
         try await removeInCleanup(app)
         await layout(host)
-        XCTAssertTrue(tables(in: host).allSatisfy { $0 !== table }, "the screen was not rebuilt, \(layoutName)")
+        XCTAssertTrue(tables(in: host).allSatisfy { $0 !== table }, "the screen was not rebuilt")
         XCTAssertTrue(app.navigate(to: .worktrees))
         await layout(host)
 
         let back = try XCTUnwrap(tables(in: host).first)
-        XCTAssertEqual(model.table.search, "a", layoutName)
-        XCTAssertFalse(model.table.rows.map(\.id).contains(row), "the service removed it, \(layoutName)")
-        XCTAssertEqual(model.table.selection, other, layoutName)
-        XCTAssertEqual(back.numberOfRows, model.table.visible.count, layoutName)
+        XCTAssertEqual(model.table.search, "a")
+        XCTAssertFalse(model.table.rows.map(\.id).contains(row), "the service removed it")
+        XCTAssertEqual(model.table.selection, other)
+        XCTAssertEqual(back.numberOfRows, model.table.visible.count)
         // One row above the old place is gone, so allow for one row.
         XCTAssertEqual(
             try XCTUnwrap(back.enclosingScrollView).contentView.bounds.minY, offset,
-            accuracy: back.rect(ofRow: 0).height + back.intercellSpacing.height, layoutName)
-    }
-
-    /// #1016: Space keeps its list while another section is open. After a removal that list is out of date.
-    func testSpaceReopenedAfterACleanupRemovalIsNotPaintedFromTheKeptList() async throws {
-        let space = WorktreesReturnSource()
-        let app = try await appWithSpaceList(space, cleanup: ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")]))
-        defer {
-            app.workspace.stop()
-            space.failRest()
-        }
-
-        try await removeInCleanup(app)
-
-        XCTAssertTrue(app.navigate(to: .space))
-        let reopened = try XCTUnwrap(app.workspace.space)
-        await Wait.until("the second Space read") { space.calls.count == 2 }
-        XCTAssertFalse(reopened.presentation.sections.map(\.id).contains(row), "the service removed it")
+            accuracy: back.rect(ofRow: 0).height + back.intercellSpacing.height)
     }
 
     /// #1016: with no reply, any of the rows may be gone or not. None is hidden, none can be removed again before a new
-    /// list, and Space does not show the list from before.
-    func testALostRemovalReplyKeepsTheRowsHeldAndDropsTheSpaceList() async throws {
-        let space = WorktreesReturnSource()
+    /// list.
+    func testALostRemovalReplyKeepsTheRowsHeld() async throws {
         let cleanup = ScriptedCleanupPerformer(lists: [try golden("cleanup.candidates")])
         cleanup.loseReply = true
-        let app = try await appWithSpaceList(space, cleanup: cleanup)
-        defer {
-            app.workspace.stop()
-            space.failRest()
-        }
-        let model = try XCTUnwrap(app.workspace.worktrees)
+        let app = try await makeApp(cleanup: cleanup)
+        defer { app.workspace.stop() }
+        let model = try await openAndAnswer(app)
 
         try await removeInCleanup(app)
 
-        XCTAssertTrue(app.navigate(to: .space))
-        let reopened = try XCTUnwrap(app.workspace.space)
-        await Wait.until("the second Space read") { space.calls.count == 2 }
-        XCTAssertTrue(reopened.presentation.sections.isEmpty, "nothing from before the removal")
         XCTAssertTrue(app.navigate(to: .worktrees))
         XCTAssertTrue(model.table.rows.map(\.id).contains(row), "it may still exist")
         await Wait.until("return read") { self.source.calls.count == 2 }
@@ -319,20 +287,6 @@ final class WorktreesCoordinatorTests: XCTestCase {
         source.answer(2, .failure(ClientError.timeout))
         await Wait.until("the failed read") { model.loadError != nil }
         await assertNoPreview(of: row, in: app)
-    }
-
-    /// An app whose table and Space screen have both read the repository once.
-    private func appWithSpaceList(_ space: WorktreesReturnSource, cleanup: ScriptedCleanupPerformer) async throws -> AppModel {
-        let app = AppModel(environment: .testing(
-            client: absentClient("tp-999"), reposSource: FakeReposSource(empty: false), cleanupPerformer: cleanup,
-            spaceSource: space, worktreesSource: source, worktreeRemoval: NoDeletion(), forceRemoval: NoDeletion()))
-        await app.repos.refresh()
-        _ = try await openAndAnswer(app)
-        XCTAssertTrue(app.navigate(to: .space))
-        await Wait.until("the Space read") { space.calls.count == 1 }
-        space.answer(1, .success(try list()))
-        await Wait.until("the Space list") { app.workspace.space?.worktreesSnapshot != nil }
-        return app
     }
 
     func testAChangeHeardWhileTheListIsInFlightKeepsThatRowHeld() async throws {
