@@ -5,8 +5,11 @@
 //!
 //! - The hold on the service's own looks is taken before the worktree is read and lives until
 //!   the reply is made.
-//! - The typed path and `drained` are both checked before the kept review is used up, so a wrong
-//!   path or a busy worktree leaves it for another try.
+//! - A call that stops before it uses the kept review leaves it for another try. That is so for a
+//!   paused repository or one on an absent volume, for a wrong typed path, and when the service's
+//!   own look did not end in time (`drained`).
+//! - From there the review is used up, whatever happens. A worktree that another process is using
+//!   is answered `busy` too, but only after that: it needs a new review.
 //! - With no kept review, a fresh one only says why the worktree is skipped. It is never
 //!   confirmed.
 

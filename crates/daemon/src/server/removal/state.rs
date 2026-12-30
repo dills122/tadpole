@@ -10,6 +10,11 @@
 //! 4. `failed`;
 //! 5. `looks`, the innermost.
 //!
+//! - A removal's hold on `own` ([`OwnHold`](super::own_looks::OwnHold)) comes before all of
+//!   these. The removal takes `kept`, and in `cleanup.remove` the registry, while it has the hold,
+//!   and [`OwnLooks::look`] waits for the hold to end with no time limit. So never call `look`
+//!   with the registry or any lock named here held: the look would wait for the removal, and the
+//!   removal for the lock, for ever.
 //! - `settled` comes after the registry and before `looks`: a waiter holds it while it asks the
 //!   queue, so it is never taken with `looks` held.
 //! - The hub is taken with none of these held: an event goes out after they are released.
@@ -17,13 +22,14 @@
 //!   just as a call gives up waiting is either seen by that call or announced to it.
 //! - A batch is stamped ([`read_order`](crate::space_report::read_order)) in the registry hold
 //!   that read it. The stamp, not the lock, orders batches (#969, #998).
-//! - `kept` is taken with none of the others held. Two dry runs keep it while they work:
+//! - `kept` is taken with none of the other locks held. Two dry runs keep it while they work:
 //!   `worktrees.remove` while force's review runs Git, and `cleanup.remove` while it asks for
 //!   space estimates. Any other call that needs `kept`, and a connection that closes, waits.
 //!
-//! No look and no removal runs Git with the registry held. Three readers do ask whether a
-//! repository's volume is there while they hold it: `Looker::refresh_shown`, `Server::policies` and
-//! `Server::prewarm_looks`.
+//! Nothing in this folder runs Git with the registry held. Three functions here do ask whether a
+//! repository's volume is there, which reads the disk, while they hold it:
+//! `Looker::refresh_shown`, `Server::policies` and `Server::prewarm_looks`. This says nothing about
+//! the rest of the server, where other code reads the disk with the registry held.
 
 use std::collections::HashMap;
 #[cfg(test)]

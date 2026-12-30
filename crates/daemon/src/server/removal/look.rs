@@ -57,7 +57,8 @@ impl Basis {
     }
 }
 
-/// One look at a worktree, kept for `GLANCE_TTL` (`state.rs`).
+/// One look at a worktree. It is shown for `GLANCE_TTL` (`state.rs`) before a request asks for a
+/// new one, and kept for a day, to show meanwhile ([`store_glance`]).
 #[derive(Clone)]
 pub(in crate::server) struct Glance {
     pub(super) at: Instant,

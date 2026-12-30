@@ -100,7 +100,7 @@ impl Server {
             })
             .collect();
 
-        // The same look `worktrees.list` shows (module docs of `look`): the last one, at
+        // The same look `worktrees.list` shows (`Server::look`, look_requests.rs): the last one, at
         // once, however old, refreshed in the background. One budget for the whole call, so
         // a first call never waits on a scan for more than a moment; a worktree not looked
         // at yet is shown as the list shows it (`needs_review`, not selectable) and the

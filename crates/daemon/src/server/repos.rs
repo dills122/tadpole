@@ -8,7 +8,7 @@
 //! changes, merge status and the file counts of `worktrees.inspect` are `unknown` or
 //! `null`. The `needs_review` and `ready_to_remove` counts of `repos.list` come from the same
 //! look at each worktree that `worktrees.list` and `cleanup.candidates` take
-//! (`removal.rs`, [`Server::review_counts`]). Space fields come
+//! (`removal/look_requests.rs`, [`Server::review_counts`]). Space fields come
 //! from `crate::space_report` (item 4.1): measured from the volume, cached, bounded; a
 //! worktree that cannot be measured is encoded as documented there, never as a plain 0.
 //! **Neither the look nor the space scan is waited for** by `worktrees.list` and

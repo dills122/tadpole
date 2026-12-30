@@ -689,7 +689,7 @@ pub struct Server {
     attention: Arc<repos::Attention>,
     /// Where the read-only dates file for the CLI goes, if anywhere (install_epoch.rs).
     epochs_file: Option<PathBuf>,
-    /// How removal and cleanup run, and the force reviews they keep (removal.rs).
+    /// How removal and cleanup run, and the reviews they keep (removal/state.rs).
     removal: removal::RemovalState,
     /// Where the space numbers of `worktrees.list` and `worktrees.inspect` come from: the
     /// last known scan, refreshed in the background, never waited for (space_report.rs).

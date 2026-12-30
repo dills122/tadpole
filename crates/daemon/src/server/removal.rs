@@ -23,7 +23,7 @@
 //! - [`look`]: one look at a worktree, with what it was judged under.
 //! - [`look_queue`]: which looks wait, in what order.
 //! - [`state`]: what is kept between calls. **The lock order is written there.**
-//! - [`look_worker`]: makes the background looks.
+//! - [`look_worker`]: queues, makes and drops the background looks.
 //! - [`look_requests`]: answers a request from the kept looks.
 //! - [`subject`]: readies one named worktree for an engine.
 //! - [`worktrees_remove`], [`worktrees_force_remove`], [`cleanup_candidates`] and
@@ -76,7 +76,10 @@
 //! are not tied to a connection, because the command line opens one per call.
 //! A kept review is used up by the call that
 //! uses it, whatever its outcome, so a withdrawn request cannot be retried on the old
-//! review. Only a wrong typed path leaves a force review in place.
+//! review. A call that stops before it uses the review leaves it in place: for a paused
+//! repository or one on an absent volume, when the service's own look of the worktree did not
+//! end in time, and, for force, on a wrong typed path. A worktree that another process is using
+//! is found only after the review is used up.
 //!
 //! A dry run of `worktrees.remove` that normal removal cannot confirm also asks force's own
 //! review (owner decision Q35, 2026-12-10, issue #540), whatever the plain preview's

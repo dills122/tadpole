@@ -1,4 +1,5 @@
-//! Makes the background looks: one worker for each repository, one worktree at a time.
+//! Queues, makes and drops the background looks: one worker for each repository, one worktree at a
+//! time.
 //!
 //! The locks it takes, and their order, are in [`state`](super::state).
 

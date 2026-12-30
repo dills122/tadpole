@@ -58,8 +58,8 @@ pub(super) struct Looks {
 }
 
 /// Jobs waiting, one a path, in the order they are to be taken, and found by path without
-/// a walk: a repository can have thousands waiting, and requests add to them with the
-/// registry held (#998).
+/// a walk: a repository can have thousands waiting, and requests add to them with the queues
+/// of every repository locked (#998).
 pub(super) struct Pending<J> {
     order: VecDeque<PathBuf>,
     jobs: HashMap<PathBuf, J>,
