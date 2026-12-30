@@ -80,7 +80,7 @@ for n in ("libc", "serde_json", "sha1", "sha2", "rusqlite"):
     got = sorted(c["version"] for c in by.get(n, []))
     want = sorted(lock.get(n, {}).keys())
     chk("%s is listed with the version Cargo.lock has" % n, bool(got) and all(g in want for g in got), "%s vs lock %s" % (got, want))
-for n in ("tempfile", "jsonschema", "tadpole-conformance", "tadpole-demo"):
+for n in ("tempfile", "jsonschema", "tadpole-conformance"):
     chk("%s (dev-only or not shipped) is not listed" % n, n not in by)
 r = by.get("rusqlite", [{}])[0]
 h = {x.get("alg"): x.get("content") for x in r.get("hashes", [])}

@@ -222,3 +222,7 @@ What the removed default tests were, one by one, checked against the hard limit 
 **Kept** (not part of the decision): `selected_set_reclaim_matches_the_free_space_delta_on_an_isolated_image`, `indexer`, `deps_seed`, `build`, `snapshots`, `swarm`, `metadata_scale`, `corpus_census`, `s2_idle_disk`, `mmap`, `physical.rs`, and the removable-volume lock half of `daemon/src/collect.rs` (owner: defer). **Raw data:** the data directories keep their Markdown summaries, scripts and `t1c/fixture`; each of the four archived directories has a `README.md` and an `ARCHIVED.sha256`. The 219 + 308 + 9 + 7 archived paths and their hashes were checked against the tag.
 
 [unverified] Rewritten links: markdown links to deleted data files now point at the directory `README.md` (restore instructions), and links to deleted `.rs` files became plain text naming the tag. Backticked paths in old evidence prose were left as the historical record; they name files that now live only in a tag.
+
+## 9. Three measurement suites and the demo removed (owner decision 2026-12-30)
+
+`indexer`, `metadata_scale` and `snapshots` of the conformance crate (33 tests) and the whole demo crate (42 tests) left the main branch, with their tier lines. The rows above are the dated record. Where they are and how to restore them: [the archive record](archived/harnesses-and-demo-2026-12-30.md).

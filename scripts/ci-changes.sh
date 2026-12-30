@@ -60,7 +60,7 @@ mark_both() { need_code=1 need_rust=1 need_swift=1; }
 mark_path() {
     case "$1" in
     crates/core/* | crates/daemon/*) mark_both ;;
-    crates/cli/* | crates/conformance/* | crates/demo/* | crates/git-shim/*) mark_rust ;;
+    crates/cli/* | crates/conformance/* | crates/git-shim/*) mark_rust ;;
     app/*) mark_swift ;;
     api/*) mark_both ;;
     Cargo.toml | Cargo.lock | rust-toolchain.toml) mark_both ;;

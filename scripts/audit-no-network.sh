@@ -32,8 +32,8 @@
 # "Shipped" Rust code means crates/*/src outside test files (a tests/ folder, tests.rs, *_tests.rs,
 # testutil.rs) and outside #[cfg(test)] items. Comment lines are skipped.
 # Not scanned, on purpose: vfs/ (a separate parked experiment with loopback NFS only; it is not
-# built into the app or the shipped programs), crates/conformance and crates/demo (test and demo
-# harnesses that run real Git against local fixture repositories; not shipped).
+# built into the app or the shipped programs), crates/conformance (the test
+# harness, which runs real Git against local fixture repositories; not shipped).
 # Needs cargo, grep, awk and find. Offline; installs nothing; writes nothing.
 set -u
 
@@ -68,7 +68,7 @@ shipped_rust_lines() {
     # Paths are matched relative to the root, so a checkout that sits under a folder called "tests"
     # is still scanned.
     (cd "$ROOT" && find crates -name '*.rs' -path '*/src/*' \
-        ! -path 'crates/conformance/*' ! -path 'crates/demo/*' \
+        ! -path 'crates/conformance/*' \
         ! -path '*/tests/*' ! -name 'tests.rs' ! -name '*_tests.rs' ! -name 'testutil.rs' -print0 |
         sort -z | xargs -0 awk '
         FNR == 1 { skip = 0; pending = 0; depth = 0 }
@@ -211,7 +211,7 @@ else
     echo "NOTE rule 8 not run: no --app (pass --app Tadpole.app to check a built app's Info.plist; scripts/verify-release.sh does it for every release)"
 fi
 
-echo "NOTE not scanned: vfs/ (parked experiment, loopback only, not shipped), crates/conformance, crates/demo (test harnesses)"
+echo "NOTE not scanned: vfs/ (parked experiment, loopback only, not shipped), crates/conformance (test harness)"
 if [ "$FAILS" -eq 0 ]; then echo "audit-no-network: all rules passed"; exit 0; fi
 echo "audit-no-network: $FAILS rule(s) failed" >&2
 exit 1

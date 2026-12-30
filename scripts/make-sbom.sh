@@ -138,7 +138,7 @@ BEGIN {
     print "    \"properties\": ["
     print "      { \"name\": \"tadpole:source-commit\", \"value\": " q(commit) " },"
     print "      { \"name\": \"tadpole:swift-packages\", \"value\": \"Sparkle " spver " only (the update client, pinned with exact: in app/Package.swift, revision " sprev "); app/Package.swift has no other .package( dependency and Package.resolved has no other pin (checked when this file was made)\" },"
-    print "      { \"name\": \"tadpole:not-listed\", \"value\": \"dev and test crates (not shipped), the tadpole-conformance and tadpole-demo crates, the workspace crate tadpole-core (part of the programs), the Swift toolchain and the macOS system frameworks\" },"
+    print "      { \"name\": \"tadpole:not-listed\", \"value\": \"dev and test crates (not shipped), the tadpole-conformance crate, the workspace crate tadpole-core (part of the programs), the Swift toolchain and the macOS system frameworks\" },"
     print "      { \"name\": \"tadpole:scope\", \"value\": \"required: linked into a program; excluded: used only while building\" },"
     print "      { \"name\": \"tadpole:dependencies\", \"value\": \"each program lists its direct dependencies only\" }"
     print "    ]"
