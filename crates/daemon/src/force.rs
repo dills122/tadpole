@@ -69,11 +69,11 @@
 //!   ([`ForceRemoved::detached_commit`]) so it can be kept with `git branch`; it stays
 //!   in the object database until Git prunes it (the worktree's own reflog is deleted with it).
 
-use std::collections::hash_map::DefaultHasher;
+use std::collections::{hash_map::DefaultHasher, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -82,6 +82,7 @@ use std::time::Duration;
 
 use tadpole_core::classify::activity::Clock;
 use tadpole_core::classify::groups::Reason;
+use tadpole_core::clone::backend::git_dir_of;
 use tadpole_core::clone::idle::{Idle, IdlePolicy};
 use tadpole_core::clone::removals::folder_present;
 use tadpole_core::git::Git;
@@ -104,8 +105,10 @@ pub enum Risk {
     Untracked {
         total: usize,
     },
-    /// Untracked directories that are Git repositories themselves. Their commits and
-    /// branches are deleted with them.
+    /// Git repositories inside the worktree: untracked or ignored directories, and submodules.
+    /// Their commits and branches are deleted with them. Relative to the worktree, or absolute
+    /// for the repository of a submodule that is not checked out there (it is in Git's own
+    /// directory for the worktree).
     NestedRepositories(Vec<PathBuf>),
     /// Ignored files (build output, caches, local config) are deleted.
     Ignored {
@@ -363,9 +366,12 @@ impl<'a> ForceRemover<'a> {
         let local = self
             .local_state(&preview.path)
             .map_err(Refused::StateUnreadable)?;
+        let submodules = self
+            .submodule_repositories(&preview.path)
+            .map_err(Refused::StateUnreadable)?;
         Ok(ForceReview {
             local,
-            risks: risks_of(&preview),
+            risks: risks_of(&preview, submodules),
             phrase: preview.path.to_string_lossy().into_owned(),
             preview,
         })
@@ -516,6 +522,30 @@ impl<'a> ForceRemover<'a> {
         Ok(LocalState(h.finish()))
     }
 
+    /// The submodule repositories that go with `wt` (#1057). A linked worktree has its own copy
+    /// of each, in `<git dir>/modules`, so a commit made in one may exist nowhere else, and
+    /// `git status` and `.gitmodules` do not always show it: the first is clean once the
+    /// worktree has committed the submodule's new commit, the second is gone on a branch
+    /// without it. `Err` when the disk would not say: force never runs blind.
+    fn submodule_repositories(&self, wt: &Path) -> Result<Vec<PathBuf>, String> {
+        let mut found = BTreeSet::new();
+        // A clone that was made in the worktree and added has its `.git` right there.
+        let index = self.git_output(wt, &["ls-files", "--stage", "-z"])?;
+        for entry in entries(&index).filter(|e| e.starts_with(b"160000 ")) {
+            if let Some(tab) = entry.iter().position(|b| *b == b'\t') {
+                let path = Path::new(OsStr::from_bytes(&entry[tab + 1..]));
+                if fs::symlink_metadata(wt.join(path).join(".git")).is_ok() {
+                    found.insert(path.to_path_buf());
+                }
+            }
+        }
+        if let Some(git_dir) = git_dir_of(wt) {
+            stored_submodules(&git_dir.join("modules"), Path::new(""), wt, &mut found)
+                .map_err(|e| format!("could not look for submodules: {e}"))?;
+        }
+        Ok(found.into_iter().collect())
+    }
+
     /// Stdout of a read-only Git command run in `cwd`, with `--no-optional-locks` so it
     /// does not refresh the index where Git honours that.
     fn git_output(&self, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -631,7 +661,7 @@ fn blocks(preview: &Preview) -> Vec<Reason> {
     hard
 }
 
-fn risks_of(preview: &Preview) -> Vec<Risk> {
+fn risks_of(preview: &Preview, submodules: Vec<PathBuf>) -> Vec<Risk> {
     let at = &preview.at_risk;
     let mut risks = Vec::new();
     if at.tracked_changes.total > 0 {
@@ -653,6 +683,7 @@ fn risks_of(preview: &Preview) -> Vec<Risk> {
     };
     let mut nested = nested_repositories(&preview.path, &at.untracked);
     nested.extend(held(&[Held::Repository]));
+    nested.extend(submodules);
     if !nested.is_empty() {
         risks.push(Risk::NestedRepositories(nested));
     }
@@ -784,6 +815,36 @@ fn hash_walk(
 const NESTED_DEPTH: usize = 8;
 /// Most directory entries read per shown untracked entry.
 const NESTED_BUDGET: usize = 20_000;
+
+/// Adds every repository below `dir`, a `modules` directory of Git's. A submodule's name may
+/// hold slashes, and a submodule keeps its own submodules in a `modules` directory of its own.
+/// Each is named by where it is checked out in `wt`, or by its own path when it is not.
+fn stored_submodules(
+    dir: &Path,
+    name: &Path,
+    wt: &Path,
+    found: &mut BTreeSet<PathBuf>,
+) -> io::Result<()> {
+    let children = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        children => children?,
+    };
+    for child in children {
+        let child = child?;
+        if !child.file_type()?.is_dir() {
+            continue;
+        }
+        let (path, name) = (child.path(), name.join(child.file_name()));
+        if fs::symlink_metadata(path.join("HEAD")).is_err() {
+            stored_submodules(&path, &name, wt, found)?;
+            continue;
+        }
+        stored_submodules(&path.join("modules"), &name, wt, found)?;
+        let checked_out = fs::symlink_metadata(wt.join(&name).join(".git")).is_ok();
+        found.insert(if checked_out { name } else { path });
+    }
+    Ok(())
+}
 
 /// Repositories inside the shown untracked entries: the entry itself or a directory below it
 /// that holds a `.git`. `git status` collapses an untracked directory to its top entry, so
@@ -924,6 +985,105 @@ mod tests {
             Err(Refused::Blocked(reasons)) => reasons,
             other => panic!("expected a hard block, got {other:?}"),
         }
+    }
+
+    // ---- #1057: `--force` deletes a submodule's repository, commits and all -------------------
+
+    /// Adds a submodule at `at` and makes a commit in it that exists nowhere else. The worktree
+    /// commits the result, so its own `git status` is clean.
+    fn submodule_with_own_commit(fx: &Fx, wt: &Path, at: &str) {
+        let lib = fx.repo(&format!("lib-{}", at.replace('/', "-")));
+        let lib = lib.to_str().unwrap();
+        let allow = ["-c", "protocol.file.allow=always"];
+        fx.git(
+            wt,
+            &[&allow[..], &["submodule", "add", "-q", lib, at]].concat(),
+        );
+        fx.commit_file(&wt.join(at), "only-here.txt", "unpushed\n");
+        fx.git(wt, &["add", "-A"]);
+        fx.git(wt, &["commit", "-q", "-m", "use the submodule"]);
+        assert_eq!(fx.git(wt, &["status", "--porcelain"]), "");
+    }
+
+    fn named_repositories(review: &ForceReview) -> Vec<PathBuf> {
+        review
+            .risks
+            .iter()
+            .filter_map(|r| match r {
+                Risk::NestedRepositories(paths) => Some(paths.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn a_submodule_repository_is_named_however_it_got_there() {
+        let clk = clock();
+        type Setup = fn(&Fx, &Path) -> Vec<PathBuf>;
+        let cases: [(&str, Setup); 5] = [
+            ("a clean submodule", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "libs/dep");
+                vec!["libs/dep".into()]
+            }),
+            ("one inside another", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                submodule_with_own_commit(fx, &wt.join("dep"), "inner");
+                fx.git(wt, &["commit", "-qam", "inner"]);
+                vec!["dep".into(), "dep/inner".into()]
+            }),
+            // Git keeps the repository when the submodule goes from the branch.
+            ("removed from the branch", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                fx.git(wt, &["rm", "-qf", "dep", ".gitmodules"]);
+                fx.git(wt, &["commit", "-q", "-m", "drop it"]);
+                let admin = fx.git(wt, &["rev-parse", "--absolute-git-dir"]);
+                vec![Path::new(&admin).join("modules/dep")]
+            }),
+            // `git add` of a clone made inside the worktree: no `.gitmodules`, and `.git` is
+            // a folder in the worktree.
+            ("an added clone", |fx, wt| {
+                let dep = wt.join("vendor/dep");
+                fs::create_dir_all(&dep).unwrap();
+                fx.git(&dep, &["init", "-q", "-b", "main"]);
+                fx.commit_file(&dep, "only-here.txt", "unpushed\n");
+                fx.git(wt, &["add", "vendor/dep"]);
+                fx.git(wt, &["commit", "-q", "-m", "vendor"]);
+                vec!["vendor/dep".into()]
+            }),
+            // Never checked out here: there is no repository to lose.
+            ("an uninitialised submodule", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                fx.git(wt, &["submodule", "--quiet", "deinit", "-f", "dep"]);
+                let admin = fx.git(wt, &["rev-parse", "--absolute-git-dir"]);
+                fs::remove_dir_all(Path::new(&admin).join("modules")).unwrap();
+                vec![]
+            }),
+        ];
+        for (what, setup) in cases {
+            let fx = Fx::new();
+            let (main, wt) = fx.unmerged();
+            let mut want = setup(&fx, &wt);
+            want.sort();
+            let review = fx.remover(&clk).review(&req(&main, &wt)).unwrap();
+            let mut named = named_repositories(&review);
+            named.sort();
+            assert_eq!(named, want, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_commit_made_in_a_submodule_after_the_review_withdraws_the_confirmation() {
+        let fx = Fx::new();
+        let (main, wt) = fx.unmerged();
+        submodule_with_own_commit(&fx, &wt, "dep");
+        let clk = clock();
+        let remover = fx.remover(&clk);
+        let confirm = typed(&remover.review(&req(&main, &wt)).unwrap());
+        fx.commit_file(&wt.join("dep"), "later.txt", "after the review\n");
+        let out = remover.force_remove(&req(&main, &wt), &confirm);
+        assert!(matches!(out, Outcome::Withdrawn(_)), "{out:?}");
+        assert!(wt.join("dep/later.txt").is_file());
     }
 
     #[test]

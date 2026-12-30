@@ -1057,6 +1057,55 @@ fn force_on_a_dirty_worktree_needs_the_exact_path() {
     assert!(branches.contains(&"dirty".to_owned()), "branch kept");
 }
 
+/// #1057: a submodule's repository goes with the worktree, and with it any commit made there.
+/// The worktree is clean and on a branch, so without this the preview said nothing is at risk.
+#[test]
+fn a_submodule_is_named_in_the_preview_that_force_removal_is_confirmed_on() {
+    let sb = Sandbox::new();
+    let lib = sb.repo("lib");
+    let main = sb.repo("proj");
+    let wt = sb.merged(&main, "wts/sub", "sub");
+    let dep = wt.join("dep");
+    sb.git(
+        &wt,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            lib.to_str().unwrap(),
+            "dep",
+        ],
+    );
+    sb.commit_file(&dep, "only-here.txt", "unpushed\n");
+    sb.git(&wt, &["add", "-A"]);
+    sb.git(&wt, &["commit", "-q", "-m", "use the submodule"]);
+    let (server, _repo, ids) = sb.enrolled_server(&main);
+    let id = &ids[&wt];
+
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    let preview = &p["preview"];
+    assert_eq!(preview["blockers"], json!([]), "force is offered: {p}");
+    assert_eq!(
+        preview["nested_repositories"],
+        json!([dep.to_str().unwrap()]),
+        "{p}"
+    );
+    assert_eq!(
+        preview["commits_at_risk"],
+        Value::Null,
+        "the submodule's commits are not counted, so the number is not 0: {p}"
+    );
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "skipped", "{r}");
+    assert!(dep.join("only-here.txt").is_file());
+}
+
 /// Audit A F1: a repository inside an ignored directory is named in the preview (as an
 /// absolute path, as the schema says), normal removal skips it, and force still works.
 #[test]

@@ -2553,7 +2553,7 @@ fn pointer(text: &[u8], from: &Path) -> PathBuf {
 }
 
 /// The Git directory a linked worktree's `.git` file points at.
-pub(crate) fn git_dir_of(wt: &Path) -> Option<PathBuf> {
+pub fn git_dir_of(wt: &Path) -> Option<PathBuf> {
     let text = fs::read(wt.join(".git")).ok()?;
     Some(pointer(text.strip_prefix(b"gitdir: ")?, wt))
 }

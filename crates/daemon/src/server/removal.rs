@@ -2529,8 +2529,8 @@ impl Server {
         estimate: u64,
     ) -> Value {
         let c = &p.classification;
-        // Repositories below untracked entries (force's search) and inside ignored ones
-        // (every preview), absolute as the schema says.
+        // Repositories below untracked entries and of submodules (force's search) and inside
+        // ignored ones (every preview), absolute as the schema says.
         let mut nested: Vec<PathBuf> = review
             .into_iter()
             .flat_map(|r| &r.risks)
@@ -2555,8 +2555,9 @@ impl Server {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         // A branch stays after removal, so its commits are not at risk. A detached HEAD's
-        // commit may be on no branch; how many is not counted, so the count is unknown.
-        let commits_at_risk = if p.branch.is_some() {
+        // commit may be on no branch; how many is not counted, so the count is unknown. The
+        // same goes for the commits of a repository inside it, a submodule's too (#1057).
+        let commits_at_risk = if p.branch.is_some() && nested.is_empty() {
             json!(0)
         } else {
             Value::Null
