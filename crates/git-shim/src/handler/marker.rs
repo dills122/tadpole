@@ -1,4 +1,27 @@
-//! Reads the enabled marker.
+//! Reads the enabled marker of a repository.
+//!
+//! # The enabled marker
+//!
+//! `<git common dir>/tadpole/enabled`, a regular file (not a symlink, in a
+//! directory that is not a symlink) of at most [`MARKER_MAX_LEN`] bytes whose
+//! content, after dropping **one** trailing `\n`, is exactly one of:
+//!
+//! | content | meaning |
+//! |---|---|
+//! | `enabled` | the repository is enrolled and not paused: create through the clone backend |
+//! | `paused` | enrolled but paused: plain Git |
+//!
+//! A missing, unreadable, oversized, non-regular or unrecognised marker is
+//! plain Git (`Off`). The match is exact and case-sensitive; no other text, no
+//! extra whitespace, no second line. The marker is read once per invocation. A
+//! pause does not interrupt a creation that already began.
+//!
+//! # Order
+//!
+//! The state directory's old name is looked for first: with an entry of that
+//! name the marker is not read at all. Then kind and size are checked before the
+//! file is opened, and one byte more than allowed is asked for, so a file that
+//! grew in between is `Off` too.
 
 use std::io::Read;
 use std::path::Path;

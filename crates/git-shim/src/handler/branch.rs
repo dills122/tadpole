@@ -1,4 +1,17 @@
-//! Whether the branch a request names is one the shim can word.
+//! Whether the branch a request names is one whose lines the shim can word: a
+//! new one, or for `-B` one existing branch that nothing else shares its name
+//! with. Everything here only reads, before the creation.
+//!
+//! # Order
+//!
+//! - [`auto_branch_is_new`] turns away names Git would read as something else
+//!   (`-x`, `@{-1}`), then asks Git whether the name is valid, and only then puts
+//!   it into a ref pattern: a valid name has no glob characters. An existing
+//!   local branch is the answer before a remote-tracking one is looked for.
+//! - [`reset_plan`] asks what `refs/heads/<name>` and the bare `<name>` resolve
+//!   to. A new branch is taken only when neither resolves. An existing one is
+//!   taken only when both are the same id, Git warns of nothing while reading the
+//!   name, and the id is a commit. Any difference is plain Git's to word.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;

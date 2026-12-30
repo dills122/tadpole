@@ -31,13 +31,13 @@ One place to check any new behaviour against: if it breaks a rule here, it needs
 |---|---|---|
 | Shim config missing, unreadable, or pointing at the shim | **fail open**: next real `git` on `PATH`, then `/usr/bin/git`; exit 127 only if none starts | `entry.rs`, `fallback.rs` |
 | Shim depth 16 or higher | **Fail open** by skipping known shims. From depth 32 try only `/usr/bin/git` to break wrapper loops. Exit 126 if no eligible Git can start. | `guard.rs`, `entry.rs`, `fallback.rs` |
-| Unsupported `worktree add` form, `GIT_*` redirect, no marker, `paused`, bare repo | **fail open** | `parse.rs`, `dispatch.rs`, `handler.rs` |
+| Unsupported `worktree add` form, `GIT_*` redirect, no marker, `paused`, bare repo | **fail open** | `parse.rs`, `dispatch.rs`, `handler/marker.rs`, `handler/attempt.rs` |
 | Any `Delegate` from eligibility; start point moved; volume unsupported or unknown; no source checkout | **fail open**, nothing created | piece 03 |
 | Path or branch taken in a race | **refuse** (Git then words it) | `PathExists`, `BranchInUse` |
-| Failure after registration (disk full, kill, cancel, early writer) | **keep and report**: worktree and staging kept, `fatal:` exit 128, journal says where, never plain Git over it | `handler.rs`, `backend.rs` |
+| Failure after registration (disk full, kill, cancel, early writer) | **keep and report**: worktree and staging kept, `fatal:` exit 128, journal says where, never plain Git over it | `handler/engine.rs`, `handler/attempt.rs`, `backend.rs` |
 | Recovery meets an edit, staged change, unknown record, stale `index.lock`, occupied name | **keep and report**; never unlink | `recovery.rs` |
 | Re-share conflict (both copies changed) | *Retired 2026-12-09* (code at tag `archive/reshare-lane-2026-12-09`). A leftover kept original is **reported** by recovery and never deleted | `recovery.rs` |
-| Repository state directory under the old name, or both old and new | **fail open for the shim**; daemon refuses to move and says why | `handler.rs`, `migrate.rs` |
+| Repository state directory under the old name, or both old and new | **fail open for the shim**; daemon refuses to move and says why | `handler/marker.rs`, `migrate.rs` |
 | Volume offline, path missing | **keep**: presence `Unknown` or `VolumeOffline`, never dropped or pruned | `reconcile.rs`, `collect.rs` |
 | Removal: not ready, busy, protected, differs from preview, no kept review | **refuse or withdraw** with a typed reason, nothing deleted | `remove.rs`, `server/removal.rs` |
 | Git refuses `worktree remove` | **failed**, never retried with force | `remove.rs` |

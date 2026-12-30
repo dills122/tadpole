@@ -9,7 +9,7 @@ Say precisely what is on disk, who writes it, who may delete it, how the rename 
 ## Where the code lives
 
 - Install and uninstall of pieces: `crates/cli/src/shim.rs`, `service.rs`, `launchd.rs`, `app_login.rs`; app bundle: `scripts/make-app-bundle.sh`; throwaway alpha setup: `scripts/alpha-up.sh`, `scripts/alpha-smoke.sh`.
-- Migration: `crates/daemon/src/migrate.rs` (`migrate_repo`, `migrate_user_dir`, `migrate_if_default`, `migrate_registered`), the shim's refusal in `crates/git-shim/src/handler.rs` (`LEGACY_STATE_DIR`), `crates/core/src/clone/backend.rs` and `recovery.rs` (reading both marker names and both temp names), `crates/cli/src/commands.rs` (`unmoved_service_dir_check`), `crates/cli/src/launchd.rs` (both owner marks).
+- Migration: `crates/daemon/src/migrate.rs` (`migrate_repo`, `migrate_user_dir`, `migrate_if_default`, `migrate_registered`), the shim's refusal in `crates/git-shim/src/handler/marker.rs` (`LEGACY_STATE_DIR`), `crates/core/src/clone/backend.rs` and `recovery.rs` (reading both marker names and both temp names), `crates/cli/src/commands.rs` (`unmoved_service_dir_check`), `crates/cli/src/launchd.rs` (both owner marks).
 - Specification and the owner's live cut-over record: [R1 change request](../change-requests/r1-rename-to-tadpole.md) sections 3, 7 and 8.
 
 ## What an install is today

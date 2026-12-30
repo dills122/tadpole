@@ -1,4 +1,18 @@
 //! Runs the repository's `post-checkout` hook the way `git worktree add` does.
+//!
+//! # Order
+//!
+//! - Before the creation, `attempt` asks the backend which file Git would run,
+//!   and [`show_prefix`] asks what Git would put in the hook's `GIT_PREFIX`.
+//!   Either can be in doubt, and until the creation plain Git can still take the
+//!   request.
+//! - [`run_post_checkout`] comes last but for the dependency hook: after the
+//!   worktree is complete, after Git's lines and after `--lock`. Nothing is rolled
+//!   back when the hook fails; its status is the add's.
+//!
+//! The cancel token goes along: on a cancel core's `post_checkout::run` tries to
+//! stop the hook with SIGTERM and goes on waiting for it. Both guard variables are
+//! set, so a `git` the hook starts through `PATH` passes straight through a shim.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -23,7 +37,7 @@ pub(super) fn show_prefix(ctx: &Context, dir: &Path) -> Option<OsString> {
 }
 
 /// Runs the hook as `git worktree add` does and returns the status the add exits
-/// with. A hook that cannot be started is Git's `error:` and 255.
+/// with. A hook that cannot be started gives an `error:` line and 255.
 pub(super) fn run_post_checkout(
     ctx: &Context,
     hook: &Path,

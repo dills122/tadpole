@@ -1,4 +1,10 @@
-//! Where this invocation's outcome goes.
+//! Where this invocation's outcome goes: always the report, and the spool as
+//! well when the repository is enabled.
+//!
+//! [`Rec::enable_if_marked`] comes before any [`Rec::note`] that should reach the
+//! spool. Until it has seen an `enabled` marker there is no spool to write to,
+//! and `note` sets the report only. Spooling is best effort: `note` returns
+//! nothing, so a line that could not be written changes no answer.
 
 use std::path::{Path, PathBuf};
 

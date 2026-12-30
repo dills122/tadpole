@@ -1,4 +1,23 @@
 //! Puts the clone backend's answer into the shim's terms.
+//!
+//! [`create`] is the only function that reads `CreateOutcome` and the error
+//! `CloneBackend::create` returns. D3c made the outcome the core type
+//! (`tadpole_core::types::CreateOutcome`, `Delegate(DelegateReason)`).
+//!
+//! # What may go to plain Git
+//!
+//! - `Delegate`, whatever its reason, and `NothingChanged`: no worktree was made.
+//!   Where the backend had already registered one (a start point that moved, a
+//!   cancel) it has taken it back; the branch may stay.
+//! - Never `Failed` or `Unknown`: something is there, or may be.
+//! - An error that says nothing about when it happened may come from before or
+//!   after registration. Only for such an error is [`leftovers`] asked, and
+//!   "cannot tell" becomes `Unknown`. It sees that something is at the path or
+//!   registered there, not who put it there: a registration left from before the
+//!   request counts as well.
+//!
+//! The text of such an error is left out when the caller supplied indexed
+//! settings, because it can repeat them.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -13,10 +32,10 @@ use crate::dispatch::Context;
 /// How one backend call ended, in the shim's terms.
 pub(super) enum Created {
     Yes,
-    /// The backend declined with a typed reason; nothing was changed.
+    /// The backend declined with a typed reason and left no worktree.
     Delegate(DelegateReason),
-    /// A refusal before anything was registered; nothing was changed. The code
-    /// is the spool's `why`.
+    /// A refusal that left no worktree: before anything was registered, or after
+    /// the backend took it back. The code is the spool's `why`.
     NothingChanged(&'static str),
     /// Work began and did not finish. `op` is the operation id, if any.
     Failed {

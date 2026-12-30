@@ -19,7 +19,15 @@ All in `crates/git-shim/src/` (package `tadpole-git-shim`, binary `git`, `src/ma
 | `parse.rs` | argument parser: `Parsed::{WorktreeAdd, Passthrough(Reason)}` |
 | `dispatch.rs` | `decide`, trait `AddHandler`, `Context`, `Pinned` |
 | `injected.rs` | Validate indexed settings and pass approved pairs to core |
-| `handler.rs` | `CloneHandler`: marker, request resolution, call into `CloneBackend`, output, post-checkout hook |
+| `handler.rs` | `CloneHandler`: the entry to the modules under `handler/`, with a map of them in its documentation |
+| `handler/attempt.rs` | one request from the first gate to the exit status: the gates, settling, the creation, what follows it |
+| `handler/marker.rs` | read the enabled marker |
+| `handler/record.rs` | the outcome, to the report and the spool |
+| `handler/branch.rs`, `handler/tracking.rs` | whether the shim can word what Git will say about the branch name and its upstream |
+| `handler/words.rs` | Git's own lines, and whether Git would print them in English |
+| `handler/engine.rs` | `create`: the answer of `CloneBackend` in the shim's terms |
+| `handler/post_checkout.rs` | run the `post-checkout` hook |
+| `handler/git_calls.rs` | the handler's calls to the pinned Git |
 | `signals.rs` | SIGINT and SIGTERM to a cancel flag, only when a handler may run |
 | `report.rs` | `Outcome`, `Report`: one value saying what happened; feeds the explain line and the spool |
 | `spool.rs` | append one JSON line per event for the daemon |
@@ -75,7 +83,7 @@ Global flags allowed before the subcommand: repeated `-C` and `-c`, `--no-pager`
 
 Plain Git handles these cases: other subcommands; `--force`/`-f`, `-b` with `-B`, `--orphan`, `--no-checkout`, `--track` with `--no-track`, either of those without `-b` or `-B`, a `--reason` without `--lock`; `add <path> <existing-branch>`; abbreviated long options; `--`; empty or option-looking values; the environment declines above; a nested call (guard depth above zero). A non-UTF-8 start point, branch name or automatic branch name also passes through in the handler (`not_utf8`); a non-UTF-8 path still parses (`parse.rs` test `non_utf8_arguments_are_kept_byte_exact`).
 
-Inside the handler (`handler.rs::attempt`) the next gates are, in order: repository readable (`repo_unreadable`; one Git call, `repo_facts`); the enabled marker read and a bare repository refused (`bare_repository`); marker `enabled`, else `paused` or `not_enrolled`; UTF-8 start point and branch name (`not_utf8`); a path Git can take (`path_form`: absolute, no trailing or doubled slash, no `.` component, a `..` resolved physically against what exists); Git's messages surely English (`message_locale`, #587); the cancel flag not already set (`cancelled`); for `add <path>` only, the automatic branch name is new (`branch_name_invalid`, `branch_exists`, `remote_branch_guess`); commit-ish resolves (`not_resolvable`); tracking setup is one the shim can word exactly like Git (`tracking_unknown` or a `tracking_possible`/`tracking_setting`/`tracking_rebase`/`branch_config_present`/`git_version_unverified` decline); `--track` only where Git already tracks; the repository's `post-checkout` hook and `GIT_PREFIX` can be located (else delegated `hooks_unresolved`); then `settle_unfinished` and the clone engine's own eligibility and volume checks (piece 03). Each decline or delegation has a short code (`not_enrolled`, `paused`, `message_locale`, `bare_repository`, `not_resolvable`, `tracking_unknown`, `hooks_unresolved`, ...) recorded in the report.
+Inside the handler (`attempt` in `handler/attempt.rs`) the next gates are, in order: repository readable (`repo_unreadable`; one Git call, `repo_facts`); the enabled marker read and a bare repository refused (`bare_repository`); marker `enabled`, else `paused` or `not_enrolled`; UTF-8 start point and branch name (`not_utf8`); a path Git can take (`path_form`: absolute, no trailing or doubled slash, no `.` component, a `..` resolved physically against what exists); Git's messages surely English (`message_locale`, #587); the cancel flag not already set (`cancelled`); for `add <path>` only, the automatic branch name is new (`branch_name_invalid`, `branch_exists`, `remote_branch_guess`); commit-ish resolves (`not_resolvable`); tracking setup is one the shim can word exactly like Git (`tracking_unknown` or a `tracking_possible`/`tracking_setting`/`tracking_rebase`/`branch_config_present`/`git_version_unverified` decline); `--track` only where Git already tracks; the repository's `post-checkout` hook and `GIT_PREFIX` can be located (else delegated `hooks_unresolved`); then `settle_unfinished` and the clone engine's own eligibility and volume checks (piece 03). Each decline or delegation has a short code (`not_enrolled`, `paused`, `message_locale`, `bare_repository`, `not_resolvable`, `tracking_unknown`, `hooks_unresolved`, ...) recorded in the report.
 
 ### Explicitly disabled file hooks
 
@@ -85,7 +93,7 @@ With `extensions.worktreeConfig` ([#904](https://github.com/dills122/tadpole/iss
 
 ### The enabled marker
 
-`<common>/tadpole/enabled` must be a regular file (not a symlink, in a real directory) of at most 16 bytes whose content, after dropping one trailing newline, is exactly `enabled` (create through the engine) or `paused` (plain Git). Anything else is `Off` (plain Git). The daemon writes it when a repository is enrolled, paused or resumed; the shim only reads it (`handler::read_marker`). If an entry with the pre-rename state directory name (`LEGACY_STATE_DIR`) exists in `<common>`, the repository is treated as not migrated and gets plain Git (`LEGACY_STATE_DIR`; R1 rule: the shim never creates against half-moved state and never migrates).
+`<common>/tadpole/enabled` must be a regular file (not a symlink, in a real directory) of at most 16 bytes whose content, after dropping one trailing newline, is exactly `enabled` (create through the engine) or `paused` (plain Git). Anything else is `Off` (plain Git). The daemon writes it when a repository is enrolled, paused or resumed; the shim only reads it (`read_marker` in `handler/marker.rs`). If an entry with the pre-rename state directory name (`LEGACY_STATE_DIR`) exists in `<common>`, the repository is treated as not migrated and gets plain Git (`LEGACY_STATE_DIR`; R1 rule: the shim never creates against half-moved state and never migrates).
 
 ## Inputs, outputs and neighbours
 
@@ -103,7 +111,7 @@ With `extensions.worktreeConfig` ([#904](https://github.com/dills122/tadpole/iss
 
 ## Key types
 
-`Config`, `ConfigError`, `Guard`, `Parsed`, `Reason`, `Globals`, `WorktreeAdd`, `AddTarget::{Detached, NewBranch, AutoBranch}`, `Decision`, `Dispatch`, `Context`, `Pinned`, `Marker::{Enabled, Paused, Off}`, `Created::{Yes, Delegate, NothingChanged, Failed, Unknown}` (private adapter in `handler.rs`), `Outcome::{Created, Delegated, Declined, Failed}`, `Form`, `Report`, `Launcher`.
+`Config`, `ConfigError`, `Guard`, `Parsed`, `Reason`, `Globals`, `WorktreeAdd`, `AddTarget::{Detached, NewBranch, AutoBranch}`, `Decision`, `Dispatch`, `Context`, `Pinned`, `Marker::{Enabled, Paused, Off}`, `Created::{Yes, Delegate, NothingChanged, Failed, Unknown}` (private adapter in `handler/engine.rs`), `Outcome::{Created, Delegated, Declined, Failed}`, `Form`, `Report`, `Launcher`.
 
 ## Main flow
 

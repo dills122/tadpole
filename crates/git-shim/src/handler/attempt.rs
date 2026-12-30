@@ -1,4 +1,27 @@
 //! Runs one supported `worktree add`, from the first gate to the exit status.
+//!
+//! # Order
+//!
+//! 1. **Gates, which only read:** the repository, bare, the marker, the names as
+//!    UTF-8, the path, the message locale, a cancel, the automatic branch name,
+//!    the commit, `-B`, tracking, `--track`. The first that says no decides the
+//!    recorded code. The marker is read before a bare repository is turned away,
+//!    because without it that decline would not reach the spool (`record`).
+//! 2. **The `post-checkout` hook** Git would run, and its `GIT_PREFIX`. Still only
+//!    reading; any doubt passes through. Where the caller disabled file hooks,
+//!    this also changes the Git that step 3 and the dependency hook use, and may
+//!    name the checkout step 4 registers from.
+//! 3. **Settle** what a dead process left unfinished. Unless file hooks are
+//!    disabled, the backend that would settle is asked first whether that could
+//!    run a hook the caller's Git would not; then it waits. The result of
+//!    settling is dropped and the request goes on.
+//! 4. **Create** (`engine`). Of its answers only `Delegate` and `NothingChanged`
+//!    still pass through.
+//! 5. **After a creation:** record it, ask whether Git set up tracking, print
+//!    Git's lines (not with `-q`), lock for `--lock`, run the hook, then the
+//!    dependency hook. A lock that fails ends the add with 128 and a hook that
+//!    fails with its status; what would come next is skipped and the worktree
+//!    stays. **After a failure:** record it, print one `fatal:` line, 128.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -56,7 +79,8 @@ fn lock_worktree(ctx: &Context, dir: &Path, path: &Path, reason: Option<&OsStr>)
 }
 
 /// `Some(exit status)` when this process finished the request, `None` to pass
-/// through. Nothing is changed before a `None`.
+/// through. Before a `None` this request has made no worktree that is still
+/// there, but an earlier unfinished one may have been settled (step 3 above).
 pub(super) fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     let dir = ctx.globals.base_dir(&ctx.cwd);
     // The repository, and whether it is ours to take over. One Git call.

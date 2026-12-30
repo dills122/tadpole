@@ -6,30 +6,34 @@
 //! rules. Everything else, and anything it is unsure about, is
 //! `Dispatch::Passthrough`: the shim then runs the pinned Git with the original
 //! arguments, so Git's own output and exit status are exactly what the caller
-//! would have had. A pass-through request changes nothing itself; on the handled
-//! path, after the read-only gates and before `create`, `settle_unfinished` runs
-//! first and can finish or take back an earlier half-made worktree in the
-//! repository (#634). It waits when settling would run a hook the caller's Git
-//! would not (#905).
+//! would have had. A request that passes through leaves no worktree of its own.
+//! On the handled path, after the read-only gates and before `create`,
+//! `settle_unfinished` runs first and can finish or take back an earlier
+//! half-made worktree in the repository (#634). It waits when settling would run
+//! a hook the caller's Git would not (#905).
 //!
 //! The decision (D2: in-process, daemon-optional) needs no daemon. The daemon
 //! (item 2.2b) only writes the enabled marker.
 //!
-//! # The enabled marker
+//! # Where things are
 //!
-//! `<git common dir>/tadpole/enabled`, a regular file (not a symlink, in a
-//! directory that is not a symlink) of at most [`MARKER_MAX_LEN`] bytes whose
-//! content, after dropping **one** trailing `\n`, is exactly one of:
+//! `attempt` runs one request and asks the other modules, in this order:
 //!
-//! | content | meaning |
-//! |---|---|
-//! | `enabled` | the repository is enrolled and not paused: create through the clone backend |
-//! | `paused` | enrolled but paused: plain Git |
+//! 1. `record` for where the outcome is written; it reads the enabled marker
+//!    through `marker`, which also defines the marker's format;
+//! 2. `words` for whether Git's lines would be in English;
+//! 3. `branch` for whether the branch name is one the shim can word;
+//! 4. `tracking` for what Git will do about an upstream;
+//! 5. `post_checkout` for the hook's `GIT_PREFIX`;
+//! 6. `engine` for the creation, in the shim's terms;
+//! 7. after a creation `tracking` again (did Git set it up?), `words` to print
+//!    Git's lines and `post_checkout` to run the hook.
 //!
-//! A missing, unreadable, oversized, non-regular or unrecognised marker is
-//! plain Git (`Off`). The match is exact and case-sensitive; no other text, no
-//! extra whitespace, no second line. The marker is read once per invocation. A
-//! pause does not interrupt a creation that already began.
+//! `git_calls` runs Git for all of them. Dependencies go one way: this file, then
+//! `attempt`, then the rest, then `git_calls` and `marker`. The rules each step
+//! must keep are in the documentation of its module.
+//!
+//! `early_decline` and `unreproducible_flag` only record why plain Git runs.
 //!
 //! # What is handled, what passes through
 //!
@@ -37,10 +41,10 @@
 //! `--track` and `--no-track` (`-b|-B <branch> <path> [<commit>]`,
 //! `--detach <path> [<commit>]` and `<path>`; the commit-ish may be a
 //! remote-tracking branch, see below), when the clone backend's own eligibility says
-//! yes. Passed through, nothing changed:
+//! yes. Passed through:
 //!
-//! - no marker, `paused`, or a marker that is not exactly as above;
-//! - a message locale that may not be English (see [`messages_in_english`]):
+//! - no marker, `paused`, or a marker that is not exactly as `marker` says;
+//! - a message locale that may not be English (`words::messages_in_english`):
 //!   the shim prints Git's lines in English only, so a translated Git words
 //!   them itself (audit C F12, tenet 1);
 //! - a bare repository, a repository Git cannot read, a commit-ish that does
@@ -53,42 +57,28 @@
 //!   other than unset, `true`,
 //!   `always`, `false` or `simple`, any `branch.autoSetupRebase`, tracking
 //!   settings already present for the new branch name, or a Git older than
-//!   [`MIN_TRACKING_WORDING_GIT`]. (`--track` is taken only where Git already tracks, see [`tracks_by_default`]; with `--no-track` Git sets up no upstream, so none of this is asked.)
-//! - `-B` with a name Git would read as anything but the one branch it names
-//!   (see [`reset_plan`]), or an existing branch another worktree has checked
-//!   out (the backend refuses before anything changes; plain Git then says so);
+//!   `tracking::MIN_TRACKING_WORDING_GIT`. (`--track` is taken only where Git
+//!   already tracks, see `tracking::tracks_by_default`; with `--no-track` Git
+//!   sets up no upstream, so none of this is asked.)
 //!   For a remote-tracking start point outside those, the clone backend gives
 //!   Git the start point as typed, so Git writes `branch.<new>.remote`,
 //!   `branch.<new>.merge` and the branch reflog itself; the shim then prints
 //!   `branch '<new>' set up to track '<origin/main>'.` on stdout, before `HEAD
 //!   is now at`, when the setting made Git track;
+//! - `-B` with a name Git would read as anything but the one branch it names
+//!   (`branch::reset_plan`), or an existing branch another worktree has checked
+//!   out (the backend refuses before anything changes; plain Git then says so);
 //! - the backend's `Delegate` outcome (hooks, sparse checkout, transforming
 //!   attributes or config, submodules, partial clone, no checkout to share with,
 //!   a volume that cannot clone, a start point that moved);
-//! - the backend's refusals that happen before it registers anything
-//!   (`PathExists`, `BranchInUse`, `InvalidRequest`, `VolumeOffline`, `Busy`,
-//!   and any other error after which nothing exists): plain Git then reports
-//!   the same condition in its own words, with its own exit status.
+//! - the backend's refusals that leave nothing registered (`PathExists`,
+//!   `BranchInUse`, `InvalidRequest`, `VolumeOffline`, `Busy`, and any other
+//!   error after which nothing exists): plain Git then reports the same
+//!   condition in its own words, with its own exit status.
 //!
 //! After work began there is no plain Git left to hand over to: the request is
 //! `Handled(128)` with a `fatal:` line on stderr and the unfinished worktree
 //! kept, journaled and `Pending` (see the clone backend's module docs).
-//!
-//! # Output
-//!
-//! On success the shim prints what Git prints, in Git's words: on stderr
-//! `Preparing worktree (new branch '<name>')` or
-//! `Preparing worktree (detached HEAD <abbrev>)`, on stdout
-//! `HEAD is now at <abbrev> <subject>`; exit status 0. The abbreviation and
-//! subject are asked of the pinned Git, so `core.abbrev` and the like hold.
-//!
-//! # Adapter for the typed outcome
-//!
-//! [`create`] is the only function that touches `CreateOutcome` and
-//! `BackendError`. D3c made the outcome the core type
-//! (`tadpole_core::types::CreateOutcome`, `Delegate(DelegateReason)`); this is
-//! the one place that reads it. Any `Delegate`, whatever its reason, means
-//! nothing was changed and plain Git runs with the original arguments.
 
 use crate::dispatch::{AddHandler, Context, Dispatch};
 use crate::parse::WorktreeAdd;

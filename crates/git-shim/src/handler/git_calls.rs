@@ -1,4 +1,25 @@
 //! Runs the pinned Git for the handler and puts what it says into types.
+//!
+//! There are two ways, both with the pinned Git and both guard variables:
+//!
+//! - [`git_read`], run by [`run_read`], [`run_read_stderr`] or [`stdout_of`], for
+//!   the handler's own short questions. The child keeps the caller's environment
+//!   and gets the caller's `-c` options. One write goes this way too:
+//!   `git worktree lock`, in `attempt`.
+//! - `Context::git`, core's runner, for the clone backend and the dependency
+//!   hook. Core drops the caller's `GIT_CONFIG*` variables; the indexed settings
+//!   the shim has checked are put back here. The `-c` options are not in it: the
+//!   backend is given them separately.
+//!
+//! # Rules of a run
+//!
+//! - The cancel token is looked at before the child starts and again and again
+//!   while it runs. On a cancel the shim tries to kill the child's whole process
+//!   group (SIGKILL), waits for the child, and the answer is `None`.
+//! - Only one of the child's two output streams is kept. A thread reads it while
+//!   the child runs, so a full pipe cannot hold the child up.
+//! - `None` means "could not tell". Before a creation every caller makes a
+//!   pass-through of it.
 
 use std::ffi::OsStr;
 use std::io::Read;

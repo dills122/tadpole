@@ -1,4 +1,5 @@
-//! Tests for the handler's parts.
+//! Unit tests of the handler and its parts. Their names, `handler::tests::…`, are
+//! what `scripts/ci-tiers.txt` would list, so they stay in this one module.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};

@@ -1,4 +1,21 @@
-//! Prints Git's own lines.
+//! Prints Git's own lines after a creation, in Git's words.
+//!
+//! On standard error `Preparing worktree (new branch '<name>')`,
+//! `Preparing worktree (resetting branch '<name>'; was at <abbrev>)` or
+//! `Preparing worktree (detached HEAD <abbrev>)`. On standard output
+//! `branch '<new>' set up to track '<origin/main>'.` when Git set that up, then
+//! `HEAD is now at <abbrev> <subject>`. The abbreviation and subject are asked of
+//! the pinned Git, so `core.abbrev` and the like hold.
+//!
+//! # Order
+//!
+//! - [`messages_in_english`] is asked before anything is created. The lines exist
+//!   in English only, and once the worktree is there plain Git can no longer be
+//!   asked to word them.
+//! - [`announce`] asks Git for the abbreviations and the subject first, then
+//!   writes the lines in the order above. An error in writing is ignored: the
+//!   worktree exists either way. When Git cannot give the abbreviation, the full
+//!   id stands in on standard error and the `HEAD is now at` line is left out.
 
 use std::ffi::OsString;
 use std::io::Write;

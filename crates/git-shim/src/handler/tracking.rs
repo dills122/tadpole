@@ -1,4 +1,20 @@
 //! What Git does about upstream tracking for a new branch.
+//!
+//! Nothing here writes a setting. The clone backend gives Git the start point as
+//! typed and Git writes `branch.<new>.remote` and `branch.<new>.merge` itself.
+//! The shim only has to say so in Git's words, and takes the request only for the
+//! settings whose words were checked.
+//!
+//! # Order
+//!
+//! - [`tracking_plan`] is asked before the creation. For a remote-tracking start
+//!   point it leaves a name that already has tracking settings to plain Git,
+//!   because [`is_tracking`] later takes the setting it finds for one Git has
+//!   just written.
+//! - [`tracks_by_default`] and [`remote_maps`] matter for `--track` only, once the
+//!   plan says the start point is a remote-tracking branch.
+//! - [`is_tracking`] is asked after the creation. When it cannot tell, the line is
+//!   left out.
 
 use std::path::Path;
 
