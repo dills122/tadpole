@@ -117,9 +117,11 @@
 //!   A detached HEAD always counts as at risk, because this module cannot prove which refs
 //!   reach it.
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -161,6 +163,28 @@ const REGENERATED_NAMES: [&str; 3] = ["node_modules", "target", ".build"];
 /// Files that mark a directory as regenerated tool output: the Cache Directory Tagging
 /// file (Cargo writes one in `target`) and a Python virtual environment's config.
 const REGENERATED_MARKERS: [&str; 2] = ["CACHEDIR.TAG", "pyvenv.cfg"];
+
+/// Whether the directory at `path` is regenerated tool output.
+pub(crate) fn is_regenerated(path: &Path) -> bool {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|n| REGENERATED_NAMES.contains(&n))
+        || REGENERATED_MARKERS
+            .iter()
+            .any(|m| fs::symlink_metadata(path.join(m)).is_ok_and(|m| m.is_file()))
+}
+
+/// Whether `dir` is itself what a `.git` directory is: a repository without a checkout.
+pub(crate) fn is_bare_repository(dir: &Path) -> io::Result<bool> {
+    for part in ["HEAD", "objects", "refs"] {
+        match fs::symlink_metadata(dir.join(part)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
 
 /// Most characters of Git's stderr kept in a failure.
 const DETAIL_MAX: usize = 300;
@@ -259,7 +283,8 @@ pub struct AtRisk {
     /// deletes these.
     pub ignored: Listing,
     /// What inside the ignored entries holds the removal back, each named (see
-    /// [`review_ignored`]). Empty when nothing does. Sorted by path.
+    /// [`review_ignored`]), and any repository over tracked files, which no listing shows
+    /// either. Empty when nothing does. Sorted by path.
     pub ignored_held: Vec<IgnoredHold>,
     pub submodules: Listing,
     /// An unfinished merge, rebase, cherry-pick or conflicted index.
@@ -272,8 +297,8 @@ pub struct AtRisk {
 /// cleanup refuse; force names it and can still go ahead after the typed confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Held {
-    /// A `.git` directory or file: another repository, or another worktree, whose commits
-    /// or changes would be deleted with it.
+    /// Another repository, bare or with a `.git` directory or file, or another worktree, whose
+    /// commits or changes would be deleted with it.
     Repository,
     /// A name that looks like a credential (`.env`, a key).
     LooksLikeSecret,
@@ -842,12 +867,18 @@ impl<'a> Remover<'a> {
                 g.at_risk.ignored = Listing::from_paths(&g.ignored_all);
                 // Git collapses an ignored directory to one entry; look inside it for a
                 // repository or a secret before anything counts as clear (tenet 3).
-                g.at_risk.ignored_held = if with_ignored {
-                    review_ignored(wt, &g.ignored_all, self.ignored_walk_budget)
-                } else {
-                    Vec::new()
+                let mut among_tracked = Some(Vec::new());
+                if with_ignored {
+                    let held = &mut g.at_risk.ignored_held;
+                    *held = review_ignored(wt, &g.ignored_all, self.ignored_walk_budget);
+                    among_tracked = self.repositories_among_tracked(wt);
+                    held.extend(among_tracked.iter().flatten().cloned());
+                    held.sort();
+                }
+                local.ignored = match among_tracked {
+                    None => Check::Unknown,
+                    Some(_) => bool_check(!g.at_risk.ignored_held.is_empty()),
                 };
-                local.ignored = bool_check(!g.at_risk.ignored_held.is_empty());
                 true
             }
             Err(_) => false, // every status-derived field stays Unknown
@@ -880,6 +911,41 @@ impl<'a> Remover<'a> {
         }
         g.at_risk.conflicts = local.conflicts == Check::Found;
         g.evidence.local = local;
+    }
+
+    /// The repositories whose checkout is also a folder of tracked files (#1057). `git status`
+    /// is clean with one there, and plain Git deletes it. `None` when that could not be read.
+    fn repositories_among_tracked(&self, wt: &Path) -> Option<Vec<IgnoredHold>> {
+        let files = self
+            .git_command(wt)
+            .args(["ls-files", "-z"])
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let mut folders = BTreeSet::new();
+        for file in files.stdout.split(|b| *b == 0) {
+            let mut folder = Path::new(OsStr::from_bytes(file)).parent();
+            while let Some(f) = folder.filter(|f| !f.as_os_str().is_empty()) {
+                if !folders.insert(f.to_path_buf()) {
+                    break;
+                }
+                folder = f.parent();
+            }
+        }
+        let mut found = Vec::new();
+        for path in folders {
+            match fs::symlink_metadata(wt.join(&path).join(".git")) {
+                Ok(_) => found.push(IgnoredHold {
+                    path,
+                    held: Held::Repository,
+                }),
+                // A tracked folder may be gone, or be a file now.
+                Err(e) if is_absent(&e) => {}
+                Err(_) => return None,
+            }
+        }
+        Some(found)
     }
 
     /// Whether a merge, rebase, cherry-pick, revert or bisect is unfinished.
@@ -1054,6 +1120,13 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn is_absent(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 /// Whether the directory is there to be inspected. A missing path is `Missing`; a path
 /// that cannot be read, or has no `.git` entry where a worktree was (an empty mount
 /// point), is `Unknown`. Neither is ever a reason to act.
@@ -1087,10 +1160,9 @@ fn ignored_needs_review(path: &Path) -> bool {
 /// removal back (audit A F1). `git status` collapses an ignored directory to one entry and
 /// plain `git worktree remove` deletes it whole, so each one is walked: links are never
 /// followed, at most `budget` entries are read in all, at most [`IGNORED_WALK_DEPTH`] levels
-/// deep. A `.git` (a repository or another worktree) or a secret-looking name holds the
-/// removal back, and so does anything the walk could not check (tenet 3: unknown is never
-/// yes). Regenerated tool output ([`REGENERATED_NAMES`], [`REGENERATED_MARKERS`]) is not
-/// walked. Sorted by path.
+/// deep. A repository, another worktree or a secret-looking name holds the removal back, and so
+/// does anything the walk could not check (tenet 3: unknown is never yes). Regenerated tool
+/// output ([`is_regenerated`]) is not walked. Sorted by path.
 fn review_ignored(wt: &Path, entries: &[PathBuf], budget: usize) -> Vec<IgnoredHold> {
     let mut walk = IgnoredWalk {
         wt,
@@ -1158,21 +1230,23 @@ impl IgnoredWalk<'_> {
         if !kind.is_dir() {
             return Ok(());
         }
-        match fs::symlink_metadata(path.join(".git")) {
-            Ok(_) => {
+        let repository = match fs::symlink_metadata(path.join(".git")) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => is_bare_repository(&path),
+            Err(e) => Err(e),
+        };
+        match repository {
+            Ok(false) => {}
+            Ok(true) => {
                 self.hold(rel, Held::Repository);
                 return Ok(());
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => {
                 self.hold(rel, Held::Unreadable);
                 return Ok(());
             }
         }
-        if REGENERATED_MARKERS
-            .iter()
-            .any(|m| fs::symlink_metadata(path.join(m)).is_ok_and(|m| m.is_file()))
-        {
+        if is_regenerated(&path) {
             return Ok(());
         }
         let Ok(children) = fs::read_dir(&path) else {
@@ -3105,5 +3179,46 @@ mod tests {
                 held: Held::Unreadable,
             }]
         );
+    }
+
+    /// `git status` is clean for a repository made over tracked files, and says nothing about
+    /// one without a checkout inside an ignored folder. Plain Git deletes both.
+    #[test]
+    fn a_repository_no_listing_shows_holds_the_removal() {
+        type Setup = fn(&Fx, &Path) -> &'static str;
+        let cases: [Setup; 2] = [
+            |fx, wt| {
+                fx.git(&wt.join("vendor"), &["init", "-q", "-b", "main"]);
+                fx.commit_file(&wt.join("vendor"), "README", "both have it\n");
+                "vendor"
+            },
+            |fx, wt| {
+                fx.git(wt, &["init", "-q", "--bare", "cache/backup.git"]);
+                "cache/backup.git"
+            },
+        ];
+        for setup in cases {
+            let fx = Fx::new();
+            let (main, wt) = fx.merged();
+            fs::create_dir(wt.join("vendor")).unwrap();
+            fx.commit_file(&wt, "vendor/README", "both have it\n");
+            fx.commit_file(&wt, ".gitignore", "cache/\n");
+            fx.git(&main, &["merge", "-q", "--no-ff", "-m", "merge", "feat"]);
+            let clk = clock();
+            let r = fx.remover(&clk);
+            let rq = req(&main, &wt);
+            let confirm = ready_confirmation(&r, &rq);
+            let at = setup(&fx, &wt);
+            let preview = r.preview(&rq).unwrap();
+            let want = IgnoredHold {
+                path: at.into(),
+                held: Held::Repository,
+            };
+            assert_eq!(preview.at_risk.ignored_held, [want]);
+            assert!(!preview.removable());
+            let out = r.remove(&rq, &confirm);
+            assert!(matches!(out, Outcome::Refused(_)), "{out:?}");
+            assert!(wt.join(at).exists());
+        }
     }
 }

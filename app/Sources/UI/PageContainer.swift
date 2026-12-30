@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The one page container of the main window: every screen (Overview, Worktrees, Space, Cleanup, Attention,
+/// The one page container of the main window: every screen (Overview, Worktrees, Cleanup, Attention,
 /// Launchers, Settings, and their empty, loading and "choose a repository" states) is laid out in it.
 ///
 /// The content column uses the full width of the pane, with `UISpacing.windowInset` on all four sides, so the

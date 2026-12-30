@@ -92,7 +92,7 @@ final class AboutTests: XCTestCase {
     /// sheet does not scroll. An offscreen view has no accessibility tree, so this is read from the source.
     func testTheAboutViewDrawsNoParagraphNoUpdatesAndNoScrollArea() throws {
         let text = try source("Sources/Settings/AboutViews.swift")
-        for gone in ["speedLine", "licenseLine", "updateNote", "updateTitle", "dailyCheck", "checkNow", "installedLine",
+        for gone in ["speedLine", "licenseLine", "updateNote", "dailyCheck", "checkNow", "installedLine",
                      "helpInfo", "UISection", "ScrollView", "UISheet", "BoundedColumn", "BoundedScroll"] {
             XCTAssertFalse(text.contains(gone), "About still draws or uses \(gone)")
         }

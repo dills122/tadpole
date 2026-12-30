@@ -56,25 +56,27 @@
 //!   worktree's own file times and, when they are recent, answers unknown on purpose. Force
 //!   therefore does not remove a recently edited worktree. Whether it should is an open
 //!   owner decision (Gate 5 record, run 7).
-//! - Confirmation is bound to file content (`LocalState`), not just names: an edit to a reviewed
-//!   file withdraws the removal. Inside untracked or ignored directories, size and modification
-//!   time stand in for content.
-//! - Listings are capped by the preview ([`Listing::shown`]); totals are exact. Nested
-//!   repositories are searched for below the shown untracked entries, to a bounded depth
-//!   and size, and inside every ignored entry by `remove::review_ignored` (audit A F1).
+//! - Confirmation is bound to everything on disk (`LocalState`): each file's content or its
+//!   size, times and inode, so any write to any file withdraws it, one that changed nothing too.
+//! - Listings are capped by the preview ([`remove::Listing::shown`]); totals are exact. Repositories
+//!   are searched for in the whole worktree ([`Scan`]), except in regenerated tool output that
+//!   Git ignores (`remove::is_regenerated`). An edit to a file marked `assume-unchanged` before
+//!   the review is not shown, as `git status` does not show it.
 //! - Time of check to time of use, as in `remove.rs`: a process can start, or an edit can
 //!   land, between the last content check and the Git call. That check runs after the
-//!   journal's flushes, so the window is only the time between it and the Git call.
+//!   journal's flushes, so the window is only the time it takes and the time to the Git call.
 //! - The branch is never touched. A detached HEAD's commit is reported
 //!   ([`ForceRemoved::detached_commit`]) so it can be kept with `git branch`; it stays
 //!   in the object database until Git prunes it (the worktree's own reflog is deleted with it).
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -82,13 +84,14 @@ use std::time::Duration;
 
 use tadpole_core::classify::activity::Clock;
 use tadpole_core::classify::groups::Reason;
+use tadpole_core::clone::backend::git_dir_of;
 use tadpole_core::clone::idle::{Idle, IdlePolicy};
 use tadpole_core::clone::removals::folder_present;
 use tadpole_core::git::Git;
 use tadpole_core::types::CommitId;
 
 use crate::removal_journal::{After, Entry};
-use crate::remove::{self, Held, Listing, Preview, Remover, Request, Settings};
+use crate::remove::{self, Held, Preview, Remover, Request, Settings};
 
 /// Most characters of Git's stderr kept in a failure.
 const DETAIL_MAX: usize = 300;
@@ -104,8 +107,12 @@ pub enum Risk {
     Untracked {
         total: usize,
     },
-    /// Untracked directories that are Git repositories themselves. Their commits and
-    /// branches are deleted with them.
+    /// Files in the folders of submodules that are not checked out. Git lists none of them.
+    InAbsentSubmodules(Vec<PathBuf>),
+    /// Git repositories inside the worktree, wherever they are, bare ones and submodules too.
+    /// Their commits and branches are deleted with them. Relative to the worktree, or absolute
+    /// for the repository of a submodule that is not checked out there (it is in Git's own
+    /// directory for the worktree).
     NestedRepositories(Vec<PathBuf>),
     /// Ignored files (build output, caches, local config) are deleted.
     Ignored {
@@ -135,13 +142,13 @@ pub enum Risk {
     },
 }
 
-/// A digest of everything force would delete, taken from file content rather than names:
-/// the diff of tracked files and the index against HEAD (staged and unstaged), the content of
-/// every untracked file (uncapped), and the size and modification time of ignored entries. A
-/// confirmation is tied to it, because `--force` removes Git's own dirty-state guard.
+/// A digest of everything force would delete: what Git says differs from HEAD, the index, the
+/// content of every untracked file, and the size, times and inode of every file on disk
+/// ([`Scan`]). The listings alone are not enough: Git shows nothing of what is in a submodule's
+/// folder, in a repository over tracked files, or in a file it was told not to look at (#1057).
+/// A confirmation is tied to it, because `--force` removes Git's own dirty-state guard.
 ///
-/// Limits: files inside an untracked or ignored directory are compared by size and
-/// modification time, not content (an edit that keeps both is not seen); a 64-bit digest.
+/// Limit: a 64-bit digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LocalState(u64);
 
@@ -270,6 +277,8 @@ pub enum Outcome {
 pub struct ForceRemover<'a> {
     remover: Remover<'a>,
     git: Git,
+    /// See [`SCAN_BUDGET`].
+    scan_budget: usize,
     /// Replaces the journal's directory flush. For tests that act while it runs.
     #[cfg(test)]
     journal_flush: Option<Box<JournalFlush<'a>>>,
@@ -285,6 +294,7 @@ impl<'a> ForceRemover<'a> {
         Self {
             remover: Remover::inherit(clock).with_settings(relaxed(Settings::default())),
             git: Git::new(),
+            scan_budget: SCAN_BUDGET,
             #[cfg(test)]
             journal_flush: None,
         }
@@ -297,6 +307,7 @@ impl<'a> ForceRemover<'a> {
             remover: Remover::scrubbed(home.clone(), clock)
                 .with_settings(relaxed(Settings::default())),
             git: Git::new().scrubbed(home),
+            scan_budget: SCAN_BUDGET,
             #[cfg(test)]
             journal_flush: None,
         }
@@ -360,12 +371,12 @@ impl<'a> ForceRemover<'a> {
         if preview.removable() {
             return Err(Refused::NotNeeded);
         }
-        let local = self
-            .local_state(&preview.path)
+        let contents = self
+            .contents(&preview.path)
             .map_err(Refused::StateUnreadable)?;
         Ok(ForceReview {
-            local,
-            risks: risks_of(&preview),
+            local: contents.state,
+            risks: risks_of(&preview, contents),
             phrase: preview.path.to_string_lossy().into_owned(),
             preview,
         })
@@ -393,8 +404,8 @@ impl<'a> ForceRemover<'a> {
         // `--force` turns off Git's own dirty check, so the files must still hold what was
         // reviewed right up to the call. An edit made while the journal was written is seen
         // here. Git was not called: the line is closed `undone`.
-        match self.local_state(&now.path) {
-            Ok(state) if state == confirm.local => {}
+        match self.contents(&now.path) {
+            Ok(contents) if contents.state == confirm.local => {}
             Ok(_) => {
                 entry.not_attempted();
                 return Outcome::Withdrawn(vec![Changed::LocalContent]);
@@ -464,8 +475,8 @@ impl<'a> ForceRemover<'a> {
         })
     }
 
-    /// The [`LocalState`] of the worktree now. `Err` when Git or the disk would not say.
-    fn local_state(&self, wt: &Path) -> Result<LocalState, String> {
+    /// What the worktree holds now. `Err` when Git or the disk would not say.
+    fn contents(&self, wt: &Path) -> Result<Contents, String> {
         let mut h = DefaultHasher::new();
         let diff = self.git_output(
             wt,
@@ -484,36 +495,79 @@ impl<'a> ForceRemover<'a> {
             ],
         )?;
         diff.hash(&mut h);
-        let untracked = self.git_output(
-            wt,
-            &[
-                "ls-files",
-                "--others",
-                "--exclude-standard",
-                "--directory",
-                "-z",
-            ],
-        )?;
+        // The patch is of the files. A version that is only staged is in the index alone.
+        let index = self.index(wt)?;
+        index.hash(&mut h);
+        let others = ["ls-files", "--others", "--exclude-standard", "--directory"];
+        let untracked = self.git_output(wt, &[&others[..], &["-z"]].concat())?;
         for entry in entries(&untracked) {
-            entry.hash(&mut h);
-            hash_path(&wt.join(OsStr::from_bytes(entry)), true, &mut h)?;
+            hash_file(&wt.join(OsStr::from_bytes(entry)), &mut h)?;
         }
-        let ignored = self.git_output(
-            wt,
-            &[
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-                "-z",
-            ],
-        )?;
-        for entry in entries(&ignored) {
-            entry.hash(&mut h);
-            hash_path(&wt.join(OsStr::from_bytes(entry)), false, &mut h)?;
+        let ignored = self.git_output(wt, &[&others[..], &["--ignored", "-z"]].concat())?;
+
+        let mut scan = Scan {
+            h,
+            budget: self.scan_budget,
+            ignored: entries(&ignored)
+                .map(|e| PathBuf::from(OsStr::from_bytes(e)))
+                .collect(),
+            repositories: Vec::new(),
+        };
+        scan.folder(wt, Path::new(""), false, true)?;
+        let modules = git_dir_of(wt)
+            .ok_or("could not find the worktree's Git directory")?
+            .join("modules");
+        scan.folder(&modules, Path::new(""), false, false)?;
+
+        let mut repositories = scan.repositories;
+        let mut unlisted = Vec::new();
+        self.absent_submodules(wt, Path::new(""), &index, &repositories, &mut unlisted)?;
+        let checked_out: Vec<PathBuf> = repositories
+            .iter()
+            .filter_map(|r| fs::canonicalize(git_dir_of(&wt.join(r))?).ok())
+            .collect();
+        stored_submodules(&modules, &checked_out, &mut repositories)
+            .map_err(|e| format!("could not look for submodules: {e}"))?;
+        repositories.sort();
+        Ok(Contents {
+            state: LocalState(scan.h.finish()),
+            repositories,
+            unlisted,
+        })
+    }
+
+    fn index(&self, checkout: &Path) -> Result<Vec<u8>, String> {
+        self.git_output(checkout, &["ls-files", "--stage", "-z"])
+    }
+
+    /// Adds the folders of submodules in `at`, a folder of `wt` with this `index`, that are not
+    /// checked out and still hold something. The same for the submodules inside the ones that are.
+    fn absent_submodules(
+        &self,
+        wt: &Path,
+        at: &Path,
+        index: &[u8],
+        repositories: &[PathBuf],
+        found: &mut Vec<PathBuf>,
+    ) -> Result<(), String> {
+        for entry in entries(index).filter(|e| e.starts_with(b"160000 ")) {
+            let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+                continue;
+            };
+            let name = at.join(OsStr::from_bytes(&entry[tab + 1..]));
+            let dir = wt.join(&name);
+            if repositories.contains(&name) {
+                let index = self.index(&dir)?;
+                self.absent_submodules(wt, &name, &index, repositories, found)?;
+            // The scan has read it, so an error only says it is not a folder any more.
+            } else if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+                && fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some())
+                && !found.contains(&name)
+            {
+                found.push(name);
+            }
         }
-        Ok(LocalState(h.finish()))
+        Ok(())
     }
 
     /// Stdout of a read-only Git command run in `cwd`, with `--no-optional-locks` so it
@@ -631,7 +685,7 @@ fn blocks(preview: &Preview) -> Vec<Reason> {
     hard
 }
 
-fn risks_of(preview: &Preview) -> Vec<Risk> {
+fn risks_of(preview: &Preview, contents: Contents) -> Vec<Risk> {
     let at = &preview.at_risk;
     let mut risks = Vec::new();
     if at.tracked_changes.total > 0 {
@@ -644,6 +698,9 @@ fn risks_of(preview: &Preview) -> Vec<Risk> {
             total: at.untracked.total,
         });
     }
+    if !contents.unlisted.is_empty() {
+        risks.push(Risk::InAbsentSubmodules(contents.unlisted));
+    }
     let held = |which: &[Held]| -> Vec<PathBuf> {
         at.ignored_held
             .iter()
@@ -651,10 +708,8 @@ fn risks_of(preview: &Preview) -> Vec<Risk> {
             .map(|h| h.path.clone())
             .collect()
     };
-    let mut nested = nested_repositories(&preview.path, &at.untracked);
-    nested.extend(held(&[Held::Repository]));
-    if !nested.is_empty() {
-        risks.push(Risk::NestedRepositories(nested));
+    if !contents.repositories.is_empty() {
+        risks.push(Risk::NestedRepositories(contents.repositories));
     }
     if at.ignored.total > 0 {
         risks.push(Risk::Ignored {
@@ -709,125 +764,132 @@ fn entries(listing: &[u8]) -> impl Iterator<Item = &[u8]> {
     listing.split(|b| *b == 0).filter(|e| !e.is_empty())
 }
 
-/// Most directory entries hashed below one untracked or ignored directory.
-const HASH_BUDGET: usize = 50_000;
-
-/// Hashes what `path` is: a file's content (`content`) or its size and modification time, a
-/// symlink's target, a directory's entries by size and modification time. A path that
-/// vanished hashes as absent (that is a change too). Anything else unreadable is an `Err`.
-fn hash_path(path: &Path, content: bool, h: &mut DefaultHasher) -> Result<(), String> {
-    let mut budget = HASH_BUDGET;
-    hash_walk(path, content, h, &mut budget)
-}
-
-fn hash_walk(
-    path: &Path,
-    content: bool,
-    h: &mut DefaultHasher,
-    budget: &mut usize,
-) -> Result<(), String> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            0u8.hash(h);
+/// Hashes the content of `path` if it is a file. The rest is the [`Scan`]'s.
+fn hash_file(path: &Path, h: &mut DefaultHasher) -> Result<(), String> {
+    let unread = |e: io::Error| format!("could not read {}: {e}", path.display());
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => {}
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(unread(e)),
+        _ => return Ok(()),
+    }
+    let mut file = fs::File::open(path).map_err(unread)?;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(unread)?;
+        if n == 0 {
             return Ok(());
         }
-        Err(e) => return Err(format!("could not read {}: {e}", path.display())),
-    };
-    let ft = meta.file_type();
-    if ft.is_symlink() {
-        1u8.hash(h);
-        fs::read_link(path)
-            .map_err(|e| format!("could not read {}: {e}", path.display()))?
-            .hash(h);
-    } else if ft.is_dir() {
-        2u8.hash(h);
-        let mut children: Vec<_> = fs::read_dir(path)
-            .map_err(|e| format!("could not read {}: {e}", path.display()))?
-            .flatten()
-            .map(|c| c.path())
-            .collect();
-        children.sort();
-        for child in children {
-            if *budget == 0 {
-                break;
-            }
-            *budget -= 1;
-            child.file_name().hash(h);
-            // Below a directory only size and time: whole trees stay cheap to check.
-            hash_walk(&child, false, h, budget)?;
+        buf[..n].hash(h);
+    }
+}
+
+/// What a worktree holds, as the disk has it.
+struct Contents {
+    state: LocalState,
+    /// Every repository in it, as in [`Risk::NestedRepositories`]. Sorted.
+    repositories: Vec<PathBuf>,
+    /// See [`Risk::InAbsentSubmodules`].
+    unlisted: Vec<PathBuf>,
+}
+
+/// Most files and folders read in one worktree. Past it force refuses: what was not read could
+/// have changed. Far above a large package tree [inferred], and there to end a look at all.
+const SCAN_BUDGET: usize = 2_000_000;
+
+/// Reads the names and metadata of everything below a folder. Links are not followed.
+struct Scan {
+    h: DefaultHasher,
+    budget: usize,
+    /// The entries Git ignores in the worktree, as it lists them.
+    ignored: HashSet<PathBuf>,
+    /// The repositories found, relative to the folder the scan began at.
+    repositories: Vec<PathBuf>,
+}
+
+impl Scan {
+    /// Reads `rel`, a folder below `root`. `ignored`: Git ignores it. `name`: add the
+    /// repositories at and below it to [`Scan::repositories`].
+    fn folder(&mut self, root: &Path, rel: &Path, ignored: bool, name: bool) -> Result<(), String> {
+        let dir = root.join(rel);
+        let unread = |e: io::Error| format!("could not read {}: {e}", dir.display());
+        let mut children = match fs::read_dir(&dir) {
+            // It went after it was listed, or there are no `modules`.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            children => children
+                .and_then(Iterator::collect::<io::Result<Vec<_>>>)
+                .map_err(unread)?,
+        };
+        children.sort_by_key(fs::DirEntry::file_name);
+        let bare = remove::is_bare_repository(&dir).map_err(unread)?;
+        let below_top = !rel.as_os_str().is_empty();
+        if name && below_top && (bare || children.iter().any(|c| c.file_name() == ".git")) {
+            self.repositories.push(rel.to_path_buf());
         }
-    } else {
-        3u8.hash(h);
-        meta.len().hash(h);
-        if content {
-            let mut file = fs::File::open(path)
-                .map_err(|e| format!("could not read {}: {e}", path.display()))?;
-            let mut buf = [0u8; 64 * 1024];
-            loop {
-                let n = file
-                    .read(&mut buf)
-                    .map_err(|e| format!("could not read {}: {e}", path.display()))?;
-                if n == 0 {
-                    break;
-                }
-                buf[..n].hash(h);
+        for child in children {
+            self.budget = self
+                .budget
+                .checked_sub(1)
+                .ok_or_else(|| format!("{} holds too many files to check", root.display()))?;
+            let file_name = child.file_name();
+            file_name.hash(&mut self.h);
+            let meta = match child.metadata() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                meta => meta.map_err(unread)?,
+            };
+            if !meta.is_dir() {
+                // The change time moves with every write and cannot be set back.
+                let times = (
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    meta.ctime(),
+                    meta.ctime_nsec(),
+                );
+                (meta.mode(), meta.len(), meta.ino(), times).hash(&mut self.h);
+                continue;
             }
-        } else {
-            meta.modified().ok().hash(h);
+            let rel = rel.join(&file_name);
+            let ignored = ignored || self.ignored.contains(&rel);
+            let name = name
+                && !bare
+                && file_name != ".git"
+                && !(ignored && remove::is_regenerated(&root.join(&rel)));
+            self.folder(root, &rel, ignored, name)?;
+        }
+        // Ends the folder, so that a file cannot move out of it unseen.
+        0u8.hash(&mut self.h);
+        Ok(())
+    }
+}
+
+/// Adds the path of every repository below `dir`, a `modules` directory of Git's, that is not
+/// one of `checked_out` (canonical). The names there say nothing about where one is checked out:
+/// a submodule keeps its name when it moves, and another may take its folder. A name may hold
+/// slashes, and a submodule keeps its own submodules in a `modules` directory of its own.
+fn stored_submodules(
+    dir: &Path,
+    checked_out: &[PathBuf],
+    found: &mut Vec<PathBuf>,
+) -> io::Result<()> {
+    let children = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        children => children?,
+    };
+    for child in children {
+        let child = child?;
+        if !child.file_type()?.is_dir() {
+            continue;
+        }
+        let path = child.path();
+        if fs::symlink_metadata(path.join("HEAD")).is_err() {
+            stored_submodules(&path, checked_out, found)?;
+            continue;
+        }
+        stored_submodules(&path.join("modules"), checked_out, found)?;
+        if !checked_out.contains(&fs::canonicalize(&path)?) {
+            found.push(path);
         }
     }
     Ok(())
-}
-
-/// Deepest directory level searched below a shown untracked entry.
-const NESTED_DEPTH: usize = 8;
-/// Most directory entries read per shown untracked entry.
-const NESTED_BUDGET: usize = 20_000;
-
-/// Repositories inside the shown untracked entries: the entry itself or a directory below it
-/// that holds a `.git`. `git status` collapses an untracked directory to its top entry, so
-/// the search goes down. It is bounded and does not follow symlinks.
-fn nested_repositories(worktree: &Path, untracked: &Listing) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for entry in &untracked.shown {
-        let mut budget = NESTED_BUDGET;
-        if let Some(repo) = find_repository(worktree, entry, NESTED_DEPTH, &mut budget) {
-            found.push(repo);
-        }
-    }
-    found
-}
-
-/// The first directory at or below `rel` (relative to `root`) that holds a `.git`.
-fn find_repository(root: &Path, rel: &Path, depth: usize, budget: &mut usize) -> Option<PathBuf> {
-    let dir = root.join(rel);
-    match fs::symlink_metadata(&dir) {
-        Ok(m) if m.is_dir() => {}
-        _ => return None,
-    }
-    if fs::symlink_metadata(dir.join(".git")).is_ok() {
-        return Some(rel.to_path_buf());
-    }
-    if depth == 0 {
-        return None;
-    }
-    let mut children: Vec<_> = fs::read_dir(&dir).ok()?.flatten().collect();
-    children.sort_by_key(|c| c.file_name());
-    for child in children {
-        if *budget == 0 {
-            return None;
-        }
-        *budget -= 1;
-        if child.file_type().is_ok_and(|t| t.is_dir()) {
-            if let Some(found) =
-                find_repository(root, &rel.join(child.file_name()), depth - 1, budget)
-            {
-                return Some(found);
-            }
-        }
-    }
-    None
 }
 
 fn differences(seen: &Preview, now: &Preview) -> Vec<Changed> {
@@ -924,6 +986,369 @@ mod tests {
             Err(Refused::Blocked(reasons)) => reasons,
             other => panic!("expected a hard block, got {other:?}"),
         }
+    }
+
+    // ---- #1057: `--force` deletes a submodule's repository, commits and all -------------------
+
+    /// Adds a submodule at `at` and makes a commit in it that exists nowhere else. The worktree
+    /// commits the result, so its own `git status` is clean.
+    fn submodule_with_own_commit(fx: &Fx, wt: &Path, at: &str) {
+        let lib = fx.repo(&format!("lib-{}", at.replace('/', "-")));
+        let lib = lib.to_str().unwrap();
+        let allow = ["-c", "protocol.file.allow=always"];
+        fx.git(
+            wt,
+            &[&allow[..], &["submodule", "add", "-q", lib, at]].concat(),
+        );
+        fx.commit_file(&wt.join(at), "only-here.txt", "unpushed\n");
+        fx.git(wt, &["add", "-A"]);
+        fx.git(wt, &["commit", "-q", "-m", "use the submodule"]);
+        assert_eq!(fx.git(wt, &["status", "--porcelain"]), "");
+    }
+
+    /// Leaves the submodule `dep` as in a worktree that never checked it out: an empty folder.
+    fn uninitialise(fx: &Fx, wt: &Path) {
+        fx.git(wt, &["submodule", "--quiet", "deinit", "-f", "dep"]);
+        let admin = fx.git(wt, &["rev-parse", "--absolute-git-dir"]);
+        fs::remove_dir_all(Path::new(&admin).join("modules")).unwrap();
+    }
+
+    /// A repository at `at` with a commit that exists nowhere else.
+    fn own_repository(fx: &Fx, at: &Path) {
+        fs::create_dir_all(at).unwrap();
+        fx.git(at, &["init", "-q", "-b", "main"]);
+        fx.commit_file(at, "only-here.txt", "unpushed\n");
+    }
+
+    /// `at` holds ordinary files of the checkout `root`, and is a repository of its own too.
+    fn repository_over_tracked_files(fx: &Fx, root: &Path, at: &str) {
+        fs::create_dir(root.join(at)).unwrap();
+        fx.commit_file(root, &format!("{at}/README"), "both have it\n");
+        fx.git(&root.join(at), &["init", "-q", "-b", "main"]);
+        fx.commit_file(&root.join(at), "README", "both have it\n");
+    }
+
+    fn named_repositories(review: &ForceReview) -> Vec<PathBuf> {
+        review
+            .risks
+            .iter()
+            .filter_map(|r| match r {
+                Risk::NestedRepositories(paths) => Some(paths.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn a_submodule_repository_is_named_however_it_got_there() {
+        let clk = clock();
+        type Setup = fn(&Fx, &Path) -> Vec<PathBuf>;
+        let cases: [(&str, Setup); 14] = [
+            ("a clean submodule", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "libs/dep");
+                vec!["libs/dep".into()]
+            }),
+            ("one inside another", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                submodule_with_own_commit(fx, &wt.join("dep"), "inner");
+                fx.git(wt, &["commit", "-qam", "inner"]);
+                vec!["dep".into(), "dep/inner".into()]
+            }),
+            // Git keeps the repository when the submodule goes from the branch.
+            ("removed from the branch", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                fx.git(wt, &["rm", "-qf", "dep", ".gitmodules"]);
+                fx.git(wt, &["commit", "-q", "-m", "drop it"]);
+                let admin = fx.git(wt, &["rev-parse", "--absolute-git-dir"]);
+                vec![Path::new(&admin).join("modules/dep")]
+            }),
+            // The repository keeps the name of the first folder.
+            ("moved to another folder", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                fs::create_dir(wt.join("third")).unwrap();
+                fx.git(wt, &["mv", "dep", "third/dep"]);
+                fx.git(wt, &["commit", "-qm", "move it"]);
+                vec!["third/dep".into()]
+            }),
+            // The folder is the new one's: the old one must not be taken for it.
+            ("replaced by another at the same path", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                fx.git(wt, &["rm", "-qf", "dep", ".gitmodules"]);
+                fx.git(wt, &["commit", "-q", "-m", "drop it"]);
+                let new = fx.repo("new-lib");
+                let mut add = vec!["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+                add.extend(["--name", "new", new.to_str().unwrap(), "dep"]);
+                fx.git(wt, &add);
+                fx.git(wt, &["commit", "-qm", "another"]);
+                let admin = fx.git(wt, &["rev-parse", "--absolute-git-dir"]);
+                vec!["dep".into(), Path::new(&admin).join("modules/dep")]
+            }),
+            ("a clone added inside a submodule", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                let inner = wt.join("dep/inner");
+                fs::create_dir(&inner).unwrap();
+                fx.git(&inner, &["init", "-q", "-b", "main"]);
+                fx.commit_file(&inner, "only-here.txt", "unpushed\n");
+                fx.git(&wt.join("dep"), &["add", "inner"]);
+                fx.git(&wt.join("dep"), &["commit", "-qm", "inner"]);
+                fx.git(wt, &["commit", "-qam", "inner"]);
+                vec!["dep".into(), "dep/inner".into()]
+            }),
+            // `git add` of a clone made inside the worktree: no `.gitmodules`, and `.git` is
+            // a folder in the worktree.
+            ("an added clone", |fx, wt| {
+                let dep = wt.join("vendor/dep");
+                fs::create_dir_all(&dep).unwrap();
+                fx.git(&dep, &["init", "-q", "-b", "main"]);
+                fx.commit_file(&dep, "only-here.txt", "unpushed\n");
+                fx.git(wt, &["add", "vendor/dep"]);
+                fx.git(wt, &["commit", "-q", "-m", "vendor"]);
+                vec!["vendor/dep".into()]
+            }),
+            // Never checked out here: there is no repository to lose.
+            ("an uninitialised submodule", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                uninitialise(fx, wt);
+                vec![]
+            }),
+            // Git lists nothing below a submodule's folder, checked out or not.
+            ("in the folder of one that is not checked out", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                uninitialise(fx, wt);
+                own_repository(fx, &wt.join("dep/other"));
+                vec!["dep/other".into()]
+            }),
+            ("among a submodule's own files", |fx, wt| {
+                submodule_with_own_commit(fx, wt, "dep");
+                repository_over_tracked_files(fx, &wt.join("dep"), "other");
+                fx.git(wt, &["commit", "-qam", "other"]);
+                vec!["dep".into(), "dep/other".into()]
+            }),
+            ("among the worktree's own files", |fx, wt| {
+                repository_over_tracked_files(fx, wt, "vendor");
+                vec!["vendor".into()]
+            }),
+            ("two in one untracked folder", |fx, wt| {
+                own_repository(fx, &wt.join("vendor/a"));
+                own_repository(fx, &wt.join("vendor/b"));
+                vec!["vendor/a".into(), "vendor/b".into()]
+            }),
+            ("a bare one", |fx, wt| {
+                fx.git(wt, &["init", "-q", "--bare", "backup.git"]);
+                vec!["backup.git".into()]
+            }),
+            // A tool made these again and again; naming them would hide the ones that matter.
+            ("in regenerated tool output", |fx, wt| {
+                fx.commit_file(wt, ".gitignore", ".build/\ncache/\n");
+                own_repository(fx, &wt.join(".build/checkouts/x"));
+                own_repository(fx, &wt.join("cache/x"));
+                vec!["cache/x".into()]
+            }),
+        ];
+        let mut wrong = Vec::new();
+        for (what, setup) in cases {
+            let fx = Fx::new();
+            let (main, wt) = fx.unmerged();
+            let mut want = setup(&fx, &wt);
+            want.sort();
+            let review = fx.remover(&clk).review(&req(&main, &wt)).unwrap();
+            let mut named = named_repositories(&review);
+            named.sort();
+            if named != want {
+                wrong.push(format!("{what}: {named:?}, not {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Stages a version of `file` that is nowhere else, then puts `body` back in the file.
+    fn stage_only(fx: &Fx, checkout: &Path, file: &str, body: &str) {
+        fs::write(checkout.join(file), "only in the index\n").unwrap();
+        fx.git(checkout, &["add", file]);
+        fs::write(checkout.join(file), body).unwrap();
+    }
+
+    /// Commits `.gitmodules` telling `git status` and `git diff` to hide changes in `dep`.
+    fn hide_changes(fx: &Fx, wt: &Path, ignore: &str) {
+        let set = ["config", "-f", ".gitmodules", "submodule.dep.ignore"];
+        fx.git(wt, &[&set[..], &[ignore]].concat());
+        fx.git(wt, &["commit", "-qam", "hide changes"]);
+    }
+
+    /// Work done in a submodule after the review was never shown, and the worktree's own
+    /// `git status` misses most of it.
+    #[test]
+    fn any_change_in_a_submodule_after_the_review_withdraws_the_confirmation() {
+        let clk = clock();
+        type Act = fn(&Fx, &Path);
+        let cases: [(&str, Act, Act); 12] = [
+            // Git says `-dirty` both times.
+            (
+                "another edit",
+                |_, wt| fs::write(wt.join("dep/only-here.txt"), "one\n").unwrap(),
+                |_, wt| fs::write(wt.join("dep/only-here.txt"), "two\n").unwrap(),
+            ),
+            (
+                "an edit that is hidden",
+                |fx, wt| hide_changes(fx, wt, "dirty"),
+                |_, wt| fs::write(wt.join("dep/only-here.txt"), "two\n").unwrap(),
+            ),
+            (
+                "a commit that is hidden",
+                |fx, wt| hide_changes(fx, wt, "all"),
+                |fx, wt| fx.commit_file(&wt.join("dep"), "later.txt", "x\n"),
+            ),
+            (
+                "a commit on another branch",
+                |_, _| {},
+                |fx, wt| {
+                    let dep = wt.join("dep");
+                    fx.git(&dep, &["checkout", "-q", "-b", "other"]);
+                    fx.commit_file(&dep, "later.txt", "x\n");
+                    fx.git(&dep, &["checkout", "-q", "-"]);
+                },
+            ),
+            // Only the submodule's own log of HEAD still has it.
+            (
+                "a commit on no branch",
+                |_, _| {},
+                |fx, wt| {
+                    let dep = wt.join("dep");
+                    fx.git(&dep, &["checkout", "-q", "--detach"]);
+                    fx.commit_file(&dep, "later.txt", "x\n");
+                    fx.git(&dep, &["checkout", "-q", "main"]);
+                },
+            ),
+            (
+                "a commit in a repository that is not checked out",
+                |fx, wt| {
+                    fx.git(wt, &["rm", "-qf", "dep", ".gitmodules"]);
+                    fx.git(wt, &["commit", "-qm", "drop it"]);
+                },
+                |fx, wt| {
+                    let admin = fx.git(wt, &["rev-parse", "--absolute-git-dir"]);
+                    let dep = Path::new(&admin).join("modules/dep");
+                    let bare = ["--git-dir=.", "--work-tree=."];
+                    let tree = ["commit-tree", "-m", "later", "HEAD^{tree}"];
+                    let made = fx.git(&dep, &[&bare[..], &tree].concat());
+                    let keep = ["update-ref", "refs/heads/later", &made];
+                    fx.git(&dep, &[&bare[..], &keep].concat());
+                },
+            ),
+            (
+                "a submodule checked out for the first time",
+                uninitialise,
+                |fx, wt| {
+                    let dep = wt.join("dep");
+                    fx.git(&dep, &["init", "-q", "-b", "main"]);
+                    fx.commit_file(&dep, "later.txt", "x\n");
+                },
+            ),
+            (
+                "a file in the folder of a submodule that is not checked out",
+                |fx, wt| {
+                    uninitialise(fx, wt);
+                    fs::write(wt.join("dep/notes"), "one\n").unwrap();
+                },
+                |_, wt| fs::write(wt.join("dep/notes"), "two\n").unwrap(),
+            ),
+            // The file itself is as it was: only the index has the other version.
+            (
+                "a staged version of a submodule's file",
+                |_, wt| fs::write(wt.join("dep/only-here.txt"), "reviewed\n").unwrap(),
+                |fx, wt| stage_only(fx, &wt.join("dep"), "only-here.txt", "reviewed\n"),
+            ),
+            (
+                "a staged version of the worktree's file",
+                |_, wt| fs::write(wt.join("feature.txt"), "reviewed\n").unwrap(),
+                |fx, wt| stage_only(fx, wt, "feature.txt", "reviewed\n"),
+            ),
+            (
+                "an edit Git was told not to look for",
+                |fx, wt| {
+                    let hide = ["update-index", "--assume-unchanged", "only-here.txt"];
+                    fx.git(&wt.join("dep"), &hide);
+                },
+                |_, wt| fs::write(wt.join("dep/only-here.txt"), "two\n").unwrap(),
+            ),
+            (
+                "a branch in a repository among a submodule's own files",
+                |fx, wt| {
+                    repository_over_tracked_files(fx, &wt.join("dep"), "other");
+                    fx.git(wt, &["commit", "-qam", "other"]);
+                },
+                |fx, wt| {
+                    let other = wt.join("dep/other");
+                    let made = fx.git(&other, &["commit-tree", "-m", "x", "HEAD^{tree}"]);
+                    fx.git(&other, &["update-ref", "refs/heads/private", &made]);
+                },
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (what, before, after) in cases {
+            let fx = Fx::new();
+            let (main, wt) = fx.unmerged();
+            submodule_with_own_commit(&fx, &wt, "dep");
+            before(&fx, &wt);
+            let remover = fx.remover(&clk);
+            let confirm = typed(&remover.review(&req(&main, &wt)).unwrap());
+            after(&fx, &wt);
+            let out = remover.force_remove(&req(&main, &wt), &confirm);
+            if !matches!(out, Outcome::Withdrawn(_)) || !wt.is_dir() {
+                wrong.push(format!("{what}: {out:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+
+        // Nothing changed: what was confirmed goes.
+        let fx = Fx::new();
+        let (main, wt) = fx.unmerged();
+        submodule_with_own_commit(&fx, &wt, "dep");
+        fs::write(wt.join("dep/only-here.txt"), "one\n").unwrap();
+        let remover = fx.remover(&clk);
+        let confirm = typed(&remover.review(&req(&main, &wt)).unwrap());
+        let out = remover.force_remove(&req(&main, &wt), &confirm);
+        assert!(matches!(out, Outcome::Removed(_)), "{out:?}");
+        assert!(!wt.exists());
+    }
+
+    /// A look that stops part-way has not seen what comes after.
+    #[test]
+    fn a_worktree_with_more_files_than_are_read_is_never_forced() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let entries = fs::read_dir(&wt).unwrap().count();
+        let mut r = fx.remover(&clk);
+        r.scan_budget = entries;
+        let confirm = typed(&r.review(&req(&main, &wt)).unwrap());
+        r.scan_budget = entries - 1;
+        let refused = r.review(&req(&main, &wt)).unwrap_err();
+        assert!(
+            matches!(refused, Refused::StateUnreadable(_)),
+            "{refused:?}"
+        );
+        let out = r.force_remove(&req(&main, &wt), &confirm);
+        assert_eq!(out, Outcome::Refused(refused));
+        assert!(wt.join("scratch.txt").exists());
+    }
+
+    /// 50,000 is how many files below one entry the check used to read.
+    #[test]
+    fn a_commit_made_past_many_files_withdraws_the_confirmation() {
+        let clk = clock();
+        let fx = Fx::new();
+        let (main, wt) = fx.unmerged();
+        own_repository(&fx, &wt.join("build/z"));
+        for i in 0..50_000 {
+            fs::File::create(wt.join(format!("build/a{i}"))).unwrap();
+        }
+        let remover = fx.remover(&clk);
+        let confirm = typed(&remover.review(&req(&main, &wt)).unwrap());
+        fx.commit_file(&wt.join("build/z"), "later.txt", "x\n");
+        let out = remover.force_remove(&req(&main, &wt), &confirm);
+        assert!(matches!(out, Outcome::Withdrawn(_)), "{out:?}");
     }
 
     #[test]

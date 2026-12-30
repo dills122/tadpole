@@ -127,8 +127,6 @@ final class LauncherScreenWordsTests: XCTestCase {
 
     func testTheScreenSaysWhatItIsForBeforeAnythingElse() throws {
         let e = CoverageExplanation.make(status: try status())
-        XCTAssertEqual(CoverageExplanation.screenTitle, "Launchers")
-        XCTAssertEqual(CoverageExplanation.screenQuestion, "Which programs make your worktrees, and does Tadpole see them?")
         XCTAssertEqual(
             e.purpose,
             "Tadpole saves disk space only for worktrees made through its Git shim. This page shows what it has actually seen.")

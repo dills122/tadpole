@@ -180,14 +180,6 @@ public enum WorktreeTableQuery {
         }
     }
 
-    /// Case-insensitive; every word must appear in the branch, folder name, path or short sha.
-    public static func matches(_ row: WorktreeTableRow, search: String) -> Bool {
-        let words = search.lowercased().split(whereSeparator: \.isWhitespace)
-        guard !words.isEmpty else { return true }
-        let haystack = row.searchText
-        return words.allSatisfy { haystack.contains($0) }
-    }
-
     /// A query worked out off the main actor, kept with what it was asked for so it is applied only to that (#999).
     struct Prepared: Sendable {
         let search: String

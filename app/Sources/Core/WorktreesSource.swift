@@ -2,7 +2,7 @@ import Foundation
 import TadpoleClient
 
 /// Where a per-repository screen reads its worktrees from. The live one wraps `DaemonClient`;
-/// tests use a fake. Shared by the Worktrees and Space screens, which read the same list.
+/// tests use a fake.
 public protocol WorktreesSource: Sendable {
     func load(repoId: String) async throws -> [Worktree]
 }

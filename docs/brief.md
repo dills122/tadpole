@@ -783,9 +783,9 @@ Decided 2026-12-12 (explicit) by the owner on the nine open questions of the Swi
 - **Q1. Wire-compatibility rule (ADR-1): yes.** Additive within `tadpole/0`; tolerant decoding for advisory enums, strict for safety-bearing values; new fields optional for one release; one cross-version fixture pair per contract change. Built by work package WP1; the rule text is ADR-1 in [the Swift guide](standards/swift-macos-guide.md#25-architecture-decisions-adrs) (written by WP1, not here).
 - **Q2. Skew banner wording during the update window: held.** The owner has not decided the wording. Nothing that changes what the person sees ships until they do.
 - **Q3. One new UI-free `TadpoleCore` target: yes.** Shared words, formatting, clocks, quit and update policy, install layout and `BlockingWork` get one home (work package WP4). No other new target.
-- **Q4. The in-app Git and disk scan in Space is a named, read-only exception: yes.** It stays in the app for now, recorded as an exception to "the app never reads Git or the registry itself" in the guide's [section 8](standards/swift-macos-guide.md#8-the-daemon-client) and in [architecture 10](architecture/10-app.md). It only reads (`git ls-files --others --ignored`, a directory walk), changes nothing, and runs when the person asks. **Moving it to the daemon is a post-MVP candidate** and gate work, not part of this decision.
+- **Q4. The in-app Git and disk scan in Space is a named, read-only exception: yes.** It stays in the app for now, recorded as an exception to "the app never reads Git or the registry itself" in the guide's [section 8](standards/swift-macos-guide.md#8-the-daemon-client) and in [architecture 10](architecture/10-app.md). It only reads (`git ls-files --others --ignored`, a directory walk), changes nothing, and runs when the person asks. **Moving it to the daemon is a post-MVP candidate** and gate work, not part of this decision. **Ended 2026-12-30 with the Space screen ([S147](sources.md)).**
 - **Q5. Supported size: 5,000 worktrees per repository.** The app promises to work at that size. Recorded in the guide's [limits section](standards/swift-macos-guide.md#limits-the-app-promises). Beyond 5,000 is not promised; after the transport framing fix (WP5) 10,000 is expected to be comfortable, and a paging change to the frozen API is not planned below 20,000 rows. The 5,000 figure is the owner's choice of what to support, not a measurement.
-- **Q6. Space scans when the window is hidden: keep running; stop on discard.** Hiding the window does not stop a Space scan the person started. Discarding the Space screen (switching repository, closing it) does (already so since swift-audit B1, #727).
+- **Q6. Space scans when the window is hidden: keep running; stop on discard.** Hiding the window does not stop a Space scan the person started. Discarding the Space screen (switching repository, closing it) does (already so since swift-audit B1, #727). **Ended 2026-12-30 with the Space screen ([S147](sources.md)).**
 - **Q7. Guardrails: yes.** (a) The Swift warnings ratchet and the lifetime test kit in `scripts/check.sh`, with no new CI job. (b) Automatic macOS runs for pull requests that touch `app/Sources/Client` and `app/Sources/App/Window`: **yes in principle**, but it needs a change to `.github/workflows/ci.yml`, which a worker does not make. The exact diff is written as a proposal in the work package's PR for the owner to apply. (The report recommended the Client path only; the Window path was added in the work-package brief.)
 - **Q8. Scroll frame budgets: left out of CI for now.** No workflow is wired and `TADPOLE_SCROLL_BUDGETS` is not switched on anywhere. The budgets are a manual pre-release step in the [release guide](release.md#per-release); running them nightly is written down as a proposal there and is not decided.
 - **Q9. One `.sheet(item:)` for all window sheets: held.** The About to Finish Updating handover animation may change, so it waits for the owner's eyes. Sheet presentation is not touched until they say so.
@@ -960,6 +960,8 @@ The S140 "Status on 2026-12-23" line above is superseded: the app and service ch
 
 ## 2026-12-24 Owner decision: a limited disk read to keep Space scans [S142]
 
+> **Ended 2026-12-30:** the Space screen and this read were removed ([S147](sources.md)).
+
 Space keeps a finished scan while the person moves around one repository ([#974](https://github.com/dills122/tadpole/issues/974)). The service gives a checkout made again at the same path the same ids, and its events can be merged or lost, so the app has to ask the disk whether it is still the same checkout. The owner **approved a limited read-only exception** for this, beside the scan exception of [S124](sources.md), relayed by the coordinating orchestrator ([S142](sources.md)):
 
 - **What is read:** `lstat` of the checkout folder and of its `.git`, off the main actor.
@@ -998,3 +1000,15 @@ The owner approved building [#1044](https://github.com/dills122/tadpole/issues/1
 
 Given up: a change that happens and is undone between two reads no longer makes a review stale.
 
+## 2026-12-30 Owner decisions: a smaller app and repository [S147]
+
+The owner finds the app too big and its interface code rough. From a list of possible cuts the owner approved four, relayed by the coordinating session ([S147](sources.md)):
+
+- **The Space screen goes**, with the ignored-folder scan and the build and package advice only it had, and the storage columns that were staged in Worktrees behind a switch ([#1002](https://github.com/dills122/tadpole/issues/1002)). `tadpole space`, the size in Worktrees and the estimate in Cleanup stay. This ends the in-app read exceptions of [S124](sources.md) (Q4, Q6) and [S142](sources.md).
+- **The staged Settings layout in four groups goes** ([#1000](https://github.com/dills122/tadpole/issues/1000)). Today's page is the only one.
+- **Three measurement suites, the savings demo and the one-off scripts leave the main branch.** They stay in Git history. `vfs/` stays.
+- **Rolling back to alpha.1, alpha.2 or alpha.3 goes**, with the old "treepool" names. Uninstall and `doctor` still have to read what those versions left on a Mac, updates from alpha.4 and later still have to work, and markers in existing worktrees stay readable.
+
+Not decided: the Launchers page with `tadpole launchers setup` and `undo`. Nothing else on the list was approved.
+
+Kept by an earlier decision: the owner asked on 2026-12-08 to keep the Time Machine caveat in the app ([#210](https://github.com/dills122/tadpole/issues/210)). It was only on the Space screen, so the same sentence is now under Cleanup's estimates (an implementation choice, not a new decision).

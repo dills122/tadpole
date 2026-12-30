@@ -4,7 +4,6 @@ import TadpoleClient
 import TadpoleCore
 import TadpoleRepos
 import TadpoleSettings
-import TadpoleSpace
 import TadpoleTestSupport
 import TadpoleWorktrees
 @testable import TadpoleApp
@@ -70,15 +69,15 @@ private final class CountingWorktrees: WorktreesSource, @unchecked Sendable {
 final class RemovedRepositoryTests: XCTestCase {
     private let first = "repo_a1b2c3"
     private let second = "repo_d4e5f6"
-    private let repoSections: [MainSection] = [.worktrees, .space, .cleanup]
+    private let repoSections: [MainSection] = [.worktrees, .cleanup]
 
     private func makeModel(
-        repos: EditableRepos, worktrees: WorktreesSource = CountingWorktrees(), space: WorktreesSource = CountingWorktrees(),
+        repos: EditableRepos, worktrees: WorktreesSource = CountingWorktrees(),
         cleanup: CleanupPerformer? = nil
     ) -> AppModel {
         AppModel(
             client: absentClient("tp-972"), registrar: NoLaunchd(), reposSource: repos,
-            cleanupPerformer: cleanup ?? GatedCleanupPerformer(), spaceSource: space, worktreesSource: worktrees)
+            cleanupPerformer: cleanup ?? GatedCleanupPerformer(), worktreesSource: worktrees)
     }
 
     private func assertChooser(
@@ -86,7 +85,6 @@ final class RemovedRepositoryTests: XCTestCase {
     ) {
         XCTAssertEqual(model.section, section, file: file, line: line)
         XCTAssertNil(model.workspace.worktrees, "\(section): the dead selection is cleared", file: file, line: line)
-        XCTAssertNil(model.workspace.space, "\(section)", file: file, line: line)
         XCTAssertNil(model.workspace.cleanup, "\(section)", file: file, line: line)
         XCTAssertTrue(model.workspace.showsRepositoryList, "\(section): the chooser shows", file: file, line: line)
     }
@@ -142,13 +140,13 @@ final class RemovedRepositoryTests: XCTestCase {
         let repos = EditableRepos()
         let model = makeModel(repos: repos)
         await model.repos.refresh()
-        await model.openRepository(first, section: .space)
-        let space = try XCTUnwrap(model.workspace.space)
+        await model.openRepository(first, section: .cleanup)
+        let cleanup = try XCTUnwrap(model.workspace.cleanup)
 
         repos.removed = [second]
         await model.repos.refresh()
 
-        XCTAssertTrue(model.workspace.space === space)
+        XCTAssertTrue(model.workspace.cleanup === cleanup)
         XCTAssertEqual(model.workspace.worktrees?.repoId, first)
         await model.stop()
     }
@@ -187,10 +185,10 @@ final class RemovedRepositoryTests: XCTestCase {
         repos.removed = [first]
         await model.repos.refresh()
 
-        await model.openRepository(first, section: .space)  // a stale deep link
+        await model.openRepository(first, section: .cleanup)  // a stale deep link
         await Wait.until("the fresh list closes it") { model.workspace.worktrees == nil }
 
-        assertChooser(model, .space)
+        assertChooser(model, .cleanup)
         await model.stop()
     }
 
@@ -295,10 +293,10 @@ final class RemovedRepositoryTests: XCTestCase {
     func testAReplyThatArrivesAfterTheRemovalChangesNothing() async throws {
         let repos = EditableRepos()
         let gate = Gate()
-        let model = makeModel(repos: repos, space: CountingWorktrees(gate: gate))
+        let model = makeModel(repos: repos, worktrees: CountingWorktrees(gate: gate))
         await model.repos.refresh()
-        _ = model.navigateToRepository(first, section: .space)
-        let discarded = try XCTUnwrap(model.workspace.space)
+        _ = model.navigateToRepository(first)
+        let discarded = try XCTUnwrap(model.workspace.worktrees)
         await gate.reached()
 
         repos.removed = [first]
@@ -307,7 +305,7 @@ final class RemovedRepositoryTests: XCTestCase {
         await discarded.refresh()  // a late ask of the discarded model is refused as well
         for _ in 0..<200 { await Task.yield() }
 
-        assertChooser(model, .space)
+        assertChooser(model, .worktrees)
         XCTAssertFalse(discarded.hasLoaded, "the discarded screen takes no late answer")
         await model.stop()
     }

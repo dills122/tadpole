@@ -93,6 +93,8 @@ final class PresentationTests: XCTestCase {
     func testTheEstimateReviewTextNamesWhatIsEstimated() throws {
         XCTAssertTrue(CleanupPresentation.estimateNotice.contains("estimate"))
         XCTAssertTrue(CleanupPresentation.estimateNotice.contains("measured after"))
+        // The owner asked to keep this caveat in the app (2026-12-08, #210).
+        XCTAssertTrue(CleanupPresentation.estimateNotice.contains("Time Machine local snapshots"))
     }
 }
 
@@ -148,12 +150,12 @@ final class CleanupScreenPresentationTests: XCTestCase {
         XCTAssertEqual(CleanupPresentation.make(c, selection: [], showCurrent: true).groups.count, 1)
     }
 
-    func testToolbarSummaryNamesTheCountAndNeverASize() throws {
+    func testSelectionTextNamesTheCountAndNeverASize() throws {
         let none = CleanupPresentation.make(try withCurrent(), selection: [])
-        XCTAssertEqual(none.toolbarSummary, "Nothing selected")
+        XCTAssertEqual(none.selectionText, "Nothing selected")
         let one = CleanupPresentation.make(try withCurrent(), selection: ["wt_feat01"])
-        XCTAssertEqual(one.toolbarSummary, "1 selected")
-        XCTAssertFalse(one.toolbarSummary.contains("MB"), "a size for a selection comes from the preview")
+        XCTAssertEqual(one.selectionText, "1 selected")
+        XCTAssertFalse(one.selectionText.contains("MB"), "a size for a selection comes from the preview")
     }
 
     func testShowCurrentToggleWordsTheHiddenCount() throws {

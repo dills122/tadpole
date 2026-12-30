@@ -12,7 +12,6 @@ private final class ScriptedIdleDays: CleanupPerformer, @unchecked Sendable {
     private var _reads = 0
     private var _stored: Int
     private let list: CandidatesResult
-    private var _candidateCalls = 0
 
     /// `gates[n]` holds read n (nil: not held). A held read answers with the value stored when it *started*.
     init(list: CandidatesResult, stored: Int, gates: [Gate?]) {
@@ -22,10 +21,8 @@ private final class ScriptedIdleDays: CleanupPerformer, @unchecked Sendable {
     }
 
     var reads: Int { lock.withLock { _reads } }
-    var candidateCalls: Int { lock.withLock { _candidateCalls } }
 
     func candidates(repoId: String?) async throws -> CandidatesResult {
-        lock.withLock { _candidateCalls += 1 }
         return list
     }
 

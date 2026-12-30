@@ -71,10 +71,9 @@
 //!
 //! Not detectable: a partly edited copy outside the scan of blocks that are
 //! already shared by two or more scanned files. The kernel gives no signal for
-//! it (no file's private size changes). `SelectionReport::caveats` says so
-//! whenever `shared_within_bytes` is non-zero. The main checkout, from which
-//! views are cloned, **must be scanned as an owner** (and not selected), or
-//! every clone looks externally held.
+//! it (no file's private size changes), so read `shared_within_bytes` with that
+//! in mind. The main checkout, from which views are cloned, **must be scanned as
+//! an owner** (and not selected), or every clone looks externally held.
 //!
 //! # Scope and limits
 //!
@@ -311,21 +310,6 @@ pub struct ScanStats {
     pub sweep_wall: Duration,
 }
 
-/// What a reader must keep in mind about a report.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Caveat {
-    /// These files are in no total. An upper bound on their allocation is in
-    /// `unmeasurable_allocated_bytes`.
-    UnmeasurableFiles { files: usize },
-    /// The kernel says something outside the scan holds these bytes.
-    ExternalReferenceDetected { bytes: u64 },
-    /// No kernel signal for these bytes: they may or may not be freed.
-    ExternalCheckUnavailable { bytes: u64 },
-    /// These bytes are shared by several scanned files; a partly edited copy
-    /// outside the scan would not be detectable. See the module docs.
-    SharedBlocksExternalCheckImpossible { bytes: u64 },
-}
-
 /// Numbers for one selection of owners, from one inventory.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SelectionReport {
@@ -362,36 +346,6 @@ impl SelectionReport {
     /// Bytes the selection uses that removing it would not free.
     pub fn shared_bytes(&self) -> u64 {
         self.retained_by_other_owners_bytes + self.external_reference_bytes
-    }
-
-    /// `reclaim_bytes` plus the bytes whose fate cannot be determined.
-    pub fn reclaim_upper_bound_bytes(&self) -> u64 {
-        self.reclaim_bytes() + self.uncertain_bytes
-    }
-
-    pub fn caveats(&self) -> Vec<Caveat> {
-        let mut out = Vec::new();
-        if self.unmeasurable_files > 0 {
-            out.push(Caveat::UnmeasurableFiles {
-                files: self.unmeasurable_files,
-            });
-        }
-        if self.external_reference_bytes > 0 {
-            out.push(Caveat::ExternalReferenceDetected {
-                bytes: self.external_reference_bytes,
-            });
-        }
-        if self.uncertain_bytes > 0 {
-            out.push(Caveat::ExternalCheckUnavailable {
-                bytes: self.uncertain_bytes,
-            });
-        }
-        if self.shared_within_bytes > 0 {
-            out.push(Caveat::SharedBlocksExternalCheckImpossible {
-                bytes: self.shared_within_bytes,
-            });
-        }
-        out
     }
 }
 
@@ -1834,9 +1788,6 @@ mod tests {
             .unwrap()
             .distinct_bytes;
         assert_eq!(rep.reclaim_bytes() + f0, naive);
-        assert!(rep
-            .caveats()
-            .contains(&Caveat::ExternalReferenceDetected { bytes: f0 }));
         assert!(inv.stats().external_families >= 1);
         // Selecting one view reports the same external bytes as retained.
         let v2 = inv.report(&["v2"]).unwrap();
@@ -1923,13 +1874,7 @@ mod tests {
         let unique = file_bytes(&world.path("v1/unique.bin"));
         assert_eq!(rep.uncertain_bytes, unique, "{rep:?}");
         assert_eq!(rep.private_bytes, 0, "{rep:?}");
-        assert_eq!(
-            rep.reclaim_upper_bound_bytes(),
-            unique + rep.shared_within_bytes
-        );
-        assert!(rep
-            .caveats()
-            .contains(&Caveat::ExternalCheckUnavailable { bytes: unique }));
+        assert_eq!(rep.reclaim_bytes(), rep.shared_within_bytes, "{rep:?}");
     }
 
     #[test]

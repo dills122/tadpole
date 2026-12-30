@@ -8,9 +8,6 @@ pub mod git;
 pub mod space;
 pub mod types;
 
-/// Crate name, used by the scaffold smoke test until real types land (item 0.2).
-pub const CRATE_NAME: &str = "tadpole-core";
-
 #[cfg(test)]
 #[path = "../../test_child.rs"]
 mod test_child;
@@ -34,10 +31,5 @@ mod tests {
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH)
         );
-    }
-
-    #[test]
-    fn crate_name_is_stable() {
-        assert_eq!(CRATE_NAME, "tadpole-core");
     }
 }

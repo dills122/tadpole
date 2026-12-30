@@ -2539,12 +2539,30 @@ fn rank_sources(
     usable.into_iter().take(3).map(|w| w.path.clone()).collect()
 }
 
+/// The path one of Git's two worktree pointer files holds. A relative one starts at `from`, the
+/// directory the file is in (`worktree.useRelativePaths`, Git 2.48 and later, #1056). It is
+/// resolved here, not joined: callers use it after they have removed the worktree's folder, and
+/// `<removed folder>/../..` no longer leads anywhere.
+fn pointer(text: &[u8], from: &Path) -> PathBuf {
+    let path = Path::new(OsStr::from_bytes(text.strip_suffix(b"\n").unwrap_or(text)));
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        canon(&from.join(path))
+    }
+}
+
 /// The Git directory a linked worktree's `.git` file points at.
-pub(crate) fn git_dir_of(wt: &Path) -> Option<PathBuf> {
+pub fn git_dir_of(wt: &Path) -> Option<PathBuf> {
     let text = fs::read(wt.join(".git")).ok()?;
-    let text = text.strip_suffix(b"\n").unwrap_or(&text);
-    let rest = text.strip_prefix(b"gitdir: ")?;
-    Some(PathBuf::from(OsStr::from_bytes(rest)))
+    Some(pointer(text.strip_prefix(b"gitdir: ")?, wt))
+}
+
+/// The worktree that `admin`, a `<common>/worktrees/<id>` directory, belongs to: from its
+/// `gitdir` file, so also when the worktree itself is gone.
+pub fn registered_worktree(admin: &Path) -> Option<PathBuf> {
+    let text = fs::read(admin.join("gitdir")).ok()?;
+    pointer(&text, admin).parent().map(Path::to_path_buf)
 }
 
 /// Admin directory of a registered worktree: from its `.git` file when the
@@ -2554,17 +2572,11 @@ pub(crate) fn admin_dir(wt: &Path, common: &Path) -> Option<PathBuf> {
         return Some(d);
     }
     let want = canon(wt);
-    for e in fs::read_dir(common.join("worktrees")).ok()?.flatten() {
-        let Ok(text) = fs::read(e.path().join("gitdir")) else {
-            continue;
-        };
-        let text = text.strip_suffix(b"\n").unwrap_or(&text);
-        let dotgit = PathBuf::from(OsStr::from_bytes(text));
-        if dotgit.parent().is_some_and(|p| canon(p) == want) {
-            return Some(e.path());
-        }
-    }
-    None
+    fs::read_dir(common.join("worktrees"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|admin| registered_worktree(admin).is_some_and(|p| canon(&p) == want))
 }
 
 // ---------------------------------------------------------------------------

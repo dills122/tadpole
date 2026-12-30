@@ -5,6 +5,8 @@
 > **Superseded in part (2026-12-08, UI-2):** the popover is a summary now and has no inline screens, no Back button and no
 > Settings, Space or Cleanup of its own. Steps 1 and 9 below describe the popover before that change; use the popover
 > steps of [ui-2/README.md](ui-2/README.md) instead. The window steps stand.
+>
+> **Space removed 2026-12-30 ([S147](../sources.md)):** skip it in steps 2, 4 and 9.
 
 **Why this exists.** No worker can click or screenshot the menu bar or a window ([usability pass 1](pass-1.md)). The window shell, its sizes, the sidebar, the shortcuts and the Dock-icon switch were built and their logic is tested, but **nothing below has been seen on a screen**. Everything marked **[unverified]** stays unverified until you run this. About ten minutes.
 

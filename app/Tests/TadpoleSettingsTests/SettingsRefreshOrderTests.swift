@@ -16,12 +16,10 @@ final class StoredSettingsPerformer: SettingsPerformer, @unchecked Sendable {
     private var holdNextSet: Gate?
     private var nextSetFailure: (error: ClientError, applies: Bool)?
     private var _settingsCalls = 0
-    private var _writes = 0
 
     var storedMinimums: [String: Int] { lock.withLock { minimums } }
     var storedDays: Int { lock.withLock { days } }
     var storedMode: String { lock.withLock { mode } }
-    var writes: Int { lock.withLock { _writes } }
     var settingsCalls: Int { lock.withLock { _settingsCalls } }
 
     /// The next `repos.list` waits at `gate` until the test opens it.
@@ -80,7 +78,6 @@ final class StoredSettingsPerformer: SettingsPerformer, @unchecked Sendable {
             throw failure.error
         }
         lock.withLock {
-            _writes += 1
             if let d = patch.inactivityDays { days = d }
             if let low = patch.lowSpace {
                 mode = low.mode.rawValue

@@ -146,7 +146,6 @@ final class PresentationTests: XCTestCase {
         let text = (p.attention.map { $0.title + $0.detail } + [p.shimText, p.pausedText, p.lowSpaceText, p.inactivityText]).joined(separator: " ")
         XCTAssertFalse(text.contains("tadpoled"))
         XCTAssertTrue(p.attention.first?.detail.contains("`~/.tadpole/bin/tadpole service start`") == true)
-        XCTAssertEqual(p.attentionCount, p.attention.count)
     }
 
     /// Refs #371 (tenet 7: say what is true). Nothing stops a new worktree on a low-space volume yet, so the screen
@@ -202,7 +201,6 @@ final class AttentionGroupingTests: XCTestCase {
     func testSevenMissedWorktreesInOneRepositoryAreOneGroupWithTheApprovedWords() throws {
         let p = try present(missed(7))
         XCTAssertEqual(p.attention.count, 1)
-        XCTAssertEqual(p.attentionCount, 1)
         let g = p.attention[0]
         XCTAssertEqual(g.title, "7 worktrees in acme-web were made without Tadpole")
         XCTAssertEqual(

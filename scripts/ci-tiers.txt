@@ -169,8 +169,7 @@ override measure clone::primitive::tests::case_only_file_collision_is_rejected_a
 override measure clone::probe::tests::detached_volume_path_is_volume_offline_and_nothing_is_created
 override measure clone::probe::tests::exfat_image_is_unsupported_not_apfs
 override measure clone::probe::tests::hfs_image_is_unsupported_not_apfs
-override measure clone::probe::tests::other_apfs_volume_is_supported_alone_but_cross_volume_as_a_pair
-override measure clone::probe::tests::pair_reports_the_destination_problem_when_it_is_not_apfs
+override measure clone::probe::tests::another_apfs_volume_is_supported_and_has_its_own_identity
 override measure space::inventory::tests::duplicate_owner_ids_and_mixed_volumes_are_errors
 override measure space::inventory::tests::selected_set_reclaim_matches_the_free_space_delta_on_an_isolated_image
 override measure space::measure::tests::a_missing_root_is_not_measured_and_does_not_hide_the_others

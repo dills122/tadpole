@@ -42,11 +42,10 @@
 //! Nothing here reads file contents or touches the registry: the daemon passes settings
 //! values and the last-activity time in.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::clone::idle::{is_idle_with_policy, Busy, Idle, IdlePolicy, UnknownReason};
+use crate::clone::idle::{Busy, Idle, UnknownReason};
 
 /// The built-in threshold when neither the app nor the repository sets one [S49].
 pub const DEFAULT_INACTIVITY_DAYS: u32 = 14;
@@ -54,8 +53,8 @@ pub const DEFAULT_INACTIVITY_DAYS: u32 = 14;
 /// Largest accepted setting, about 27 years. Keeps the arithmetic far from overflow.
 pub const MAX_INACTIVITY_DAYS: u32 = 10_000;
 
-/// Settle period handed to the idle detector by [`assess_worktree`]: a change inside the
-/// last five minutes counts as use.
+/// Settle period the cleanup and removal checks hand to the idle detector: a change inside
+/// the last five minutes counts as use.
 pub const DEFAULT_SETTLE: Duration = Duration::from_secs(5 * 60);
 
 const SECS_PER_DAY: i64 = 86_400;
@@ -253,66 +252,11 @@ pub fn assess(obs: &Observation, policy: &InactivityPolicy, clock: &dyn Clock) -
     }
 }
 
-/// Ask the live idle detector about `worktree` (with [`DEFAULT_SETTLE`]) and assess.
-pub fn assess_worktree(
-    worktree: &Path,
-    last_activity: Option<i64>,
-    policy: &InactivityPolicy,
-    clock: &dyn Clock,
-) -> Activity {
-    assess_worktree_with_settle(worktree, last_activity, policy, clock, DEFAULT_SETTLE)
-}
-
-/// Like [`assess_worktree`] with an explicit settle period.
-fn assess_worktree_with_settle(
-    worktree: &Path,
-    last_activity: Option<i64>,
-    policy: &InactivityPolicy,
-    clock: &dyn Clock,
-    settle: Duration,
-) -> Activity {
-    assess_worktree_with_settle_and_policy(
-        worktree,
-        last_activity,
-        policy,
-        clock,
-        settle,
-        IdlePolicy::default(),
-    )
-}
-
-/// Like [`assess_worktree_with_settle`] with an explicit idle policy.
-fn assess_worktree_with_settle_and_policy(
-    worktree: &Path,
-    last_activity: Option<i64>,
-    policy: &InactivityPolicy,
-    clock: &dyn Clock,
-    settle: Duration,
-    idle_policy: IdlePolicy,
-) -> Activity {
-    assess_worktree_with_detector(worktree, last_activity, policy, clock, |worktree| {
-        is_idle_with_policy(worktree, settle, idle_policy)
-    })
-}
-
-/// Combine `last_activity` with the detector's answer for `worktree` and assess.
-fn assess_worktree_with_detector(
-    worktree: &Path,
-    last_activity: Option<i64>,
-    policy: &InactivityPolicy,
-    clock: &dyn Clock,
-    detect: impl FnOnce(&Path) -> Idle,
-) -> Activity {
-    let obs = Observation {
-        last_activity,
-        idle: Some(detect(worktree)),
-    };
-    assess(&obs, policy, clock)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clone::idle::{is_idle_with_policy, IdlePolicy};
+    use std::path::Path;
 
     const DAY: i64 = SECS_PER_DAY;
     const T0: i64 = 1_800_000_000;
@@ -634,38 +578,24 @@ mod tests {
         // even though the recorded time is a year old and the clock is far ahead.
         let clock = SystemClock;
         let old = clock.now_secs() - 365 * DAY;
-        let a = assess_worktree(dir.path(), Some(old), &InactivityPolicy::default(), &clock);
+        let live = |path: &Path| {
+            let seen = is_idle_with_policy(path, DEFAULT_SETTLE, IdlePolicy::default());
+            assess(
+                &obs(Some(old), Some(seen)),
+                &InactivityPolicy::default(),
+                &clock,
+            )
+        };
+        let a = live(dir.path());
         assert_eq!(a, Activity::Active(ActiveReason::InUse(Busy::RecentChange)));
 
         // A missing directory cannot be examined: Unknown, not Inactive.
         let gone = dir.path().join("gone");
-        let a = assess_worktree(&gone, Some(old), &InactivityPolicy::default(), &clock);
+        let a = live(&gone);
         assert!(
             matches!(a, Activity::Unknown(UnknownCause::Detector(_))),
             "{a:?}"
         );
         assert!(!a.clears_activity_check());
-    }
-
-    #[test]
-    fn assess_worktree_passes_the_callers_last_activity_through() {
-        let dir = tempfile::tempdir().unwrap();
-        let clock = ManualClock::at(T0 + 20 * DAY);
-        let policy = InactivityPolicy::default();
-        // A deterministic idle detector: the verdict comes from the caller's record
-        // alone, with no dependence on the host process table.
-        let a = assess_worktree_with_detector(dir.path(), Some(T0), &policy, &clock, |_| Idle::Yes);
-        match a {
-            Activity::Inactive {
-                inactive_days,
-                threshold,
-            } => {
-                assert_eq!(inactive_days, 20);
-                assert_eq!(threshold.days, 14);
-            }
-            other => panic!("expected Inactive, got {other:?}"),
-        }
-        let a = assess_worktree_with_detector(dir.path(), None, &policy, &clock, |_| Idle::Yes);
-        assert_eq!(a, Activity::Unknown(UnknownCause::NoRecord));
     }
 }

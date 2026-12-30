@@ -15,8 +15,8 @@
 //! `Err(BackendError::VolumeOffline)`. That is a statement about this call only:
 //! callers must never read it as "the worktree is gone" or prune anything on it.
 //!
-//! Cross-volume is a property of a pair of paths, so it lives in
-//! [`probe_same_volume`], not [`probe`].
+//! Cross-volume is a property of a pair of paths, so [`probe`] does not answer it: the
+//! clone itself refuses (`CloneError::CrossVolume`).
 //!
 //! The clone test creates a private scratch directory inside the probed directory
 //! (it must be on the same volume), writes a few bytes, clones them and removes the
@@ -61,24 +61,6 @@ impl ProbeResult {
 /// Probes the volume `path` lives on. A file path probes its parent directory.
 pub fn probe(path: &Path) -> Result<Capability, BackendError> {
     probe_raw(path).map(ProbeResult::capability)
-}
-
-/// Probes `dst` and also requires `src` to be on the same volume.
-///
-/// A problem with `dst` itself (not APFS, clone refused, unknown) is reported first.
-/// Otherwise `Unsupported(CrossVolume)` (with `dst`'s volume) when the volumes differ.
-/// If either path cannot be examined the result is `Err(VolumeOffline)`.
-pub fn probe_same_volume(src: &Path, dst: &Path) -> Result<Capability, BackendError> {
-    let s = probe_raw(src)?;
-    let d = probe_raw(dst)?;
-    let cap = d.capability();
-    if cap.support == Support::Supported && s.volume_id != d.volume_id {
-        return Ok(Capability {
-            volume: d.volume_id,
-            support: Support::Unsupported(UnsupportedReason::CrossVolume),
-        });
-    }
-    Ok(cap)
 }
 
 pub(crate) fn probe_raw(path: &Path) -> Result<ProbeResult, BackendError> {
@@ -283,35 +265,12 @@ mod tests {
     }
 
     #[test]
-    fn other_apfs_volume_is_supported_alone_but_cross_volume_as_a_pair() {
+    fn another_apfs_volume_is_supported_and_has_its_own_identity() {
         let img = Image::attach("APFS");
         let d = scratch();
         let alone = probe(&img.mount).unwrap();
         assert_eq!(alone.support, Support::Supported);
         assert_ne!(alone.volume, probe(d.path()).unwrap().volume);
-
-        let pair = probe_same_volume(d.path(), &img.mount).unwrap();
-        assert_eq!(
-            pair.support,
-            Support::Unsupported(UnsupportedReason::CrossVolume)
-        );
-        assert_eq!(pair.volume, alone.volume);
-
-        let d2 = scratch();
-        assert_eq!(
-            probe_same_volume(d.path(), d2.path()).unwrap().support,
-            Support::Supported
-        );
-    }
-
-    #[test]
-    fn pair_reports_the_destination_problem_when_it_is_not_apfs() {
-        let img = Image::attach("HFS+");
-        let d = scratch();
-        assert_eq!(
-            probe_same_volume(d.path(), &img.mount).unwrap().support,
-            Support::Unsupported(UnsupportedReason::NotApfs)
-        );
     }
 
     #[test]

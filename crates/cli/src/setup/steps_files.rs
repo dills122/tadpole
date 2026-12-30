@@ -274,26 +274,6 @@ impl Step for Binaries {
         }
         Ok(())
     }
-    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        let bin = ctx
-            .install_dir()
-            .map(|d| d.join("bin"))
-            .ok_or_else(|| problem("HOME is not set.", "Run it from a normal terminal."))?;
-        for name in PROGRAMS {
-            let path = bin.join(name);
-            let key = path.display().to_string();
-            ctx.manifest.files.retain(|f| f.path != key);
-            if path.exists() {
-                fs::remove_file(&path).map_err(|e| {
-                    problem(
-                        format!("Cannot remove {}: {e}.", ctx.tilde(&path)),
-                        "Remove it by hand.",
-                    )
-                })?;
-            }
-        }
-        Ok("removed tadpole and tadpoled".into())
-    }
 }
 
 // ---- shim -----------------------------------------------------------------------------------
@@ -516,31 +496,6 @@ impl Step for Shim {
                 "Run setup again.",
             ))
         }
-    }
-    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        let dir = ctx
-            .install_dir()
-            .map(|d| d.join("shimbin"))
-            .ok_or_else(|| problem("HOME is not set.", "Run it from a normal terminal."))?;
-        // Only when the config is ours: setup recorded it.
-        let conf = dir.join("git-shim.conf");
-        if recorded_sha(ctx, &conf).is_none() {
-            return Ok("left the shim folder alone: setup did not place it".into());
-        }
-        for name in ["git", "git-shim.conf"] {
-            let path = dir.join(name);
-            let key = path.display().to_string();
-            ctx.manifest.files.retain(|f| f.path != key);
-            if path.exists() {
-                fs::remove_file(&path).map_err(|e| {
-                    problem(
-                        format!("Cannot remove {}: {e}.", ctx.tilde(&path)),
-                        "Remove it by hand.",
-                    )
-                })?;
-            }
-        }
-        Ok("removed the shim".into())
     }
 }
 

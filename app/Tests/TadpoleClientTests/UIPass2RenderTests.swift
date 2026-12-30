@@ -102,9 +102,6 @@ final class UIPass2RenderTests: RenderHarness {
         window(model, "worktrees-no-match")
         table.clearFilters()
 
-        _ = await model.openRepository(id, section: .space)
-        try await waitFor { model.workspace.space?.hasLoaded == true }
-        window(model, "space")
         _ = await model.openRepository(id, section: .cleanup)
         try await waitFor { model.workspace.cleanup?.hasLoaded == true }
         window(model, "cleanup")

@@ -34,10 +34,6 @@ fn record_agent(ctx: &mut Ctx<'_>, label: &str) {
     }
 }
 
-fn forget_agent(ctx: &mut Ctx<'_>, label: &str) {
-    ctx.manifest.agents.retain(|a| a.label != label);
-}
-
 // ---- the real thing -------------------------------------------------------------------------
 
 /// The real service and launchd, through the existing `service` and `app` commands.
@@ -306,13 +302,6 @@ impl Step for ServiceLogin {
             ))
         }
     }
-    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        ctx.services
-            .uninstall_agent()
-            .map_err(|e| problem(e, "Run `tadpole service uninstall`."))?;
-        forget_agent(ctx, SERVICE_LABEL);
-        Ok("removed the service agent".into())
-    }
 }
 
 // ---- service --------------------------------------------------------------------------------
@@ -359,12 +348,6 @@ impl Step for ServiceNow {
                 "Run `tadpole doctor`, or look at the log in ~/Library/Application Support/Tadpole/tadpoled.log.",
             ))
         }
-    }
-    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        ctx.services
-            .stop_service()
-            .map_err(|e| problem(e, "Run `tadpole service stop`."))?;
-        Ok("stopped the service".into())
     }
 }
 
@@ -439,10 +422,6 @@ impl Step for AppPath {
             )),
         }
     }
-    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        ctx.manifest.app_path = None;
-        Ok("forgot the app's place (the app itself stays)".into())
-    }
 }
 
 // ---- app-login ------------------------------------------------------------------------------
@@ -496,13 +475,6 @@ impl Step for AppLogin {
                 "Run `tadpole app install-login`.",
             )),
         }
-    }
-    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        ctx.services
-            .uninstall_app_login()
-            .map_err(|e| problem(e, "Run `tadpole app uninstall-login`."))?;
-        forget_agent(ctx, APP_LABEL);
-        Ok("removed the app login agent".into())
     }
 }
 

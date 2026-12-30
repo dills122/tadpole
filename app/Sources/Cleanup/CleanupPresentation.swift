@@ -82,10 +82,6 @@ public struct CleanupPresentation: Equatable, Sendable {
     /// Current worktrees the list leaves out until "Show current" is on.
     public let hiddenCurrentCount: Int
 
-    /// The selection summary beside "Review removal…": a count, never a size. What a selection would
-    /// free comes from the preview (a sum of per-row estimates is wrong), so it is not guessed here.
-    public var toolbarSummary: String { selectionText }
-
     /// "Flag after 14 days idle": the label of the per-repository stepper.
     public static func idleText(days: Int) -> String { "Flag after \(days) day\(days == 1 ? "" : "s") idle" }
 
@@ -104,7 +100,8 @@ public struct CleanupPresentation: Equatable, Sendable {
         "This is the list from the last time you looked, and it could not be refreshed, so it may be out of date. Selecting is off."
 
     public static let estimateNotice =
-        "Sizes here are estimates. The real amount freed is measured after removal and can differ."
+        "Sizes here are estimates. The real amount freed is measured after removal and can differ. "
+        + "On a Mac with Time Machine local snapshots, the space actually freed by a removal can be lower than these numbers."
 
     /// `measuring` is true while the app is still asking the service for sizes it has not measured yet.
     /// `current` is false when the list may be out of date (a seed, or a failed refresh).

@@ -1,7 +1,6 @@
 //! Dispatch seam between the parser and whatever creates worktrees.
 //!
-//! The handler that creates worktrees is `crate::handler::CloneHandler`;
-//! [`PassThrough`] declines every form and is the default for tests. A handler
+//! The handler that creates worktrees is `crate::handler::CloneHandler`. A handler
 //! may decline (`Dispatch::Passthrough`) at any point before it mutates
 //! anything; the shim then runs real Git with the original arguments.
 
@@ -88,16 +87,6 @@ pub trait AddHandler {
     /// `reset_branch_flag`). Called before the pass-through, for bookkeeping
     /// only: the answer is always plain Git. The default does nothing.
     fn unreproducible_flag(&self, _ctx: &Context, _reason: &'static str) {}
-}
-
-/// The default handler: declines everything, so real Git does the work.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PassThrough;
-
-impl AddHandler for PassThrough {
-    fn worktree_add(&self, _ctx: &Context, _add: &WorktreeAdd) -> Dispatch {
-        Dispatch::Passthrough
-    }
 }
 
 /// What the shim does with one invocation.
@@ -362,21 +351,6 @@ mod tests {
             explain(&argv(SUPPORTED), &|n: &str| (n == "GIT_DIR")
                 .then(OsString::new)),
             Some(Reason::RedirectedEnvironment)
-        );
-    }
-
-    #[test]
-    fn the_default_handler_always_passes_through() {
-        assert_eq!(
-            decide(
-                &argv(SUPPORTED),
-                Path::new("/cwd"),
-                &no_env,
-                &PassThrough,
-                &token(),
-                &pinned()
-            ),
-            Decision::Passthrough
         );
     }
 

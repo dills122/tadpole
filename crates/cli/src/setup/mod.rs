@@ -1,7 +1,8 @@
 //! `tadpole setup`: the engine behind the command and the app's first-run screen.
 //!
 //! Setup is a list of named steps. Every step can **check** whether it is already true (and say
-//! what it would do if not), **apply** it, **verify** it by reading it back, and **undo** it.
+//! what it would do if not), **apply** it, and **verify** it by reading it back. Taking the
+//! steps back is `tadpole uninstall`, which works from the manifest.
 //! The engine refuses before it writes, shows the plan, asks (or takes `--yes`), applies the
 //! steps in order, and records each finished step in the install manifest. A failed step stops
 //! the run and is not recorded; the next run picks up where this one stopped. Setup never
@@ -11,7 +12,6 @@ mod enrol;
 pub(crate) mod manifest;
 pub(crate) mod path_line;
 mod preflight;
-#[allow(dead_code)] // used by the `binaries` step and `tadpole uninstall`
 pub(crate) mod sha256;
 pub(crate) mod shell_inventory;
 mod steps_files;
@@ -171,11 +171,8 @@ pub trait Services {
     fn app_login_installed(&self, app: &Path) -> bool;
     fn install_app_login(&self, app: &Path) -> Result<(), String>;
     /// The three undo calls, for `tadpole uninstall` (#339).
-    #[allow(dead_code)]
     fn uninstall_agent(&self) -> Result<(), String>;
-    #[allow(dead_code)]
     fn stop_service(&self) -> Result<(), String>;
-    #[allow(dead_code)]
     fn uninstall_app_login(&self) -> Result<(), String>;
     /// Ask the app to quit, only when it is running (never starts it).
     fn quit_app(&self, app: &Path) -> Result<(), String>;
@@ -263,7 +260,7 @@ impl<'a> Ctx<'a> {
 }
 
 /// One named piece of setup. Later steps (programs, shim, PATH line, service, ...) are added to
-/// [`steps`] and take part in the same dry run, manifest and undo.
+/// [`steps`] and take part in the same dry run and manifest.
 pub trait Step {
     fn id(&self) -> &'static str;
     /// Is it already true, and if not what would applying do? Reads only.
@@ -291,9 +288,6 @@ pub trait Step {
     }
     /// Read the result back.
     fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem>;
-    /// Take back what `apply` did, as recorded in the manifest. Used by `tadpole uninstall`.
-    #[allow(dead_code)] // consumed by `tadpole uninstall` (#339)
-    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem>;
 }
 
 /// Step 2, `manifest`: create `~/.tadpole/install.json`, the record every later step adds to.
@@ -398,15 +392,6 @@ impl Step for ManifestStep {
             }),
             Err(why) => Err(self.problem(ctx, &why)),
         }
-    }
-    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        let path = ctx.manifest_path().expect("manifest step has a home");
-        std::fs::remove_file(&path).map_err(|e| Problem {
-            what: format!("Cannot remove {}: {e}.", ctx.tilde(&path)),
-            fix: "Remove it by hand.".into(),
-        })?;
-        ctx.manifest_on_disk = false;
-        Ok(format!("removed {}", ctx.tilde(&path)))
     }
 }
 

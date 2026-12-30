@@ -35,8 +35,6 @@ public struct AppEnvironment {
     public var forceRemoval: ForceRemovalPerformer
     /// The open repository's worktrees table.
     public var worktreesSource: WorktreesSource
-    /// The Space screen's list. The same read as `worktreesSource`; a separate field so a test can hold one of them.
-    public var spaceSource: WorktreesSource
     public var cleanup: CleanupPerformer
     public var settings: SettingsPerformer
     /// Where the Settings page looks for the Git shim. The real one reads this process's PATH; a test passes its own
@@ -64,7 +62,7 @@ public struct AppEnvironment {
             reposSource: DaemonReposSource(client: client), repoActions: DaemonRepoActions(client: client),
             coverage: DaemonCoverageSource(client: client, status: status), worktreeRemoval: DaemonWorktreeRemoval(client: client),
             forceRemoval: DaemonForceRemoval(client: client), worktreesSource: DaemonWorktreesSource(client: client),
-            spaceSource: DaemonWorktreesSource(client: client), cleanup: DaemonCleanupPerformer(client: client),
+            cleanup: DaemonCleanupPerformer(client: client),
             settings: DaemonSettingsPerformer(client: client), refreshPolicy: RefreshPolicy(), screens: AppKitScreenPresence(),
             visibleRefreshTiming: .standard)
     }

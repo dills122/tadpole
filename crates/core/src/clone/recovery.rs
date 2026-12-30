@@ -2509,6 +2509,23 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_creation_with_relative_worktree_paths_is_finished() {
+        // #1056: Git 2.48's `worktree.useRelativePaths` writes `gitdir: ../..`.
+        for step in ["register", "stage", "publish", "fill"] {
+            let fx = Fx::new("s8-relative");
+            let ctx = Fx::reopen(&fx.root);
+            ctx.use_relative_paths();
+            kill_create(&ctx, "killed", step, "between", Publication::InPlace);
+            let b = ctx.backend_with(Publication::InPlace);
+            let op = last_op(&ctx, &b);
+            let r = b.recover_repo(&ctx.repo_id()).unwrap();
+            assert_eq!(r.report.completed, vec![op], "{step}: {r:?}");
+            assert_plain_git(&ctx, &ctx.wt("killed"));
+            no_scaffolding(&ctx);
+        }
+    }
+
+    #[test]
     fn two_recoveries_at_once_settle_the_operation_once() {
         let fx = Fx::new("s8-concurrent");
         let ctx = Fx::reopen(&fx.root);

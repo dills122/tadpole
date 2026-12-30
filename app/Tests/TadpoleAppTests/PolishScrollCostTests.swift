@@ -3,7 +3,6 @@ import SwiftUI
 import XCTest
 import TadpoleClient
 import TadpoleRepos
-import TadpoleSpace
 import TadpoleWorktrees
 import TadpoleCleanup
 import TadpoleTestSupport
@@ -40,8 +39,6 @@ final class PolishScrollCostTests: XCTestCase {
         let roots: [(String, AnyView)] = [
             ("cleanup", AnyView(ScrollView { CleanupView(model: cleanup) }.frame(minWidth: 860, minHeight: 540))),
             ("worktrees", AnyView(WorktreesTable(table: table).frame(minWidth: 860, minHeight: 540))),
-            ("space", AnyView(ScrollView { SpaceContentView(presentation: .make(worktrees: list.worktrees, scans: [:])) }
-                .frame(minWidth: 860, minHeight: 540))),
         ]
         for (name, root) in roots {
             let host = PolishHostProbe(root)

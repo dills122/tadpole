@@ -261,7 +261,4 @@ impl Step for Preflight {
     fn verify(&self, _ctx: &Ctx<'_>) -> Result<(), Problem> {
         Ok(())
     }
-    fn undo(&self, _ctx: &mut Ctx<'_>) -> Result<String, Problem> {
-        Ok("nothing to undo".into())
-    }
 }

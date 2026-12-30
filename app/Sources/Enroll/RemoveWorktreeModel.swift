@@ -97,8 +97,10 @@ public struct RemovalReview: Equatable, Sendable {
         }
         if let n = p.commitsAtRisk {
             if n > 0 { risk.append("\(n) commit\(n == 1 ? "" : "s") only in this worktree's branch") }
-        } else {
+        } else if p.nestedRepositories.isEmpty {
             risk.append("commits only in this worktree's branch: could not be checked")
+        } else {
+            risk.append("commits only in this worktree or a repository inside it: could not be checked")
         }
         // A lock, the main checkout, a program or a recent change already says why. `unavailable`
         // beside one of them is the strict check not finishing, and adds only a false alarm.
@@ -171,8 +173,7 @@ public final class RemoveWorktreeModel: MutatingFlow {
     /// (`forceNote(for:)`). Nil after a timeout, a lost connection, an unreadable reply, a reply with
     /// no result, or a failed preview: then the first removal may still be running (issue #525).
     public private(set) var forceNote: String?
-    /// The three-way explanation, with this one marked as the one being asked for.
-    public let choice = RemovalGuide.choice(.removeWorktree)
+    /// The other two things a person can mean by "remove", for the dialog to name.
     public var otherChoices: [RemovalChoice] { RemovalGuide.alternatives(to: .removeWorktree) }
 
     @ObservationIgnored private let performer: WorktreeRemovalPerformer

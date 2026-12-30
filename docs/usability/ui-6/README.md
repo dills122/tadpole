@@ -1,5 +1,7 @@
 # UI-6: Space screen (2026-12-08)
 
+> **Removed 2026-12-30 ([S147](../../sources.md)).** This is the record of what was built. The Time Machine caveat is now under Cleanup's estimates.
+
 Item UI-6 of [docs/design/app-ui.md](../../design/app-ui.md) (4.6.4), issue #240. Daemon and schema unchanged; every sentence of `SpacePresentation` (the four notice lines, the physical-estimate line, the scan lines, the advice) is unchanged and still in the row details.
 
 - **A table**, one row per worktree, sorted by private bytes (largest first, unmeasured last): Worktree, an inline **bar** scaled to the largest row, Private, Shared, Reclaimable ("about 1.1 GB"), and a per-row **Scan**. The bar is a picture only; the number beside it is the fact (`SpacePresentation.barFraction`: largest = full, zero or no largest = empty, never above full).

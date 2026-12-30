@@ -58,6 +58,6 @@ Light and Dark, at the default window and at 860 × 540 (drag it down).
 - [ ] **Pause and Remove from Tadpole at 860 × 540**: open each on a repository. Cancel and Pause (or Remove) are visible and reachable; the long text scrolls inside the sheet.
 - [ ] **Launchers** and the **Pause** sheet: programs read "Claude Code (terminal)", "Terminal", "Orchestrator", like the Set up rows above them.
 - [ ] **Overview**: cards read "N covered", "N not covered", "N outside Tadpole".
-- [ ] **Space**: the main checkout's Reclaimable cell says "Not removable"; hover says why.
+- (Removed 2026-12-30 with the Space screen, [S147](../../sources.md).) **Space**: the main checkout's Reclaimable cell says "Not removable"; hover says why.
 - [ ] **Clear filters**: with a filter on, the small bordered button sits right of the chips; Tab reaches it after the chips.
 - [ ] **Increase Contrast** on: text stays readable.
