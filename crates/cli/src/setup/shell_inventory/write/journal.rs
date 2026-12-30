@@ -8,6 +8,13 @@ fn signature(identity: Option<(u64, u64)>, bytes: &[u8]) -> Value {
     json!([identity, sha256::hex(bytes)])
 }
 
+/// Whether `found` is the state `recorded` describes: the same bytes in the same inode. The
+/// device number is left out, because macOS renumbers it at a restart (#1058) and a power loss
+/// is just what leaves an intent behind.
+fn same_state(recorded: &Value, found: &Value) -> bool {
+    recorded[1] == found[1] && recorded[0][1] == found[0][1]
+}
+
 const UNCERTAIN: &str =
     "A previous PATH change needs review. Check the recorded target before making another change.";
 
@@ -28,10 +35,10 @@ pub(super) fn recover(home: &Path, m: &Manifest) -> Result<Records, String> {
         return Err(UNCERTAIN.into());
     }
     let found = signature(now.identity, &now.body);
-    if intent["before"] == found {
+    if same_state(&intent["before"], &found) {
         return Ok(records);
     }
-    if intent["after"] != found {
+    if !same_state(&intent["after"], &found) {
         return Err(UNCERTAIN.into());
     }
     let next = Records::decode(&intent["records"])
@@ -193,10 +200,7 @@ fn boundary(_i: usize, _at: Boundary) -> Result<(), String> {
 /// contents alone. An editor may have appended more lines since placement.
 fn without(before: &Snapshot, line: &Line) -> Result<Option<Vec<u8>>, String> {
     let p = line.placement.as_ref().ok_or(UNCERTAIN)?;
-    if line.origin != Origin::Tadpole
-        || before.identity != Some((p.device, p.inode))
-        || before.target != Path::new(&p.target)
-    {
+    if line.origin != Origin::Tadpole || before.target != Path::new(&p.target) {
         return Err(UNCERTAIN.into());
     }
     let mut count = 0;

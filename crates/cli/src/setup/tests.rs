@@ -5210,8 +5210,9 @@ fn removing_the_added_lines_stops_before_any_program_returns_when_a_line_changed
     let tad = s.home.path().join(".tadpole");
     let cli = bytes(&tad.join("bin/tadpole"));
     let bash = s.home.path().join(".bash_profile");
+    // The recorded line is there twice now, so which one is ours cannot be told.
+    std::fs::write(&bash, format!("{0}\n{0}\n", path_line::Shell::Bash.line())).unwrap();
     let line = bytes(&bash);
-    // The recorded placement does not match this file, so the exact line is not provably ours.
     let mut c = ctx(&s, &host);
     c.flags.rollback = true;
     c.flags.remove_added_shell_lines = true;

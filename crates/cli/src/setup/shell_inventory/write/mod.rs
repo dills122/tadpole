@@ -204,7 +204,7 @@ fn choice(
         }
         // A redirect (ZDOTDIR, XDG_CONFIG_HOME) decides which file this session's shell
         // reads, so it matters only when choosing a file to add a line to. Removing an exact
-        // recorded line is guarded by its target identity and placement, wherever the caller
+        // recorded line is guarded by its target path and the line itself, wherever the caller
         // runs (#889: an Orchestrator session sets ZDOTDIR to a wrapper that still sources
         // ~/.zprofile).
         if op.adding() && redirected(home, s, shell) {
@@ -246,10 +246,14 @@ fn choice(
         if !op.adding() && matches!(action, Action::Append | Action::Create) {
             return Ok(("keep", Some(snapshot)));
         }
-        if claim.and_then(|c| c.placement.as_ref()).is_some_and(|p| {
-            Path::new(&p.target) != snapshot.target
-                || snapshot.identity != Some((p.device, p.inode))
-        }) {
+        // The path must still lead to the same file name. The device and inode it had are not
+        // compared (#1058): macOS renumbers a volume's device at a restart, and an editor that
+        // saves by renaming gives the file a new inode. Neither says anything about the line,
+        // which `classify` has found exactly once with no other Tadpole reference around it.
+        if claim
+            .and_then(|c| c.placement.as_ref())
+            .is_some_and(|p| Path::new(&p.target) != snapshot.target)
+        {
             return Err("The recorded target changed. Review it manually.".into());
         }
         if claim.is_some() && action != Action::Present {
