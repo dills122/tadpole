@@ -1,14 +1,15 @@
 //! Runs the pinned Git for the handler and puts what it says into types.
 //!
-//! There are two ways, both with the pinned Git and both guard variables:
+//! The handler has two ways, both with the pinned Git and both guard variables:
 //!
 //! - [`git_read`], run by [`run_read`], [`run_read_stderr`] or [`stdout_of`], for
 //!   the handler's own short questions. The child keeps the caller's environment
 //!   and gets the caller's `-c` options. One write goes this way too:
 //!   `git worktree lock`, in `attempt`.
 //! - `Context::git`, core's runner, for the clone backend and the dependency
-//!   hook. Core drops the caller's `GIT_CONFIG*` variables; the indexed settings
-//!   the shim has checked are put back here. The `-c` options are not in it: the
+//!   hook. Core drops the settings a caller puts in the environment (`GIT_CONFIG`,
+//!   `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` with its keys and values); the
+//!   indexed ones the shim has checked are put back here. The `-c` options are not in it: the
 //!   backend is given them separately.
 //!
 //! # Rules of a run

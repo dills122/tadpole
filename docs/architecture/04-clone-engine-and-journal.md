@@ -136,7 +136,7 @@ stateDiagram-v2
 
 ## Recovery
 
-`CloneBackend::recover_repo(repo)` (acting) and `settle_unfinished(repo)` (one directory read when there is nothing to do, so it can run before every creation). The frozen trait method `recover(&dyn JournalReader)` only reports, because a journal alone names no repository. Called by the shim before each creation (`handler.rs`, `settle_unfinished`) and by the daemon at start (`crates/daemon/src/recovery.rs`, `at_startup`). The CLI has no recover command of its own; `tadpole doctor` only reports.
+`CloneBackend::recover_repo(repo)` (acting) and `settle_unfinished(repo)` (one directory read when there is nothing to do, so it can run before every creation). The frozen trait method `recover(&dyn JournalReader)` only reports, because a journal alone names no repository. Called by the shim before each creation (`handler/attempt.rs`, `settle_unfinished`) and by the daemon at start (`crates/daemon/src/recovery.rs`, `at_startup`). The CLI has no recover command of its own; `tadpole doctor` only reports.
 
 Rules (from `recovery.rs`):
 

@@ -34,7 +34,7 @@ One place to check any new behaviour against: if it breaks a rule here, it needs
 | Unsupported `worktree add` form, `GIT_*` redirect, no marker, `paused`, bare repo | **fail open** | `parse.rs`, `dispatch.rs`, `handler/marker.rs`, `handler/attempt.rs` |
 | Any `Delegate` from eligibility; start point moved; volume unsupported or unknown; no source checkout | **fail open**, nothing created | piece 03 |
 | Path or branch taken in a race | **refuse** (Git then words it) | `PathExists`, `BranchInUse` |
-| Failure after registration (disk full, kill, cancel, early writer) | **keep and report**: worktree and staging kept, `fatal:` exit 128, journal says where, never plain Git over it | `handler/engine.rs`, `handler/attempt.rs`, `backend.rs` |
+| Failure after registration (disk full, kill, cancel, early writer) | **keep and report**: worktree and staging kept, `fatal:` exit 128, journal says where, never plain Git over it. On a cancel the shim ends by the signal instead, and a worktree that still holds only Git's `.git` file is taken back | `handler/engine.rs`, `handler/attempt.rs`, `backend.rs` |
 | Recovery meets an edit, staged change, unknown record, stale `index.lock`, occupied name | **keep and report**; never unlink | `recovery.rs` |
 | Re-share conflict (both copies changed) | *Retired 2026-12-09* (code at tag `archive/reshare-lane-2026-12-09`). A leftover kept original is **reported** by recovery and never deleted | `recovery.rs` |
 | Repository state directory under the old name, or both old and new | **fail open for the shim**; daemon refuses to move and says why | `handler/marker.rs`, `migrate.rs` |

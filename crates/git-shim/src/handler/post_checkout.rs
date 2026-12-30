@@ -10,9 +10,10 @@
 //!   worktree is complete, after Git's lines and after `--lock`. Nothing is rolled
 //!   back when the hook fails; its status is the add's.
 //!
-//! The cancel token goes along: on a cancel core's `post_checkout::run` tries to
-//! stop the hook with SIGTERM and goes on waiting for it. Both guard variables are
-//! set, so a `git` the hook starts through `PATH` passes straight through a shim.
+//! The cancel token goes along: when a signal arrives while core's
+//! `post_checkout::run` waits for the hook, it tries to stop the hook with SIGTERM
+//! and goes on waiting for it. A signal that came earlier, while Git's lines were
+//! printed, say, does not stop the hook. Both guard variables are set, so a `git` the hook starts through `PATH` passes straight through a shim.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;

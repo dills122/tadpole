@@ -1,6 +1,7 @@
-//! Whether the branch a request names is one whose lines the shim can word: a
-//! new one, or for `-B` one existing branch that nothing else shares its name
-//! with. Everything here only reads, before the creation.
+//! Whether the branch of an `add <path>` or a `-B` is one whose lines the shim can
+//! word: a new one, or for `-B` one existing branch that nothing else shares its
+//! name with. Everything here only reads, before the creation. A `-b` name is not
+//! checked here; the backend refuses one that exists.
 //!
 //! # Order
 //!

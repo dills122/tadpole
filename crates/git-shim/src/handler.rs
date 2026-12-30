@@ -22,14 +22,16 @@
 //! 1. `record` for where the outcome is written; it reads the enabled marker
 //!    through `marker`, which also defines the marker's format;
 //! 2. `words` for whether Git's lines would be in English;
-//! 3. `branch` for whether the branch name is one the shim can word;
+//! 3. `branch` for whether the branch name is one the shim can word (for a name
+//!    Git would make up from the path, and for `-B`; `-b` needs no such check);
 //! 4. `tracking` for what Git will do about an upstream;
 //! 5. `post_checkout` for the hook's `GIT_PREFIX`;
 //! 6. `engine` for the creation, in the shim's terms;
 //! 7. after a creation `tracking` again (did Git set it up?), `words` to print
 //!    Git's lines and `post_checkout` to run the hook.
 //!
-//! `git_calls` runs Git for all of them. Dependencies go one way: this file, then
+//! `git_calls` runs Git for all of them, except that core's hook runner asks Git
+//! for its `--exec-path` itself. Dependencies go one way: this file, then
 //! `attempt`, then the rest, then `git_calls` and `marker`. The rules each step
 //! must keep are in the documentation of its module.
 //!
@@ -72,9 +74,13 @@
 //!   attributes or config, submodules, partial clone, no checkout to share with,
 //!   a volume that cannot clone, a start point that moved);
 //! - the backend's refusals that leave nothing registered (`PathExists`,
-//!   `BranchInUse`, `InvalidRequest`, `VolumeOffline`, `Busy`, and any other
-//!   error after which nothing exists): plain Git then reports the same
-//!   condition in its own words, with its own exit status.
+//!   `BranchInUse`, `InvalidRequest`, `VolumeOffline`, and any other error after
+//!   which nothing exists): plain Git then reports the same condition in its own
+//!   words, with its own exit status.
+//!
+//! A cancel does not end in plain Git. When the backend took everything back
+//! (`Busy`) the request is passed through too, but the shim ends itself by the
+//! signal before plain Git would start (`entry`).
 //!
 //! After work began there is no plain Git left to hand over to: the request is
 //! `Handled(128)` with a `fatal:` line on stderr and the unfinished worktree

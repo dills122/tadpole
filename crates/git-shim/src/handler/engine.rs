@@ -8,7 +8,9 @@
 //!
 //! - `Delegate`, whatever its reason, and `NothingChanged`: no worktree was made.
 //!   Where the backend had already registered one (a start point that moved, a
-//!   cancel) it has taken it back; the branch may stay.
+//!   cancel) it has taken it back; the branch may stay. `Busy` is always a
+//!   cancel here, and then plain Git does not run after all: the shim ends by the
+//!   signal first (`entry`).
 //! - Never `Failed` or `Unknown`: something is there, or may be.
 //! - An error that says nothing about when it happened may come from before or
 //!   after registration. Only for such an error is [`leftovers`] asked, and
@@ -59,7 +61,7 @@ pub(super) fn create(
     match backend.create(req, opts) {
         Ok(CreateOutcome::Created(_)) => Created::Yes,
         Ok(CreateOutcome::Delegate(reason)) => Created::Delegate(reason),
-        // Refused before registration: Git reports the same condition itself.
+        // Refusals that left no worktree: Git reports the same condition itself. (`Busy`: a cancel.)
         Err(BackendError::PathExists { .. }) => Created::NothingChanged("refused_path_exists"),
         Err(BackendError::BranchInUse { .. }) => Created::NothingChanged("refused_branch_in_use"),
         Err(BackendError::InvalidRequest(_)) => Created::NothingChanged("refused_invalid_request"),
