@@ -39,7 +39,7 @@ One place to check any new behaviour against: if it breaks a rule here, it needs
 | Re-share conflict (both copies changed) | *Retired 2026-12-09* (code at tag `archive/reshare-lane-2026-12-09`). A leftover kept original is **reported** by recovery and never deleted | `recovery.rs` |
 | Repository state directory under the old name, or both old and new | **fail open for the shim**; daemon refuses to move and says why | `handler/marker.rs`, `migrate.rs` |
 | Volume offline, path missing | **keep**: presence `Unknown` or `VolumeOffline`, never dropped or pruned | `reconcile.rs`, `collect.rs` |
-| Removal: not ready, busy, protected, differs from preview, no kept review | **refuse or withdraw** with a typed reason, nothing deleted | `remove.rs`, `server/removal.rs` |
+| Removal: not ready, busy, protected, differs from preview, no kept review | **refuse or withdraw** with a typed reason, nothing deleted | `remove.rs`, `server/removal/` |
 | Git refuses `worktree remove` | **failed**, never retried with force | `remove.rs` |
 | Tier B any doubt | **do nothing**, log a reason | `deps/seed.rs` |
 | Slow client, big burst | drop events, `events.resync`; never block the daemon | `server.rs` |

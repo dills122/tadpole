@@ -16,7 +16,7 @@ Keep the registry true (reconcile), say honestly how far Tadpole manages each wo
 | Spool reader | `crates/daemon/src/spool.rs` (`SpoolReader`, `Poll`, cursor, launcher mapping) |
 | Install date | `crates/daemon/src/install_epoch.rs` (piece 05) |
 | Collection of vanished worktrees; E13 lock | `crates/daemon/src/collect.rs` (`Collector`, `Verdict`, `Keep`, `Volume`, `VolumeKind`) |
-| Looks cache and workers | `crates/daemon/src/server/removal.rs` (`Looks`, `LookQueue`, `LookWorker`, `Glance`, `Look`, `GLANCE_TTL`, `FIRST_LOOK_WAIT`, `FAILED_LOOK_RETRY`) |
+| Looks cache and workers | `crates/daemon/src/server/removal/` (`look.rs`: `Glance`; `look_queue.rs`: `Looks`, `LookQueue`; `look_worker.rs`: `LookWorker`; `look_requests.rs`: `Look`; `state.rs`: `GLANCE_TTL`, `FIRST_LOOK_WAIT`, `FAILED_LOOK_RETRY`, and the lock order) |
 | Attention list | `crates/daemon/src/server/repos.rs` (`attention_items`, `Attention`, `refresh_attention`, `TROUBLE_AFTER`) |
 | Classification of a worktree (pure) | `crates/core/src/classify/` (`merge.rs`, `activity.rs`, `groups.rs`, `observed.rs`) |
 
@@ -94,7 +94,7 @@ Rules in `spool.rs` (the format contract is [shim-spool](../gates/evidence/shim-
 
 A **look** is the expensive per-worktree read: `Remover::preview` runs Git (`status` with untracked and ignored, `rev-parse`, merge assessment), the idle detector (a libproc scan of the worktree) and the inactivity assessment, and returns a `Classification` (`Current`, `NeedsReview`, `ReadyToRemove`, `Unknown`) plus the `merge` and activity fields. It can take seconds on a large worktree. (The owner's bug of 2026-12-08: the first `worktrees.list` after a cache expiry took 11 s against a 10 s client timeout.)
 
-How it is served (`server/removal.rs`):
+How it is served (`server/removal/look_requests.rs`, `look_queue.rs` and `look_worker.rs`):
 
 1. `worktrees.list`, `repos.list` and `cleanup.candidates` use `Look::Cached`. A `Glance` younger than `GLANCE_TTL` = 30 s is served as it is. An older one younger than `STALE_LOOK` = 5 min [design choice, not measured] is served **at once** while a new one is made in the background. One older than that is queued together with the request's other stale rows, linked worktrees first, and waited for within the request's one budget; what is not done in time is shown as it was.
 2. A row never looked at (with its recorded activity) is waited for the same way, within `FIRST_LOOK_WAIT` = 1 s in all; rows are then marked not looked at yet (`needs_review` counted conservatively, the main checkout protected). `repos.list` does not look at a main checkout at all: it is protected, so it is in neither count.

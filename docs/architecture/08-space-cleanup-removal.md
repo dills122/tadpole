@@ -20,7 +20,7 @@ Account for disk honestly (shared, private, reclaimable, unmeasurable), classify
 | Removal engine | `crates/daemon/src/remove.rs` (`Remover`, `Preview`, `Confirmation`, `Outcome`, `Refused`, `Settings`) |
 | Bulk cleanup | `crates/daemon/src/cleanup.rs` (`Cleaner`, `Offer`, `Offered`, `Estimate`, `SkipReason`) |
 | Force removal | `crates/daemon/src/force.rs` (`ForceRemover`, `ForceReview`, `ForceConfirmation`, `Risk`, `Refused`) |
-| RPC wiring, kept reviews | `crates/daemon/src/server/removal.rs` (`RemovalState`, `Kept`) |
+| RPC wiring, kept reviews | `crates/daemon/src/server/removal.rs` (the mapping to the wire) and `crates/daemon/src/server/removal/` (`state.rs`: `RemovalState`, `Kept`; one file for each method, such as `cleanup_remove.rs`) |
 | Release a repository | `crates/daemon/src/leave.rs` (`leave`), called by `repos.remove` in `server/repos.rs` |
 | App screens | `app/Sources/Cleanup/`, `Remove/` (piece 10) |
 
@@ -91,7 +91,7 @@ On a stock Mac [measured, E18 and the owner's runs] about a quarter of processes
 
 ### Dry run, kept review, real run (the RPC layer)
 
-The schema has no review token, so the daemon keeps the review itself (`server/removal.rs`, `Kept`):
+The schema has no review token, so the daemon keeps the review itself (`server/removal/state.rs`, `Kept`):
 
 - A `dry_run` call stores, per worktree, the engine's confirmation of exactly what it showed (the fingerprint, the force review's file-content digest, the offered entry). A new dry run replaces the old entries.
 - The real call uses **only** the kept confirmation. Nothing is confirmed during execution. With no kept review (never previewed, daemon restarted, already used) the call deletes nothing and answers `changed` (`worktrees.remove`) or `skipped` (force, cleanup) with what blocks the worktree if a read-only look finds something, else `changed`: the user previews again.
