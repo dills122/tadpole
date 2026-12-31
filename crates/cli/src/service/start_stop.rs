@@ -6,9 +6,11 @@
 //! child. Its pid file is written at once, so that `stop` works after an interrupted start. If
 //! the socket does not open in time, the child is stopped again and the pid file removed.
 //!
-//! By hand, `stop` sends `TERM` and waits. It does not go further than that: a process that stays
-//! is reported. `stop_for_upgrade` leaves the socket to `setup`, which first checks who else holds
-//! it (#627).
+//! By hand, `stop` sends `TERM` and waits; a process that stays is reported and never killed.
+//! Once it is gone, `stop` deletes the pid file and the socket, without the checks `clean_stale`
+//! makes. It also deletes the pid file when it recognises no `tadpoled`, and a failed `ps` counts
+//! as that (#1085). `stop_for_upgrade` leaves the socket to `setup`, which first checks who else
+//! holds it (#627).
 
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};

@@ -1,5 +1,9 @@
 //! `service install` and `service uninstall`: the launchd agent that runs the service at login.
 //!
+//! There is one agent for the account, whichever directory it serves: `install --dir` for another
+//! directory replaces it, and `uninstall --dir` removes it.
+//!
+//! - Both commands refuse as root and on anything but macOS (`AgentEnv::guard`).
 //! - Only an agent file Tadpole wrote is replaced or deleted; `launchd::read_ours` looks for its
 //!   mark. Another file of that name stops both commands before they change anything.
 //! - `install` refuses before it writes: when the program is missing or inside an app bundle, or

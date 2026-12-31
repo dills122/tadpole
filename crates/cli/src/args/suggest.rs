@@ -1,6 +1,6 @@
 //! The "did you mean" hint after a first word that is not a command.
 //!
-//! A hint must not point a person at a command that takes something away:
+//! A hint is careful with commands that take something away:
 //!
 //! - a command in `DESTRUCTIVE_COMMANDS` is named only when it is at most one slip away, however
 //!   long the word is;

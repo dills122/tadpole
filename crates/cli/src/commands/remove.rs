@@ -3,7 +3,8 @@
 //! Never forced: the requests here carry the worktree's id and whether it is a dry run, nothing
 //! else. `remove_blocker` judges the dry run before the question, and is stricter than the
 //! service on purpose: a number of files or commits the dry run could not give is a reason to
-//! refuse. The real request needs the typed folder name, or `--yes`.
+//! refuse. Ignored files are no reason to refuse here: the preview counts them and they go with
+//! the worktree. The real request needs the typed folder name, or `--yes`.
 
 use std::path::Path;
 

@@ -14,7 +14,7 @@ Be the scriptable front end of the daemon (`tadpole/0` client) and the installer
 |---|---|
 | `main.rs` | entry: parse, find the socket (`--socket`, else `TADPOLE_SOCKET`, else the default), dispatch, exit code |
 | `args.rs` | hand-written parser (no dependency): `Command`, `Invocation`, `parse` |
-| `args/usage.rs`, `help.rs` | the help texts: `USAGE`, `setup`, `uninstall`, `service` and `app` in the first, the other commands in the second |
+| `args/usage.rs`, `help.rs` | the help texts: `USAGE`, `setup`, `uninstall`, `service` and `app` in the first, the other commands in the second (`launchers`, `deps` and `shim` have only the general text) |
 | `args/suggest.rs` | "did you mean" for an unknown command |
 | `client.rs` | blocking `tadpole/0` client: one connection per call, 30 s reply timeout, 5 s write timeout, skips notifications and other ids |
 | `commands.rs` | the daemon-facing commands: what they share (`Output`, `Check`) and a map of the files below in its documentation |
@@ -44,7 +44,7 @@ Tests: `crates/cli/tests/` (`commands.rs`, `ux1.rs`, `restart.rs`, `not_running.
 ## Technology and patterns
 
 - **No framework, no CLI library.** A fixed small grammar parsed by hand. Rationale: auditable, no dependency, same philosophy as the other crates.
-- **Thin client.** The CLI reads no registry and runs no Git. Facts come from `diagnostics.status`, `repos.list`, `worktrees.list`, `repos.enroll/pause/resume/remove`, and, for `tadpole remove`, `worktrees.remove` (`dry_run` true, then false). `deps status` and `doctor`'s shim checks are the only local reads, by design and stated in their module docs.
+- **Thin client.** The CLI never opens the registry. Facts come from `diagnostics.status`, `repos.list`, `worktrees.list`, `repos.enroll/pause/resume/remove`, and, for `tadpole remove`, `worktrees.remove` (`dry_run` true, then false). What it reads itself: Git's answer to which repository a path belongs to (`commands/find.rs`), and for `doctor` the shim, Git's list of worktrees and Tadpole's files in each repository (`shim.rs`, `commands/repo_checks.rs`); `deps status` reads local files only.
 - **Seams for the machine.** `AgentEnv` carries home, uid, platform and a `Host` trait that runs `launchctl`; tests give it a temporary home and a fake host so no test touches the real `LaunchAgents` folder or launchd domain. Only `main.rs` builds the real one.
 - **Refuse before changing.** `shim install` and `service install` check every refusal (symlink target, a file that is not ours, missing real Git, running as root, not macOS) before writing anything.
 - **Atomic file writes.** Temp file in the same directory, set mode, `rename`.
@@ -69,6 +69,8 @@ Tests: `crates/cli/tests/` (`commands.rs`, `ux1.rs`, `restart.rs`, `not_running.
 | `service start|stop|status|install|uninstall [--dir <dir>] [--daemon <path>]` | run `tadpoled` as a background child, or through its launchd agent once installed | local processes, `launchctl` |
 | `app install-login`, `app uninstall-login` | open `~/.tadpole/Tadpole.app` at every login | launchd agent file |
 | global: `--json`, `--socket <path>`, `-h`, `-V` | | |
+
+Not in this table: `cleanup`, `settings`, `setup`, `uninstall`, `launchers` and `trust`. `tadpole --help` lists every command.
 
 `<repo>` is a repository id, its name or a path inside it (default: here). **There is no CLI command for force removal**: it is app-only today (the daemon method exists; piece 06). `space` and `remove` were added later (PRs #376 and #383); the owner's 2026-12-08 decision had deferred them, and they now exist on `main`. [verified from `USAGE`]
 
@@ -139,6 +141,6 @@ sequenceDiagram
 ## Not built yet
 
 - No CLI for force removal.
-- `uninstall` takes back only what `setup` recorded. The app stays, and a shim directory made with `shim install` is removed by hand (that command prints how).
+- `uninstall` takes back what `setup` recorded, and with `--purge` also the service's data and log folders. The app stays, and a shim directory made with `shim install` is removed by hand (that command prints how).
 - No signed or notarized installer; `scripts/make-app-bundle.sh` makes an ad hoc signed bundle for the building Mac only (piece 12).
 - No Linux or Windows support for the service commands (launchd only).

@@ -16,8 +16,8 @@
 //!
 //! An `ops/` folder that cannot be read does not stop a purge today (#1071).
 //!
-//! `purge_released` does the same, without the release, for a repository the service let go of
-//! earlier.
+//! `purge_released` does the same, without the release, for a repository the service does not
+//! list: usually one it let go of earlier.
 //! `purge_recorded` is for `uninstall` and asks nothing: it takes only the repository whose top
 //! folder is the path given, never one around it.
 

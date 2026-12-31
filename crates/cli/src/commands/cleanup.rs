@@ -1,8 +1,9 @@
 //! `tadpole cleanup`: removes the worktrees the service says are ready.
 //!
-//! The order in `cleanup` is the safeguard: the candidates, a dry run over them, the person's
-//! answer (or `--yes`), the real request. The real request carries the ids the dry run named
-//! (`would`), not the ones it was asked about (`ids`).
+//! The order in `cleanup` is the safeguard: the candidates, a dry run over the ready ones, the
+//! person's answer (or `--yes`), the real request. Without `--apply` it ends after the dry run.
+//! The real request carries the ids the dry run named (`would`), not the ones it was asked about
+//! (`ids`).
 
 use serde_json::{json, Value};
 
