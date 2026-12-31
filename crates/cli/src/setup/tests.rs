@@ -2209,6 +2209,160 @@ fn a_later_upgrade_keeps_only_one_previous_version() {
     assert_eq!(kept, ["1.3.0"], "only the version just replaced is kept");
 }
 
+/// The copy an update keeps is what `--rollback --restore-state` puts back, so an update that
+/// cannot make a complete one stops while the older copy is still there (#1084).
+#[test]
+fn an_upgrade_that_cannot_copy_all_the_service_data_replaces_nothing_and_keeps_the_older_copy() {
+    let chmod = |p: &Path, mode: u32| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for case in [
+        "names hidden",
+        "files hidden",
+        "unreadable file",
+        "link to nothing",
+    ] {
+        let s = scratch();
+        let host = Fake::good();
+        put_state(&s);
+        run_as(&s, &host, "1.2.3", Flags::default(), yes());
+        new_build(&s, "v2");
+        run_as(&s, &host, "1.3.0", Flags::default(), yes());
+        let tad = s.home.path().join(".tadpole");
+        let installed = bytes(&tad.join("bin/tadpole"));
+        new_build(&s, "v3");
+        host.calls.borrow_mut().clear();
+
+        let state = state_dir_of(&s);
+        let db = state.join("registry.db");
+        let hidden = match case {
+            "names hidden" => {
+                chmod(&state, 0o300);
+                std::fs::read_dir(&state).is_err()
+            }
+            "files hidden" => {
+                chmod(&state, 0o400);
+                std::fs::metadata(&db).is_err()
+            }
+            "unreadable file" => {
+                chmod(&db, 0o000);
+                std::fs::read(&db).is_err()
+            }
+            _ => {
+                std::fs::remove_file(&db).unwrap();
+                std::os::unix::fs::symlink("/nowhere/registry.db", &db).unwrap();
+                true
+            }
+        };
+        let out = run_as(&s, &host, "1.4.0", Flags::default(), yes());
+        chmod(&state, 0o700);
+        if !hidden {
+            continue; // running as a user who ignores modes (root): nothing to prove
+        }
+        assert_eq!(out.code, exit::FAILURE, "{case}: {}", out.text);
+        assert_eq!(status_of(&out, "upgrade-prep"), "failed", "{}", out.text);
+        assert_eq!(bytes(&tad.join("bin/tadpole")), installed, "{case}");
+        assert_eq!(names_in(&tad.join("previous")), ["1.2.3"], "{case}");
+        assert_eq!(
+            bytes(&tad.join("previous/1.2.3/state/registry.db")),
+            b"registry v1",
+            "{case}"
+        );
+        assert!(!tad.join("previous.new").exists(), "{case}: half a copy");
+        let last = host.calls.borrow().last().cloned().unwrap_or_default();
+        assert!(last.starts_with("start_plain"), "{case}: {last}");
+
+        if case == "link to nothing" {
+            std::fs::remove_file(&db).unwrap();
+        } else {
+            chmod(&db, 0o600);
+        }
+        put_state(&s);
+        let out = run_as(&s, &host, "1.4.0", Flags::default(), yes());
+        assert_eq!(out.code, exit::OK, "{case}: {}", out.text);
+        assert_eq!(names_in(&tad.join("previous")), ["1.3.0"], "{case}");
+        assert!(tad.join("previous/1.3.0/state/registry.db").is_file());
+        assert!(!tad.join("previous.new").exists(), "{case}");
+    }
+}
+
+/// The older copy is moved aside, not deleted, until the new one is in place (#1084). One that
+/// cannot be deleted afterwards does not cost the new one, and is not left where `--rollback`
+/// would take half of it for a kept version.
+#[test]
+fn an_upgrade_keeps_the_new_copy_when_the_older_one_cannot_be_deleted() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    let tad = s.home.path().join(".tadpole");
+    let chmod = |p: &Path, mode: u32| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    chmod(&tad.join("previous/1.2.3/state"), 0o500);
+    if std::fs::remove_file(tad.join("previous/1.2.3/state/registry.db")).is_ok() {
+        return; // running as a user who ignores modes (root): nothing to prove
+    }
+    new_build(&s, "v3");
+    let out = run_as(&s, &host, "1.4.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(names_in(&tad.join("previous")), ["1.3.0"]);
+    assert!(tad.join("previous/1.3.0/before.json").is_file());
+    assert!(!tad.join("previous.new").exists());
+
+    // What is left of it stops the next update before anything is touched, and is named.
+    let installed = bytes(&tad.join("bin/tadpole"));
+    new_build(&s, "v4");
+    let out = run_as(&s, &host, "1.5.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert!(out.text.contains("~/.tadpole/previous.old"), "{}", out.text);
+    assert_eq!(bytes(&tad.join("bin/tadpole")), installed);
+    assert_eq!(names_in(&tad.join("previous")), ["1.3.0"]);
+
+    chmod(&tad.join("previous.old/1.2.3/state"), 0o700);
+    let out = run_as(&s, &host, "1.5.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(names_in(&tad.join("previous")), ["1.4.0"]);
+    assert!(!tad.join("previous.old").exists());
+}
+
+/// Power lost between the two renames: the older copy is the only one, under the other name.
+#[test]
+fn an_upgrade_that_stopped_between_the_renames_gets_the_older_copy_back() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    let tad = s.home.path().join(".tadpole");
+    std::fs::rename(tad.join("previous"), tad.join("previous.old")).unwrap();
+    std::fs::create_dir_all(tad.join("previous.new/1.3.0/state")).unwrap();
+    new_build(&s, "v3");
+    // This update cannot make its copy, so the older one must still be there after it.
+    let db = state_dir_of(&s).join("registry.db");
+    std::fs::remove_file(&db).unwrap();
+    std::os::unix::fs::symlink("/nowhere/registry.db", &db).unwrap();
+    let out = run_as(&s, &host, "1.4.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert_eq!(names_in(&tad.join("previous")), ["1.2.3"]);
+    assert!(!tad.join("previous.old").exists());
+    assert!(!tad.join("previous.new").exists());
+}
+
+/// A Mac without the service's data has nothing to copy, and that is not an error.
+#[test]
+fn an_upgrade_without_service_data_goes_on() {
+    let (s, host) = installed();
+    assert!(!state_dir_of(&s).exists());
+    new_build(&s, "v2");
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert!(s.home.path().join(".tadpole/previous/1.2.3/state").is_dir());
+}
+
 fn before_record(s: &Scratch, version: &str) -> serde_json::Value {
     let text = std::fs::read_to_string(
         s.home
