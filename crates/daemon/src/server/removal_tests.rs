@@ -259,15 +259,19 @@ fn an_edit_only_plain_git_sees_through_a_filter_is_not_offered_as_ready() {
     let wt = sb.merged(&main, "wts/done", "done");
     let sdk = sb.git(&wt, &["-c", "alias.e=!printf %s \"$SDKROOT\"", "e"]);
     assert!(!sdk.is_empty(), "plain Git sets SDKROOT on this host");
-    // A fixed old mtime makes Git run the filter again without waiting on the clock.
+    // Each write gets its own old mtime. That alone makes Git run the filter again: the size
+    // stays the same, and Git compares the change time in whole seconds, so it takes a write in
+    // the same second for no change.
+    let mtime = std::cell::Cell::new(1_000_000);
     let write = |value: &str| {
+        mtime.set(mtime.get() + 1);
         let path = wt.join("config");
         std::fs::write(&path, format!("name=demo\nSDKROOT={value}\n")).unwrap();
         std::fs::File::options()
             .write(true)
             .open(path)
             .unwrap()
-            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000))
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(mtime.get()))
             .unwrap();
     };
     write(&sdk);
