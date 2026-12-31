@@ -1,3 +1,5 @@
+//! One repository as the API shows it, and `repos.list`.
+
 use serde_json::{json, Value};
 use tadpole_core::types::RepoId;
 
@@ -8,10 +10,6 @@ use crate::registry::{Availability, Management, Registry, RepoRecord};
 use crate::server::call::{id_with_prefix, unknown_keys, Call, Reply};
 use crate::server::error::RpcError;
 use crate::server::Server;
-
-// ---------------------------------------------------------------------------
-// Views
-// ---------------------------------------------------------------------------
 
 fn availability_text(a: Availability) -> &'static str {
     match a {

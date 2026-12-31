@@ -10,14 +10,14 @@ Define the single contract between the daemon and its clients: transport, framin
 
 - `api/schema.json`: JSON Schema (draft 2020-12 style) with `x-version` (`tadpole/0`), `x-methods` (params, result, method-specific errors), `x-notifications`, `x-transport-errors`, `x-errors` (code table) and `$defs` (about 60 shared types). **Frozen.**
 - `api/golden/*.json`: 66 example files: the base request and response for each method (`<method>.request.json`, `<method>.response.json`), named request and response variants (`<method>.request.<variant>.json`, `<method>.response.<variant>.json`; the `settings.get` repo cases), method errors (`.error.<kind>.json`), notifications (`events.<name>.notification.json`) and transport errors (`rpc.error.*.json`). **Frozen.**
-- `crates/daemon/src/server.rs` and `server/*.rs`: the Rust server (`API_VERSION`, `ErrorKind`, `HANDLERS`, `Hub`, `handle_line`, `serve_connection`).
+- `crates/daemon/src/server.rs` and `server/`: the Rust server (`API_VERSION`; `ErrorKind` in `error.rs`; `HANDLERS` and `handle_line` in `dispatch.rs`; `Hub` in `events.rs`; `serve_connection` in `connection.rs`).
 - `crates/daemon/src/stub.rs`: `tadpole-stub`, answers every method from the golden files; also hosts the test that pins the schema and the golden files together.
 - `crates/cli/src/client.rs`: the CLI's blocking client. `app/Sources/Client/`: the app's client (`DaemonClient`, `DaemonClient+Methods`, `UnixSocketConnection`, `LineFramer`, `RPC.swift`, `Models.swift`, `ConnectionState.swift`, `ConnectionLog.swift`; piece 10).
 - Tests that read the contract: `crates/daemon/src/server/tests.rs`, `repos_tests.rs`, `removal_tests.rs`, `crates/daemon/src/coverage/tests.rs` (via `include_str!` of the schema), `crates/cli/tests/support/mod.rs`; Swift `GoldenDecodingTests`, `MethodContractTests`, `WireEnumPolicyTests`, `TestDaemon` (piece 13).
 
 ## Technology and patterns
 
-- **JSON-RPC 2.0, newline-delimited, over a Unix domain socket.** One JSON object per line, UTF-8, no pretty printing; a request line may be at most 1 MiB (`MAX_LINE` in `server.rs`). The app's reader caps a reply line at 16 MiB (`UnixSocketConnection.maxLineBytes` in `UnixSocketConnection.swift`). Chosen for: no port, no network exposure, filesystem permissions as authentication (the socket is `0600` in a `0700` directory owned by the user), and trivial clients in Rust and Swift with no framework.
+- **JSON-RPC 2.0, newline-delimited, over a Unix domain socket.** One JSON object per line, UTF-8, no pretty printing; a request line may be at most 1 MiB (`MAX_LINE` in `server/connection.rs`). The app's reader caps a reply line at 16 MiB (`UnixSocketConnection.maxLineBytes` in `UnixSocketConnection.swift`). Chosen for: no port, no network exposure, filesystem permissions as authentication (the socket is `0600` in a `0700` directory owned by the user), and trivial clients in Rust and Swift with no framework.
 - **Versioned in every request.** Each request carries `"tadpole": "tadpole/0"` besides `"jsonrpc": "2.0"`. Any other value is answered with `unsupported_version` and `details: { supported, requested }`, so a new CLI against an old daemon (or the reverse) gets a clear refusal and changes nothing.
 - **Additive within `tadpole/0` (ADR-1, #732).** Owner decision 2026-12-12 (Q1): the service may add response fields and values to advisory enums without a new tag; removing or renaming a field, or changing what one means, needs a new tag. The Swift app decodes advisory enums (`AttentionKind`, `DelegateReason`, `PendingReason`, `CoverageState`, `RegistryState`, `ResyncReason`) with `AdvisoryWireEnum` and `unrecognized(String)` (`Models.swift`), keeps safety-bearing enums strict, and treats new fields as optional (`StatusResult.delegations` is optional). An unreadable handshake answer is `DownReason.unreadableAnswer`, told apart from "not running" (`ConnectionState.swift`, `DaemonClient.swift`). [verified in Models.swift and the ADR-1 tests]
 - **Schema first, golden files as the shared test.** The Rust daemon's tests validate its replies against the schema (dev-dependency `jsonschema`, used in `stub.rs` and the `server` tests) and compares against golden shapes; the Swift app decodes the same golden files with its real models. A drift on either side fails a test on that side.
@@ -59,7 +59,7 @@ Success: `{ "jsonrpc": "2.0", "id": 5, "result": { ... } }`. Error: `{ "jsonrpc"
 | Diagnostics | `diagnostics.status` | API version, daemon (pid, uptime), socket path, registry state and schema version, volumes, counts by coverage, launchers, delegations, attention items | `registry_unavailable` |
 | Events | `events.subscribe` | turn on notifications for this connection for topics | `invalid_params` |
 
-Method names use dots and camelCase after the dot (`forceRemove`). The authoritative list is `HANDLERS` in `server.rs` (a test pins it to `x-methods`).
+Method names use dots and camelCase after the dot (`forceRemove`). The authoritative list is `HANDLERS` in `server/dispatch.rs` (a test pins it to `x-methods`).
 
 **Settings keys** (schema `AppSettings`): `inactivity_days` (integer ≥ 1; default 14 in core, `DEFAULT_INACTIVITY_DAYS`), `launch_at_login`, `notifications { attention, cleanup }`, `low_space { mode: warn | decline, volume_minimums[] }`. Per-repository overrides: `inactivity_days` and `merge_target`.
 
@@ -94,7 +94,7 @@ Method names use dots and camelCase after the dot (`forceRemove`). The authorita
 | `confirmation_mismatch` | -32012 | force-remove typed path is wrong |
 | `not_implemented` | -32013 | a method with no handler (none today) |
 
-`x-transport-errors` (`parse_error`, `invalid_request`, `method_not_found`, `unsupported_version`, `internal_error`, `not_implemented`) may follow any request. A test compares the `ErrorKind` table in `server.rs` with `x-errors`.
+`x-transport-errors` (`parse_error`, `invalid_request`, `method_not_found`, `unsupported_version`, `internal_error`, `not_implemented`) may follow any request. A test compares the `ErrorKind` table in `server/error.rs` with `x-errors`.
 
 ## Concurrency per connection
 
@@ -135,7 +135,7 @@ sequenceDiagram
 
 `api/schema.json`, `api/golden/*` and the core types they mirror are frozen contracts. They change only at a gate through an owner-approved change request ([swarm charter](../swarm-charter.md), section 4 rule 4; the one such change, D3c, is [documented](../gates/evidence/d3c-change-request.md)). Within `tadpole/0`, ADR-1 (#732, owner decision 2026-12-12) allows additive response fields and advisory enum values without a new tag; that change touched the Swift models and tests only, not `api/`. The CI rule is that a change under `api/` runs both the Rust and the Swift jobs because both read the files ([CI guide](../ci.md)). A wire value that has no schema field is not added: for example, "not measured" space is encoded as all-zero fields (piece 08), and the install dates travel to the CLI through a side file `epochs.json`, not the wire (piece 05).
 
-**Two vocabularies.** The wire `PendingReason` is `busy_process`, `recent_change`, `awaiting_settle`, `permission_unknown`; the core enum is `WriterActive`, `Settling`, `IdleUnknown`, `OperationInProgress`. The daemon maps them in `server/repos.rs` (`WriterActive` is `busy_process`; `Settling` and `OperationInProgress` are `awaiting_settle`; `IdleUnknown` is `permission_unknown`); the wire value `recent_change` has no core source and is not produced by that mapping. [verified by reading the mapping]
+**Two vocabularies.** The wire `PendingReason` is `busy_process`, `recent_change`, `awaiting_settle`, `permission_unknown`; the core enum is `WriterActive`, `Settling`, `IdleUnknown`, `OperationInProgress`. The daemon maps them in `server/repos/coverage.rs` (`WriterActive` is `busy_process`; `Settling` and `OperationInProgress` are `awaiting_settle`; `IdleUnknown` is `permission_unknown`); the wire value `recent_change` has no core source and is not produced by that mapping. [verified by reading the mapping]
 
 ## Failure behaviour
 

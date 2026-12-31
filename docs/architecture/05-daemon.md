@@ -13,7 +13,7 @@ Own the registry of repositories and worktrees, publish it over the `tadpole/0` 
 | File or folder | Role |
 |---|---|
 | `main.rs` | argument parsing, start-up order, `prepare` (bind then open registry), `run` |
-| `server.rs`, `server/` | JSON-RPC server: `Server`, `Hub` (events), `HANDLERS`, `bind`, `ensure_private_dir`; `repos.rs` (repository, worktree, diagnostics handlers, attention), `removal.rs` and `removal/` (removal, cleanup, force handlers and the looks), `live.rs` (reconcile loop, spool watcher, hints) |
+| `server.rs`, `server/` | JSON-RPC server: `Server`, `events.rs` (`Hub`), `dispatch.rs` (`HANDLERS`), `connection.rs`, `socket.rs` (`bind`, `ensure_private_dir`), `settings.rs`; `repos.rs` and `repos/` (repository, worktree, diagnostics handlers, attention), `removal.rs` and `removal/` (removal, cleanup, force handlers and the looks), `live.rs` (reconcile loop, spool watcher, hints) |
 | `registry/` | `Registry` (SQLite): `mod.rs`, `schema.rs` (migrations), `facts.rs` (rebuild input) |
 | `reconcile.rs` | `Reconciler`: keep Git-derived columns true |
 | `coverage.rs` | coverage classification, `LauncherBook`, delegation `Ledger` |

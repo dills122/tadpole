@@ -1,3 +1,10 @@
+//! One client connection: its outbound queue, its threads, and the order its requests are
+//! answered in.
+//!
+//! A request is answered before the next line is read, except the reads in
+//! [`CONCURRENT_READS`]: those may run beside what follows them. A reply waits for room in the
+//! queue, with no lock held; an event does not wait (`events.rs`).
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -1,3 +1,6 @@
+//! Answers `diagnostics.status`. The attention list in it is the one `events.attentionChanged`
+//! carries, but asking for the status neither records nor publishes it.
+
 use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Value};

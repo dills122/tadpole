@@ -1,8 +1,7 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+//! The time now, and a time as the API writes it. Kept out of `repos/` because the looks in
+//! `removal/` need it too, and handlers in `repos/` use those looks.
 
-// ---------------------------------------------------------------------------
-// Time
-// ---------------------------------------------------------------------------
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) fn now_secs() -> i64 {
     SystemTime::now()

@@ -1,3 +1,8 @@
+//! What the service can say about the volumes that hold repositories.
+//!
+//! Asking reads the disk. `repos.list` and `refresh_attention` ask with the registry free;
+//! `diagnostics.status` still asks while it holds it.
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

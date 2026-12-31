@@ -1,3 +1,7 @@
+//! The attention list: what is on it, the list last published, and the event when it changes.
+//!
+//! The order of its locks is at [`refresh_attention`].
+
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 

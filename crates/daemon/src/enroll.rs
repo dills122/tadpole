@@ -3,7 +3,7 @@
 //! [`Enroller`] turns a path the owner points at into one registry entry per repository,
 //! using the Git inspector (`tadpole_core::git`) for facts and the registry (item 2.1)
 //! for storage. It does not talk RPC: `repos.enroll`, `repos.pause` and `repos.resume`
-//! call it from `server/repos.rs` (item 2.2b), which also writes the shim marker
+//! call it from `server/repos/membership.rs` (item 2.2b), which also writes the shim marker
 //! (`crate::marker`). Errors are typed to map onto the schema's error kinds.
 //!
 //! - **One enrollment per repository.** Identity is the Git common directory. A folder,

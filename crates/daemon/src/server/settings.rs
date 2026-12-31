@@ -1,3 +1,9 @@
+//! Answers `settings.get` and `settings.set`: the defaults, the checks and the write.
+//!
+//! A write reads the policies it replaces in the same registry hold, so that
+//! `announce_rejudged` can tell which repositories are judged differently now. Everything that
+//! is announced goes out after that hold.
+
 use serde_json::{json, Map, Value};
 use tadpole_core::types::RepoId;
 

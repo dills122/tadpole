@@ -1,3 +1,6 @@
+//! Coverage as the API says it. The rows, the counts and the attention list all take it from
+//! [`reported_coverage`], so a worktree whose directory is gone is a miss in none of them (#257).
+
 use serde_json::{json, Value};
 use tadpole_core::types::{Coverage, PendingReason};
 

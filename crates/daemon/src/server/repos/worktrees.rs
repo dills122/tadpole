@@ -1,3 +1,10 @@
+//! Answers `worktrees.list` and `worktrees.inspect`, and asks for the space numbers of a
+//! repository's worktrees (`cleanup.candidates` uses that too).
+//!
+//! Both read the rows, the settings and the `read_order` stamp in one registry hold, and
+//! release it before they look. They ask for space after the looks, because a scan gives way
+//! to looks that are queued or running (`Server::scan_turn`).
+
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};

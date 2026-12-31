@@ -1,3 +1,13 @@
+//! Enrolls, pauses, resumes and releases a repository, and tells the clients.
+//!
+//! **Marker ordering.** Pausing and removing write the `paused` marker first and change
+//! the registry second, so a failure between the two leaves the shim on plain Git (the
+//! safe side). Enrolling and resuming change the registry first and write `enabled`
+//! second, for the same reason. A marker that cannot be written is an `internal_error`
+//! that says so; calling the same method again repairs it.
+//!
+//! `publish_repo` locks the registry itself, so it is called after the hold that made the change.
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};

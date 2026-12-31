@@ -1,3 +1,6 @@
+//! One worktree as the API shows it before any look: what the registry has, and Git's lock file.
+//! `worktrees.list`, `worktrees.inspect` and `cleanup.candidates` start from the same row.
+
 use serde_json::{json, Value};
 use tadpole_core::classify::activity::{
     self, ActiveReason, Activity, Clock, InactivityPolicy, Observation,
@@ -69,7 +72,7 @@ pub(in crate::server) struct RowSettings {
 }
 
 impl RowSettings {
-    /// `idle` is the period of [`Server::removal_settings`] for the same repository.
+    /// `idle` is the period of `Server::removal_settings` for the same repository.
     pub(in crate::server) fn read(
         reg: &Registry,
         repo: &RepoRecord,

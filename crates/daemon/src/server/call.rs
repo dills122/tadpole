@@ -1,12 +1,11 @@
+//! What a handler gets and gives back, and the checks of parameters that handlers share. Kept
+//! apart from `dispatch.rs`, which names every handler, so that no handler depends on that table.
+
 use std::sync::mpsc::SyncSender;
 
 use serde_json::{Map, Value};
 
 use super::error::RpcError;
-
-// ---------------------------------------------------------------------------
-// Handlers
-// ---------------------------------------------------------------------------
 
 /// One client connection as the handlers see it.
 #[derive(Clone)]
@@ -35,10 +34,6 @@ pub(super) struct Call<'a> {
     pub(super) conn: &'a Conn,
     pub(super) params: &'a Map<String, Value>,
 }
-
-// ---------------------------------------------------------------------------
-// Validation helpers
-// ---------------------------------------------------------------------------
 
 pub(super) fn id_with_prefix(value: &str, prefix: &str) -> bool {
     value

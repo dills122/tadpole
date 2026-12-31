@@ -1,3 +1,12 @@
+//! Subscriptions, the events sent to them, and `events.subscribe`.
+//!
+//! Each notification carries the subscription id and a strictly increasing `seq`. Every
+//! connection has a bounded outbound queue: when a slow client lets it fill, events are dropped
+//! (their `seq` is consumed, so the client sees a gap), and [`Hub::publish`] sends
+//! `events.resync` before the next event, which tells the client to refetch everything.
+//!
+//! An event never waits for room in a queue, because the hub is locked while it is sent.
+
 use std::collections::BTreeSet;
 use std::sync::mpsc::{SyncSender, TrySendError};
 
@@ -6,10 +15,6 @@ use serde_json::{json, Value};
 use super::call::{unknown_keys, Call, Reply};
 use super::error::RpcError;
 use super::{lock, Server};
-
-// ---------------------------------------------------------------------------
-// Topics and the subscription hub
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Topic {

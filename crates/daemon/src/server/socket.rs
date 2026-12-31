@@ -1,11 +1,13 @@
+//! The listening socket: its private folder, its mode, and what is done with a file already at
+//! its path. The caller chooses the path; tests use temporary directories only.
+//!
+//! The service binds before it opens the registry (`prepare` in `main.rs`), so a second one
+//! learns that the socket is taken before it touches the database.
+
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-
-// ---------------------------------------------------------------------------
-// Socket
-// ---------------------------------------------------------------------------
 
 fn geteuid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.

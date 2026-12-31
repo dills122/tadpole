@@ -1,3 +1,9 @@
+//! The table of methods, and the answer to one request line.
+//!
+//! A line is checked in this order: JSON, a valid request, a notification (which gets no answer
+//! and runs nothing), the API version, the method. A method with no handler in the table answers
+//! with [`RpcError::not_implemented`], never a made-up success. All 15 have one today.
+
 use serde_json::{json, Value};
 
 use super::call::{Call, Conn, Reply};

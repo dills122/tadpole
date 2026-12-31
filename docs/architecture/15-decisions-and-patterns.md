@@ -32,7 +32,7 @@
 ### 5. Frozen contracts with shared golden files
 - **What.** The wire schema, 66 golden files, `types.rs` and `backend.rs` change only at a gate with an owner-approved change request. Both the Rust daemon and the Swift app test against the same golden files.
 - **Why.** Two programs written by different workers in different languages can only stay compatible if the contract is one file that both must pass. A frozen contract also lets lanes work in parallel.
-- **Where.** `api/`, `server.rs` (tables compared with `x-errors` and `x-methods`), `stub.rs`, `app/Tests/TadpoleAPITests`. When the schema lacks a field the daemon encodes honestly instead of changing it (all-zero "not measured", `epochs.json` side file).
+- **Where.** `api/`, `server/error.rs` and `server/dispatch.rs` (tables compared with `x-errors` and `x-methods`), `stub.rs`, `app/Tests/TadpoleAPITests`. When the schema lacks a field the daemon encodes honestly instead of changing it (all-zero "not measured", `epochs.json` side file).
 - **Pieces.** [06](06-api-protocol.md).
 
 ### 6. Stale-while-revalidate for slow reads

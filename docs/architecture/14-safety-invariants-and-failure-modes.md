@@ -42,7 +42,7 @@ One place to check any new behaviour against: if it breaks a rule here, it needs
 | Removal: not ready, busy, protected, differs from preview, no kept review | **refuse or withdraw** with a typed reason, nothing deleted | `remove.rs`, `server/removal/` |
 | Git refuses `worktree remove` | **failed**, never retried with force | `remove.rs` |
 | Tier B any doubt | **do nothing**, log a reason | `deps/seed.rs` |
-| Slow client, big burst | drop events, `events.resync`; never block the daemon | `server.rs` |
+| Slow client, big burst | drop events, `events.resync`; never block the daemon | `server/events.rs` |
 | Daemon down | shim keeps working; clients show "service not running" | piece 05 |
 
 ## Real failures found while building, and what handles them
@@ -58,7 +58,7 @@ One place to check any new behaviour against: if it breaks a rule here, it needs
 | **Merge answer for a moved HEAD.** A worktree at an included commit gained an unmerged commit and still read "included" (found on PR 101) | `groups.rs` rule 3 | the merge answer is discarded as `HeadMoved` unless it was made for the current HEAD |
 | **First list took 11 s** on a 19-worktree repository with large `target/` directories, against a 10 s client timeout (owner bug, 2026-12-08) | `space_report.rs` | space and looks are never waited for: last known data at once, background refresh, events announce changes |
 | **39 events in the first 30 s** each started a full re-read | `RefreshCoalescer.swift` | coalesced to at most one read per 150 ms window |
-| **A missing worktree directory showed as a miss** | #257, `repos.rs` | reported `unmanaged`, no attention item, stored value kept |
+| **A missing worktree directory showed as a miss** | #257, `server/repos/coverage.rs` | reported `unmanaged`, no attention item, stored value kept |
 | **Bundled `package.json` files counted as packages** (review of PR #139) | `scripts.rs` | only real package roots are scanned |
 | **A relative `PATH` entry or `node_modules/.bin` could become `node`** | `deps_hook.rs` | clean `PATH`; nothing from the repository executes |
 | **`nc -zU` exits 1 for a live listener** and `cp -cR` onto an existing directory nests it (found in the R1 rehearsal) | R1 change request section 8 | the cut-over steps use a connect test and aside-and-swap; the daemon's migration does the same |

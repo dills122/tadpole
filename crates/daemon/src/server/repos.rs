@@ -8,9 +8,10 @@
 //! changes, merge status and the file counts of `worktrees.inspect` are `unknown` or
 //! `null`. The `needs_review` and `ready_to_remove` counts of `repos.list` come from the same
 //! look at each worktree that `worktrees.list` and `cleanup.candidates` take
-//! (`removal/look_requests.rs`, [`Server::review_counts`]). Space fields come
-//! from `crate::space_report` (item 4.1): measured from the volume, cached, bounded; a
-//! worktree that cannot be measured is encoded as documented there, never as a plain 0.
+//! (`removal/look_requests.rs`, [`Server::review_counts`](super::Server::review_counts)).
+//! Space fields come from `crate::space_report` (item 4.1): measured from the volume, cached,
+//! bounded; a worktree that cannot be measured is encoded as documented there, never as a
+//! plain 0.
 //! **Neither the look nor the space scan is waited for** by `worktrees.list` and
 //! `repos.list`: both answer from what is known (a first call waits about a second for the
 //! first looks, then shows rows as not looked at yet), refresh in the background one
@@ -18,11 +19,19 @@
 //! `diagnostics.status` reports `launchers` and `delegations` from the shim spool, which
 //! the daemon's spool watcher reads every second (`live.rs`).
 //!
-//! **Marker ordering.** Pausing and removing write the `paused` marker first and change
-//! the registry second, so a failure between the two leaves the shim on plain Git (the
-//! safe side). Enrolling and resuming change the registry first and write `enabled`
-//! second, for the same reason. A marker that cannot be written is an `internal_error`
-//! that says so; calling the same method again repairs it.
+//! # Where things are
+//!
+//! A module may use the ones before it in this list, never one after it (tests aside).
+//!
+//! - [`volumes`]: the volumes that hold repositories, and their free space.
+//! - [`coverage`]: coverage as the API says it.
+//! - [`rows`]: one worktree, before any look.
+//! - [`attention`]: the attention list and its event.
+//! - [`view`]: one repository, and `repos.list`.
+//! - [`membership`]: `repos.enroll`, `repos.pause`, `repos.resume` and `repos.remove`. **The
+//!   order of marker and registry is there.**
+//! - [`worktrees`]: `worktrees.list` and `worktrees.inspect`.
+//! - [`diagnostics`]: `diagnostics.status`.
 
 mod attention;
 mod coverage;

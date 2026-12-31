@@ -1,10 +1,8 @@
+//! The typed errors of the API: their kinds, their codes and the answers built from them.
+
 use serde_json::{json, Value};
 
 use crate::registry::RegistryError;
-
-// ---------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------
 
 /// Error kinds of `tadpole/0`, with the JSON-RPC codes `api/schema.json` assigns.
 /// A test compares this table with `x-errors` so the two cannot drift.

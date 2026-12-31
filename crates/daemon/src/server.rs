@@ -4,24 +4,27 @@
 //! JSON, one message per line. Every request carries a `tadpole` member; any other value
 //! is refused with a typed `unsupported_version` error.
 //!
-//! **Handlers are wired one at a time.** [`HANDLERS`] lists all 15 methods. A method with
-//! no real handler yet answers with a typed not-implemented error ([`RpcError::not_implemented`]),
-//! never a made-up success. Real handlers: `settings.get`, `settings.set`, `events.subscribe`,
-//! and (item 2.2b, in `repos.rs`) `repos.list`, `repos.enroll`, `repos.pause`, `repos.resume`,
-//! `repos.remove`, `worktrees.list`, `worktrees.inspect` and `diagnostics.status`, and
-//! (item WIRE-1, in `removal.rs`) `worktrees.remove`, `worktrees.forceRemove`,
-//! `cleanup.candidates` and `cleanup.remove`. All 15 methods now have a handler.
+//! # Where things are
 //!
-//! **Events.** `events.subscribe` registers a subscription on the connection. Each
-//! notification carries the subscription id and a strictly increasing `seq`. Every
-//! connection has a bounded outbound queue: when a slow client lets it fill, events are
-//! dropped (their `seq` is consumed, so the client sees a gap) and the next delivery is
-//! preceded by `events.resync`, which tells the client to refetch everything.
+//! This file has [`Server`], its builders and [`lock`]. The rest:
 //!
-//! **Socket.** [`bind`] creates the socket in a directory the user owns that is not
-//! writable by anyone else, replaces a stale socket but never another kind of file or a
-//! live daemon's socket, and sets mode 0600. The caller chooses the path; tests use
-//! temporary directories only.
+//! - [`error`]: the typed errors.
+//! - [`call`]: what a handler gets and gives back, and shared checks of parameters.
+//! - [`events`]: subscriptions and the events sent to them.
+//! - [`clock`]: the time, as the API writes it.
+//! - [`settings`]: `settings.get` and `settings.set`.
+//! - [`repos`]: the repository, worktree and status methods, and the attention list.
+//! - [`removal`]: the removal and cleanup methods, and the looks at worktrees. **Its
+//!   `state.rs` has the lock order.**
+//! - [`live`]: the reconcile loop and the spool watcher.
+//! - [`look_pace`]: spreads out the refreshes of looks already shown.
+//! - [`dispatch`]: the table of methods, and the answer to one request line.
+//! - [`connection`]: one client connection, and the order its requests are answered in.
+//! - [`socket`]: the listening socket.
+//!
+//! `error`, `call`, `events` and `clock` use only the ones before them here. `repos/`,
+//! `removal/` and `live.rs` use one another, but no files in a circle. Most calls between
+//! modules go through `impl Server` blocks, which no `use` line shows.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -74,10 +77,6 @@ pub const API_VERSION: &str = "tadpole/0";
 /// Outbound messages queued per connection before events start being dropped.
 const DEFAULT_QUEUE: usize = 256;
 
-// ---------------------------------------------------------------------------
-// Server
-// ---------------------------------------------------------------------------
-
 /// The daemon's RPC endpoint. Cheap to share: wrap in an `Arc`.
 pub struct Server {
     registry: Arc<Mutex<Registry>>,
@@ -91,7 +90,7 @@ pub struct Server {
     live: std::sync::OnceLock<live::Live>,
     /// The attention list last published, to tell a change from no change, and the two
     /// facts it needs besides the registry: how the reconcile loop is doing and how much
-    /// space is free (repos.rs).
+    /// space is free (repos/attention.rs).
     attention: Arc<repos::Attention>,
     /// Where the read-only dates file for the CLI goes, if anywhere (install_epoch.rs).
     epochs_file: Option<PathBuf>,
