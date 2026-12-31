@@ -31,7 +31,7 @@
 //! - [`membership`]: `repos.enroll`, `repos.pause`, `repos.resume` and `repos.remove`. **The
 //!   order of marker and registry is there.**
 //! - [`worktrees`]: `worktrees.list` and `worktrees.inspect`.
-//! - [`diagnostics`]: `diagnostics.status`.
+//! - [`diagnostics`]: the answer to `diagnostics.status`.
 
 mod attention;
 mod coverage;
