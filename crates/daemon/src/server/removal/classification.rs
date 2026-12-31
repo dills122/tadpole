@@ -6,7 +6,7 @@ use tadpole_core::classify::groups::{Classification, Group, LocalItem, Protectio
 use tadpole_core::classify::merge::{MergeAssessment, Note};
 use tadpole_core::clone::idle::Busy;
 
-use crate::server::repos::rfc3339;
+use crate::server::clock::rfc3339;
 
 /// Whether a check could not run or the directory is not there.
 fn is_unavailable(r: &Reason) -> bool {

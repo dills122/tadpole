@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 use tadpole_core::git::Git;
 use tadpole_core::types::{Coverage, RepoId};
 
-use super::repos::now_secs;
+use super::clock::now_secs;
 use super::{lock, Hub, Server, Topic};
 use crate::collect::{Collected, Collector, Request as CollectRequest, Volume, VolumeKind};
 use crate::coverage::{apply_pass, LauncherBook, Ledger};

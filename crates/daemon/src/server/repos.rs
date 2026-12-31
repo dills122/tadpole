@@ -42,6 +42,7 @@ mod view;
 mod volumes;
 mod worktrees;
 
+#[cfg(test)]
 pub(super) use super::clock::{now_secs, rfc3339};
 pub(super) use attention::{refresh_attention, Attention};
 pub(super) use rows::{worktree_value, RowSettings};
