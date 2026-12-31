@@ -8,13 +8,14 @@
 //!    file, `run` puts a `path-line` step for each of them here.
 //! 3. `shim` and `binaries` (`placed`).
 //! 4. `purge` (`--purge`): the two folders of `purge_dirs`, and nothing else.
-//! 5. `record` is last. With `install.json` go the kept version, `~/.tadpole/retired/` and the
-//!    hold after a rollback. The plan's text does not name `retired` yet (#1083).
+//! 5. `record` is last. With `install.json` go everything in `~/.tadpole/previous/` and
+//!    `~/.tadpole/retired/`, and the hold after a rollback. The plan's text does not name `retired`
+//!    yet (#1083).
 //!
 //! `service` is in the plan only when the service answers while the plan is made. So a later step
-//! must not take for granted that the service has been stopped.
+//! must not take for granted that the service has been stopped. `purge` does not check it (#1088).
 //!
-//! A login agent that is not in the record is removed only when it is ours and runs the program
+//! A login agent of the service that is not in the record is removed only when it is ours and runs the program
 //! that setup placed (`service_agent_left_behind`).
 
 use std::fs;

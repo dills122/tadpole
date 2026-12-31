@@ -9,8 +9,11 @@
 //! 4. Write `rolling_back` to `before.json`. From here on a stop can be seen, and the same command
 //!    finishes the rollback.
 //! 5. Put the programs back.
-//! 6. Leave the service's state alone, unless `--restore-state` was given or the old service says
-//!    that the state is newer than it can read.
+//! 6. Start the old service. Its state is left alone, unless `--restore-state` was given (then the
+//!    saved state goes back before the start) or the old service says that the state is newer than
+//!    it can read (then it goes back after that failed start, and the service is started again).
+//!    If the service does not run in the end, the rollback stops here, with `rolling_back` still
+//!    set. With `--no-service` it is not started, though 3 did stop it.
 //! 7. Write `install.json`, then `rolled_back`, then the hold. A hold that cannot be written is
 //!    said, and does not undo the rollback.
 

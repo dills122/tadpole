@@ -8,10 +8,13 @@
 //!    step has a question of its own the lock is let go for it, then taken again with the same
 //!    check.
 //! 4. **Apply.** Each step is applied, read back and only then recorded. When one fails, the
-//!    record is put back as it was before that step and the run stops there.
+//!    record is put back as it was before that step and the run stops there. Only the record: files
+//!    the step has already replaced stay replaced.
 //!
-//! `path-line` is the exception in 4: it writes to the record what it is about to do before it
-//! touches the shell file, and a failure leaves that in place for the repair.
+//! Three steps write `install.json` themselves, inside 4. `manifest` makes it, `upgrade-verify`
+//! moves the version forward, and `path-line` writes what it is about to do before it touches the
+//! shell file. For `path-line` the engine puts nothing back: that is the step's own job, and what
+//! it leaves in the record is there for the repair.
 
 use serde_json::json;
 

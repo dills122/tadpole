@@ -4,7 +4,8 @@
 //!
 //! What is written when the check passes, in this order: the hold is removed, `install.json` gets
 //! the new version, and `before.json` gets its mark. A stop in between leaves an update that is
-//! not marked as checked, and the next run checks it again.
+//! not marked as checked. The next plain `tadpole setup` checks it again; `--upgrade-only` takes
+//! it for up to date once `install.json` has the new version (#1088).
 //!
 //! With `--no-service` nothing can be checked. An update made without the service is then written
 //! down in the same order, with the mark `"skipped"`; any other waits for a run that has the

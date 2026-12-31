@@ -8,7 +8,7 @@
 //! 2. [`interrupted_upgrade`]: an update stopped half way (#494). Leave the copy as it is and
 //!    finish the update.
 //! 3. [`kept_copy_at_risk`]: a rollback may have stopped half way (#514). Refuse. This does not
-//!    guard a version that setup no longer goes back to, because nothing would use that copy.
+//!    guard a version that setup no longer goes back to, because setup would never put it back.
 //!
 //! 2 comes before 3, because the half-replaced programs that 2 is there to finish look like 3.
 //!

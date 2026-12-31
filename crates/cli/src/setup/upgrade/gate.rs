@@ -1,8 +1,9 @@
 //! Is an update pending, is it held after a rollback, and may it finish by itself?
 //!
 //! The gates only read, and their order is the one in `docs/design/finish-updating.md`, section
-//! 13.2. The hold is a small file that a finished rollback writes. It stops only an update that
-//! would finish by itself, and only to the version that was left: a newer one is a new choice.
+//! 13.2. The hold is a small file that a finished rollback writes. It stops only
+//! `--upgrade-only`, which the app runs by itself, and only the update to the version that was
+//! left: a newer one is a new choice.
 
 use std::fs;
 use std::path::{Path, PathBuf};

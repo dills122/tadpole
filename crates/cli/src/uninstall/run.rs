@@ -8,7 +8,9 @@
 //! 4. Take the lock, after the last question, and hold it to the end. Stop when the record is no
 //!    longer the one the plan was made from.
 //! 5. Carry out the steps, and save the record after each one but the last. A step that fails
-//!    stops the run, and what it did itself is not saved here (`repos` saves its own).
+//!    stops the run, and what it did itself is not saved here. `repos` and the `path-line` steps of
+//!    a record that lists lines per file save their own. When such a `path-line` step fails half
+//!    way, uninstall refuses until that change is settled.
 
 use serde_json::{json, Value};
 

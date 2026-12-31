@@ -7,10 +7,15 @@
 //! 2. Take the snapshot, while the old service can still answer.
 //! 3. Ask the app to quit (not with `--keep-app`), stop the service, and wait until it has
 //!    stopped.
-//! 4. Only then keep the old version: `keep_previous` deletes the older kept one, copies the
-//!    programs and the service's state, and writes `before.json` last, because a folder without
-//!    one does not count as a kept version. After an interrupted update the copy that is there
-//!    stays, and only its record changes.
+//! 4. Only then keep the old version: `keep_previous` deletes the whole `previous` folder, with
+//!    the older kept version and any `state-at-rollback` copy in it (#1088), copies the programs
+//!    and the service's state, and writes `before.json` last, because a folder without one does
+//!    not count as a kept version. After an interrupted update the copy that is there stays, and
+//!    only its record changes.
+//!
+//! `apply` looks at the kept version again. It does not ask `freeze_problems` again (#1088).
+//!
+//! With `--no-service` the service is stopped all the same, and stays stopped.
 //!
 //! When `keep_previous` fails no program has been replaced yet, so the old service is started
 //! again if it ran before (not with `--no-service`). After an interrupted update it is not
