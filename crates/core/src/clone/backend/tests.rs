@@ -1,15 +1,33 @@
 //! Tests for the clone backend (item 1.5). Every test runs in a disposable
 //! directory or an isolated `hdiutil` image; nothing touches real repositories.
 
-use super::*;
+use super::admin::LEGACY_MARKER;
+use super::git_calls::{is_transient_git_lock, stderr_summary};
+use super::sources::rank_sources;
+use super::{
+    admin_dir, canon, exists, git_dir_of, CancelToken, CloneBackend, CreateOptions, CreateOutcome,
+    FileJournal, PathRepoResolver, Publication,
+};
 use crate::backend::backend_contract::{self, ContractFixture, ContractOptions};
-use crate::types::{CommitId, Coverage, JournalState, PendingReason, SkipReason, Support, Target};
+use crate::backend::{JournalReader, StorageBackend};
+use crate::clone::eligibility::AddFlags;
+use crate::clone::recovery;
+use crate::git::Git;
+use crate::types::{
+    BackendError, BackendId, Candidate, CommitId, Coverage, CreateRequest, DelegateReason,
+    Expectation, JournalState, OpId, PendingReason, RecoveryReport, RepoId, ReshareOutcome,
+    SkipReason, Support, Target, ViewHandle,
+};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 use tadpole_conformance::physical::{cohort, IsolatedVolume, REQUIRE_VOLUME_ENV};
 
 static N: AtomicU64 = AtomicU64::new(0);
