@@ -8,6 +8,18 @@
 //! the pid file this module keeps. The default directory is `~/Library/Application Support/Tadpole`,
 //! the same place the CLI and the app look for the socket, so `status` finds a service started
 //! without `--dir`. `--dir` still picks another directory (tests and disposable runs).
+//!
+//! # Where things are
+//!
+//! - `paths`: the files of one service and the directory they are in;
+//! - `probe`: what runs or is installed there, and clearing what a dead service left;
+//! - `start_stop`: start and stop, by hand or through the agent;
+//! - `login_agent`: install and uninstall the agent;
+//! - `status`: is it running, how, and since when.
+//!
+//! Dependencies go one way: the last three use `probe` and `paths`, and not each other.
+//! `login_agent` reads setup's record, and `setup` calls this module: the two used each other
+//! before this file was split.
 
 use crate::error::CliError;
 

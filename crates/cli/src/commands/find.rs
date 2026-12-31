@@ -1,3 +1,15 @@
+//! Which repository or worktree a person means.
+//!
+//! A repository is named by its id, its name or a path in it; with nothing given it is the
+//! current directory. A path is compared with the repositories the service knows, then Git is
+//! asked, and only then the service's list of worktrees, which is slow on a big repository.
+//!
+//! A worktree is named by its id or by its own top folder. A folder inside it does not count:
+//! `remove` acts on the answer.
+//!
+//! Git is asked with `git rev-parse` only, without the caller's `GIT_DIR` and the like, so the
+//! answer is about the path given.
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};

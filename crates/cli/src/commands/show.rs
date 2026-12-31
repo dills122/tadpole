@@ -1,3 +1,9 @@
+//! The commands that only read: `status`, `inventory`, `space` and `coverage`.
+//!
+//! The text is not always the `--json` document in words. `status` and `coverage` leave out
+//! programs that are not installed, and `status` and `inventory` use the dates the service wrote
+//! beside its socket (`service_epochs`), which the document does not have.
+
 use serde_json::{json, Value};
 
 use super::find::resolve_repo;

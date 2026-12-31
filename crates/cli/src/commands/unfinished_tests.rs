@@ -1,3 +1,6 @@
+//! Tests of `repo_checks`: what `doctor` says about creations and removals that stopped
+//! half-way. The module keeps its name, because it is part of the names of the tests.
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};

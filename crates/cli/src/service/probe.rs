@@ -1,3 +1,17 @@
+//! What is there: does a service run for this directory, and is its launchd agent installed?
+//!
+//! `clean_stale` is the only function here that deletes, and it deletes two files at most:
+//!
+//! - the socket, when it is a socket and refuses a connection. One that answers is left. When
+//!   it cannot tell, or something else is at that path, it leaves it and returns an error;
+//! - the pid file, when it names no running `tadpoled`.
+//!
+//! The number in a pid file may belong to another program by now. `stop` therefore takes it from
+//! `running_pid`, which gives it only when `ps` shows a `tadpoled` under that number.
+//!
+//! When `ps` fails, `is_our_daemon` says no, and `clean_stale` deletes the pid file even if the
+//! service is alive (#1085). `daemon_identity` keeps the two cases apart; `setup` uses that.
+
 use std::fs;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;

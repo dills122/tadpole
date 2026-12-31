@@ -1,3 +1,12 @@
+//! The "did you mean" hint after a first word that is not a command.
+//!
+//! A hint must not point a person at a command that takes something away:
+//!
+//! - a command in `DESTRUCTIVE_COMMANDS` is named only when it is at most one slip away, however
+//!   long the word is;
+//! - a word for installing, or one slip from `install`, is answered with `setup` before any
+//!   command is compared, so it never leads to `uninstall`.
+
 /// Every first word `parse` accepts, for the "did you mean" hint.
 pub(super) const COMMAND_NAMES: [&str; 21] = [
     "enroll",

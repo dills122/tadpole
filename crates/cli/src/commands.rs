@@ -1,4 +1,19 @@
-//! The commands. Each one is a few RPC calls and a rendering; none touches a repository.
+//! The commands that ask the service, `doctor` among them. Most are a few calls and a rendering
+//! of the answer (`render`). The service does the work: the only thing this code deletes itself
+//! is Tadpole's own folder in a repository, in `release`.
+//!
+//! # Where things are
+//!
+//! - `find`: which repository or worktree a person means;
+//! - `manage`: enroll, pause, resume and the settings;
+//! - `release`: takes a repository out, and deletes Tadpole's folder in it with `--purge`;
+//! - `show`: status, inventory, space and coverage, which only read;
+//! - `cleanup`, `remove`: have the service remove many worktrees, or one;
+//! - `doctor`: runs the checks. `repo_checks` has those that look into each repository,
+//!   `shim_decline` reads the shim's event files for one hint.
+//!
+//! Dependencies go one way: `doctor` uses `repo_checks`, `shim_decline` and `show`; `manage`,
+//! `release`, `show`, `cleanup` and `remove` use `find`. What they share is in this file.
 
 use serde_json::Value;
 

@@ -1,3 +1,5 @@
+//! Tests of `parse`, the help texts and the "did you mean" hint.
+
 use super::suggest::{COMMAND_NAMES, DESTRUCTIVE_COMMANDS};
 use super::*;
 

@@ -1,3 +1,6 @@
+//! Tests of the service commands, with a temporary home and a fake `launchctl`, never the real
+//! ones. A test that binds a socket or starts a process takes `serial()` first.
+
 use std::fs;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};

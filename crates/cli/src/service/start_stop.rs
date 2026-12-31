@@ -1,3 +1,15 @@
+//! `service start` and `service stop`, by hand or through the launchd agent.
+//!
+//! `start` looks before it acts: at the agent's process, at the pid file and at whether anything
+//! answers on the socket. If one of them shows something running, it starts nothing. With an
+//! agent installed for this directory launchd starts the service; otherwise `tadpoled` runs as a
+//! child. Its pid file is written at once, so that `stop` works after an interrupted start. If
+//! the socket does not open in time, the child is stopped again and the pid file removed.
+//!
+//! By hand, `stop` sends `TERM` and waits. It does not go further than that: a process that stays
+//! is reported. `stop_for_upgrade` leaves the socket to `setup`, which first checks who else holds
+//! it (#627).
+
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;

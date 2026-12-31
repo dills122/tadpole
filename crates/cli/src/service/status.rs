@@ -1,3 +1,8 @@
+//! `service status`: is it running, how, and since when. It only reads.
+//!
+//! It looks at the agent's process first, then at the pid file, then at whether anything answers
+//! on the socket. That last one is reported as a process this command did not start.
+
 use serde_json::json;
 
 use super::paths::{explain, resolve_dir_with, Paths};

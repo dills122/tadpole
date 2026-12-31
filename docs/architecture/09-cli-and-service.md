@@ -13,18 +13,31 @@ Be the scriptable front end of the daemon (`tadpole/0` client) and the installer
 | File | Role |
 |---|---|
 | `main.rs` | entry: parse, find the socket (`--socket`, else `TADPOLE_SOCKET`, else the default), dispatch, exit code |
-| `args.rs` | hand-written parser (no dependency), `USAGE`, `Command`, `Invocation` |
+| `args.rs` | hand-written parser (no dependency): `Command`, `Invocation`, `parse` |
+| `args/usage.rs`, `help.rs` | the help texts: `USAGE`, `setup`, `uninstall`, `service` and `app` in the first, the other commands in the second |
+| `args/suggest.rs` | "did you mean" for an unknown command |
 | `client.rs` | blocking `tadpole/0` client: one connection per call, 30 s reply timeout, 5 s write timeout, skips notifications and other ids |
-| `commands.rs` | the daemon-facing commands, `doctor`, `Output`, `Check`, exit codes |
+| `commands.rs` | the daemon-facing commands: what they share (`Output`, `Check`) and a map of the files below in its documentation |
+| `commands/find.rs` | which repository or worktree a person means |
+| `commands/manage.rs`, `show.rs` | enroll, pause, resume and the settings; status, inventory, space and coverage |
+| `commands/release.rs` | `release`, and the guarded delete of `--purge` |
+| `commands/cleanup.rs`, `remove.rs` | removing worktrees, many or one, each after a dry run |
+| `commands/doctor.rs`, `repo_checks.rs`, `shim_decline.rs` | `doctor`, its checks in each repository, and why the shim last passed a creation to Git |
 | `render.rs` | plain-language text for results |
-| `error.rs` | `CliError` with exit code and human text |
-| `service.rs` | `service start|stop|status|install|uninstall` |
+| `error.rs` | the exit codes, and `CliError` with its code and human text |
+| `service.rs` | `service start`, `stop`, `status`, `install` and `uninstall`, with a map of the files below |
+| `service/paths.rs`, `probe.rs` | the files of one service; what runs there, and clearing what a dead service left |
+| `service/start_stop.rs`, `login_agent.rs`, `status.rs` | start and stop; install and uninstall the launchd agent; the status text |
 | `launchd.rs` | plist text, `AgentEnv`, the `Host` seam that runs `launchctl`, `SERVICE_LABEL`, `APP_LABEL` |
 | `app_login.rs` | `app install-login|uninstall-login` |
 | `shim.rs` | `shim install` and the doctor's shim checks |
 | `restart.rs` | doctor's "After a restart" section |
 | `install_epoch.rs` | reads `epochs.json` for the words "managed since" and "older than install" |
 | `deps.rs` | `deps status`: read-only report of Tier B seeds |
+| `setup/` | `setup`: checks this Mac, puts the programs in place, upgrades them and goes back ([design](../design/install-and-setup.md)) |
+| `uninstall.rs` | `uninstall`: undoes what `setup` recorded in `install.json` |
+| `launchers/` | `launchers list`, `verify`, `setup` and `undo`: which `git` the coding-agent programs run |
+| `trust.rs` | `trust`: read-only facts about this copy of Tadpole |
 
 Tests: `crates/cli/tests/` (`commands.rs`, `ux1.rs`, `restart.rs`, `not_running.rs`, `usage.rs`, `legacy_names.rs`, helper `support/mod.rs` which serves the golden files).
 
@@ -57,7 +70,7 @@ Tests: `crates/cli/tests/` (`commands.rs`, `ux1.rs`, `restart.rs`, `not_running.
 | `app install-login`, `app uninstall-login` | open `~/.tadpole/Tadpole.app` at every login | launchd agent file |
 | global: `--json`, `--socket <path>`, `-h`, `-V` | | |
 
-`<repo>` is a repository id, its name or a path inside it (default: here). **There is no CLI command for bulk cleanup, force removal or settings**: those are app-only today (the daemon methods exist; piece 06). `space` and `remove` were added later (PRs #376 and #383); the owner's 2026-12-08 decision had deferred them, and they now exist on `main`. [verified from `USAGE`]
+`<repo>` is a repository id, its name or a path inside it (default: here). **There is no CLI command for force removal**: it is app-only today (the daemon method exists; piece 06). `space` and `remove` were added later (PRs #376 and #383); the owner's 2026-12-08 decision had deferred them, and they now exist on `main`. [verified from `USAGE`]
 
 ## Finding the daemon
 
@@ -125,7 +138,7 @@ sequenceDiagram
 
 ## Not built yet
 
-- No CLI for bulk cleanup, force removal or settings.
-- No `uninstall` command that removes everything (shim directory, state directories and app bundle are removed by hand; each command prints how).
+- No CLI for force removal.
+- `uninstall` takes back only what `setup` recorded. The app stays, and a shim directory made with `shim install` is removed by hand (that command prints how).
 - No signed or notarized installer; `scripts/make-app-bundle.sh` makes an ad hoc signed bundle for the building Mac only (piece 12).
 - No Linux or Windows support for the service commands (launchd only).

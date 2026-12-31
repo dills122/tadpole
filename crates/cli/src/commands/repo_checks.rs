@@ -1,3 +1,12 @@
+//! The checks `doctor` makes in each repository: the marker the shim reads, creations that
+//! stopped half-way, and removals that were begun and never closed.
+//!
+//! They only read. Nothing is repaired, closed or deleted, and a repository that is not
+//! available is skipped.
+//!
+//! A removal counts as finished only when Git no longer lists the worktree, its folder is gone
+//! and there is a sign that its disk is attached. Everything else is reported.
+
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -41,6 +50,10 @@ pub(super) fn marker_check(repos: &[Value]) -> Check {
     }
 }
 
+/// Is a worktree creation stopped half-way in any available repository? Read from
+/// the repository's own records, so it works with the service in any state. Tadpole
+/// settles such a creation by itself; this says so, says what stopped it and says
+/// how to have it done now.
 pub(super) fn unfinished_check(repos: &[Value]) -> Check {
     let mut lines = Vec::new();
     let mut checked = 0;

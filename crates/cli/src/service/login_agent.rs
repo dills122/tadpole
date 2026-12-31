@@ -1,3 +1,13 @@
+//! `service install` and `service uninstall`: the launchd agent that runs the service at login.
+//!
+//! - Only an agent file Tadpole wrote is replaced or deleted; `launchd::read_ours` looks for its
+//!   mark. Another file of that name stops both commands before they change anything.
+//! - `install` refuses before it writes: when the program is missing or inside an app bundle, or
+//!   when the agent is not loaded and a service already runs for this directory.
+//! - `uninstall` unloads the agent before it deletes the file. If unloading fails, the file stays.
+//! - Without `--daemon`, `install` takes only `~/.tadpole/bin/tadpoled`, and only when setup's
+//!   record names it.
+
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};

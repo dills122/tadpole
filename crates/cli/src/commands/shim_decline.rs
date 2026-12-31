@@ -1,3 +1,14 @@
+//! Reads why the shim last passed a new worktree to plain Git, for one hint in `doctor`.
+//!
+//! The shim's event files are not trusted:
+//!
+//! - the `tadpole` and `spool` folders and the file itself must not be links, and the file must
+//!   be a regular one;
+//! - of a large file only the last part is read, and a very long line is skipped;
+//! - only the reasons listed in `decline_hint` are put into words;
+//! - the setting's name is checked again and the path is quoted. Both are only shown: nothing
+//!   from the file is run or opened.
+
 use std::path::Path;
 
 use serde_json::Value;

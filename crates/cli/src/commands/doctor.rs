@@ -1,3 +1,13 @@
+//! `tadpole doctor`: runs the checks and puts them in one report.
+//!
+//! When the service does not answer, the checks that do not need it still run. A check that did
+//! not pass, or a step still to do after a restart, turns exit code 0 into "attention"; a service
+//! that is not running keeps its own code.
+//!
+//! `setup` runs this command, and this command asks `setup` whether the installed programs and
+//! the shell files are as they should be. The two modules used each other before this file was
+//! split off.
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -281,10 +291,6 @@ pub fn doctor(
     Ok(finish(checks, code, crate::restart::ServiceState::Running))
 }
 
-/// Is a worktree creation stopped half-way in any available repository? Read from
-/// the repository's own records, so it works with the service in any state. Tadpole
-/// settles such a creation by itself; this says so, says what stopped it and says
-/// how to have it done now.
 /// A look-at-it line when the installed programs differ from the ones in the app (#259).
 fn programs_check(home: Option<&Path>) -> Option<Check> {
     crate::setup::upgrade::programs_differ(home?).map(|detail| Check::warn("programs", detail))

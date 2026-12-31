@@ -1,3 +1,6 @@
+//! The files of one service and the directory they are in. Only names: nothing here creates or
+//! opens a file.
+
 use std::path::{Path, PathBuf};
 
 use super::local;

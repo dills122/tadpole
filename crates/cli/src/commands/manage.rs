@@ -1,3 +1,9 @@
+//! Changes one thing through the service: `enroll`, `pause`, `resume` and `settings set`.
+//! `settings` only reads, and is kept beside the command that sets.
+//!
+//! `pause` without a running service has an error of its own (#631): the repository is then not
+//! paused, and the shim goes on taking over new worktrees.
+
 use serde_json::{json, Value};
 
 use super::find::{absolute, resolve_repo};

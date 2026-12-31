@@ -1,3 +1,8 @@
+//! The help texts: the general one ([`USAGE`]) and those for `setup`, `uninstall`, `service` and
+//! `app`. `topic_help` picks the text for one command, and asks `help.rs` for the others.
+//!
+//! Only text lives here. What a command does is decided where it is parsed and run.
+
 pub const USAGE: &str = "\
 Tadpole command line (binary: tadpole)
 

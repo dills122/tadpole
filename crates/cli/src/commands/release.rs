@@ -1,3 +1,26 @@
+//! Takes a repository out of Tadpole. With `--purge` it also deletes Tadpole's folder in the
+//! repository: the only thing the code under `commands` deletes itself.
+//!
+//! What keeps that safe:
+//!
+//! - The folder is `tadpole` in the repository's Git directory, and only when that directory
+//!   has a `HEAD` and an `objects` folder (`purge_target`).
+//! - `purge_blocker` says why it must stay: an unfinished creation, kept copies of files, or a
+//!   removal that is unfinished or cannot be read. It is asked before anything changes, and
+//!   again just before the delete.
+//! - The person is asked too, unless the caller already said yes. Only then is the service told
+//!   to let the repository go, and only when it has done so is the folder deleted.
+//! - `purge_state` deletes only a plain folder, never a link. It looks after the release: when
+//!   it refuses, the repository is released, the folder stays, and the text and the exit code
+//!   say so.
+//!
+//! An `ops/` folder that cannot be read does not stop a purge today (#1071).
+//!
+//! `purge_released` does the same, without the release, for a repository the service let go of
+//! earlier.
+//! `purge_recorded` is for `uninstall` and asks nothing: it takes only the repository whose top
+//! folder is the path given, never one around it.
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};

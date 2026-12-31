@@ -1,4 +1,8 @@
 //! Command-line parsing. No dependencies: the grammar is small and fixed.
+//!
+//! [`Command`], [`Invocation`] and [`parse`] are here together, because a new command changes
+//! them together. It also needs its line in `usage`, which has the help texts, and its name in
+//! `suggest`, which has the "did you mean" hint.
 
 use std::path::PathBuf;
 
