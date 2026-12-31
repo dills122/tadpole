@@ -9,8 +9,9 @@
 //! daemon's own.
 
 use super::*;
+use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tadpole_core::clone::idle::{Idle, IdlePolicy};
 use tadpole_core::types::VolumeId;
@@ -19,6 +20,7 @@ use crate::registry::WorktreeId;
 use crate::server::removal::IdleFn;
 use crate::testsupport::Sandbox;
 
+use super::dispatch::HANDLERS;
 use super::testkit::*;
 
 /// Every worktree path Git lists for `repo`, and the local branches.

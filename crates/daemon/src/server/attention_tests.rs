@@ -5,10 +5,13 @@
 
 use super::waits::HANG_GUARD;
 use super::*;
+use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use tadpole_core::clone::idle::{Idle, IdlePolicy};
-use tadpole_core::types::Coverage;
+use tadpole_core::types::{Coverage, RepoId};
 
 use crate::registry::{Availability, WorktreeId};
 use crate::server::removal::IdleFn;
