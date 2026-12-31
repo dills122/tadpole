@@ -26,7 +26,7 @@ Account for disk honestly (shared, private, reclaimable, unmeasurable), classify
 
 ## Space accounting
 
-**Why an inventory.** The first implementation compared every view with every sibling (`inspect` in `clone/backend.rs`): about N × N × F path probes [modeled in the tech design: 4 billion at 200 views of 100,000 files]. E24 replaced it with one inventory per measurement epoch (`inventory.rs`):
+**Why an inventory.** The first implementation compared every view with every sibling (`inspect` in `clone/backend/view.rs`): about N × N × F path probes [modeled in the tech design: 4 billion at 200 views of 100,000 files]. E24 replaced it with one inventory per measurement epoch (`inventory.rs`):
 
 1. **Scan.** Open each file of each owner once and map it to physical device ranges with `fcntl(F_LOG2PHYS_EXT)`. Files with identical extents (the clones of one file in N worktrees) become one *extent class*, so a clone farm costs N × F opens but only F classes.
 2. **Sweep.** One sorted pass cuts the device into segments and labels each with who references it (a signature: owners, file count, whether something outside the scan holds it). Identical signatures are interned and their bytes added.

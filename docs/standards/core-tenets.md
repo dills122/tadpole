@@ -20,7 +20,7 @@ Evidence labels used below follow the [swarm charter](../swarm-charter.md): [mea
 
 ### 3. Never delete on doubt. Journal before you act.
 - **In practice:** "Unknown" never means "yes". If we cannot tell that something is safe to remove, we refuse and say why. A multi-step change writes its intent to a journal first, so a crash can be recovered or undone.
-- **Example:** clone-backend creation journals `Intent` then `Done` for every step ([`crates/core/src/clone/backend.rs`](../../crates/core/src/clone/backend.rs), [`journal.rs`](../../crates/core/src/clone/journal.rs)). The strict idle policy returns Unknown rather than Yes ([brief, 2026-12-06 decision 1](../brief.md)).
+- **Example:** clone-backend creation journals `Intent` then `Done` for every step ([`crates/core/src/clone/backend/create/operation.rs`](../../crates/core/src/clone/backend/create/operation.rs), [`journal.rs`](../../crates/core/src/clone/journal.rs)). The strict idle policy returns Unknown rather than Yes ([brief, 2026-12-06 decision 1](../brief.md)).
 
 ### 4. Reversible by default; every install step has an undo.
 - **In practice:** nothing is registered, written or started without a user action, and each thing we add can be removed by name. A shell line is one exact line that can be removed by that exact line. Login items and services are opt-in.

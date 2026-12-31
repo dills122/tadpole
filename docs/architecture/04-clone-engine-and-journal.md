@@ -14,7 +14,12 @@ All in `crates/core/src/`:
 |---|---|
 | `backend.rs` (frozen) | `StorageBackend` trait, `MockBackend`, the `backend_contract` suite every backend must pass, `JournalReader` |
 | `types.rs` (frozen) | `CreateRequest`, `Target`, `CreateOutcome`, `DelegateReason`, `ViewHandle`, `ViewReport`, `Coverage`, `PendingReason`, `JournalEntry`, `JournalState`, `RecoveryReport`, `BackendError`, `ReshareOutcome`, `SkipReason` |
-| `clone/backend.rs` | `CloneBackend`, `CreateOptions`, `Cx` (one operation's context), `RepoLock`, `rank_sources`; steps `register`, `stage`, `publish`, `fill`, `refresh`, `relocate`, `finish`; `guard` (`index.lock`), `undo_registration`, `take_back`, `inspect`, `release` |
+| `clone/backend.rs` | what the backend is: `CloneBackend`, `CreateOptions`, `CancelToken`, `RepoResolver`, and the calls that need no operation of their own (`recover_repo`, `settle_unfinished`). Its module comment maps the files below |
+| `clone/backend/create.rs` | `create`: decides, takes the lock, writes the record, then drives the steps in order |
+| `clone/backend/create/` | the steps, with their ordering rules: `register.rs`, `staging.rs` (`stage`, `publish`), `fill.rs`, `finish.rs` (`relocate`, `finish`). The refresh step is short and sits in `create.rs`. `operation.rs` is the running creation they share (`Cx`, one operation's context, and `Fail`). `undo.rs` is the way back (`undo_registration`, `take_back`, `abandon`) |
+| `clone/backend/view.rs` | the frozen trait for worktrees that exist: `inspect`, `release`, `estimate_reclaim` |
+| `clone/backend/guard.rs` | `index.lock` and Git's `locked` on an unfinished worktree, and `refresh_held`, the index refresh under them |
+| `clone/backend/lock.rs`, `sources.rs`, `admin.rs`, `git_calls.rs`, `disk.rs` | `RepoLock`; `rank_sources`; a worktree's Git admin directory and the managed marker; running the pinned Git; small file-system questions |
 | `clone/eligibility.rs` | `gather_facts`, `decide`, `RepoFacts`, `AddFlags`, `CloneEntry` (piece 03) |
 | `clone/primitive.rs` | `clone_file`, `clone_file_walked`: verified single-file clone, descriptor-relative, no-follow; `clone_batch` (`primitive/verify.rs`): the same checks for many files, on at most two verification threads |
 | `clone/publish.rs` | `Publication::{InPlace, Hidden}`, `Layout`, `rename_excl`, `link_exclusive`, `move_tree`, `Node`, refusal classification |
@@ -186,6 +191,6 @@ Rules (from `recovery.rs`):
 
 - Production use of hidden publication (built, tested, unselected).
 - Production use of re-share, and therefore adoption of existing worktrees.
-- Per-file hard-link publication is gone; staged trees move with `RENAME_EXCL` (see `backend.rs::publish`), and only the index is published with a hard link. The earlier stale-comment finding on the module comment at the top of `clone/backend.rs` (step 4 "exclusive hard links") is superseded: that comment was corrected in #417 (`c0de922c`).
+- Per-file hard-link publication is gone; staged trees move with `RENAME_EXCL` (see `publish` in `clone/backend/create/staging.rs`), and only the index is published with a hard link. The earlier stale-comment finding on the module comment at the top of `clone/backend.rs` (step 4 "exclusive hard links") is superseded: that comment was corrected in #417 (`c0de922c`).
 - Creation-time disk-space admission by the daemon (piece 01).
 - Non-APFS or cross-volume sharing: always delegated.
