@@ -17,7 +17,7 @@ Keep the registry true (reconcile), say honestly how far Tadpole manages each wo
 | Install date | `crates/daemon/src/install_epoch.rs` (piece 05) |
 | Collection of vanished worktrees; E13 lock | `crates/daemon/src/collect.rs` (`Collector`, `Verdict`, `Keep`, `Volume`, `VolumeKind`) |
 | Looks cache and workers | `crates/daemon/src/server/removal/` (`look.rs`: `Glance`; `look_queue.rs`: `Looks`, `LookQueue`; `look_worker.rs`: `LookWorker`; `look_requests.rs`: `Look`; `state.rs`: `GLANCE_TTL`, `FIRST_LOOK_WAIT`, `FAILED_LOOK_RETRY`, and the lock order) |
-| Attention list | `crates/daemon/src/server/repos.rs` (`attention_items`, `Attention`, `refresh_attention`, `TROUBLE_AFTER`) |
+| Attention list | `crates/daemon/src/server/repos/attention.rs` (`attention_items`, `Attention`, `refresh_attention`, `TROUBLE_AFTER`) |
 | Classification of a worktree (pure) | `crates/core/src/classify/` (`merge.rs`, `activity.rs`, `groups.rs`, `observed.rs`) |
 
 ## Technology and patterns

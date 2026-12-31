@@ -9,7 +9,8 @@ use super::look::Glance;
 use super::look_requests::Asking;
 use crate::enroll::{reach, Reach};
 use crate::registry::{Management, RepoRecord, WorktreeRecord};
-use crate::server::repos::{now_secs, rfc3339, worktree_value, RowSettings};
+use crate::server::clock::{now_secs, rfc3339};
+use crate::server::repos::{worktree_value, RowSettings};
 use crate::server::{id_with_prefix, unknown_keys, Call, ErrorKind, Reply, RpcError, Server};
 
 impl Server {

@@ -19,8 +19,8 @@ use super::look_queue::{awaited, wait_for_quiet, LookJob, Looks, SCAN_QUIET};
 use super::own_looks::OwnLooks;
 use crate::registry::{Management, Registry, RepoRecord, WorktreeId, WorktreeRecord};
 use crate::remove::Settings;
+use crate::server::clock::now_secs;
 use crate::server::look_pace::{pacer, Entry, Lane, LANE_WAIT};
-use crate::server::repos::now_secs;
 use crate::server::{lock, Hub, Server, Topic};
 
 /// The background thread that makes the looks `look` queued, one at a time. It holds no

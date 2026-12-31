@@ -21,7 +21,7 @@ Account for disk honestly (shared, private, reclaimable, unmeasurable), classify
 | Bulk cleanup | `crates/daemon/src/cleanup.rs` (`Cleaner`, `Offer`, `Offered`, `Estimate`, `SkipReason`) |
 | Force removal | `crates/daemon/src/force.rs` (`ForceRemover`, `ForceReview`, `ForceConfirmation`, `Risk`, `Refused`) |
 | RPC wiring, kept reviews | `crates/daemon/src/server/removal.rs` (the mapping to the wire) and `crates/daemon/src/server/removal/` (`state.rs`: `RemovalState`, `Kept`; one file for each method, such as `cleanup_remove.rs`) |
-| Release a repository | `crates/daemon/src/leave.rs` (`leave`), called by `repos.remove` in `server/repos.rs` |
+| Release a repository | `crates/daemon/src/leave.rs` (`leave`), called by `repos.remove` in `server/repos/membership.rs` |
 | App screens | `app/Sources/Cleanup/`, `Remove/` (piece 10) |
 
 ## Space accounting

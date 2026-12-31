@@ -1,13 +1,20 @@
 //! Server tests. Sockets and databases live in temp directories only.
 
 use super::*;
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
-use tadpole_core::types::{BackendId, VolumeId};
+use tadpole_core::types::{BackendId, RepoId, VolumeId};
 
 use crate::registry::{Availability, Management, RepoRecord};
 
+use super::connection::MAX_LINE;
+use super::dispatch::{implemented_methods, Outcome, HANDLERS};
 use super::testkit::{req, schema};
 
 // ---- helpers --------------------------------------------------------------

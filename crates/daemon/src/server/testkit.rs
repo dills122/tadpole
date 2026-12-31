@@ -3,7 +3,10 @@
 //! and enrollment. Test code only (`#[cfg(test)]` at the `mod` line).
 
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::mpsc::{sync_channel, Receiver};
 
+use serde_json::{json, Value};
 use tadpole_core::clone::idle::Idle;
 
 use super::*;
