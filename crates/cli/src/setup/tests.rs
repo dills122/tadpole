@@ -2,12 +2,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
+
+use serde_json::Value;
 
 use super::enrol::{self, RepoFacts, SelfTestService};
 use super::manifest::{rfc3339_utc, AgentEntry, FileEntry, Manifest, PathLine};
+use super::preflight::SetupHost;
 use super::upgrade::{self, Snapshot, Upgrader};
 use super::*;
+use crate::error::exit;
 
 // ---- sha256: the FIPS 180-4 / NIST vectors ------------------------------------------------
 
