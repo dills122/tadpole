@@ -35,6 +35,7 @@ use crate::registry::Registry;
 #[cfg(test)]
 mod attention_tests;
 mod call;
+mod clock;
 mod connection;
 mod dispatch;
 mod error;
