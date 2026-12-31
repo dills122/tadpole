@@ -48,7 +48,7 @@ pub(super) fn repo_value(reg: &Registry, repo: &RepoRecord) -> Result<Value, Rpc
             "missed": counts.missed,
             "unmanaged": counts.unmanaged,
             "unknown": counts.unknown,
-            // Placeholders. Looking at a worktree runs Git, which never happens with the
+            // Placeholders. A look at a worktree runs Git and is never made with the
             // registry locked, so the handlers fill these in afterwards
             // ([`Server::fill_review_counts`]).
             "needs_review": 0,

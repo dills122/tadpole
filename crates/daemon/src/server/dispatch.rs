@@ -53,7 +53,9 @@ pub struct Outcome {
 
 impl Server {
     /// Handle one request line. A request without an `id` is a notification and gets no
-    /// reply. Does no I/O; the transport sends `lines` and then calls [`Server::activate`].
+    /// reply. The handler runs in here: it may run Git, change the registry or remove a
+    /// worktree. The reply is not sent from here; the transport sends `lines` and then calls
+    /// [`Server::activate`].
     pub fn handle_line(&self, conn: &Conn, line: &str) -> Outcome {
         let none = |lines| Outcome {
             lines,

@@ -1,8 +1,10 @@
 //! The listening socket: its private folder, its mode, and what is done with a file already at
 //! its path. The caller chooses the path; tests use temporary directories only.
 //!
-//! The service binds before it opens the registry (`prepare` in `main.rs`), so a second one
-//! learns that the socket is taken before it touches the database.
+//! The service binds before it opens the registry (`prepare` in `main.rs`), so one that is
+//! started while another listens stops before it touches the database. Nothing else in the
+//! service keeps two apart. [`bind`] checks for a stale socket and replaces it in separate
+//! steps, so two that start at the same moment could both go on.
 
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};

@@ -1,6 +1,8 @@
 //! The attention list: what is on it, the list last published, and the event when it changes.
 //!
-//! The order of its locks is at [`refresh_attention`].
+//! The order of its locks is at [`refresh_attention`]. [`attention_inputs`] runs with the
+//! registry locked and reads the disk too: when a missed worktree was created, and whether
+//! state under the old name is still there.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;

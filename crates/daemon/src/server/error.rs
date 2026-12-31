@@ -1,4 +1,8 @@
 //! The typed errors of the API: their kinds, their codes and the answers built from them.
+//!
+//! The text of a registry, Git or file error never goes into a reply: it can carry paths and
+//! SQL. [`RpcError::registry`] and `repos/membership.rs` write it to the log; the removal
+//! methods drop what Git said.
 
 use serde_json::{json, Value};
 

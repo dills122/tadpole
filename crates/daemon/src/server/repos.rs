@@ -5,17 +5,20 @@
 //! missing; `repos.remove` only deregisters.
 //!
 //! **Values the daemon does not know yet are reported as unknown, never guessed.** Local
-//! changes, merge status and the file counts of `worktrees.inspect` are `unknown` or
-//! `null`. The `needs_review` and `ready_to_remove` counts of `repos.list` come from the same
-//! look at each worktree that `worktrees.list` and `cleanup.candidates` take
-//! (`removal/look_requests.rs`, [`Server::review_counts`](super::Server::review_counts)).
-//! Space fields come from `crate::space_report` (item 4.1): measured from the volume, cached,
-//! bounded; a worktree that cannot be measured is encoded as documented there, never as a
-//! plain 0.
-//! **Neither the look nor the space scan is waited for** by `worktrees.list` and
-//! `repos.list`: both answer from what is known (a first call waits about a second for the
-//! first looks, then shows rows as not looked at yet), refresh in the background one
-//! worktree or repository at a time, and announce changes with `events.worktreeChanged`.
+//! changes and merge status are `unknown` until a look fills them in; the file counts in the
+//! details of `worktrees.inspect` are always `null`. The `needs_review` and `ready_to_remove`
+//! counts of `repos.list` come from the same look at each worktree that `worktrees.list` and
+//! `cleanup.candidates` take (`removal/look_requests.rs`,
+//! [`Server::review_counts`](super::Server::review_counts)). Space fields come from
+//! `crate::space_report` (item 4.1): measured from the volume, cached, bounded. The API has
+//! no word for "not measured" there; all zeros stand for it, as that module explains.
+//!
+//! **The lists never wait for a space scan, and only briefly for a look.** `worktrees.list`
+//! and `repos.list` answer from what is known. Where a worktree has no look that still
+//! applies, or one older than five minutes, the call waits, about a second in all, and then
+//! shows the old look or "not looked at yet" (`Server::ask` has the exceptions). The rest is
+//! refreshed in the background, and changes are announced with `events.worktreeChanged`.
+//!
 //! `diagnostics.status` reports `launchers` and `delegations` from the shim spool, which
 //! the daemon's spool watcher reads every second (`live.rs`).
 //!

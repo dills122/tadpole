@@ -3,8 +3,16 @@
 //! **Marker ordering.** Pausing and removing write the `paused` marker first and change
 //! the registry second, so a failure between the two leaves the shim on plain Git (the
 //! safe side). Enrolling and resuming change the registry first and write `enabled`
-//! second, for the same reason. A marker that cannot be written is an `internal_error`
-//! that says so; calling the same method again repairs it.
+//! second, for the same reason. Both steps are in one registry hold: otherwise a pause and
+//! a resume that cross could leave `enabled` on a paused repository.
+//!
+//! A marker that cannot be written is an `internal_error` that says so; calling the same
+//! method again repairs it. A Git directory that is gone needs no marker and is no error.
+//! Enrolling a repository that is already registered writes the marker of its present
+//! state, which may be `paused`.
+//!
+//! Enrolling and resuming run Git inside that hold, so every call that needs the registry
+//! waits for it.
 //!
 //! `publish_repo` locks the registry itself, so it is called after the hold that made the change.
 

@@ -15,16 +15,20 @@
 //! - [`settings`]: `settings.get` and `settings.set`.
 //! - [`repos`]: the repository, worktree and status methods, and the attention list.
 //! - [`removal`]: the removal and cleanup methods, and the looks at worktrees. **Its
-//!   `state.rs` has the lock order.**
+//!   `state.rs` has the order of the registry and the locks of the looks.** The attention
+//!   list's lock comes before the registry and is still held at the hub
+//!   (`repos/attention.rs`).
 //! - [`live`]: the reconcile loop and the spool watcher.
-//! - [`look_pace`]: spreads out the refreshes of looks already shown.
+//! - [`look_pace`]: slows down the looks nobody waits for.
 //! - [`dispatch`]: the table of methods, and the answer to one request line.
 //! - [`connection`]: one client connection, and the order its requests are answered in.
 //! - [`socket`]: the listening socket.
 //!
 //! `error`, `call`, `events` and `clock` use only the ones before them here. `repos/`,
-//! `removal/` and `live.rs` use one another, but no files in a circle. Most calls between
-//! modules go through `impl Server` blocks, which no `use` line shows.
+//! `removal/` and `live.rs` use one another, but their files form no circle. The two parents
+//! are the exception: `repos.rs` and `removal.rs` import each other, to pass names on to
+//! their children. Most calls between modules go through `impl Server` blocks, which no
+//! `use` line shows.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

@@ -22,7 +22,7 @@ One place to check any new behaviour against: if it breaks a rule here, it needs
 12. **Single writer.** Only the daemon writes the registry and the marker; only the shim and engine write the journal. [pieces 05, 12]
 13. **Frozen contracts change only through an approved change request.** `api/schema.json`, `api/golden/*`, `types.rs`, `backend.rs`. [piece 06]
 14. **Nothing from a repository executes unless Git itself would.** The Tier B hook cleans `PATH` of relative and in-repository entries and never runs an install or a script; the `post-checkout` hook is run only as Git would, and only for a hook file resolved before anything was created. [pieces 03, 11]
-15. **Private, local, small.** Socket `0600` in a `0700` user-owned directory, no network, no secrets, no file contents in logs, errors, journal, spool or event logs (ids, step names, counts, paths Git already shows). [pieces 05, 06]
+15. **Private, local, small.** Socket `0600` in a user-owned directory nobody else can write to (created `0700`), no network, no secrets, no file contents in logs, errors, journal, spool or event logs (ids, step names, counts, paths Git already shows). [pieces 05, 06]
 16. **Opt-in and reversible for anything that changes the machine.** PATH, login items, launchd agents, shim install, service: each explicit, each says what it did and how to undo, none edits shell profiles or Git config. [piece 09]
 
 ## Fails open, refuses, or keeps and reports
