@@ -9,14 +9,14 @@
 //! 3. `shim` and `binaries` (`placed`).
 //! 4. `purge` (`--purge`): the two folders of `purge_dirs`, and nothing else.
 //! 5. `record` is last. With `install.json` go everything in `~/.tadpole/previous/` and
-//!    `~/.tadpole/retired/`, and the hold after a rollback. The plan's text does not name `retired`
-//!    yet (#1083).
+//!    `~/.tadpole/retired/`, what an update that stopped half way left beside them, and the hold
+//!    after a rollback. The plan's text does not name `retired` or those leftovers yet (#1083).
 //!
 //! `service` is in the plan only when the service answers while the plan is made. So a later step
 //! must not take for granted that the service has been stopped. `purge` does not check it (#1088).
 //!
-//! A login agent of the service that is not in the record is removed only when it is ours and runs the program
-//! that setup placed (`service_agent_left_behind`).
+//! A login agent of the service that is not in the record is removed only when it is ours and runs
+//! the program that setup placed (`service_agent_left_behind`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -288,6 +288,8 @@ pub(super) fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
             // The one previous version that an upgrade keeps is setup's own, and goes with it,
             // as does a copy `setup --retire-rollback` moved aside (#871).
             let _ = fs::remove_dir_all(dir.join("previous"));
+            let _ = fs::remove_dir_all(dir.join(crate::setup::upgrade::UNFINISHED_COPY));
+            let _ = fs::remove_dir_all(dir.join(crate::setup::upgrade::REPLACED_COPY));
             let _ = fs::remove_dir_all(dir.join("retired"));
             // The hold a rollback wrote (#909) is setup's own too.
             let _ = fs::remove_file(dir.join(crate::setup::upgrade::HOLD_FILE));

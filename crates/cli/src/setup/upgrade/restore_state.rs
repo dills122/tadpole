@@ -8,29 +8,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::kept::{state_dir, Previous};
+use super::kept::{state_dir, state_files, Previous, RESTORING};
 use crate::setup::steps_files::copy_checked;
 use crate::setup::Ctx;
-
-/// The end of the temporary names the saved state is staged under, beside the live files.
-const RESTORING: &str = ".rollback-restore";
-
-/// The files of a state folder that are copied: files only, never the socket or the pid of a
-/// service, and never a temporary file of a copy or of a restore.
-fn state_files(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
-    let mut out = Vec::new();
-    for e in fs::read_dir(dir)? {
-        let e = e?;
-        let name = e.file_name().to_string_lossy().into_owned();
-        let temporary =
-            name.starts_with('.') && (name.ends_with(RESTORING) || name.contains(".tmp-"));
-        if e.path().is_file() && !name.ends_with(".sock") && !name.ends_with(".pid") && !temporary {
-            out.push((name, e.path()));
-        }
-    }
-    out.sort();
-    Ok(out)
-}
 
 /// `copy_checked`, then the copy is flushed to the disk: a state copy is what a person goes back
 /// to, so it must survive a power loss.

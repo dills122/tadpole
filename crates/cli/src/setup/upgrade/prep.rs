@@ -7,11 +7,13 @@
 //! 2. Take the snapshot, while the old service can still answer.
 //! 3. Ask the app to quit (not with `--keep-app`), stop the service, and wait until it has
 //!    stopped.
-//! 4. Only then keep the old version: `keep_previous` deletes the whole `previous` folder, with
-//!    the older kept version and any `state-at-rollback` copy in it (#1088), copies the programs
-//!    and the service's state, and writes `before.json` last, because a folder without one does
-//!    not count as a kept version. After an interrupted update the copy that is there stays, and
-//!    only its record changes.
+//! 4. Only then keep the old version. `keep_previous` copies the programs and the service's state
+//!    to a new folder and writes `before.json` last, because a folder without one does not count
+//!    as a kept version. When that copy is complete it moves the `previous` folder aside, gives
+//!    the new folder that name, and only then deletes the old one, with the older kept version
+//!    and any `state-at-rollback` copy in it (#1088). Anything that fails before that stops the
+//!    update with the older version still kept (#1084). After an interrupted update the copy that
+//!    is there stays, and only its record changes.
 //!
 //! `apply` looks at the kept version again. It does not ask `freeze_problems` again (#1088).
 //!
@@ -20,9 +22,6 @@
 //! When `keep_previous` fails no program has been replaced yet, so the old service is started
 //! again if it ran before (not with `--no-service`). After an interrupted update it is not
 //! started, because its programs may be mixed.
-//!
-//! Known gap: when the service's state folder cannot be read, or part of it cannot,
-//! `keep_previous` does not notice, and `before.json` still marks the copy as complete (#1084).
 
 use std::fs;
 use std::path::Path;
@@ -30,8 +29,8 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use super::kept::{
-    find_previous, interrupted_upgrade, kept_copy_at_risk, previous_dir, several_kept, state_dir,
-    write_record, Previous, KEPT,
+    find_previous, interrupted_upgrade, kept_copy_at_risk, missing, previous_dir, several_kept,
+    state_dir, state_files, write_record, Previous, KEPT, REPLACED_COPY, UNFINISHED_COPY,
 };
 use super::programs::is_upgrade;
 use super::snapshot::Snapshot;
@@ -41,14 +40,84 @@ use crate::setup::{problem, Check, Ctx, Problem, Step};
 /// Added to the plan and the result of `upgrade-prep` when `--keep-app` leaves the app open.
 const APP_STAYS_OPEN: &str = ". The app stays open (--keep-app); restart it when this is done";
 
-/// Keep the one previous version in `root`: the old programs, the shim and its config, and a
-/// copy of the service's state, then the record. The service is already stopped.
+/// Keep the one previous version in `root`. The service is already stopped. The new copy is made
+/// beside the older one, which goes only when the new one is in its place (#1084).
 fn keep_previous(ctx: &Ctx<'_>, root: &Path, before: Option<&Snapshot>) -> Result<String, Problem> {
-    // One previous version: the older copy goes first.
-    let home = ctx.install_dir().expect("checked");
     let version = ctx.manifest.version.clone();
-    let _ = fs::remove_dir_all(root);
-    let dir = root.join(&version);
+    let new = root.with_file_name(UNFINISHED_COPY);
+    let old = root.with_file_name(REPLACED_COPY);
+    clear_the_way(ctx, root, &new, &old)?;
+    let placed = copy_installed(ctx, &new.join(&version), before).and_then(|()| {
+        swap(root, &new, &old).map_err(|e| {
+            problem(
+                format!("Cannot put the copy in place as {}: {e}.", ctx.tilde(root)),
+                "Check that folder and your home folder, then run setup again.",
+            )
+        })
+    });
+    if let Err(p) = placed {
+        let _ = fs::remove_dir_all(&new);
+        return Err(p);
+    }
+    // One previous version. If this one cannot be deleted, the next update says so.
+    let _ = fs::remove_dir_all(&old);
+    Ok(format!(
+        "stopped the service and kept version {version} in {}{}",
+        ctx.tilde(&root.join(&version)),
+        if ctx.flags.keep_app {
+            APP_STAYS_OPEN
+        } else {
+            ""
+        }
+    ))
+}
+
+/// Settle what an update that stopped half way left beside `root`: the older copy gets its name
+/// back when it is the only one, and what is not needed goes.
+fn clear_the_way(ctx: &Ctx<'_>, root: &Path, new: &Path, old: &Path) -> Result<(), Problem> {
+    if missing(root) && !missing(old) {
+        // It may be the only copy: never go on to delete it.
+        fs::rename(old, root).map_err(|e| {
+            problem(
+                format!("Cannot rename {} back to {}: {e}.", ctx.tilde(old), ctx.tilde(root)),
+                "An earlier update stopped half way. Rename that folder yourself, then run setup again.",
+            )
+        })?;
+    }
+    for left in [new, old] {
+        let _ = fs::remove_dir_all(left);
+        if !missing(left) {
+            return Err(problem(
+                format!(
+                    "Cannot delete {}, left by an earlier update.",
+                    ctx.tilde(left)
+                ),
+                "Look at what is in that folder and delete it yourself, then run setup again.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Put `new` in the place of `root`, whose folder becomes `old`. On an error `root` is as it was.
+fn swap(root: &Path, new: &Path, old: &Path) -> std::io::Result<()> {
+    let kept = !missing(root);
+    if kept {
+        // Only ever a folder: a file with this name is not Tadpole's to move away.
+        fs::read_dir(root)?;
+        fs::rename(root, old)?;
+    }
+    crate::durable::rename_synced(new, root).inspect_err(|_| {
+        if kept && missing(root) {
+            let _ = fs::rename(old, root);
+        }
+    })
+}
+
+/// Copy the installed programs, the shim and its config, and the service's state to `dir`, then
+/// write the record.
+fn copy_installed(ctx: &Ctx<'_>, dir: &Path, before: Option<&Snapshot>) -> Result<(), Problem> {
+    let home = ctx.install_dir().expect("checked");
     fs::create_dir_all(dir.join("state")).map_err(|e| {
         problem(
             format!("Cannot create {}: {e}.", dir.display()),
@@ -67,41 +136,40 @@ fn keep_previous(ctx: &Ctx<'_>, root: &Path, before: Option<&Snapshot>) -> Resul
         }
     }
     if let Some(state) = state_dir(ctx) {
-        if let Ok(rd) = fs::read_dir(&state) {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                // Files only, and never the socket or the pid of the service just stopped.
-                if e.path().is_file() && !name.ends_with(".sock") && !name.ends_with(".pid") {
-                    copy_checked(&e.path(), &dir.join("state").join(&name), 0o600)
-                        .map_err(|e| problem(e, "Check that your home folder has room."))?;
-                }
+        let files = match state_files(&state) {
+            Ok(files) => files,
+            // No state yet: there is nothing to keep. A link to nothing is not that.
+            Err(_) if missing(&state) => Vec::new(),
+            Err(e) => {
+                return Err(problem(
+                    format!("Cannot read the service's data in {}: {e}.", ctx.tilde(&state)),
+                    "An update keeps a copy of it first. Make the folder and its files readable for your account, then run setup again.",
+                ))
             }
+        };
+        for (name, src) in &files {
+            copy_checked(src, &dir.join("state").join(name), 0o600).map_err(|e| {
+                problem(
+                    e,
+                    "An update keeps a copy of the service's data first. Check that your account can read that file and that your home folder has room.",
+                )
+            })?;
         }
     }
-    let prev = Previous {
-        dir: dir.clone(),
-        version: version.clone(),
-        record: Value::Null,
-    };
     write_record(
-        &prev,
+        &Previous {
+            dir: dir.to_path_buf(),
+            version: ctx.manifest.version.clone(),
+            record: Value::Null,
+        },
         &json!({
-            "from_version": version,
+            "from_version": ctx.manifest.version,
             "to_version": ctx.version,
             "verified": false,
             "prepared_without_service": ctx.flags.no_service,
             "before": before.map(Snapshot::to_json),
         }),
-    )?;
-    Ok(format!(
-        "stopped the service and kept version {version} in {}{}",
-        ctx.tilde(&dir),
-        if ctx.flags.keep_app {
-            APP_STAYS_OPEN
-        } else {
-            ""
-        }
-    ))
+    )
 }
 
 /// After `upgrade-prep` stopped the service and failed before any program was replaced: start

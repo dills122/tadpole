@@ -967,6 +967,10 @@ fn the_previous_version_an_upgrade_kept_goes_with_the_install() {
     let prev = home.path().join(".tadpole/previous/0.9.0/bin");
     fs::create_dir_all(&prev).unwrap();
     fs::write(prev.join("tadpole"), "old").unwrap();
+    // And the one an update was still making when the Mac lost power (#1084).
+    let unfinished = home.path().join(".tadpole/previous.new/1.0.0/state");
+    fs::create_dir_all(&unfinished).unwrap();
+    fs::create_dir_all(home.path().join(".tadpole/previous.old/0.8.0/state")).unwrap();
     let out = uninstall_yes(home.path(), &Fake::default());
     assert_eq!(out.code, exit::OK, "{}", out.text);
     assert!(!home.path().join(".tadpole").exists(), "{}", out.text);
