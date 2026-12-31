@@ -8,7 +8,7 @@
 //! changes, merge status and the file counts of `worktrees.inspect` are `unknown` or
 //! `null`. The `needs_review` and `ready_to_remove` counts of `repos.list` come from the same
 //! look at each worktree that `worktrees.list` and `cleanup.candidates` take
-//! (`removal.rs`, [`Server::review_counts`]). Space fields come
+//! (`removal/look_requests.rs`, [`Server::review_counts`]). Space fields come
 //! from `crate::space_report` (item 4.1): measured from the volume, cached, bounded; a
 //! worktree that cannot be measured is encoded as documented there, never as a plain 0.
 //! **Neither the look nor the space scan is waited for** by `worktrees.list` and
@@ -570,7 +570,7 @@ impl RowSettings {
 /// The wire `activity` of a worktree, from the core classifier (item 4.4): the
 /// repository's override, else the app default, else 30 days. The idle detector is not
 /// asked (it walks the directory), so this is only a placeholder until a look answers
-/// ([`apply_classification`](super::removal::apply_classification) overwrites it). A
+/// (`apply_classification` in `removal/classification.rs` overwrites it). A
 /// recorded time can say "used within the threshold" (`active`), but never "idle": that
 /// needs the idle check. An old time stays as history (`unknown` with its day count, shown
 /// as "last used N days ago"), and a worktree nobody has observed is `unknown` with no

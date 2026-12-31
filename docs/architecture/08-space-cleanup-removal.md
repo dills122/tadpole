@@ -20,13 +20,13 @@ Account for disk honestly (shared, private, reclaimable, unmeasurable), classify
 | Removal engine | `crates/daemon/src/remove.rs` (`Remover`, `Preview`, `Confirmation`, `Outcome`, `Refused`, `Settings`) |
 | Bulk cleanup | `crates/daemon/src/cleanup.rs` (`Cleaner`, `Offer`, `Offered`, `Estimate`, `SkipReason`) |
 | Force removal | `crates/daemon/src/force.rs` (`ForceRemover`, `ForceReview`, `ForceConfirmation`, `Risk`, `Refused`) |
-| RPC wiring, kept reviews | `crates/daemon/src/server/removal.rs` (`RemovalState`, `Kept`) |
+| RPC wiring, kept reviews | `crates/daemon/src/server/removal.rs` (the mapping to the wire) and `crates/daemon/src/server/removal/` (`state.rs`: `RemovalState`, `Kept`; one file for each method, such as `cleanup_remove.rs`) |
 | Release a repository | `crates/daemon/src/leave.rs` (`leave`), called by `repos.remove` in `server/repos.rs` |
 | App screens | `app/Sources/Cleanup/`, `Remove/` (piece 10) |
 
 ## Space accounting
 
-**Why an inventory.** The first implementation compared every view with every sibling (`inspect` in `clone/backend.rs`): about N × N × F path probes [modeled in the tech design: 4 billion at 200 views of 100,000 files]. E24 replaced it with one inventory per measurement epoch (`inventory.rs`):
+**Why an inventory.** The first implementation compared every view with every sibling (`inspect` in `clone/backend/view.rs`): about N × N × F path probes [modeled in the tech design: 4 billion at 200 views of 100,000 files]. E24 replaced it with one inventory per measurement epoch (`inventory.rs`):
 
 1. **Scan.** Open each file of each owner once and map it to physical device ranges with `fcntl(F_LOG2PHYS_EXT)`. Files with identical extents (the clones of one file in N worktrees) become one *extent class*, so a clone farm costs N × F opens but only F classes.
 2. **Sweep.** One sorted pass cuts the device into segments and labels each with who references it (a signature: owners, file count, whether something outside the scan holds it). Identical signatures are interned and their bytes added.
@@ -91,7 +91,7 @@ On a stock Mac [measured, E18 and the owner's runs] about a quarter of processes
 
 ### Dry run, kept review, real run (the RPC layer)
 
-The schema has no review token, so the daemon keeps the review itself (`server/removal.rs`, `Kept`):
+The schema has no review token, so the daemon keeps the review itself (`server/removal/state.rs`, `Kept`):
 
 - A `dry_run` call stores, per worktree, the engine's confirmation of exactly what it showed (the fingerprint, the force review's file-content digest, the offered entry). A new dry run replaces the old entries.
 - The real call uses **only** the kept confirmation. Nothing is confirmed during execution. With no kept review (never previewed, daemon restarted, already used) the call deletes nothing and answers `changed` (`worktrees.remove`) or `skipped` (force, cleanup) with what blocks the worktree if a read-only look finds something, else `changed`: the user previews again.
