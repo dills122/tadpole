@@ -1022,3 +1022,11 @@ Implementation choices, not owner decisions: the app offers the install guide in
 Not decided: the Launchers page with `tadpole launchers setup` and `undo`. Nothing else on the list was approved.
 
 Kept by an earlier decision: the owner asked on 2026-12-08 to keep the Time Machine caveat in the app ([#210](https://github.com/dills122/tadpole/issues/210)). It was only on the Space screen, so the same sentence is now under Cleanup's estimates (an implementation choice, not a new decision).
+
+## 2026-12-30 Owner decision: break up the largest files [S148]
+
+The owner wants the code base to be easier to maintain and asked to break up its largest files ([S148](sources.md)): first look into what a good standard is, then split, a few files at a time where possible, and after that go over repeated code so that more of it is shared.
+
+The owner then set where this round ends: the command line files, the service server files and the incomplete backup of an update ([#1084](https://github.com/dills122/tadpole/issues/1084)). The pass over repeated code comes later.
+
+Implementation choices, not owner decisions: the standard is "Splitting a file" in the [Rust notes](standards/rust-notes.md); a split only moves code, and long functions, repeated code and the bugs found on the way are separate changes. The order, the list of repeated code and what stays apart on purpose are in [#1074](https://github.com/dills122/tadpole/issues/1074).

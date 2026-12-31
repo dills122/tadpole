@@ -1,5 +1,5 @@
 //! Help for one everyday command, in the same shape as the help of `setup`, `uninstall` and the
-//! service commands in `args.rs`: the usage line, what the command does in plain words, then
+//! service commands in `args/usage.rs`: the usage line, what the command does in plain words, then
 //! `Writes:`, `Refuses:`, the options and, for the three most used commands, `Examples:`.
 //!
 //! Only text lives here. What each command does is decided where it is parsed and run.
