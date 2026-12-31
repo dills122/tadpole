@@ -1,3 +1,24 @@
+//! The `upgrade-prep` step: stop what runs and keep the old version, before any program is
+//! replaced.
+//!
+//! The order in `apply`:
+//!
+//! 1. Refuse when the kept version must not be replaced (`kept`).
+//! 2. Take the snapshot, while the old service can still answer.
+//! 3. Ask the app to quit (not with `--keep-app`), stop the service, and wait until it has
+//!    stopped.
+//! 4. Only then keep the old version: `keep_previous` deletes the older kept one, copies the
+//!    programs and the service's state, and writes `before.json` last, because a folder without
+//!    one does not count as a kept version. After an interrupted update the copy that is there
+//!    stays, and only its record changes.
+//!
+//! When `keep_previous` fails no program has been replaced yet, so the old service is started
+//! again if it ran before (not with `--no-service`). After an interrupted update it is not
+//! started, because its programs may be mixed.
+//!
+//! Known gap: when the service's state folder cannot be read, or part of it cannot,
+//! `keep_previous` does not notice, and `before.json` still marks the copy as complete (#1084).
+
 use std::fs;
 use std::path::Path;
 
@@ -14,8 +35,6 @@ use crate::setup::{problem, Check, Ctx, Problem, Step};
 
 /// Added to the plan and the result of `upgrade-prep` when `--keep-app` leaves the app open.
 const APP_STAYS_OPEN: &str = ". The app stays open (--keep-app); restart it when this is done";
-
-// ---- step: upgrade-prep -----------------------------------------------------------------------
 
 /// Keep the one previous version in `root`: the old programs, the shim and its config, and a
 /// copy of the service's state, then the record. The service is already stopped.

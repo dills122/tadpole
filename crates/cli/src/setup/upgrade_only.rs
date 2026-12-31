@@ -1,3 +1,10 @@
+//! `tadpole setup --upgrade-only` (#909): finish an update, and nothing else.
+//!
+//! The gates come first and only read; one that needs a person stops the run with nothing changed.
+//! `--release-hold` then removes the hold, before the plan, its question and the lock: the choice
+//! is kept even when the run stops later. (What the run then says about it is not right yet:
+//! #1085.) Then `engine` runs the upgrade steps.
+
 use serde_json::{json, Value};
 
 use super::engine::{run_selected, Mode};

@@ -1,3 +1,8 @@
+//! What a run prints: one line per step, as text and as JSON.
+//!
+//! A step that was not chosen (`--only`, `--upgrade-only`) is left out of the report, and the
+//! others keep their own numbers.
+
 use serde_json::{json, Value};
 
 use super::step::Options;

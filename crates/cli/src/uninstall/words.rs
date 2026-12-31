@@ -1,3 +1,6 @@
+//! What uninstall says: what it leaves, what relies on a line it removes, and what to reopen or
+//! run afterwards. It may read a file to word this. It changes nothing.
+
 use std::fs;
 use std::path::Path;
 

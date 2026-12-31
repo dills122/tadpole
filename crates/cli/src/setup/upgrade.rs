@@ -6,6 +6,22 @@
 //! pinned Git), start the service (the daemon alone migrates its state), then verify against
 //! BEFORE. A failed check stops with the way back: `tadpole setup --rollback`, or, for a version
 //! that setup no longer puts back ([`early_alpha`]), how to install it again.
+//!
+//! # Where things are
+//!
+//! A module may use the ones before it in this list, never one after it. (`snapshot` runs `tadpole
+//! doctor`, and that one uses `programs`.)
+//!
+//! - `version`: which of two versions is newer, and which ones setup does not go back to.
+//! - `snapshot`: what is true of the installation, to compare before and after.
+//! - `programs`: the installed programs against the new ones, the recorded ones and the app's.
+//! - `kept`: the one previous version, and **when it must not be replaced**.
+//! - `reinstall`: how to use an early version again, in words.
+//! - `gate`: is an update pending, is it held, may it finish by itself?
+//! - `prep` and `verify`: the first and the last step of an upgrade. The steps that replace the
+//!   programs and start the service run between them (`setup::steps`).
+//! - `restore_state`: puts the saved state of the service back.
+//! - `retire` and `rollback`: `--retire-rollback` and `--rollback`.
 
 // The modules below name these through `super`, as they did when they were this file.
 use super::record::lock_and_recheck;

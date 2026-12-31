@@ -1,3 +1,14 @@
+//! The install record during a run: read at the start, then locked and read again before the first
+//! change.
+//!
+//! The lock is never held while a person thinks. Every caller asks its question first, then takes
+//! the lock with [`lock_and_recheck`], which refuses when the record is not the one the plan was
+//! made from. It looks at the record only: whatever else a plan rests on is for the caller to look
+//! at again (`retire` does, `rollback` does not yet: #1085).
+//!
+//! This is below both `engine` and `upgrade`, which both need it. Keep it there: the engine calls
+//! `upgrade`, so `upgrade` must not need the engine.
+
 use super::manifest::{self, Manifest};
 use super::step::Ctx;
 

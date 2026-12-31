@@ -1,3 +1,15 @@
+//! Runs `tadpole uninstall`:
+//!
+//! 1. Refuse when the record cannot be read, or holds something that this version cannot undo or
+//!    that has to be settled first.
+//! 2. Make the plan. A dry run shows it and ends here.
+//! 3. Ask. `--yes` answers the first question and the one for `--purge`. It does not answer for a
+//!    startup file that needs a look (a link, say): that takes a person at a terminal.
+//! 4. Take the lock, after the last question, and hold it to the end. Stop when the record is no
+//!    longer the one the plan was made from.
+//! 5. Carry out the steps, and save the record after each one but the last. A step that fails
+//!    stops the run, and what it did itself is not saved here (`repos` saves its own).
+
 use serde_json::{json, Value};
 
 use super::plan::{plan, save, Planned};

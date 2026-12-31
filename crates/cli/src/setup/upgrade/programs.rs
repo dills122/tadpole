@@ -1,3 +1,9 @@
+//! Compares the installed programs with the ones setup would place, with the ones it recorded, and
+//! with the ones in the app. Reads only.
+//!
+//! `is_upgrade` says "no" when a program is missing, cannot run or was not placed by setup. For a
+//! recorded program, `damaged_programs` is what tells that apart from "nothing to do".
+
 use std::path::{Path, PathBuf};
 
 use super::version::early_alpha;

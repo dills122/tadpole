@@ -1,3 +1,19 @@
+//! `tadpole setup --rollback`: put the kept version back and start it.
+//!
+//! The order:
+//!
+//! 1. Refuse what cannot work, then ask. A dry run ends here. Nothing has been changed so far.
+//! 2. Lock the install record and read it again. The kept version is not looked at again (#1085).
+//! 3. Ask the app to quit (not with `--keep-app`), stop the service, and wait until it has
+//!    stopped.
+//! 4. Write `rolling_back` to `before.json`. From here on a stop can be seen, and the same command
+//!    finishes the rollback.
+//! 5. Put the programs back.
+//! 6. Leave the service's state alone, unless `--restore-state` was given or the old service says
+//!    that the state is newer than it can read.
+//! 7. Write `install.json`, then `rolled_back`, then the hold. A hold that cannot be written is
+//!    said, and does not undo the rollback.
+
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -11,8 +27,6 @@ use crate::commands::Output;
 use crate::error::{exit, CliError};
 use crate::setup::steps_files::record;
 use crate::setup::Ctx;
-
-// ---- rollback ---------------------------------------------------------------------------------
 
 /// What the old service prints when the registry was migrated by a newer build (the daemon's
 /// `RegistryError::SchemaTooNew`, the last line of the start error). The one sign, short of the

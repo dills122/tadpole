@@ -1,3 +1,24 @@
+//! The one previous version, in `~/.tadpole/previous/<version>/`, and when it must not be
+//! replaced.
+//!
+//! It can be the only complete copy of the old programs. Before anything replaces it, ask in this
+//! order:
+//!
+//! 1. [`several_kept`]: there is more than one. Setup does not guess; it refuses.
+//! 2. [`interrupted_upgrade`]: an update stopped half way (#494). Leave the copy as it is and
+//!    finish the update.
+//! 3. [`kept_copy_at_risk`]: a rollback may have stopped half way (#514). Refuse. This does not
+//!    guard a version that setup no longer goes back to, because nothing would use that copy.
+//!
+//! 2 comes before 3, because the half-replaced programs that 2 is there to finish look like 3.
+//!
+//! A folder counts as a kept version only with a `before.json` that can be read. That record also
+//! says how far things got:
+//!
+//! - `verified`: `false` until the update is checked, then `true`, or `"skipped"` for an update
+//!   made without the service.
+//! - `rolling_back`: a rollback began and is not done. `rolled_back`: it is done.
+
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;

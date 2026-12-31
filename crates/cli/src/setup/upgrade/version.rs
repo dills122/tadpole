@@ -1,3 +1,8 @@
+//! Which of two versions is newer, and which ones setup does not go back to.
+//!
+//! The app has the same two rules, in `SetupNeed.swift` and `UpdateStatus.swift`. Change both
+//! sides together.
+
 /// The release a version belongs to when it is one that setup no longer goes back to: 0.1.0-alpha.1,
 /// alpha.2 and alpha.3 (owner decision 2026-12-30, S147), a rehearsal (`-rc<N>`) or build of them
 /// included. They cannot read the install record later versions write. Updating from them works.
@@ -14,8 +19,6 @@ pub(crate) fn early_alpha(version: &str) -> Option<&'static str> {
             })
         })
 }
-
-// ---- the automatic finish: version order, the `update` object, the hold, the gates (#909) -----
 
 /// Version order, as the app's `SetupNeed.swift` has it since #875: the numbers, then the
 /// pre-release by SemVer (a version with one sorts before the same numbers without), then a

@@ -1,3 +1,6 @@
+//! How to use an early version again, in words. Setup does not go back to those, so this is said
+//! where `tadpole setup --rollback` would be named for a later one. Reads only.
+
 use std::path::Path;
 
 use serde_json::json;

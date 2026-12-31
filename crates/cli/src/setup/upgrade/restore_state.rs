@@ -1,3 +1,10 @@
+//! Puts back the service's state that was saved before an upgrade. Only `rollback` uses it.
+//!
+//! The live state changes last (part 4 of [`restore_state`]). By then the service has stopped, the
+//! state as it is now has been copied to a new folder, and the saved files lie ready beside the
+//! live ones. An error in that last part can leave some files old and some new; it then names the
+//! folder with the copy.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

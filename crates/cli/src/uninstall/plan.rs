@@ -1,3 +1,22 @@
+//! The steps of uninstall, in the order they run, and how each is done. Making the plan only
+//! reads.
+//!
+//! 1. `repos` (`--purge`) is first: a repository that is refused must stop the run while
+//!    everything else is still there (#1041). It needs the service, so it also has to come before
+//!    the service stops.
+//! 2. `path-line`, `app`, `service-login` and `service`. When the record lists shell lines per
+//!    file, `run` puts a `path-line` step for each of them here.
+//! 3. `shim` and `binaries` (`placed`).
+//! 4. `purge` (`--purge`): the two folders of `purge_dirs`, and nothing else.
+//! 5. `record` is last. With `install.json` go the kept version, `~/.tadpole/retired/` and the
+//!    hold after a rollback. The plan's text does not name `retired` yet (#1083).
+//!
+//! `service` is in the plan only when the service answers while the plan is made. So a later step
+//! must not take for granted that the service has been stopped.
+//!
+//! A login agent that is not in the record is removed only when it is ours and runs the program
+//! that setup placed (`service_agent_left_behind`).
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

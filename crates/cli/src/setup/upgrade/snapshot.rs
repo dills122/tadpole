@@ -1,3 +1,9 @@
+//! What is true of the installation, taken before an upgrade and compared after it.
+//!
+//! It starts from the service's list of repositories. When the service cannot be asked there is no
+//! snapshot, and the comparison afterwards is left out; `freeze_problems` then finds nothing
+//! either.
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

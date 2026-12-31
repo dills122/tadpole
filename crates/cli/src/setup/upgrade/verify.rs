@@ -1,3 +1,15 @@
+//! The `upgrade-verify` step: check the new version against what was there before, then record it.
+//!
+//! It never goes back by itself. A failed check stops the run and says how to go back.
+//!
+//! What is written when the check passes, in this order: the hold is removed, `install.json` gets
+//! the new version, and `before.json` gets its mark. A stop in between leaves an update that is
+//! not marked as checked, and the next run checks it again.
+//!
+//! With `--no-service` nothing can be checked. An update made without the service is then written
+//! down in the same order, with the mark `"skipped"`; any other waits for a run that has the
+//! service.
+
 use serde_json::json;
 
 use super::gate::clear_hold;
@@ -28,8 +40,6 @@ fn move_version_forward(ctx: &mut Ctx<'_>) -> Result<(), Problem> {
         )
     })
 }
-
-// ---- step: upgrade-verify ---------------------------------------------------------------------
 
 pub struct UpgradeVerify;
 

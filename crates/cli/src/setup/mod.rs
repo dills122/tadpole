@@ -7,6 +7,27 @@
 //! steps in order, and records each finished step in the install manifest. A failed step stops
 //! the run and is not recorded; the next run picks up where this one stopped. Setup never
 //! downloads anything and never uses `sudo`.
+//!
+//! # Where things are
+//!
+//! This file holds the list of steps and decides which kind of run it is. Each module below may
+//! use the ones after it, never one before it:
+//!
+//! - `upgrade_only`: a run that finishes an update and does nothing else.
+//! - `engine`: looks at the steps, asks, and applies them. **The order that makes a run safe is
+//!   written there.**
+//! - the steps, in no order of their own: `preflight`, `steps_manifest`, `steps_files`,
+//!   `path_line` (with `shell_inventory`), `steps_service`, `enrol`, and `upgrade`, which also
+//!   holds `--rollback` and `--retire-rollback`.
+//! - `report`: what a run prints.
+//! - `record`: the lock on the install record, and the check that it has not changed.
+//! - `step`: what a step is and what it may look at.
+//! - `manifest` (the install record itself), `stopped` (has the service really stopped?) and
+//!   `sha256`.
+//!
+//! Two things go the other way. `step` names the three interfaces a step may be given (`SetupHost`,
+//! `Enroller`, `Upgrader`), which are defined with the steps that use them, and the install record
+//! names the shells of `path_line`.
 
 mod engine;
 mod enrol;
@@ -35,6 +56,7 @@ use engine::{run_selected, Mode};
 pub use enrol::RealEnroller;
 pub use preflight::RealHost;
 use record::load_record;
+// The steps name this one through `super`.
 use step::problem;
 pub use step::{Check, Consent, Ctx, Flags, Options, PrepFailure, Problem, Services, Step};
 use steps_manifest::ManifestStep;

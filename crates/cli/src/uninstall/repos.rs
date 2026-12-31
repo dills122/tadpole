@@ -1,3 +1,8 @@
+//! Which repositories `--purge` releases, and which it only names.
+//!
+//! Only the ones in setup's record are released. The service's own list gives advice: a repository
+//! that is on it and not in the record is named, never touched.
+
 use std::fs;
 use std::path::Path;
 

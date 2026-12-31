@@ -1,3 +1,9 @@
+//! What a setup step is ([`Step`]), what it finds ([`Check`]), what it needs beyond the overall
+//! yes ([`Consent`]), and the machine and the record it works on ([`Ctx`]).
+//!
+//! `check`, `consent` and `data` run before the person is asked, and in a dry run too, so they
+//! must only read. Changes belong in `apply` (or `apply_reviewed`).
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -232,7 +238,7 @@ impl<'a> Ctx<'a> {
 }
 
 /// One named piece of setup. Later steps (programs, shim, PATH line, service, ...) are added to
-/// [`steps`] and take part in the same dry run and manifest.
+/// `setup::steps` and take part in the same dry run and manifest.
 pub trait Step {
     fn id(&self) -> &'static str;
     /// Is it already true, and if not what would applying do? Reads only.

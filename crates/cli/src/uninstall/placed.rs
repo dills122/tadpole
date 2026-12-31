@@ -1,3 +1,11 @@
+//! Removes the files setup placed, and only while they are still those files.
+//!
+//! A path is removed when it is a regular file, not a link, with the SHA-256 in the record.
+//! Anything else stays and is named. Either way its entry leaves the record. The folder goes only
+//! when it is empty.
+//!
+//! The installed programs and the shim are removed here and nowhere else in uninstall.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

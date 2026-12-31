@@ -1,3 +1,18 @@
+//! Runs the steps. The order is what makes a run safe:
+//!
+//! 1. **Look.** Nothing is written until the steps have been looked at. When a step that is to run
+//!    is refused, the run ends here; so do a dry run and a plan with nothing to do.
+//! 2. **Ask.** `--yes` answers this question. It does not stand in for a step's own consent
+//!    ([`Consent::Own`]): a step whose option was not given is then left out.
+//! 3. **Lock.** Only after the question is the record locked and read again (`record`). When a
+//!    step has a question of its own the lock is let go for it, then taken again with the same
+//!    check.
+//! 4. **Apply.** Each step is applied, read back and only then recorded. When one fails, the
+//!    record is put back as it was before that step and the run stops there.
+//!
+//! `path-line` is the exception in 4: it writes to the record what it is about to do before it
+//! touches the shell file, and a failure leaves that in place for the repair.
+
 use serde_json::json;
 
 use super::record::{load_record, lock_and_recheck};

@@ -1,3 +1,9 @@
+//! `tadpole setup --retire-rollback`: move the kept version to `~/.tadpole/retired/`. It is moved,
+//! never deleted here; `tadpole uninstall` deletes that folder.
+//!
+//! The lock covers the install record only, so once it is held the kept version is looked at again
+//! too.
+
 use std::fs;
 
 use serde_json::json;

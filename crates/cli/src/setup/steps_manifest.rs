@@ -1,3 +1,7 @@
+//! The `manifest` step: creates the install record, or tightens its permissions.
+//!
+//! A record that is there and cannot be used is refused, never overwritten.
+
 use super::manifest::Manifest;
 use super::step::{Check, Ctx, Problem, Step};
 

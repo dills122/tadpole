@@ -3,6 +3,17 @@
 //! is still byte for byte what setup recorded; anything else is left, and said. It is safe to
 //! stop half way and to run again: each step records its progress in the manifest, and the
 //! manifest itself goes last. It never deletes a repository or a worktree.
+//!
+//! # Where things are
+//!
+//! A module may use the ones before it in this list, never one after it. All of them use the types
+//! and small helpers of this file.
+//!
+//! - `repos`: which repositories `--purge` releases, and which it only names.
+//! - `words`: what uninstall says.
+//! - `placed`: removes a file only while it is the one setup placed.
+//! - `plan`: the steps, **their order**, and how each is done.
+//! - `run`: refuses, shows the plan, asks, takes the lock and carries the plan out.
 
 use std::fs;
 use std::path::{Path, PathBuf};
