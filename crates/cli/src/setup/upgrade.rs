@@ -8,7 +8,8 @@
 //! that setup no longer puts back ([`early_alpha`]), how to install it again.
 
 // The modules below name these through `super`, as they did when they were this file.
-use super::{lock_and_recheck, manifest, steps_files, PrepFailure};
+use super::record::lock_and_recheck;
+use super::{manifest, steps_files, PrepFailure};
 
 mod gate;
 mod kept;
