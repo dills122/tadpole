@@ -42,6 +42,7 @@ mod version;
 pub(crate) use gate::HOLD_FILE;
 pub(super) use gate::{clear_hold, update_object, upgrade_only_gate, Gate};
 pub(super) use kept::prep_done;
+pub(crate) use kept::{REPLACED_COPY, UNFINISHED_COPY};
 pub use prep::UpgradePrep;
 pub use programs::programs_differ;
 pub(super) use programs::upgrade_pending;

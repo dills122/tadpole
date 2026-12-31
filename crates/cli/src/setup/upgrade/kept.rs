@@ -18,10 +18,13 @@
 //! - `verified`: `false` until the update is checked, then `true`, or `"skipped"` for an update
 //!   made without the service.
 //! - `rolling_back`: a rollback began and is not done. `rolled_back`: it is done.
+//!
+//! [`state_files`] says which files of the service's data belong in the copy. Making the copy and
+//! putting it back both use it.
 
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -37,6 +40,48 @@ pub(super) fn state_dir(ctx: &Ctx<'_>) -> Option<PathBuf> {
     ctx.home
         .as_ref()
         .map(|h| h.join("Library/Application Support/Tadpole"))
+}
+
+/// Beside `previous`: a copy that is being made. One that is left was never finished, and the next
+/// update starts it again.
+pub(crate) const UNFINISHED_COPY: &str = "previous.new";
+
+/// Beside `previous`: the older copy, while the new one takes its place. One that is left could
+/// not be deleted, or is the only copy when power was lost at that moment; the next update knows
+/// which.
+pub(crate) const REPLACED_COPY: &str = "previous.old";
+
+/// The end of the temporary names the saved state is staged under, beside the live files.
+pub(super) const RESTORING: &str = ".rollback-restore";
+
+/// Nothing has this name, not even a link to nothing.
+pub(super) fn missing(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// The files of a state folder that are copied: files only, never the socket or the pid of a
+/// service, and never a temporary file of a copy or of a restore. All of them or an error: one
+/// that cannot be looked at, or a link to nothing, is never left out without a word (#1084).
+pub(super) fn state_files(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        let temporary =
+            name.starts_with('.') && (name.ends_with(RESTORING) || name.contains(".tmp-"));
+        if name.ends_with(".sock") || name.ends_with(".pid") || temporary {
+            continue;
+        }
+        match fs::metadata(e.path()) {
+            Ok(m) if m.is_file() => out.push((name, e.path())),
+            Ok(_) => {}
+            // Gone since the folder was read.
+            Err(_) if missing(&e.path()) => {}
+            Err(why) => return Err(std::io::Error::new(why.kind(), format!("{name}: {why}"))),
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// The programs setup keeps a copy of, by path relative to `~/.tadpole`.
